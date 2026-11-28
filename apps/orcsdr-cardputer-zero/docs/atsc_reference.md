@@ -59,3 +59,35 @@ sample/symbol, and decode it with `dtv.atsc_rx(SYMBOL_RATE, 1.0)`.
   the fault all along, and the remaining work is capture hardware (UHF antenna).
 - If it does not: the receiver or its configuration is at fault, and that is now
   attributable rather than ambiguous.
+
+## The AD9361 cannot filter a 6 MHz channel at 10.762 MS/s
+
+Measured on the Pluto while chasing why live ATSC never decodes:
+
+| RF bandwidth | Sample rate | Capture result |
+| --- | --- | --- |
+| 3 MHz | 10.762 MS/s | 83 MB, fine |
+| 5 MHz | 10.762 MS/s | 83 MB, fine |
+| **6 MHz** | 10.762 MS/s | **0 bytes, streaming fails** |
+| **8 MHz** | 10.762 MS/s | **0 bytes, streaming fails** |
+| 10 MHz | 15.25 MS/s | 57 MB, fine |
+| 10 MHz | 21.5 MS/s | 80 MB, fine |
+
+The AD9361 requires the analogue filter bandwidth to be no more than about half the
+sample rate. At 10.762 MS/s that caps the filter near 5.38 MHz - **narrower than the
+6 MHz ATSC channel**. So capturing at exactly one sample per symbol, as the verified
+modulator does, forces the channel edges to be filtered away by the hardware before
+software ever sees them. The pilot at -2.69 MHz sits right at that cut.
+
+That is very likely why a signal with a healthy pilot and adequate level still fails
+to decode: the received waveform is not a 6 MHz 8-VSB signal any more, it is a
+5 MHz-wide slice of one, and the equalizer cannot converge on a bandwidth-limited
+version of the modulation.
+
+Consequence: ATSC must be captured at **12 MS/s or more** with a filter of at least
+6 MHz, then decimated in software, rather than at the natural 10.762 MS/s.
+
+Second finding, operational: attribute write order matters. Setting the bandwidth
+after the sample rate leaves the device unable to stream at all (0 bytes, exit 0),
+and it stays that way until `iiod` is restarted or the device re-enumerated. Set gain
+and LO first, then bandwidth, then sample rate last.
