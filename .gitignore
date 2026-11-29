@@ -12,7 +12,11 @@ managed_components/
 !apps/orcsdr-tab5/dependencies.lock
 
 # Tooling
+node_modules/
+.env
 dist/
+preview-server.log
+preview-server.err
 .vscode/
 .idea/
 __pycache__/

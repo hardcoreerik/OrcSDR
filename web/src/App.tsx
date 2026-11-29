@@ -47,7 +47,8 @@ function readHashDashboard(): ActiveViewId {
   if (VALID_IDS.has(raw)) {
     return raw as DashboardId;
   }
-  return 'acars';
+  // Default to the real receiver home dashboard on hardware; ACARS remains preview-only.
+  return 'home';
 }
 
 function formatActionError(res: FirmwareActionResult): string {

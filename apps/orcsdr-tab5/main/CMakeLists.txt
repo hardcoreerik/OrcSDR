@@ -5,7 +5,11 @@ set(ORCSDR_EMBED_FILES
     "orcsdr_splash_1280x720.jpg"
     "sstv_testpattern_320x240.rgb"
     "../ui/web_console.html"
-    "../ui/web_audio.js")
+    "../ui/web_audio.js"
+    "../ui/webapp/index.html.gz"
+    "../ui/webapp/orcsdr-app.js.gz"
+    "../ui/webapp/index.css.gz"
+    "../ui/webapp/orcsdr-worker.js.gz")
 set(ORCSDR_LDFRAGMENTS)
 if(C6_FIRMWARE_BIN)
     get_filename_component(C6_FIRMWARE_BIN "${C6_FIRMWARE_BIN}" ABSOLUTE)

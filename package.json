@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "tsx watch server.ts",
     "build": "vite build && tsc --noEmit",
+    "build:device": "npm run build && node scripts/package-device-webapp.mjs",
+    "test:firmware-contract": "tsx scripts/firmware-contract-test.ts",
+    "test:acars-adsb": "tsx scripts/acars-and-adsb-map-test.ts",
     "lint": "tsc --noEmit",
     "start": "NODE_ENV=production node server.ts"
   },

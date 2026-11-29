@@ -19,6 +19,14 @@ extern const uint8_t web_audio_js_start[] asm("_binary_web_audio_js_start");
 extern const uint8_t web_audio_js_end[] asm("_binary_web_audio_js_end");
 extern const uint8_t orc_badge_start[] asm("_binary_orc_badge_104_png_start");
 extern const uint8_t orc_badge_end[] asm("_binary_orc_badge_104_png_end");
+extern const uint8_t webapp_index_gz_start[] asm("_binary_index_html_gz_start");
+extern const uint8_t webapp_index_gz_end[] asm("_binary_index_html_gz_end");
+extern const uint8_t webapp_app_js_gz_start[] asm("_binary_orcsdr_app_js_gz_start");
+extern const uint8_t webapp_app_js_gz_end[] asm("_binary_orcsdr_app_js_gz_end");
+extern const uint8_t webapp_css_gz_start[] asm("_binary_index_css_gz_start");
+extern const uint8_t webapp_css_gz_end[] asm("_binary_index_css_gz_end");
+extern const uint8_t webapp_worker_gz_start[] asm("_binary_orcsdr_worker_js_gz_start");
+extern const uint8_t webapp_worker_gz_end[] asm("_binary_orcsdr_worker_js_gz_end");
 
 namespace orcsdr::web_console {
 namespace {
@@ -66,11 +74,45 @@ void json_escape(char* out, size_t out_size, const char* in) {
 }
 
 esp_err_t handle_root(httpd_req_t* req) {
+  const size_t bytes = static_cast<size_t>(webapp_index_gz_end - webapp_index_gz_start);
+  httpd_resp_set_type(req, "text/html");
+  httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_send(req, reinterpret_cast<const char*>(webapp_index_gz_start), bytes);
+}
+
+esp_err_t handle_legacy(httpd_req_t* req) {
   const size_t bytes = static_cast<size_t>(web_console_html_end - web_console_html_start);
   httpd_resp_set_type(req, "text/html");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-  return httpd_resp_send(req, reinterpret_cast<const char*>(web_console_html_start),
-                         bytes);
+  return httpd_resp_send(req, reinterpret_cast<const char*>(web_console_html_start), bytes);
+}
+
+esp_err_t handle_webapp_asset(httpd_req_t* req) {
+  const uint8_t* data = nullptr;
+  size_t bytes = 0;
+  const char* content_type = nullptr;
+
+  if (strcmp(req->uri, "/assets/orcsdr-app.js") == 0) {
+    data = webapp_app_js_gz_start;
+    bytes = static_cast<size_t>(webapp_app_js_gz_end - webapp_app_js_gz_start);
+    content_type = "application/javascript";
+  } else if (strcmp(req->uri, "/assets/index.css") == 0) {
+    data = webapp_css_gz_start;
+    bytes = static_cast<size_t>(webapp_css_gz_end - webapp_css_gz_start);
+    content_type = "text/css";
+  } else if (strcmp(req->uri, "/assets/orcsdr-worker.js") == 0) {
+    data = webapp_worker_gz_start;
+    bytes = static_cast<size_t>(webapp_worker_gz_end - webapp_worker_gz_start);
+    content_type = "application/javascript";
+  } else {
+    return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "asset not found");
+  }
+
+  httpd_resp_set_type(req, content_type);
+  httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_send(req, reinterpret_cast<const char*>(data), bytes);
 }
 
 esp_err_t handle_badge(httpd_req_t* req) {
@@ -336,9 +378,10 @@ bool start_server() {
                 static_cast<unsigned long>(dma_largest()));
   httpd_config_t config = HTTPD_DEFAULT_CONFIG();
   config.server_port = 80;
+  config.uri_match_fn = httpd_uri_match_wildcard;
   // 3 sockets are reserved; 5 leaves two clients (status + audio).
   config.max_open_sockets = 5;
-  config.max_uri_handlers = 12;   // eight routes here, /api/audio/stream, and the two read-only SSTV routes
+  config.max_uri_handlers = 14;   // includes the React asset wildcard and /legacy alongside the firmware API
   config.lru_purge_enable = true;
   config.stack_size = 8192;
   config.core_id = tskNO_AFFINITY;
@@ -353,6 +396,14 @@ bool start_server() {
   root.uri = "/";
   root.method = HTTP_GET;
   root.handler = handle_root;
+  httpd_uri_t legacy{};
+  legacy.uri = "/legacy";
+  legacy.method = HTTP_GET;
+  legacy.handler = handle_legacy;
+  httpd_uri_t assets{};
+  assets.uri = "/assets/*";
+  assets.method = HTTP_GET;
+  assets.handler = handle_webapp_asset;
   httpd_uri_t badge{};
   badge.uri = "/badge.png";
   badge.method = HTTP_GET;
@@ -370,6 +421,8 @@ bool start_server() {
   audio.method = HTTP_GET;
   audio.handler = handle_audio;
   httpd_register_uri_handler(g_server, &root);
+  httpd_register_uri_handler(g_server, &legacy);
+  httpd_register_uri_handler(g_server, &assets);
   httpd_register_uri_handler(g_server, &badge);
   httpd_register_uri_handler(g_server, &status);
   httpd_register_uri_handler(g_server, &action);
