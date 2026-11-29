@@ -70,7 +70,8 @@ npm run test:acars-adsb
 - Firmware contract suite: **15/15 passed**.
 - ACARS and ADS-B suite: **20/20 passed**.
 - ESP-IDF 5.5.4 firmware build with `-WithoutC6`: passed.
-- Resulting app image without the optional C6 update image: **4,779,344 bytes**; the 6 MiB application partition reported **24% free**.
+- Resulting app image without the optional C6 update image: **4,779,312 bytes**; the 6 MiB application partition reported **24% free**.
+- No-C6 verification image SHA-256: `3a7f24d5800a3e8dc3e29fd9510e679f74ab147579a50f3e7de1c53d0aca9daa`.
 - Standard build with the pinned ESP-Hosted **3.0.6 C6 image**: **5,913,712 bytes**; the same partition reported **6% free**. Prefer `-WithoutC6` for routine device testing when the installed C6 firmware is already correct; include the C6 image only when the test specifically needs to update it.
 
 The successful build is compile-time verification only. **No physical device has been flashed or validated yet.** Flash only after confirming the target board, serial port, and desired C6 update-image policy.

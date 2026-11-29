@@ -1,6 +1,7 @@
 # ESP-IDF / PlatformIO
 build/
 build-native-hosted3/
+build-webapp-no-c6/
 .pio/
 sdkconfig
 sdkconfig.old
