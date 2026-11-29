@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Chakra Petch", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-orc-bg: #04070c;
+  --color-orc-surface: #081019;
+  --color-orc-surface-alt: #0c1724;
+  --color-orc-border: rgba(0, 188, 255, 0.22);
+  --color-orc-border-strong: rgba(0, 188, 255, 0.45);
+  --color-orc-green: #6bff00;
+  --color-orc-cyan: #29c7ff;
+  --color-orc-amber: #ff9a2e;
+  --color-orc-red: #ff3b3b;
+  --color-orc-muted: #8fa6b8;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    background-color: var(--color-orc-bg);
+    color: #e8eef4;
+    font-family: var(--font-sans);
+  }
+
+  button,
+  a,
+  input,
+  select {
+    outline-color: var(--color-orc-cyan);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-orc-cyan);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+.orc-panel {
+  background: linear-gradient(180deg, rgba(11, 22, 34, 0.88) 0%, rgba(7, 13, 21, 0.92) 100%);
+  border: 1px solid rgba(0, 188, 255, 0.22);
+}
+
+.orc-panel-active {
+  background: linear-gradient(180deg, rgba(13, 28, 42, 0.94) 0%, rgba(8, 16, 26, 0.96) 100%);
+  border: 1px solid rgba(107, 255, 0, 0.45);
+}
+
+.orc-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.orc-display {
+  font-family: var(--font-display);
+}

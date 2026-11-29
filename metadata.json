@@ -1,0 +1,5 @@
+{
+  "name": "OrcSDR Mission Control",
+  "description": "Live receiver console, RF spectrum analyzer, waterfall display, and ORCA PCM audio stream for the OrcSDR M5Stack Tab5 SDR project.",
+  "requestFramePermissions": []
+}

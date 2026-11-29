@@ -221,7 +221,7 @@ tune, change volume, or return passwords or coordinates.
 |---|---|---|
 | `RTL_STATUS` | no | `RTL_SDR_STATUS connected=... vid=... pid=... speed=... serial="..."` — is the RTL-SDR dongle itself present/enumerated. |
 | `RTL_SIGNAL` | no | `RTL_SIGNAL_STATUS band=... frequency_hz=... signal_dbfs=... stereo_locked=0\|1 left_dbfs=... right_dbfs=... rds_carrier=0\|1 rds_signal=...` — one-shot snapshot of everything the dashboard's meters show. |
-| `RTL_ACARS STATUS` | no | `RTL_ACARS_UI open=... view=... demo=... receiver=... tune=... held=... total=...` then `RTL_ACARS_STATUS running=... channel_hz=... blocks=... gaps=... level=... crc_ok=...` � ACARS dashboard state, receiver counters and paint timings. Read-only. |
+| `RTL_ACARS STATUS` | no | `RTL_ACARS_UI open=... view=... demo=... receiver=... tune=... held=... total=...` then `RTL_ACARS_STATUS running=... channel_hz=... blocks=... gaps=... level=... crc_ok=...` � ACARS dashboard state, receiver counters and paint timings. Read-only. |
 | `RTL_UI STATUS` | no | `RTL_UI_STATUS ... home_font=0\|1 graphics=0\|1` — active dashboard ownership plus the current display font and live spectrum/waterfall state. It also reports `volume=` (0-255), `audio_enabled=0\|1` and `tray=0\|1` (the volume tray is open). |
 | `RTL_AIS STATUS` | no | `RTL_AIS_UI ...` (dashboard state, `test=0\|1`) then `RTL_AIS_STATUS ...` (receiver link, IQ blocks, per-channel CRC-valid counts, parser-rejected frames, drops). |
 
