@@ -22,7 +22,7 @@ TS = sys.argv[3] if len(sys.argv) > 3 else "/tmp/decoded.ts"
 def main():
     if os.path.exists(TS):
         os.remove(TS)
-    sps = RATE / SYMBOL_RATE
+    sps = float(sys.argv[4]) if len(sys.argv) > 4 else RATE / SYMBOL_RATE
     tb = gr.top_block("decode_iq")
     src = blocks.file_source(gr.sizeof_short, IQ, False)
     to_complex = blocks.interleaved_short_to_complex(False, False)
