@@ -1,7 +1,7 @@
 # Digital Voice protocol expansion plan — 2026-11-29
 
 ## Recommended sequence
-1. P25 Phase 1 extraction/adapter — highest Pacific Northwest public-safety value. Native receiver code exists in apps/orcsdr-tab5/ui/p25_decoder.* and p25_decoder_core.* but is not a clean independent component.
+1. P25 Phase 1 extraction/adapter — highest Pacific Northwest public-safety value. The hardware-independent decoder core has now been extracted to components/orcsdr_p25; the Tab5 device adapter, IMBE voice path, dashboard and profile store remain app-owned. Host and ESP-IDF 5.5.4 firmware builds now pass (the latter with -WithoutC6). Remaining gates are unchanged output parity, Tab5 CPU/PSRAM/flash profiling and live-RF acceptance.
 2. YSF metadata IQ frontend — strong amateur value; hard-bit FICH decoder already exists in components/orcsdr_digital_voice_rx.
 3. D-STAR metadata IQ frontend — strong amateur value; hard-bit radio-header decoder already exists.
 4. TETRA metadata-only — major Europe/international transport, public-safety and utility use, lower local value and incompatible with current narrow profile.

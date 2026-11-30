@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "p25_decoder_core.hpp"
+#include "orcsdr_p25/p25_decoder_core.hpp"
 
 extern "C" {
 #include "mbelib.h"

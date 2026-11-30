@@ -4,7 +4,7 @@
 #include <cstdint>
 
 #include "orcsdr_storage.hpp"
-#include "p25_decoder_core.hpp"
+#include "orcsdr_p25/p25_decoder_core.hpp"
 
 namespace orcsdr::p25config {
 

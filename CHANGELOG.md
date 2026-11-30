@@ -830,3 +830,13 @@ Key themes: guided first-time setup, OrcMaps and downloadable offline maps, nati
 - [Dated hardware and release evidence](docs/evidence/)
 
 Do not treat an `Unreleased` heading in a feature-specific development log as a promise that the source is absent from `main`, or a dated "not yet tested" note as a current product availability statement. Read each entry in the context of its commit, branch, and hardware evidence.
+
+## Unreleased — P25 core extraction and profile preservation (2026-11-29)
+- Added an explicit P25 profile import/export compatibility contract (docs/P25_PROFILE_IMPORT_EXPORT.md) covering the Systems dashboard, schema, legacy migration, SD paths, serial API, atomic replacement and device acceptance checklist.
+
+- Moved the hardware-independent P25 receive core into the reusable ESP-IDF/host component `components/orcsdr_p25/`; retained the existing Tab5 adapter, voice path, dashboard, configuration store, actions and serial command modules.
+- Added a standalone component CMake build and self-check, and updated the Tab5 component dependency, host test scripts and P25 CI path filters.
+- Strengthened P25 profile writes with exact write-length checks, filesystem sync/close checks, and full parsed round-trip verification before replacing a profile/export.
+- Expanded P25 config tests to cover a full configuration export/load round trip, identity-conflict rejection, invalid export paths, and partial-write/sync/close failure preservation of an existing export.
+- Preserved profile schema v2, v1 migration, legacy `/orcsdr/P25.cfg` import, the 16-profile store, fixed dashboard import/export paths and authenticated serial profile commands.
+- Host verification: `tools/test-p25-core.sh` passes optimized and ASan/UBSan runs; standalone component Release and sanitizer CTests pass; P25 dashboard-action and serial-command host tests pass. ESP-IDF 5.5.4 Tab5 firmware build passes with `-WithoutC6` (no flash); on-device acceptance remains pending.

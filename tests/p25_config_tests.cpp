@@ -1,4 +1,5 @@
 #include <cstdarg>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -13,6 +14,9 @@
 
 namespace {
 std::string test_root;
+bool g_partial_write = false;
+bool g_sync_failure = false;
+bool g_close_failure = false;
 
 std::string host_path(const char* path) {
   return test_root + (path ? path : "");
@@ -43,7 +47,13 @@ size_t File::readBytesUntil(char delimiter, char* data, size_t size) {
   }
   return count;
 }
-size_t File::write(const uint8_t* data, size_t size) { return !state_ || !state_->stream ? 0 : fwrite(data, 1, size, state_->stream); }
+size_t File::write(const uint8_t* data, size_t size) {
+  if (!state_ || !state_->stream) return 0;
+  const bool temporary = state_->path.size() >= 5 &&
+                         state_->path.compare(state_->path.size() - 5, 5, ".part") == 0;
+  const size_t requested = g_partial_write && temporary && size > 0 ? size - 1 : size;
+  return fwrite(data, 1, requested, state_->stream);
+}
 size_t File::printf(const char* format, ...) {
   if (!state_ || !state_->stream) return 0;
   va_list args;
@@ -65,7 +75,23 @@ size_t File::size() const { return 0; }
 size_t File::position() const { return !state_ || !state_->stream ? 0 : static_cast<size_t>(ftell(state_->stream)); }
 bool File::seek(size_t position) { return state_ && state_->stream && fseek(state_->stream, static_cast<long>(position), SEEK_SET) == 0; }
 bool File::flush() { return !state_ || !state_->stream || fflush(state_->stream) == 0; }
-bool File::close() { state_.reset(); return true; }
+bool File::sync() {
+  return state_ && state_->stream && fflush(state_->stream) == 0 && !g_sync_failure;
+}
+bool File::close() {
+  if (!state_) return true;
+  bool ok = true;
+  if (state_->stream) {
+    ok = fclose(state_->stream) == 0;
+    state_->stream = nullptr;
+  }
+  if (state_->directory) {
+    ok = closedir(state_->directory) == 0 && ok;
+    state_->directory = nullptr;
+  }
+  state_.reset();
+  return ok && !g_close_failure;
+}
 bool File::isDirectory() const { return state_ && state_->directory; }
 const char* File::name() const { return state_ ? state_->path.c_str() : ""; }
 uint64_t File::getLastWrite() const { return 0; }
@@ -122,6 +148,37 @@ void write_text(const char* path, const char* text) {
   fclose(file);
 }
 
+std::string read_text(const char* path) {
+  FILE* file = fopen(host_path(path).c_str(), "rb");
+  CHECK(file != nullptr);
+  char buffer[2048]{};
+  const size_t bytes = fread(buffer, 1, sizeof(buffer) - 1, file);
+  fclose(file);
+  return std::string(buffer, bytes);
+}
+
+bool same_config(const orcsdr::p25config::Config& a,
+                 const orcsdr::p25config::Config& b) {
+  using namespace orcsdr::p25config;
+  if (a.version != b.version || strcmp(a.system_name, b.system_name) != 0 ||
+      a.nac != b.nac || a.wacn != b.wacn || a.system_id != b.system_id ||
+      a.rfss != b.rfss || a.site != b.site ||
+      a.control_channel_count != b.control_channel_count ||
+      a.last_control_channel_hz != b.last_control_channel_hz ||
+      a.auto_follow != b.auto_follow || a.encryption_skip != b.encryption_skip ||
+      a.modulation != b.modulation ||
+      std::fabs(a.cqpsk_timing_gain - b.cqpsk_timing_gain) > 0.00000051f ||
+      std::fabs(a.cqpsk_carrier_gain - b.cqpsk_carrier_gain) > 0.00000051f ||
+      a.hold_talkgroup != b.hold_talkgroup ||
+      a.talkgroup_count != b.talkgroup_count) return false;
+  for (size_t i = 0; i < a.control_channel_count; ++i)
+    if (a.control_channels_hz[i] != b.control_channels_hz[i]) return false;
+  for (size_t i = 0; i < a.talkgroup_count; ++i)
+    if (a.talkgroups[i].id != b.talkgroups[i].id ||
+        strcmp(a.talkgroups[i].alias, b.talkgroups[i].alias) != 0) return false;
+  return true;
+}
+
 struct Run {
   Run() {
     char root[] = "/tmp/orcsdr-p25-XXXXXX";
@@ -152,6 +209,9 @@ struct Run {
     CHECK(config.version == kSchemaVersion && config.control_channel_count == 2);
 
     write_text("/orcsdr/duplicate.cfg", migrated);
+    CHECK(!import_profile(fs, "/orcsdr/missing.cfg", "missing-source", &state,
+                          error, sizeof(error)));
+    CHECK(std::strcmp(error, "import source not found") == 0);
     CHECK(!import_profile(fs, "/orcsdr/duplicate.cfg", "p25_reserved", &state,
                           error, sizeof(error)));
     CHECK(std::strcmp(error, "p25_ ids are reserved for catalog packs") == 0);
@@ -162,12 +222,78 @@ struct Run {
                          error, sizeof(error)));
     CHECK(!export_profile(fs, "legacy-import", "/orcsdr/p25/escape.cfg",
                           error, sizeof(error)));
+    CHECK(!export_profile(fs, "legacy-import", "/orcsdr/exports/../escape.cfg",
+                          error, sizeof(error)));
+    CHECK(!export_profile(fs, "legacy-import", "/orcsdr/exports/nested/file.cfg",
+                          error, sizeof(error)));
+    CHECK(!export_profile(fs, "legacy-import", "/orcsdr/exports/",
+                          error, sizeof(error)));
+    CHECK(!export_profile(fs, "../invalid", "/orcsdr/exports/invalid.cfg",
+                          error, sizeof(error)));
+    CHECK(std::strcmp(error, "invalid profile id") == 0);
+    CHECK(!export_profile(fs, "not-installed", "/orcsdr/exports/missing.cfg",
+                          error, sizeof(error)));
+    CHECK(std::strcmp(error, "profile not found") == 0);
+
+    constexpr char full_profile[] =
+        "version=2\n"
+        "system_name=Round Trip P25\n"
+        "nac=291\n"
+        "wacn=703710\n"
+        "system_id=801\n"
+        "rfss=4\n"
+        "site=5\n"
+        "control_channel_hz=851012500\n"
+        "control_channel_hz=851037500\n"
+        "last_control_channel_hz=851037500\n"
+        "auto_follow=false\n"
+        "encryption_skip=false\n"
+        "modulation=cqpsk\n"
+        "cqpsk_timing_gain=0.004321\n"
+        "cqpsk_carrier_gain=0.009876\n"
+        "hold_talkgroup=1234\n"
+        "talkgroup=1234,Fire Dispatch\n"
+        "talkgroup=4321,Operations\n";
+    write_text("/orcsdr/round-trip-source.cfg", full_profile);
+    CHECK(import_profile(fs, "/orcsdr/round-trip-source.cfg", "round-trip",
+                         &state, error, sizeof(error)));
+    Config expected{}, exported{};
+    CHECK(parse(full_profile, &expected, error, sizeof(error)));
+    CHECK(export_profile(fs, "round-trip", "/orcsdr/exports/round-trip.cfg",
+                         error, sizeof(error)));
+    CHECK(load(fs, "/orcsdr/exports/round-trip.cfg", &exported,
+               error, sizeof(error)) == LoadResult::ok);
+    CHECK(same_config(expected, exported));
+    CHECK(!import_profile(fs, "/orcsdr/exports/round-trip.cfg", "round-trip-copy",
+                          &state, error, sizeof(error)));
+    CHECK(std::strcmp(error, "system identity already installed") == 0);
+
+    constexpr char keep_export[] = "existing export must survive failed replacement\n";
+    write_text("/orcsdr/exports/round-trip.cfg", keep_export);
+    g_partial_write = true;
+    CHECK(!export_profile(fs, "round-trip", "/orcsdr/exports/round-trip.cfg",
+                          error, sizeof(error)));
+    g_partial_write = false;
+    CHECK(read_text("/orcsdr/exports/round-trip.cfg") == keep_export);
+    g_sync_failure = true;
+    CHECK(!export_profile(fs, "round-trip", "/orcsdr/exports/round-trip.cfg",
+                          error, sizeof(error)));
+    g_sync_failure = false;
+    CHECK(read_text("/orcsdr/exports/round-trip.cfg") == keep_export);
+    g_close_failure = true;
+    CHECK(!export_profile(fs, "round-trip", "/orcsdr/exports/round-trip.cfg",
+                          error, sizeof(error)));
+    g_close_failure = false;
+    CHECK(read_text("/orcsdr/exports/round-trip.cfg") == keep_export);
+    CHECK(!fs.exists("/orcsdr/exports/round-trip.cfg.part"));
+
     CHECK(rename_profile(fs, "legacy-import", "Renamed", &state, error, sizeof(error)));
     CHECK(select(fs, "legacy-import", &config, &state, error, sizeof(error)));
     CHECK(std::strcmp(config.system_name, "Renamed") == 0);
     write_text("/orcsdr/p25/legacy-import/profile.cfg", "interrupted\n");
     CHECK(select(fs, "legacy-import", &config, &state, error, sizeof(error)));
     CHECK(std::strcmp(config.system_name, "Portable Test") == 0);
+    CHECK(delete_profile(fs, "round-trip", &state, error, sizeof(error)));
     CHECK(delete_profile(fs, "legacy-import", &state, error, sizeof(error)));
     CHECK(state.count == 0 && !fs.exists(kActivePath));
 

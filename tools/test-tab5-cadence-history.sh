@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 ui=apps/orcsdr-tab5/ui
-flags=(-std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -ffunction-sections -fdata-sections -Wl,--gc-sections -I"$ui")
+flags=(-std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -ffunction-sections -fdata-sections -Wl,--gc-sections -I"$ui" -Icomponents/orcsdr_p25/include)
 run() {
   local name=$1; shift
   g++ "${flags[@]}" "$@" -o "$out/$name"
@@ -54,7 +54,7 @@ run serial_dead_air tests/serial_dead_air_tests.cpp "$ui/serial_dead_air.cpp"
 run serial_dsp tests/serial_dsp_tests.cpp "$ui/serial_dsp.cpp"
 run serial_pocsag tests/serial_pocsag_tests.cpp "$ui/serial_pocsag.cpp"
 run serial_rds tests/serial_rds_tests.cpp "$ui/serial_rds.cpp"
-run serial_p25 tests/serial_p25_tests.cpp "$ui/serial_p25.cpp" "$ui/p25_decoder_core.cpp"
+run serial_p25 tests/serial_p25_tests.cpp "$ui/serial_p25.cpp" components/orcsdr_p25/src/p25_decoder_core.cpp
 run serial_wifi tests/serial_wifi_tests.cpp "$ui/serial_wifi.cpp"
 run serial_catalog tests/serial_catalog_tests.cpp "$ui/serial_catalog.cpp"
 run serial_location tests/serial_location_tests.cpp "$ui/serial_location.cpp"

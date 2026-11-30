@@ -260,7 +260,6 @@ idf_component_register(
         "../ui/p25_dashboard.cpp"
         "../ui/p25_config.cpp"
         "../ui/p25_decoder.cpp"
-        "../ui/p25_decoder_core.cpp"
         "../ui/p25_voice.cpp"
         "../ui/acars_app.cpp"
         "../ui/acars_archive.cpp"
@@ -354,6 +353,7 @@ idf_component_register(
         m5gfx
         mbelib
         orcsdr_vocoder
+        orcsdr_p25
         nvs_flash
         esp_rtl_sdr
         orcmaps

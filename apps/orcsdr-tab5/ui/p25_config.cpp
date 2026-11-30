@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,18 +22,33 @@ bool profile_path(const char* id, char* path, size_t size) {
 
 bool write_active(orcsdr::storage::FileSystem& fs, const char* id) {
   if (!valid_profile_id(id)) return false;
-  char temporary[64]{}, backup[64]{};
-  snprintf(temporary, sizeof(temporary), "%s.part", kActivePath);
-  snprintf(backup, sizeof(backup), "%s.bak", kActivePath);
+  char temporary[64]{}, backup[64]{}, contents[34]{};
+  const int temporary_length = snprintf(temporary, sizeof(temporary), "%s.part", kActivePath);
+  const int backup_length = snprintf(backup, sizeof(backup), "%s.bak", kActivePath);
+  const int contents_length = snprintf(contents, sizeof(contents), "%s\n", id);
+  if (temporary_length < 0 || static_cast<size_t>(temporary_length) >= sizeof(temporary) ||
+      backup_length < 0 || static_cast<size_t>(backup_length) >= sizeof(backup) ||
+      contents_length < 0 || static_cast<size_t>(contents_length) >= sizeof(contents)) return false;
   fs.remove(temporary);
   File file = fs.open(temporary, FILE_WRITE, true);
-  if (!file || file.printf("%s\n", id) == 0) return false;
-  file.close();
+  if (!file) return false;
+  const size_t bytes = static_cast<size_t>(contents_length);
+  const bool written = file.write(reinterpret_cast<const uint8_t*>(contents), bytes) == bytes;
+  const bool synced = written && file.sync();
+  const bool closed = file.close();
+  if (!written || !synced || !closed) {
+    fs.remove(temporary);
+    return false;
+  }
   fs.remove(backup);
   const bool had_active = fs.exists(kActivePath);
-  if (had_active && !fs.rename(kActivePath, backup)) return false;
+  if (had_active && !fs.rename(kActivePath, backup)) {
+    fs.remove(temporary);
+    return false;
+  }
   if (!fs.rename(temporary, kActivePath)) {
     if (had_active) fs.rename(backup, kActivePath);
+    fs.remove(temporary);
     return false;
   }
   fs.remove(backup);
@@ -42,6 +58,45 @@ bool write_active(orcsdr::storage::FileSystem& fs, const char* id) {
 void set_error(char* error, size_t size, const char* value) {
   if (error == nullptr || size == 0) return;
   snprintf(error, size, "%s", value);
+}
+
+bool write_format(File& file, char* error, size_t error_size,
+                  const char* format, ...) {
+  char line[128]{};
+  va_list args;
+  va_start(args, format);
+  const int length = vsnprintf(line, sizeof(line), format, args);
+  va_end(args);
+  if (length < 0 || static_cast<size_t>(length) >= sizeof(line)) {
+    set_error(error, error_size, "config line too long");
+    return false;
+  }
+  const size_t bytes = static_cast<size_t>(length);
+  if (file.write(reinterpret_cast<const uint8_t*>(line), bytes) != bytes) {
+    set_error(error, error_size, "cannot write config");
+    return false;
+  }
+  return true;
+}
+
+bool equivalent(const Config& a, const Config& b) {
+  if (a.version != b.version || strcmp(a.system_name, b.system_name) != 0 ||
+      a.nac != b.nac || a.wacn != b.wacn || a.system_id != b.system_id ||
+      a.rfss != b.rfss || a.site != b.site ||
+      a.control_channel_count != b.control_channel_count ||
+      a.last_control_channel_hz != b.last_control_channel_hz ||
+      a.auto_follow != b.auto_follow || a.encryption_skip != b.encryption_skip ||
+      a.modulation != b.modulation ||
+      fabsf(a.cqpsk_timing_gain - b.cqpsk_timing_gain) > 0.00000051f ||
+      fabsf(a.cqpsk_carrier_gain - b.cqpsk_carrier_gain) > 0.00000051f ||
+      a.hold_talkgroup != b.hold_talkgroup ||
+      a.talkgroup_count != b.talkgroup_count) return false;
+  for (size_t i = 0; i < a.control_channel_count; ++i)
+    if (a.control_channels_hz[i] != b.control_channels_hz[i]) return false;
+  for (size_t i = 0; i < a.talkgroup_count; ++i)
+    if (a.talkgroups[i].id != b.talkgroups[i].id ||
+        strcmp(a.talkgroups[i].alias, b.talkgroups[i].alias) != 0) return false;
+  return true;
 }
 
 char* trim(char* value) {
@@ -329,37 +384,81 @@ bool save(orcsdr::storage::FileSystem& fs, const char* path, const Config& confi
   if (!validate(config, error, error_size)) return false;
   char temporary[128]{};
   char backup[128]{};
-  snprintf(temporary, sizeof(temporary), "%s.part", path);
-  snprintf(backup, sizeof(backup), "%s.bak", path);
-  fs.mkdir("/orcsdr");
+  const int temporary_length = snprintf(temporary, sizeof(temporary), "%s.part", path);
+  const int backup_length = snprintf(backup, sizeof(backup), "%s.bak", path);
+  if (temporary_length < 0 || static_cast<size_t>(temporary_length) >= sizeof(temporary) ||
+      backup_length < 0 || static_cast<size_t>(backup_length) >= sizeof(backup)) {
+    set_error(error, error_size, "invalid destination");
+    return false;
+  }
+  if (!fs.mkdir("/orcsdr")) {
+    set_error(error, error_size, "cannot create config directory");
+    return false;
+  }
   fs.remove(temporary);
   File file = fs.open(temporary, FILE_WRITE, true);
   if (!file) {
     set_error(error, error_size, "cannot create config");
     return false;
   }
-  file.printf("# OrcSDR P25 profile — edit on a computer, then reload from Systems.\n");
-  file.printf("version=%lu\n", static_cast<unsigned long>(config.version));
-  file.printf("system_name=%s\n", config.system_name);
-  if (config.nac) file.printf("nac=%u\n", config.nac);
-  if (config.wacn) file.printf("wacn=%lu\n", static_cast<unsigned long>(config.wacn));
-  if (config.system_id) file.printf("system_id=%u\n", config.system_id);
-  if (config.rfss) file.printf("rfss=%u\n", config.rfss);
-  if (config.site) file.printf("site=%u\n", config.site);
-  for (size_t i = 0; i < config.control_channel_count; ++i)
-    file.printf("control_channel_hz=%lu\n", static_cast<unsigned long>(config.control_channels_hz[i]));
-  file.printf("last_control_channel_hz=%lu\n", static_cast<unsigned long>(config.last_control_channel_hz));
-  file.printf("auto_follow=%s\n", config.auto_follow ? "true" : "false");
-  file.printf("encryption_skip=%s\n", config.encryption_skip ? "true" : "false");
-  file.printf("modulation=%s\n", p25core::modulation_name(config.modulation));
-  file.printf("cqpsk_timing_gain=%.6f\n", static_cast<double>(config.cqpsk_timing_gain));
-  file.printf("cqpsk_carrier_gain=%.6f\n", static_cast<double>(config.cqpsk_carrier_gain));
-  file.printf("hold_talkgroup=%u\n", config.hold_talkgroup);
-  for (size_t i = 0; i < config.talkgroup_count; ++i)
-    file.printf("talkgroup=%u,%s\n", config.talkgroups[i].id, config.talkgroups[i].alias);
-  file.close();
+  bool written =
+      write_format(file, error, error_size,
+                   "# OrcSDR P25 profile — edit on a computer, then reload from Systems.\n") &&
+      write_format(file, error, error_size, "version=%lu\n",
+                   static_cast<unsigned long>(config.version)) &&
+      write_format(file, error, error_size, "system_name=%s\n", config.system_name);
+  if (written && config.nac)
+    written = write_format(file, error, error_size, "nac=%u\n", config.nac);
+  if (written && config.wacn)
+    written = write_format(file, error, error_size, "wacn=%lu\n",
+                           static_cast<unsigned long>(config.wacn));
+  if (written && config.system_id)
+    written = write_format(file, error, error_size, "system_id=%u\n", config.system_id);
+  if (written && config.rfss)
+    written = write_format(file, error, error_size, "rfss=%u\n", config.rfss);
+  if (written && config.site)
+    written = write_format(file, error, error_size, "site=%u\n", config.site);
+  for (size_t i = 0; written && i < config.control_channel_count; ++i)
+    written = write_format(file, error, error_size, "control_channel_hz=%lu\n",
+                           static_cast<unsigned long>(config.control_channels_hz[i]));
+  if (written)
+    written = write_format(file, error, error_size, "last_control_channel_hz=%lu\n",
+                           static_cast<unsigned long>(config.last_control_channel_hz));
+  if (written)
+    written = write_format(file, error, error_size, "auto_follow=%s\n",
+                           config.auto_follow ? "true" : "false");
+  if (written)
+    written = write_format(file, error, error_size, "encryption_skip=%s\n",
+                           config.encryption_skip ? "true" : "false");
+  if (written)
+    written = write_format(file, error, error_size, "modulation=%s\n",
+                           p25core::modulation_name(config.modulation));
+  if (written)
+    written = write_format(file, error, error_size, "cqpsk_timing_gain=%.6f\n",
+                           static_cast<double>(config.cqpsk_timing_gain));
+  if (written)
+    written = write_format(file, error, error_size, "cqpsk_carrier_gain=%.6f\n",
+                           static_cast<double>(config.cqpsk_carrier_gain));
+  if (written)
+    written = write_format(file, error, error_size, "hold_talkgroup=%u\n", config.hold_talkgroup);
+  for (size_t i = 0; written && i < config.talkgroup_count; ++i)
+    written = write_format(file, error, error_size, "talkgroup=%u,%s\n",
+                           config.talkgroups[i].id, config.talkgroups[i].alias);
+  const bool synced = written && file.sync();
+  const bool closed = file.close();
+  if (!written || !synced || !closed) {
+    if (written && !synced) set_error(error, error_size, "cannot sync config");
+    else if (written && synced && !closed) set_error(error, error_size, "cannot close config");
+    fs.remove(temporary);
+    return false;
+  }
   Config verified{};
   if (load(fs, temporary, &verified, error, error_size) != LoadResult::ok) {
+    fs.remove(temporary);
+    return false;
+  }
+  if (!equivalent(config, verified)) {
+    set_error(error, error_size, "config verification mismatch");
     fs.remove(temporary);
     return false;
   }
@@ -462,7 +561,12 @@ bool import_profile(orcsdr::storage::FileSystem& fs, const char* source_path,
     return false;
   }
   Config config{};
-  if (load(fs, source_path, &config, error, error_size) != LoadResult::ok) return false;
+  const LoadResult source_result = load(fs, source_path, &config, error, error_size);
+  if (source_result != LoadResult::ok) {
+    if (source_result == LoadResult::missing)
+      set_error(error, error_size, "import source not found");
+    return false;
+  }
   StoreState current{};
   if (!refresh(fs, &current, error, error_size)) return false;
   if (current.count >= kMaxProfiles) {
@@ -484,14 +588,24 @@ bool import_profile(orcsdr::storage::FileSystem& fs, const char* source_path,
   }
   char directory[80]{}, path[96]{};
   snprintf(directory, sizeof(directory), "%s/%s", kProfilesRoot, requested_id);
-  if (!profile_path(requested_id, path, sizeof(path))) return false;
+  if (!profile_path(requested_id, path, sizeof(path))) {
+    set_error(error, error_size, "invalid profile path");
+    return false;
+  }
   if (fs.exists(path)) {
     set_error(error, error_size, "profile id already exists");
     return false;
   }
-  if (!fs.mkdir("/orcsdr") || !fs.mkdir(kProfilesRoot) || !fs.mkdir(directory) ||
-      !save(fs, path, config, error, error_size)) return false;
+  if (!fs.mkdir("/orcsdr") || !fs.mkdir(kProfilesRoot) || !fs.mkdir(directory)) {
+    set_error(error, error_size, "cannot create profile directory");
+    return false;
+  }
+  if (!save(fs, path, config, error, error_size)) {
+    fs.remove(path);
+    return false;
+  }
   if (!write_active(fs, requested_id)) {
+    fs.remove(path);
     set_error(error, error_size, "cannot save active profile");
     return false;
   }
@@ -511,10 +625,22 @@ bool export_profile(orcsdr::storage::FileSystem& fs, const char* id,
     return false;
   }
   char path[96]{};
+  if (!profile_path(id, path, sizeof(path))) {
+    set_error(error, error_size, "invalid profile id");
+    return false;
+  }
+  if (!fs.mkdir(kExportsRoot)) {
+    set_error(error, error_size, "cannot create export directory");
+    return false;
+  }
   Config config{};
-  return fs.mkdir(kExportsRoot) && profile_path(id, path, sizeof(path)) &&
-         load(fs, path, &config, error, error_size) == LoadResult::ok &&
-         save(fs, destination_path, config, error, error_size);
+  const LoadResult profile_result = load(fs, path, &config, error, error_size);
+  if (profile_result != LoadResult::ok) {
+    if (profile_result == LoadResult::missing)
+      set_error(error, error_size, "profile not found");
+    return false;
+  }
+  return save(fs, destination_path, config, error, error_size);
 }
 
 bool rename_profile(orcsdr::storage::FileSystem& fs, const char* id,

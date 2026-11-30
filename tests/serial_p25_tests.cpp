@@ -1,7 +1,9 @@
 // Host test for the RTL_P25 command family (serial_p25.cpp). The expected replies are the format strings the
 // dispatcher in main.cpp used before the family moved, filled in with the scripted device facts below.
-// Build from the repository root with g++ -std=c++17 -Wall -Wextra -Werror -Iapps/orcsdr-tab5/ui:
-// tests/serial_p25_tests.cpp and apps/orcsdr-tab5/ui/{serial_p25,p25_decoder_core}.cpp
+// Build from the repository root with g++ -std=c++17 -Wall -Wextra -Werror
+// -Iapps/orcsdr-tab5/ui -Icomponents/orcsdr_p25/include:
+// tests/serial_p25_tests.cpp, apps/orcsdr-tab5/ui/serial_p25.cpp and
+// components/orcsdr_p25/src/p25_decoder_core.cpp.
 #include "serial_p25.hpp"
 
 #include <cstdio>

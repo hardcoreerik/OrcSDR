@@ -3,7 +3,12 @@ name: P25 core
 on:
   pull_request:
     paths:
-      - apps/orcsdr-tab5/ui/p25_decoder_core.*
+      - components/orcsdr_p25/**
+      - apps/orcsdr-tab5/main/CMakeLists.txt
+      - apps/orcsdr-tab5/ui/p25_decoder.hpp
+      - apps/orcsdr-tab5/ui/p25_config.hpp
+      - apps/orcsdr-tab5/ui/p25_voice.hpp
+      - apps/orcsdr-tab5/ui/serial_p25.hpp
       - apps/orcsdr-tab5/ui/p25_config.*
       - apps/orcsdr-tab5/ui/catalog_sync.*
       - apps/orcsdr-tab5/ui/p25_voice.*
@@ -19,7 +24,12 @@ on:
   push:
     branches: [main]
     paths:
-      - apps/orcsdr-tab5/ui/p25_decoder_core.*
+      - components/orcsdr_p25/**
+      - apps/orcsdr-tab5/main/CMakeLists.txt
+      - apps/orcsdr-tab5/ui/p25_decoder.hpp
+      - apps/orcsdr-tab5/ui/p25_config.hpp
+      - apps/orcsdr-tab5/ui/p25_voice.hpp
+      - apps/orcsdr-tab5/ui/serial_p25.hpp
       - apps/orcsdr-tab5/ui/p25_config.*
       - apps/orcsdr-tab5/ui/catalog_sync.*
       - apps/orcsdr-tab5/ui/p25_voice.*

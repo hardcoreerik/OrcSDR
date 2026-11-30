@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'apps/orcsdr-tab5/ui/**'
+      - 'components/orcsdr_p25/**'
       - 'apps/orcsdr-tab5/dsp/dsp_stats.*'
       - 'tests/dsp_stage_stats_tests.cpp'
       - 'tests/home_cadence_tests.cpp'

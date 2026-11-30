@@ -4,7 +4,7 @@
 |---|---|---|---|---|---|---|
 | DMR | Existing | Yes | Existing foundation host suites pass | Existing Tab5 evidence in changelog | Yes | Repeat device acceptance after future changes |
 | NXDN48/96 | Existing | Yes | Existing foundation host suites pass | Existing system evidence; not repeated in this session | Yes | Controlled 8.2 kHz filter margin sweep |
-| P25 Phase 1 | Partial | Native app receiver exists | Not tested in this session | Not established in this session | No | Extract component, parity tests, adapt event/mask/discovery |
+| P25 Phase 1 | Core extracted; Tab5 adapter remains app-owned | Yes | Release + ASan/UBSan core, IQ fixture, config, action and serial tests pass | Existing Tab5 acceptance is documented in P25_PHASE2_WORKPHASE; not repeated this session | Standalone P25 dashboard; not Digital Voice scanner | Tab5 CPU/PSRAM/flash profiling and live RF reacceptance; Phase II payload/MAC/audio remain incomplete |
 | YSF | Existing metadata/FICH hard-bit core | Metadata only; IQ frontend absent | Component CTest 1/1 pass | No | No | Independent vectors and C4FM IQ frontend |
 | D-STAR | Existing metadata/header hard-bit core | Metadata only; IQ frontend absent | Component CTest 1/1 pass | No | No | Genuine bitstream validation and GMSK IQ frontend |
 | TETRA | Partial | No | No | No | No | Wider channelizer profile and standards vectors |

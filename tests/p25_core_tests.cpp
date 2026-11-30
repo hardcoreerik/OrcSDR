@@ -8,7 +8,7 @@
 #include <cstring>
 #include <new>
 
-#include "p25_decoder_core.hpp"
+#include "orcsdr_p25/p25_decoder_core.hpp"
 #include "p25_voice.hpp"
 
 namespace {

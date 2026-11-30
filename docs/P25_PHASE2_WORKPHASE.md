@@ -21,9 +21,11 @@ control channel. Authenticated trace mode performs a three-second transport
 probe, reports burst synchronization or rejection, and returns to control. It
 does not decode Phase II MAC or audio.
 
-The shared 960 kS/s to 48 kS/s channelizer was already inside
-`p25_decoder_core`; no structural move was needed. Phase I C4FM/CQPSK and IMBE
-paths remain unchanged.
+The shared 960 kS/s to 48 kS/s channelizer is inside the hardware-independent
+P25 core. On 2026-11-29 that core was moved into the reusable
+`components/orcsdr_p25/` ESP-IDF/host component; the Tab5 adapter and Phase I
+IMBE audio path remain app-owned. Phase I C4FM/CQPSK and existing Phase II
+transport behavior remain unchanged.
 
 ## Evidence ledger
 

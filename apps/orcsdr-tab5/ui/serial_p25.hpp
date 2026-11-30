@@ -10,7 +10,7 @@
 #include <cstdint>
 
 #include "p25_config.hpp"
-#include "p25_decoder_core.hpp"
+#include "orcsdr_p25/p25_decoder_core.hpp"
 
 namespace orcsdr::serial_p25 {
 

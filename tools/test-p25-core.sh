@@ -14,10 +14,10 @@ for source in components/mbelib/mbelib.c components/mbelib/imbe7200x4400.c compo
     -Icomponents/mbelib -c "$source" -o "$build_dir/$name.san.o"
 done
 
-sources=(tests/p25_core_tests.cpp tests/p25_config_tests.cpp apps/orcsdr-tab5/ui/p25_decoder_core.cpp apps/orcsdr-tab5/ui/p25_voice.cpp apps/orcsdr-tab5/ui/p25_config.cpp)
+sources=(tests/p25_core_tests.cpp tests/p25_config_tests.cpp components/orcsdr_p25/src/p25_decoder_core.cpp apps/orcsdr-tab5/ui/p25_voice.cpp apps/orcsdr-tab5/ui/p25_config.cpp)
 objects=("$build_dir/mbelib.o" "$build_dir/imbe7200x4400.o" "$build_dir/ecc.o")
 san_objects=("$build_dir/mbelib.san.o" "$build_dir/imbe7200x4400.san.o" "$build_dir/ecc.san.o")
-common=(-std=c++17 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections -Iapps/orcsdr-tab5/ui -Icomponents/mbelib)
+common=(-std=c++17 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections -Iapps/orcsdr-tab5/ui -Icomponents/orcsdr_p25/include -Icomponents/mbelib)
 
 g++ "${common[@]}" -O2 "${sources[@]}" "${objects[@]}" -Wl,--gc-sections -lm -o "$build_dir/p25_core_tests"
 "$build_dir/p25_core_tests" tests/fixtures/p25_control_lane_453925.orciq
