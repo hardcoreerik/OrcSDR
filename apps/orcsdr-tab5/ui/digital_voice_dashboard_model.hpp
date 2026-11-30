@@ -25,7 +25,7 @@ struct VoiceAudioView {
   uint32_t source_id = 0, destination_id = 0;
   bool group_call = false;
 };
-// discover is reached from SCAN (DISCOVER button), not from a tab: the tab bar keeps its six entries (layout::kTabCount).
+// discover has its own tab (the first one) and is also reachable from the DISCOVER button on SCAN. The tab bar has seven entries (layout::kTabCount); kTabView in the dashboard maps a tab to its View.
 // follow is reached from SYSTEMS (FOLLOW button), not from a tab: it stays on one channel and shows it in plain words.
 enum class View : uint8_t { explore, live, last_heard, systems, signal, setup, discover, follow, count };
 enum class Density : uint8_t { discovery_first, analysis_first };

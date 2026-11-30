@@ -29,16 +29,16 @@ int main(){
   assert(ui.draw(display,s,false,header) && headers==1); // no redrawing header on ticks
   assert(ui.touch(30,675,s,true).kind==ActionKind::none); // overlays own touch
   assert(ui.touch(35,100,s,false).kind==ActionKind::none); // header owned by app
-  assert(ui.touch(256,675,s,false).kind==ActionKind::none); // local LIVE navigation
+  assert(ui.touch(460,675,s,false).kind==ActionKind::none); // local LIVE navigation
   assert(ui.state().view==View::live);
   assert(ui.update(display,s,false));
-  assert(ui.touch(1074,678,s,false).kind==ActionKind::none); // switch to SETUP
+  assert(ui.touch(1160,678,s,false).kind==ActionKind::none); // switch to SETUP
   assert(ui.state().view==View::setup);
   assert(ui.update(display,s,false));
   assert(ui.touch(90,555,s,false).kind==ActionKind::none);
   assert(ui.state().density==Density::analysis_first);
   auto scan=s;scan.can_scan=true;scan.receiver=Receiver::ready;
-  assert(ui.touch(65,675,s,false).kind==ActionKind::none);
+  assert(ui.touch(280,675,s,false).kind==ActionKind::none);
   assert(ui.state().view==View::explore);
   assert(ui.update(display,scan,false));
   assert(ui.touch(60,550,scan,false).kind==ActionKind::scan); // returned, no IO performed

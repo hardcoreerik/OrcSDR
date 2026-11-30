@@ -31,7 +31,7 @@ static bool erased(Rect r) {       // an opaque fill covering the widget precede
   return false;
 }
 static bool chrome_redrawn(const scan_layout::Geometry& g) {
-  if (contains("DISCOVERED SIGNALS") || contains("SIGNAL DETAILS") || contains("SELECT SCAN PLAN")) return true;
+  if (contains("DISCOVERED SIGNALS") || contains("SIGNAL DETAILS") || contains("SELECT SCAN TYPE")) return true;
   for (const auto& p : host_stub::calls) {
     if (p.kind == host_stub::Prim::round_line && ((p.x == g.a.x && p.y == g.a.y) || (p.x == g.b.x && p.y == g.b.y))) return true;   // card borders
     if (p.kind == host_stub::Prim::fill && p.w >= 1200) return true;                                                                  // page-wide clears
@@ -103,7 +103,7 @@ static Snapshot sc_ident() { Snapshot s = base(); scanning(s, 1, 152157500); s.s
 
 static const std::vector<Scenario>& scenarios() {
   static const std::vector<Scenario> v = {
-    {"S01_disconnected", "no receiver", sc_disconnected, {"SCANNER NOT CONNECTED", "NO SCAN PLAN", "SELECT SCAN PLAN"}, {"READY"}, false, false, false, false, false, false},
+    {"S01_disconnected", "no receiver", sc_disconnected, {"SCANNER NOT CONNECTED", "NO SCAN PLAN", "SELECT SCAN TYPE"}, {"READY"}, false, false, false, false, false, false},
     {"S02_ready", "scanner ready, saved list of 5", sc_ready, {"READY", "5 CHANNELS IN THE PLAN", "PASS ~0:11", "START SCAN"}, {"SCANNING"}, true, false, false, false, true, true},
     {"S03_channel_list", "channel list scanning, position 3 of 5", sc_list, {"SCANNING", "CHANNEL 3 OF 5", "152.157500 MHz", "STOP SCAN"}, {"READY"}, true, true, true, false, false, false},
     {"S04_frequency_range", "frequency range, position 345 of 641", sc_range, {"CHANNEL 345 OF 641", "154.320000 MHz", "PASS ~23:30"}, {}, true, true, true, false, false, false},
@@ -297,7 +297,7 @@ static void plan_picker(Density d) {
   Snapshot s = base(); s.scan_hit_count = 0; s.revision = 1;
   host_stub::reset();
   CHECK(dash.present(display, s, ui, true, false));
-  CHECK(contains("SELECT SCAN PLAN") && contains("PLAN 1 OF 7") && contains("SAVED LIST") && contains("< PREV") && contains("NEXT >") && contains("DONE"));
+  CHECK(contains("SELECT SCAN TYPE") && contains("TYPE 1 OF 7") && contains("SAVED LIST") && contains("< PREV") && contains("NEXT >") && contains("DONE"));
   CHECK(!contains("DISCOVERED SIGNALS") && host_stub::full_clear_count == 0 && !host_stub::out_of_bounds);
   CHECK(!contains("Sync is not identity"));                                         // no standing sentence on the left card
   CHECK(dash.handle_touch(g.pick_next.x + 4, g.pick_next.y + 4, s, ui).kind == ActionKind::plan_next);
@@ -311,16 +311,16 @@ static void plan_picker(Density d) {
   const Action plan_btn = dash.handle_touch(g.plan_prev.x + 4, g.plan_prev.y + 4, s, ui);
   CHECK(plan_btn.kind == ActionKind::toggle_plan && apply_ui_action(ui, plan_btn, s) && ui.plan_view == 1);
   s.revision = 3; host_stub::reset();
-  CHECK(dash.present(display, s, ui, true, false) && contains("SELECT SCAN PLAN"));
+  CHECK(dash.present(display, s, ui, true, false) && contains("SELECT SCAN TYPE"));
   const Action start = dash.handle_touch(g.start.x + 4, g.start.y + 4, s, ui);
   CHECK(start.kind == ActionKind::scan);
   apply_ui_action(ui, start, s);
   CHECK(ui.plan_view == 0);
   scanning(s, 1, 152157500); s.revision = 4; host_stub::reset();
-  CHECK(dash.present(display, s, ui, true, false) && contains("DISCOVERED SIGNALS") && !contains("SELECT SCAN PLAN"));
+  CHECK(dash.present(display, s, ui, true, false) && contains("DISCOVERED SIGNALS") && !contains("SELECT SCAN TYPE"));
   // the picker's PREV / NEXT are off while a scan runs, and the screen says why
   ui.plan_view = 1; s.revision = 5; host_stub::reset();
-  CHECK(dash.present(display, s, ui, true, false) && contains("SELECT SCAN PLAN") && contains(disabled_text(Disabled::scan_running)));
+  CHECK(dash.present(display, s, ui, true, false) && contains("SELECT SCAN TYPE") && contains(disabled_text(Disabled::scan_running)));
   CHECK(dash.handle_touch(g.pick_next.x + 4, g.pick_next.y + 4, s, ui).kind == ActionKind::none);
   // the RF strip has more room now (basic density): at least twice the old height, and the controls sit right under the frequency
   if (d == Density::discovery_first) CHECK(g.trace.h >= 88 && g.start.y < g.freq.y + g.freq.h + 12 && g.ladder.y + g.ladder.h <= g.trace.y);

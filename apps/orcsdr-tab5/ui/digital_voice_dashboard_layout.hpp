@@ -17,8 +17,8 @@ constexpr Rect kSharedStatus{420, 12, 446, 54};
 constexpr Rect kContext{20, 114, 1240, 34};
 constexpr Rect kContent{20, 158, 1240, 478};
 constexpr Rect kTabs{20, 650, 1240, 52};
-constexpr int kTabCount = 6;
-constexpr Rect tab(int i) { return {20 + i * 208, 650, 198, 52}; }
+constexpr int kTabCount = 7;
+constexpr Rect tab(int i) { return {20 + i * 177, 650, 169, 52}; }
 // Discovery first: center hero + right facts panel.
 constexpr Rect kBasicHero{20, 158, 802, 478};
 constexpr Rect kBasicFacts{834, 158, 426, 478};
@@ -33,6 +33,6 @@ static_assert(!kContext.intersects(kSharedStatus));
 static_assert(inside(kBasicHero, kContent) && inside(kBasicFacts, kContent));
 static_assert(inside(kAdvancedMain, kContent) && inside(kAdvancedFacts, kContent));
 static_assert(!kBasicHero.intersects(kBasicFacts) && !kAdvancedMain.intersects(kAdvancedFacts));
-static_assert(inside(tab(0), kTabs) && inside(tab(5), kTabs));
-static_assert(!tab(0).intersects(tab(1)) && !tab(4).intersects(tab(5)));
+static_assert(inside(tab(0), kTabs) && inside(tab(6), kTabs));
+static_assert(!tab(0).intersects(tab(1)) && !tab(5).intersects(tab(6)));
 }

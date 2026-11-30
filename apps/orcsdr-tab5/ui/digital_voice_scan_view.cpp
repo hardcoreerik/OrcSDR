@@ -80,6 +80,7 @@ bool running(const Snapshot& s) {
   return s.scan.phase == ScanPhase::settling || s.scan.phase == ScanPhase::scanning || s.scan.phase == ScanPhase::holding ||
          s.scan.phase == ScanPhase::paused;
 }
+bool discover_first(const Snapshot& s) { return s.db_available && s.db_systems == 0 && !running(s) && !s.discover_running; }
 uint16_t stage_color(ScanStage st) {
   switch (st) {
     case ScanStage::ready:return kWhite;
@@ -145,14 +146,15 @@ void draw_freq(Paint& p, Rect r, const Snapshot& s) {
   else p.text("FREQUENCY UNKNOWN", r.x + 6, r.y + r.h / 2, kAmber, 3, r);
 }
 uint32_t sig_plan(const Snapshot& s) {
-  Hash h; h.u32(static_cast<uint32_t>(s.scan.mode)); h.str(s.scan.plan_name); h.u32(s.scan.channel_index); h.u32(s.scan.planned);
+  Hash h; h.u32(static_cast<uint32_t>(s.scan.mode)); h.str(s.scan.plan_name); h.u32(s.scan.channel_index); h.u32(s.scan.planned); h.u32(discover_first(s));
   h.u32(s.scan.est_pass_seconds); h.u32(s.scan.range_start_hz); h.u32(s.scan.range_end_hz); h.u32(s.scan.range_step_hz); return h.h;
 }
 void draw_plan(Paint& p, Rect r, const Snapshot& s) {
   p.g.fillRect(r.x, r.y, r.w, r.h, kPanel);
   char t[96];
   if (s.scan.mode == ScanMode::unavailable) { p.label("NO SCAN PLAN", r.x + 6, r.y + r.h / 2, r); return; }
-  // Which plan is chosen is shown in the plan picker (PLAN button); this line only says where in it the scan is.
+  if (discover_first(s)) { p.text("DISCOVER FIRST: NO SYSTEMS FOUND YET", r.x + 6, r.y + r.h / 2, kAmber, 2, r); return; }
+  // Which scan type is chosen is shown in the picker (TYPE button); this line only says where in it the scan is.
   if (s.scan.channel_index && s.scan.planned) std::snprintf(t, sizeof(t), "CHANNEL %u OF %u", static_cast<unsigned>(s.scan.channel_index), static_cast<unsigned>(s.scan.planned));
   else std::snprintf(t, sizeof(t), "%u %s IN THE PLAN", static_cast<unsigned>(s.scan.planned), s.scan.planned == 1 ? "CHANNEL" : "CHANNELS");
   p.label(t, r.x + 6, r.y + r.h / 2, r);
@@ -243,8 +245,8 @@ BtnSpec button_spec(int w, const Snapshot& s, const UiState& u) {
     case w_hold: return {s.scan_on_hold ? "RESUME" : "HOLD", action_state(ActionKind::toggle_hold, s, u).enabled, s.scan_on_hold};
     case w_skip: return {"SKIP", action_state(ActionKind::skip_frequency, s, u).enabled, false};
     case w_save: return {"SAVE", action_state(ActionKind::save_channel, s, u).enabled, false};
-    case w_prev: return {"PLAN", true, plan_picker_shown(s, u)};
-    case w_discover: return {"DISCOVER", true, false};
+    case w_prev: return {"TYPE", true, plan_picker_shown(s, u)};
+    case w_discover: return {"DISCOVER", true, discover_first(s)};     // highlighted until a discovery has found something
     default:     return {"PLAN >", action_state(ActionKind::plan_next, s, u).enabled, false};
   }
 }
@@ -369,18 +371,18 @@ void draw_picker(Paint& p, const Snapshot& s, const UiState& u) {
   p.g.fillRect(r.x, r.y, r.w, r.h, kPanel);
   char t[80];
   if (s.scan.mode == ScanMode::unavailable) {                                       // no scanner yet: the same layout, every control off, and the reason
-    p.label("NO PLAN SELECTED", r.x + 8, r.y + 18, r);
+    p.label("NO SCAN TYPE SELECTED", r.x + 8, r.y + 18, r);
     p.label("Nothing to scan yet: the saved", r.x + 8, r.y + 52, r);
     p.label("list is empty or the receiver", r.x + 8, r.y + 80, r);
-    p.label("is not ready. Pick a plan with", r.x + 8, r.y + 108, r);
+    p.label("is not ready. Pick a type with", r.x + 8, r.y + 108, r);
     p.label("PREV and NEXT.", r.x + 8, r.y + 136, r);
     p.button("< PREV", g.pick_prev, action_state(ActionKind::plan_prev, s, u).enabled);
     p.button("NEXT >", g.pick_next, action_state(ActionKind::plan_next, s, u).enabled);
     p.button("DONE", g.pick_done, true);
     return;
   }
-  if (s.scan.plan_options > 1) std::snprintf(t, sizeof(t), "PLAN %u OF %u", static_cast<unsigned>(s.scan.plan_option) + 1u, static_cast<unsigned>(s.scan.plan_options));
-  else std::snprintf(t, sizeof(t), "ONE PLAN");
+  if (s.scan.plan_options > 1) std::snprintf(t, sizeof(t), "TYPE %u OF %u", static_cast<unsigned>(s.scan.plan_option) + 1u, static_cast<unsigned>(s.scan.plan_options));
+  else std::snprintf(t, sizeof(t), "ONE TYPE");
   p.label(t, r.x + 8, r.y + 16, r);
   p.text(s.scan.plan_name[0] ? s.scan.plan_name : "-", r.x + 8, r.y + 48, kWhite, 2, r);
   std::snprintf(t, sizeof(t), "%s  %u %s", scan_mode_name(s.scan.mode), static_cast<unsigned>(s.scan.planned), s.scan.planned == 1 ? "CHANNEL" : "CHANNELS");
@@ -477,8 +479,8 @@ int ScanView::paint(lgfx::LovyanGFX& display, const Snapshot& s, const UiState& 
     if (force) p.card(g.a);
     p.card(g.b);
     if (pick) {
-      p.title("SELECT SCAN PLAN", g.b.x + 18, g.list_title_y, g.b);
-      p.label("Pick a plan, then START SCAN.", g.b.x + 18, g.footer_y, g.b);
+      p.title("SELECT SCAN TYPE", g.b.x + 18, g.list_title_y, g.b);
+      p.label("Pick a type, then START SCAN.", g.b.x + 18, g.footer_y, g.b);
     } else {
       p.title("DISCOVERED SIGNALS", g.b.x + 18, g.list_title_y, g.b);
       p.title("SIGNAL DETAILS", g.b.x + 18, g.detail_title_y, g.b);

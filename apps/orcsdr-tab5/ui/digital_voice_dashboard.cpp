@@ -17,8 +17,10 @@ namespace {
 using layout::Rect;
 using namespace paint;
 using live_common::ModeInfo;using live_common::scan_is_running;using live_common::scan_mode_info;using live_common::rf_trace;
-constexpr const char* kTabs[]={"SCAN","LIVE","LAST HEARD","SYSTEMS","SIGNAL","SETUP"};
-static_assert(sizeof(kTabs)/sizeof(kTabs[0]) == layout::kTabCount);
+// The bottom tab bar, in the order of the work: DISCOVER finds what is here, SCAN listens for calls on it, then the rest.
+constexpr const char* kTabs[]={"DISCOVER","SCAN","LIVE","LAST HEARD","SYSTEMS","SIGNAL","SETUP"};
+constexpr View kTabView[]={View::discover,View::explore,View::live,View::last_heard,View::systems,View::signal,View::setup};
+static_assert(sizeof(kTabs)/sizeof(kTabs[0]) == layout::kTabCount && sizeof(kTabView)/sizeof(kTabView[0]) == layout::kTabCount);
 
 void number(char (&out)[36],uint32_t n) {std::snprintf(out,sizeof(out),"%lu",static_cast<unsigned long>(n));}
 // Draw one widget with diff painting: only the calls that changed since its last paint reach the screen. When its structure changed
@@ -99,7 +101,7 @@ void context(Paint& p,const Snapshot& s,Density mode,bool info) {
 void nav(Paint& p,const UiState& state) {
   p.fillRect(0,642,1280,78,kBg);
   for(int i=0;i<layout::kTabCount;++i)
-    p.button(kTabs[i],layout::tab(i),true,state.view==static_cast<View>(i)||(i==0&&state.view==View::discover)||(i==3&&state.view==View::follow));
+    p.button(kTabs[i],layout::tab(i),true,state.view==kTabView[i]||(i==4&&state.view==View::follow));
 }
 // ---- Voice audio panel (LIVE page). Retained widget: repainted alone, inside its own rectangle, when audio_revision moves.
 Rect voice_rect(Density d) {
@@ -1038,7 +1040,7 @@ Action Dashboard::handle_touch(int32_t x,int32_t y,const Snapshot& s,
                                const UiState& state) const {
   if (!ready_)return {};
   for (int i=0;i<layout::kTabCount;++i)
-    if(layout::tab(i).contains(x,y))return {ActionKind::switch_view,static_cast<uint8_t>(i)};
+    if(layout::tab(i).contains(x,y))return {ActionKind::switch_view,static_cast<uint8_t>(kTabView[i])};
   if(kInfoButton.contains(x,y))return {ActionKind::toggle_info,0};
   if(state.info_open)return kInfoClose.contains(x,y)?Action{ActionKind::toggle_info,0}:Action{};     // while the help card is open only it, the tabs and (i) react
   if(state.view==View::explore)return scan_.touch(x,y,s,state);
