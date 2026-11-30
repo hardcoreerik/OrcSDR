@@ -225,13 +225,14 @@ struct UiState {
   uint8_t system_offset = 0;   // Systems page: index of the first listed system (newest first), moves in pages of kObservedSystems
   bool info_open = false;      // the (i) help card for the current view is showing instead of the view
   bool discover_pick_mode = false; // DISCOVER: user tapped START DISCOVERY and is choosing FAST / DEEP / EXHAUSTIVE
+  uint8_t plan_view = 0;       // SCAN: 0 automatic (the plan picker shows while nothing is scanning and nothing was discovered), 1 picker open, 2 picker closed
   uint8_t popup = 0;           // LIVE monitor: 0 none, 1 AUDIO, 2 FILTER, 3 TUNE, 4 OPTIONS (presentation only: the popup replaces the right-hand column)
 };
 enum class ActionKind : uint8_t { none, switch_view, selected_history, save_channel, scan, setup_protocol,
                                   toggle_hold, skip_frequency, toggle_density, select_scan_hit,
                                   select_system, page_history, plan_prev, plan_next, set_listen, toggle_save_speech, toggle_band, toggle_save_iq, page_systems,
                                   open_discover, close_discover, discover_start, discover_stop, discover_save, monitor_filter,
-                                  follow_system, follow_stop, toggle_log_data, toggle_info, toggle_popup, toggle_discover_picker };
+                                  follow_system, follow_stop, toggle_log_data, toggle_info, toggle_popup, toggle_discover_picker, toggle_plan };
 // Why a control is unavailable, in words the screen can show. `none` = the control is usable.
 enum class Disabled : uint8_t { none, no_receiver, no_plan, not_scanning, no_signal_selected, not_verified, already_saved,
                                 list_full, no_storage, scan_running, single_plan, no_frequency };
@@ -252,6 +253,8 @@ bool apply_ui_action(UiState& ui, Action action, const Snapshot& snapshot);
 const char* integration_name(Protocol p);
 // Do not show metadata unless its field-level validity and event confidence suffice.
 bool trusted_identity(const Snapshot& s);
+// SCAN: whether the right-hand card shows the plan picker (SELECT SCAN PLAN) instead of the discovered signals.
+bool plan_picker_shown(const Snapshot& s, const UiState& u);
 // Single source of truth for whether a SCAN control is usable (the renderer draws it and the touch handler honours it).
 ActionState action_state(ActionKind kind, const Snapshot& s, const UiState& u);
 const char* disabled_text(Disabled d);

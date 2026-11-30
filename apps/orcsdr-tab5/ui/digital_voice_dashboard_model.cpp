@@ -77,6 +77,8 @@ bool apply_ui_action(UiState& ui,Action action,const Snapshot& s) {
       if(action.value>4||ui.view!=View::live)return false;
       ui.popup=action.value;return true;
     case ActionKind::toggle_info: ui.info_open=!ui.info_open;return true;
+    case ActionKind::toggle_plan: ui.plan_view=plan_picker_shown(s,ui)?2:1;return true;
+    case ActionKind::scan: ui.plan_view=0;return false;                    // START or STOP: the card goes back to its automatic layout (signals while scanning); the receiver owner still acts
     case ActionKind::switch_view:
       if(action.value>=static_cast<uint8_t>(View::count))return false;
       ui.view=static_cast<View>(action.value);return true;
@@ -238,6 +240,12 @@ ActionState action_state(ActionKind kind, const Snapshot& s, const UiState& u) {
       return {true, Disabled::none};
     default:return {true, Disabled::none};
   }
+}
+bool plan_picker_shown(const Snapshot& s, const UiState& u) {
+  if (u.plan_view == 1) return true;
+  if (u.plan_view == 2) return false;
+  const bool running = s.scan.phase == ScanPhase::settling || s.scan.phase == ScanPhase::scanning || s.scan.phase == ScanPhase::holding || s.scan.phase == ScanPhase::paused;
+  return !running && s.scan_hit_count == 0;
 }
 bool trusted_identity(const Snapshot& s) {
   return s.evidence == Evidence::identity_valid;

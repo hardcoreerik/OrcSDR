@@ -24,7 +24,7 @@ int main(){
   assert(host_stub::contains("DISCOVERY FIRST"));
   assert(host_stub::contains("SCANNER NOT CONNECTED"));
   assert(host_stub::contains("SCAN"));
-  assert(dashboard.handle_touch(55,598,s,ui).kind==ActionKind::none); // disabled scan never initiates tuning
+  assert(dashboard.handle_touch(55,350,s,ui).kind==ActionKind::none); // disabled scan never initiates tuning
   assert(host_stub::full_clear_count==0 && !host_stub::out_of_bounds);
   const size_t count=host_stub::calls.size();
   assert(dashboard.present(display,s,ui,true,false));
@@ -49,9 +49,9 @@ int main(){
   std::strcpy(scan.scan.plan_name,"SAVED LIST");
   host_stub::reset();assert(dashboard.present(display,scan,ui,true,false));
   assert(host_stub::contains("SCANNING"));
-  assert(host_stub::contains("CHANNEL LIST  SAVED LIST  CH 3 / 12"));
-  assert(dashboard.handle_touch(55,598,scan,ui).kind==ActionKind::scan);
-  assert(dashboard.handle_touch(240,598,scan,ui).kind==ActionKind::none);
+  assert(host_stub::contains("CHANNEL 3 OF 12"));
+  assert(dashboard.handle_touch(55,350,scan,ui).kind==ActionKind::scan);
+  assert(dashboard.handle_touch(240,350,scan,ui).kind==ActionKind::none);
   scan.can_hold=true;
   scan.can_skip=true;
   scan.can_save_channel=true;
@@ -68,15 +68,15 @@ int main(){
   assert(host_stub::contains("NXDN48") && host_stub::contains("NXDN96"));
   assert(host_stub::contains("447.100000 MHz"));
   assert(host_stub::contains("FREQUENCY UNKNOWN"));
-  assert(dashboard.handle_touch(240,598,scan,ui).kind==ActionKind::toggle_hold);
-  assert(dashboard.handle_touch(340,598,scan,ui).kind==ActionKind::skip_frequency);
-  assert(dashboard.handle_touch(430,598,scan,ui).kind==ActionKind::none);   // selected signal is only a candidate: SAVE is disabled and says why
+  assert(dashboard.handle_touch(240,350,scan,ui).kind==ActionKind::toggle_hold);
+  assert(dashboard.handle_touch(340,350,scan,ui).kind==ActionKind::skip_frequency);
+  assert(dashboard.handle_touch(430,350,scan,ui).kind==ActionKind::none);   // selected signal is only a candidate: SAVE is disabled and says why
   assert(action_state(ActionKind::save_channel,scan,ui).reason==Disabled::not_verified);
   auto pick=dashboard.handle_touch(865,256,scan,ui);
   assert(pick.kind==ActionKind::select_scan_hit && pick.value==0);
   assert(apply_ui_action(ui,pick,scan) && ui.selected_scan_hit==0);
   scan.scan_hits[1].has_frequency=true;scan.scan_hits[1].frequency_hz=453775000;ui.selected_scan_hit=1;   // verified and with a frequency: SAVE becomes usable
-  assert(dashboard.handle_touch(430,598,scan,ui).kind==ActionKind::save_channel);
+  assert(dashboard.handle_touch(430,350,scan,ui).kind==ActionKind::save_channel);
   ui.selected_scan_hit=0;
   ui.view=View::live;ui.density=Density::analysis_first;   // the detailed LIVE page: the default LIVE page is tested below
   host_stub::reset();
@@ -414,7 +414,7 @@ int main(){
     auto ds=nx;ds.revision=140;ds.band_mask=0x0003;ds.band_channels=2240;ds.band_minutes=48;ds.discover_can_start=true;
     UiState dui=ui;dui.view=View::explore;dui.density=Density::discovery_first;
     host_stub::reset();dashboard.leave();assert(dashboard.present(display,ds,dui,true,false));
-    const Action open=dashboard.handle_touch(hero.x+700,hero.y+440,ds,dui);
+    const Action open=dashboard.handle_touch(hero.x+650,hero.y+190,ds,dui);
     assert(open.kind==ActionKind::open_discover);
     assert(apply_ui_action(dui,open,ds) && dui.view==View::discover);
     ds.revision=141;

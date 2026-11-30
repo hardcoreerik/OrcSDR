@@ -14,6 +14,7 @@ struct Geometry {
   Rect a, b;                                   // the two cards
   Rect status, freq, plan, bar, counts, ladder, reason;
   Rect start, hold, skip, save, plan_prev, plan_next, discover;
+  Rect picker, pick_prev, pick_next, pick_done;   // the plan picker (right card) and its three buttons
   Rect mode, trace;                            // the mode badge (what kind of scan this is) and the RF level strip; trace is empty in the analysis density
   Rect row[kScanHits];
   Rect detail;
@@ -24,7 +25,7 @@ Geometry geometry(Density d);
 
 class ScanView {
  public:
-  static constexpr int kWidgets = 6 + 6 + 1 + static_cast<int>(kScanHits) + 1 + 1 + 2;   // counted in the .cpp (static_assert there)
+  static constexpr int kWidgets = 6 + 6 + 1 + static_cast<int>(kScanHits) + 1 + 1 + 2 + 1;   // counted in the .cpp (static_assert there)
   ScanView() = default;
   ~ScanView();
   ScanView(const ScanView&) {}
@@ -42,6 +43,7 @@ class ScanView {
   int paint(lgfx::LovyanGFX& g, const Snapshot& s, const UiState& u, bool force);
   uint32_t sig_[kWidgets + 4]{};
   bool entered_ = false;
+  bool picker_shown_ = false;                   // which of the two right-card layouts is on screen
 #if defined(ESP_PLATFORM)
   lgfx::LGFX_Sprite* wide_spr_ = nullptr;   // reusable 800x68 PSRAM buffer for flicker-free left-card widget pushes
   lgfx::LGFX_Sprite* tall_spr_ = nullptr;   // reusable 610x220 PSRAM buffer for right-card rows & detail panel

@@ -448,6 +448,7 @@ void apply_plan_option(State& st) {
   st.scanner.set_control_hold_max_ms(is_mon ? 2500u : kDefaultControlHoldMs);
   st.scanner.set_demote(is_mon ? 1 : 0, 5);                                 // MONITOR: control-only channels visited every 5th round
   if (st.plan_option >= plan_option_count(st)) st.plan_option = 0;
+  if (st.plan_option == 0 && st.saved_n == 0) st.plan_option = static_cast<uint8_t>(1 + dv::kBandPresetCount);   // an empty saved list cannot be scanned: start on MY BANDS instead of a dead "scanner not connected"
   if (st.plan_option == 0) {
     if (st.saved_n && st.scanner.set_plan(st.saved_hz, st.saved_n)) std::memcpy(st.plan_mask, st.saved_mask, sizeof(st.plan_mask));
     else st.scanner.clear_plan();
@@ -491,17 +492,18 @@ void save_list(State& st) {
 }
 
 void load_saved_plan() {
-  if (!g_state || !g_hooks.load_plan) return;
+  if (!g_state) return;
+  if (!g_hooks.load_plan) {apply_plan_option(*g_state);return;}
   constexpr size_t kCsv = 3900;
   char* csv = static_cast<char*>(heap_caps_malloc(kCsv, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (!csv) return;
   const bool have = g_hooks.load_plan(csv, kCsv);
-  if (!have) {heap_caps_free(csv);return;}
+  if (!have) {heap_caps_free(csv);apply_plan_option(*g_state);return;}     // nothing saved yet: still choose a plan that can be scanned
   uint32_t plan[dv::kMaxScanChannels];
   uint8_t masks[dv::kMaxScanChannels];
   const size_t n = parse_plan(csv, plan, masks, dv::kMaxScanChannels);
   heap_caps_free(csv);
-  if (!n) return;
+  if (!n) {apply_plan_option(*g_state);return;}
   std::memcpy(g_state->saved_hz, plan, sizeof(plan));
   std::memcpy(g_state->saved_mask, masks, sizeof(masks));
   g_state->saved_n = static_cast<uint8_t>(n);

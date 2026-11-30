@@ -31,7 +31,7 @@ static bool erased(Rect r) {       // an opaque fill covering the widget precede
   return false;
 }
 static bool chrome_redrawn(const scan_layout::Geometry& g) {
-  if (contains("DISCOVERED SIGNALS") || contains("SELECTED SIGNAL")) return true;
+  if (contains("DISCOVERED SIGNALS") || contains("SIGNAL DETAILS") || contains("SELECT SCAN PLAN")) return true;
   for (const auto& p : host_stub::calls) {
     if (p.kind == host_stub::Prim::round_line && ((p.x == g.a.x && p.y == g.a.y) || (p.x == g.b.x && p.y == g.b.y))) return true;   // card borders
     if (p.kind == host_stub::Prim::fill && p.w >= 1200) return true;                                                                  // page-wide clears
@@ -103,10 +103,10 @@ static Snapshot sc_ident() { Snapshot s = base(); scanning(s, 1, 152157500); s.s
 
 static const std::vector<Scenario>& scenarios() {
   static const std::vector<Scenario> v = {
-    {"S01_disconnected", "no receiver", sc_disconnected, {"SCANNER NOT CONNECTED", "NO SCAN PLAN", "NOTHING DISCOVERED YET"}, {"READY"}, false, false, false, false, false, false},
-    {"S02_ready", "scanner ready, saved list of 5", sc_ready, {"READY", "CHANNEL LIST  SAVED LIST  5 CH", "PASS ~0:11", "START SCAN"}, {"SCANNING"}, true, false, false, false, true, true},
-    {"S03_channel_list", "channel list scanning, position 3 of 5", sc_list, {"SCANNING", "CHANNEL LIST  SAVED LIST  CH 3 / 5", "152.157500 MHz", "STOP SCAN"}, {"READY"}, true, true, true, false, false, false},
-    {"S04_frequency_range", "frequency range, position 345 of 641", sc_range, {"FREQUENCY RANGE  VHF BUSINESS 150-158  CH 345 / 641", "154.320000 MHz", "PASS ~23:30"}, {}, true, true, true, false, false, false},
+    {"S01_disconnected", "no receiver", sc_disconnected, {"SCANNER NOT CONNECTED", "NO SCAN PLAN", "SELECT SCAN PLAN"}, {"READY"}, false, false, false, false, false, false},
+    {"S02_ready", "scanner ready, saved list of 5", sc_ready, {"READY", "5 CHANNELS IN THE PLAN", "PASS ~0:11", "START SCAN"}, {"SCANNING"}, true, false, false, false, true, true},
+    {"S03_channel_list", "channel list scanning, position 3 of 5", sc_list, {"SCANNING", "CHANNEL 3 OF 5", "152.157500 MHz", "STOP SCAN"}, {"READY"}, true, true, true, false, false, false},
+    {"S04_frequency_range", "frequency range, position 345 of 641", sc_range, {"CHANNEL 345 OF 641", "154.320000 MHz", "PASS ~23:30"}, {}, true, true, true, false, false, false},
     {"S05_sync_acquired", "sync-level activity, nothing verified", sc_sync, {"SYNC ACQUIRED", "153.068000 MHz"}, {"INTEGRITY VALIDATED", "IDENTITY VERIFIED"}, true, true, true, false, false, false},
     {"S06_dmr_integrity", "DMR integrity-validated, identity unknown", sc_dmr, {"INTEGRITY VALIDATED", "DMR", "CC13", "SRC UNKNOWN", "DST UNKNOWN"}, {"4106011"}, true, true, true, true, false, false},
     {"S07_nxdn_integrity", "NXDN96 integrity-validated, RAN 0", sc_nxdn, {"INTEGRITY VALIDATED", "NXDN96", "RAN 0", "RDCH / TRAFFIC", "NEW"}, {"IDENTITY VERIFIED"}, true, true, true, true, false, false},
@@ -114,7 +114,7 @@ static const std::vector<Scenario>& scenarios() {
     {"S09_hold", "hold on a channel", sc_hold, {"HOLD", "RESUME"}, {"SCANNING"}, true, true, true, true, false, false},
     {"S10_paused", "scan paused", sc_paused, {"PAUSED", "RECEPTION PAUSED"}, {}, true, true, true, true, false, false},
     {"S11_error", "receiver error", sc_error, {"ERROR", "RECEIVER ERROR"}, {}, true, false, false, false, true, true},
-    {"S12_empty_list", "scanning, nothing discovered", sc_empty, {"NOTHING DISCOVERED YET", "SELECT A DISCOVERED SIGNAL"}, {"CC13"}, true, true, true, false, false, false},
+    {"S12_empty_list", "scanning, nothing discovered", sc_empty, {"NOTHING DISCOVERED YET", "TAP A SIGNAL ABOVE FOR DETAILS"}, {"CC13"}, true, true, true, false, false, false},
     {"S13_fully_populated", "four signals, identity verified, detail of the DMR call", sc_full, {"IDENTITY VERIFIED", "SRC 4106011", "TG 6011885", "CC13  TS2", "OBSERVED 14 TIMES", "FIRST 23:19:56  LAST 23:21:12"}, {}, true, true, true, true, false, false, 0},
     {"S14_dmr_identity", "one DMR call with decoded identity", sc_ident, {"IDENTITY VERIFIED", "SRC 4106011", "TG 6011885", "GROUP"}, {}, true, true, true, true, false, false},
   };
@@ -141,10 +141,11 @@ static void run_scenarios(FILE* manifest) {
       for (int i = 0; i < 6; ++i) if (en[i] != want[i]) { std::printf("   %s/%d action %s enabled=%d expected %d\n", sc.id, int(d), kActionNames[i], en[i], want[i]); ++g_fail; }
       // a disabled control must not produce an action when touched
       const scan_layout::Geometry g = scan_layout::geometry(d);
-      const Rect rects[6] = {g.start, g.hold, g.skip, g.save, g.plan_prev, g.plan_next};
-      for (int i = 0; i < 6; ++i) {
+      const Rect rects[5] = {g.start, g.hold, g.skip, g.save, g.plan_prev};   // PLAN (opens the plan picker) always works; the picker's own buttons are tested below
+      for (int i = 0; i < 5; ++i) {
         const Action a = dash.handle_touch(rects[i].x + 4, rects[i].y + 4, s, ui);
-        if ((a.kind != ActionKind::none) != want[i]) { std::printf("   %s/%d touch on %s gave kind %d\n", sc.id, int(d), kActionNames[i], int(a.kind)); ++g_fail; }
+        const bool expect_action = i == 4 ? true : want[i];
+        if ((a.kind != ActionKind::none) != expect_action) { std::printf("   %s/%d touch on %s gave kind %d\n", sc.id, int(d), kActionNames[i], int(a.kind)); ++g_fail; }
       }
       if (manifest) {
         std::fprintf(manifest, "%s    {\"id\": \"%s\", \"density\": \"%s\", \"what\": \"%s\", \"enabled\": {", first ? "" : ",\n", sc.id,
@@ -168,7 +169,7 @@ static void flicker(Density d) {
   host_stub::reset();
   CHECK(dash.present(display, s, ui, true, false));                                  // entry: whole layout once
   CHECK(host_stub::full_clear_count == 0 && !host_stub::out_of_bounds);
-  CHECK((contains("SCAN STOPPED") || contains("SAVED LIST") || contains("SWEEP") || contains("MONITOR") || contains("HOLD")) && contains("DISCOVERED SIGNALS") && contains("SELECTED SIGNAL"));   // the mode badge plus the static titles
+  CHECK((contains("SCAN STOPPED") || contains("SAVED LIST") || contains("SWEEP") || contains("MONITOR") || contains("HOLD")) && contains("DISCOVERED SIGNALS") && contains("SIGNAL DETAILS"));   // the mode badge plus the static titles
   const size_t entry_calls = host_stub::calls.size();
   std::printf("  draw calls (%s): screen entry %zu", d == Density::discovery_first ? "discovery" : "analysis", entry_calls);
   // 1. repeated frequency updates: only the frequency widget (and the position/progress it implies) is touched
@@ -191,7 +192,7 @@ static void flicker(Density d) {
     s.scan.channel_index = idx; s.scan.visited = idx; ++s.revision;
     host_stub::reset();
     CHECK(dash.present(display, s, ui, true, false));
-    char t[48]; std::snprintf(t, sizeof(t), "CH %u / 5", idx);
+    char t[48]; std::snprintf(t, sizeof(t), "CHANNEL %u OF 5", idx);
     CHECK(contains(t)); CHECK(erased(g.plan) && erased({g.bar.x + 1, g.bar.y + 1, g.bar.w - 2, g.bar.h - 2}));
     if (idx == 4) std::printf("  progress update %zu", host_stub::calls.size());
     CHECK(all_inside({g.plan, g.bar})); CHECK(!chrome_redrawn(g));
@@ -288,12 +289,51 @@ static void row_collision(Density d) {
     }
 }
 
+// The plan picker: the right-hand card offers the scan plans while nothing is scanning and nothing was discovered, DONE / START bring the
+// signal list back, the swap repaints only the right card, and the picker's buttons return the plan actions.
+static void plan_picker(Density d) {
+  const scan_layout::Geometry g = scan_layout::geometry(d);
+  lgfx::LovyanGFX display; Dashboard dash; UiState ui; ui.density = d; ui.view = View::explore;
+  Snapshot s = base(); s.scan_hit_count = 0; s.revision = 1;
+  host_stub::reset();
+  CHECK(dash.present(display, s, ui, true, false));
+  CHECK(contains("SELECT SCAN PLAN") && contains("PLAN 1 OF 7") && contains("SAVED LIST") && contains("< PREV") && contains("NEXT >") && contains("DONE"));
+  CHECK(!contains("DISCOVERED SIGNALS") && host_stub::full_clear_count == 0 && !host_stub::out_of_bounds);
+  CHECK(!contains("Sync is not identity"));                                         // no standing sentence on the left card
+  CHECK(dash.handle_touch(g.pick_next.x + 4, g.pick_next.y + 4, s, ui).kind == ActionKind::plan_next);
+  CHECK(dash.handle_touch(g.pick_prev.x + 4, g.pick_prev.y + 4, s, ui).kind == ActionKind::plan_prev);
+  const Action done = dash.handle_touch(g.pick_done.x + 4, g.pick_done.y + 4, s, ui);
+  CHECK(done.kind == ActionKind::toggle_plan);
+  CHECK(apply_ui_action(ui, done, s) && ui.plan_view == 2);
+  s.revision = 2; host_stub::reset();
+  CHECK(dash.present(display, s, ui, true, false));
+  CHECK(contains("DISCOVERED SIGNALS") && contains("SIGNAL DETAILS") && host_stub::full_clear_count == 0);   // the signal list is back
+  const Action plan_btn = dash.handle_touch(g.plan_prev.x + 4, g.plan_prev.y + 4, s, ui);
+  CHECK(plan_btn.kind == ActionKind::toggle_plan && apply_ui_action(ui, plan_btn, s) && ui.plan_view == 1);
+  s.revision = 3; host_stub::reset();
+  CHECK(dash.present(display, s, ui, true, false) && contains("SELECT SCAN PLAN"));
+  const Action start = dash.handle_touch(g.start.x + 4, g.start.y + 4, s, ui);
+  CHECK(start.kind == ActionKind::scan);
+  apply_ui_action(ui, start, s);
+  CHECK(ui.plan_view == 0);
+  scanning(s, 1, 152157500); s.revision = 4; host_stub::reset();
+  CHECK(dash.present(display, s, ui, true, false) && contains("DISCOVERED SIGNALS") && !contains("SELECT SCAN PLAN"));
+  // the picker's PREV / NEXT are off while a scan runs, and the screen says why
+  ui.plan_view = 1; s.revision = 5; host_stub::reset();
+  CHECK(dash.present(display, s, ui, true, false) && contains("SELECT SCAN PLAN") && contains(disabled_text(Disabled::scan_running)));
+  CHECK(dash.handle_touch(g.pick_next.x + 4, g.pick_next.y + 4, s, ui).kind == ActionKind::none);
+  // the RF strip has more room now (basic density): at least twice the old height, and the controls sit right under the frequency
+  if (d == Density::discovery_first) CHECK(g.trace.h >= 88 && g.start.y < g.freq.y + g.freq.h + 12 && g.ladder.y + g.ladder.h <= g.trace.y);
+}
+
 int main(int argc, char** argv) {
   FILE* manifest = argc > 1 ? std::fopen(argv[1], "w") : nullptr;
   run_scenarios(manifest);
   if (manifest) std::fclose(manifest);
   flicker(Density::discovery_first);
   flicker(Density::analysis_first);
+  plan_picker(Density::discovery_first);
+  plan_picker(Density::analysis_first);
   row_collision(Density::discovery_first);
   row_collision(Density::analysis_first);
   negative_control(Density::discovery_first);

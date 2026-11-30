@@ -6,6 +6,7 @@ This is the **project-level release and current-source index**. It links the aut
 
 ### Digital Voice
 
+- SCAN screen: START, HOLD, SKIP, SAVE, PLAN and DISCOVER now sit right under the frequency, the RF level strip is about twice as tall, and the standing 'Sync is not identity' sentence is gone. The PLAN button opens a plan picker in the right-hand card (SELECT SCAN PLAN with PREV, NEXT, DONE) that gives way to the discovered signals once a scan starts; 'Selected signal' is now 'Signal details'. Fixed a first-run defect: with no saved channel list the scanner had no plan and the screen said 'scanner not connected'; it now starts on MY BANDS. Host tests pass; flashed to both Tab5s.
 - LIVE monitor real DMR Signal Diagnostics (`d1_bridge`, `dv_voice_audio`, `dv_radio`, `digital_voice_live_monitor`, `digital_voice_app`):
   - Expose CFO-removed 4FSK symbol residuals and locked symbol count from `d1_bridge::Receiver`, rolling 4-superframe Golay C0/C1 BER from `dv_voice::Engine`, and seqlock-published `dv_radio::SignalDiag` (outer `+-3` deviation, slicer/constellation SNR once settled, rolling Golay/BPTC BER, 96-symbol scatter + reference levels, and real DMR RS/CRC failure and Golay/BPTC FEC bit counts).
   - Render the 4FSK symbol scatter through a PSRAM `LGFX_Sprite` on `ESP_PLATFORM` (zero flicker) while keeping unproduced fields (spectrum/waterfall, calibrated dBm RSSI, directory hint, NXDN diagnostics) honestly marked unavailable. Host Release + ASan/UBSan + conformance + dashboard suites and ESP-IDF 5.5.4 build verified (not yet flashed).

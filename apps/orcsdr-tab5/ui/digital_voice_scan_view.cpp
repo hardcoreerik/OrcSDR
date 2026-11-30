@@ -15,30 +15,43 @@ Geometry geometry(Density d) {
   const Rect a = g.a, b = g.b;
   g.status = {a.x + 14, a.y + 46, a.w - 28, 50};
   g.freq = {a.x + 14, a.y + 100, a.w - 28, 64};
-  g.plan = {a.x + 14, a.y + 168, a.w - 28, 30};
-  g.bar = {a.x + 18, a.y + 206, a.w - 36, 16};
-  g.counts = {a.x + 14, a.y + 230, a.w - 28, 34};
-  g.ladder = {a.x + 14, a.y + 272, a.w - 28, 54};
-  g.reason = {a.x + 14, a.y + 334, a.w - 28, 30};
   g.mode = {a.x + 10, a.y + 6, a.w - 20, 38};
-  g.trace = basic ? scan_layout::Rect{a.x + 18, a.y + 368, a.w - 36, 44} : scan_layout::Rect{0, 0, 0, 0};
   if (basic) {
-    g.start = {a.x + 14, a.y + 419, 150, 44};
-    g.hold = {a.x + 172, a.y + 419, 100, 44};
-    g.skip = {a.x + 280, a.y + 419, 80, 44};
-    g.save = {a.x + 368, a.y + 419, 90, 44};
-    g.plan_prev = {a.x + 466, a.y + 419, 84, 44};
-    g.plan_next = {a.x + 558, a.y + 419, 84, 44};
-    g.discover = {a.x + 650, a.y + 419, 140, 44};
+    // The controls sit right under the frequency; everything below them, down to the card edge, is the RF level strip.
+    g.start = {a.x + 14, a.y + 170, 150, 44};
+    g.hold = {a.x + 172, a.y + 170, 100, 44};
+    g.skip = {a.x + 280, a.y + 170, 80, 44};
+    g.save = {a.x + 368, a.y + 170, 90, 44};
+    g.plan_prev = {a.x + 466, a.y + 170, 110, 44};      // PLAN: opens the plan picker in the right-hand card
+    g.plan_next = {0, 0, 0, 0};
+    g.discover = {a.x + 584, a.y + 170, 140, 44};
+    g.plan = {a.x + 14, a.y + 220, a.w - 28, 26};
+    g.bar = {a.x + 18, a.y + 252, a.w - 36, 16};
+    g.counts = {a.x + 14, a.y + 274, a.w - 28, 32};
+    g.ladder = {a.x + 14, a.y + 312, a.w - 28, 50};
+    g.reason = {0, 0, 0, 0};                             // a reason a control is off is drawn over the top of the RF strip
+    g.trace = {a.x + 18, a.y + 370, a.w - 36, 92};
   } else {
+    g.plan = {a.x + 14, a.y + 168, a.w - 28, 30};
+    g.bar = {a.x + 18, a.y + 206, a.w - 36, 16};
+    g.counts = {a.x + 14, a.y + 230, a.w - 28, 34};
+    g.ladder = {a.x + 14, a.y + 272, a.w - 28, 54};
+    g.reason = {a.x + 14, a.y + 334, a.w - 28, 30};
+    g.trace = {0, 0, 0, 0};
     g.start = {a.x + 18, a.y + 376, 170, 42};
     g.hold = {a.x + 196, a.y + 376, 122, 42};
     g.skip = {a.x + 326, a.y + 376, 98, 42};
     g.save = {a.x + 18, a.y + 426, 142, 42};
     g.plan_prev = {a.x + 168, a.y + 426, 120, 42};
-    g.plan_next = {a.x + 296, a.y + 426, 120, 42};
-    g.discover = {a.x + 424, a.y + 426, 168, 42};
+    g.plan_next = {0, 0, 0, 0};
+    g.discover = {a.x + 296, a.y + 426, 168, 42};
   }
+  // The plan picker replaces the signal list in the right-hand card.
+  g.picker = {b.x + 10, b.y + 54, b.w - 20, b.h - 54 - 30};
+  const int bw = (b.w - 36 - 8) / 2;
+  g.pick_done = {b.x + 18, b.y + b.h - 104, b.w - 36, 56};
+  g.pick_prev = {b.x + 18, b.y + b.h - 104 - 64, bw, 56};
+  g.pick_next = {b.x + 18 + bw + 8, b.y + b.h - 104 - 64, bw, 56};
   const int row_h = 50;
   for (size_t i = 0; i < kScanHits; ++i) g.row[i] = {b.x + 10, b.y + 54 + static_cast<int>(i) * (row_h + 4), b.w - 20, row_h};
   g.list_title_y = b.y + 32;
@@ -54,7 +67,7 @@ using namespace paint;
 using scan_layout::Geometry;
 
 enum W { w_status, w_freq, w_plan, w_bar, w_counts, w_ladder, w_reason, w_start, w_hold, w_skip, w_save, w_prev, w_next, w_discover, w_mode, w_trace,
-         w_row0, w_detail = w_row0 + static_cast<int>(kScanHits), w_count };
+         w_row0, w_detail = w_row0 + static_cast<int>(kScanHits), w_picker, w_count };
 static_assert(w_count <= ScanView::kWidgets, "signature table too small");
 
 struct Hash {
@@ -139,9 +152,9 @@ void draw_plan(Paint& p, Rect r, const Snapshot& s) {
   p.g.fillRect(r.x, r.y, r.w, r.h, kPanel);
   char t[96];
   if (s.scan.mode == ScanMode::unavailable) { p.label("NO SCAN PLAN", r.x + 6, r.y + r.h / 2, r); return; }
-  if (s.scan.channel_index && s.scan.planned) std::snprintf(t, sizeof(t), "%s  %s  CH %u / %u", scan_mode_name(s.scan.mode), s.scan.plan_name,
-        static_cast<unsigned>(s.scan.channel_index), static_cast<unsigned>(s.scan.planned));
-  else std::snprintf(t, sizeof(t), "%s  %s  %u CH", scan_mode_name(s.scan.mode), s.scan.plan_name, static_cast<unsigned>(s.scan.planned));
+  // Which plan is chosen is shown in the plan picker (PLAN button); this line only says where in it the scan is.
+  if (s.scan.channel_index && s.scan.planned) std::snprintf(t, sizeof(t), "CHANNEL %u OF %u", static_cast<unsigned>(s.scan.channel_index), static_cast<unsigned>(s.scan.planned));
+  else std::snprintf(t, sizeof(t), "%u %s IN THE PLAN", static_cast<unsigned>(s.scan.planned), s.scan.planned == 1 ? "CHANNEL" : "CHANNELS");
   p.label(t, r.x + 6, r.y + r.h / 2, r);
   if (s.scan.est_pass_seconds) {       // an estimate (channels x settle + dwell), labelled as one
     const unsigned sec = s.scan.est_pass_seconds;
@@ -220,7 +233,6 @@ void draw_reason(Paint& p, Rect r, const Snapshot& s, const UiState& u) {
   const Reason why = pick_reason(s, u);
   char t[64];
   if (why.d != Disabled::none) { std::snprintf(t, sizeof(t), "%s: %s", why.what, disabled_text(why.d)); p.text(t, r.x + 6, r.y + r.h / 2, kAmber, 2, r); }
-  else p.label("Sync is not identity: only a validated event counts", r.x + 6, r.y + r.h / 2, r);
 }
 struct BtnSpec { const char* label; bool enabled; bool selected; };
 BtnSpec button_spec(int w, const Snapshot& s, const UiState& u) {
@@ -231,7 +243,7 @@ BtnSpec button_spec(int w, const Snapshot& s, const UiState& u) {
     case w_hold: return {s.scan_on_hold ? "RESUME" : "HOLD", action_state(ActionKind::toggle_hold, s, u).enabled, s.scan_on_hold};
     case w_skip: return {"SKIP", action_state(ActionKind::skip_frequency, s, u).enabled, false};
     case w_save: return {"SAVE", action_state(ActionKind::save_channel, s, u).enabled, false};
-    case w_prev: return {"< PLAN", action_state(ActionKind::plan_prev, s, u).enabled, false};
+    case w_prev: return {"PLAN", true, plan_picker_shown(s, u)};
     case w_discover: return {"DISCOVER", true, false};
     default:     return {"PLAN >", action_state(ActionKind::plan_next, s, u).enabled, false};
   }
@@ -288,7 +300,7 @@ uint32_t sig_detail(const Snapshot& s, const UiState& u) {
 void draw_detail(Paint& p, Rect r, const Snapshot& s, const UiState& u) {
   p.g.fillRect(r.x, r.y, r.w, r.h, kPanel);
   if (u.selected_scan_hit >= s.scan_hit_count || u.selected_scan_hit >= kScanHits) {
-    p.label("SELECT A DISCOVERED SIGNAL", r.x + 8, r.y + 18, r); return;
+    p.label("TAP A SIGNAL ABOVE FOR DETAILS", r.x + 8, r.y + 18, r); return;
   }
   const ScanHit& h = s.scan_hits[u.selected_scan_hit];
   const bool ident = h.evidence == Evidence::identity_valid;
@@ -328,15 +340,69 @@ void draw_mode(Paint& p, Rect r, const Snapshot& s) {
   p.text(m.name, r.x + 18, r.y + r.h / 2, m.color, 3, r);
   p.text(m.state, r.x + 310, r.y + r.h / 2, kWhite, 2, r);   // a fixed column: the longest name (16 characters at 18 px) ends before it
 }
-uint32_t sig_trace(const Snapshot& s) { Hash h; h.u32(s.rf_trace_on && live_common::scan_is_running(s)); for (size_t i = 0; i < Snapshot::kFollowTrace; ++i) h.u32(s.follow_trace[i]); return h.h; }
-void draw_trace(Paint& p, Rect r, const Snapshot& s) { live_common::rf_trace(p, s, r, s.rf_trace_on && live_common::scan_is_running(s)); }   // real receiver data, no pre-clear: every bar is overdrawn whole
+uint32_t sig_trace(const Snapshot& s, const UiState& u) { Hash h; h.u32(s.rf_trace_on && live_common::scan_is_running(s)); for (size_t i = 0; i < Snapshot::kFollowTrace; ++i) h.u32(s.follow_trace[i]); h.u32(sig_reason(s, u)); return h.h; }
+void draw_trace(Paint& p, Rect r, const Snapshot& s, const UiState& u) {
+  live_common::rf_trace(p, s, r, s.rf_trace_on && live_common::scan_is_running(s));   // real receiver data, no pre-clear: every bar is overdrawn whole
+  const Reason why = pick_reason(s, u);                                              // why a control is off: drawn over the top of the strip, never a standing sentence
+  if (why.d != Disabled::none) {
+    char t[64]; std::snprintf(t, sizeof(t), "%s: %s", why.what, disabled_text(why.d));
+    p.fillRect(r.x, r.y, r.w, 26, kPanel);
+    p.text(t, r.x + 6, r.y + 13, kAmber, 2, r);
+  }
+}
+// ---- the plan picker (right-hand card): which scan plan to use, before the scan starts ----
+// Two lines of at most 32 characters (the card is 406 px wide at 12 px a character).
+void plan_blurb(const Snapshot& s, const char*& l1, const char*& l2) {
+  if (std::strncmp(s.scan.plan_name, "MONITOR", 7) == 0) { l1 = "Visits the systems DISCOVERY"; l2 = "already found."; }
+  else if (std::strncmp(s.scan.plan_name, "SAVED LIST", 10) == 0) { l1 = "Visits the channels you saved."; l2 = ""; }
+  else { l1 = "Sweeps every channel in this"; l2 = "range. Slow, finds new systems."; }
+}
+uint32_t sig_picker(const Snapshot& s, const UiState& u) {
+  Hash h; h.u32(plan_picker_shown(s, u)); h.str(s.scan.plan_name); h.u32(static_cast<uint32_t>(s.scan.mode)); h.u32(s.scan.plan_option | (s.scan.plan_options << 8));
+  h.u32(s.scan.planned); h.u32(s.scan.est_pass_seconds);
+  h.u32(action_state(ActionKind::plan_prev, s, u).enabled); h.u32(action_state(ActionKind::plan_next, s, u).enabled);
+  h.u32(static_cast<uint32_t>(action_state(ActionKind::plan_next, s, u).reason)); return h.h;
+}
+void draw_picker(Paint& p, const Snapshot& s, const UiState& u) {
+  const Geometry g = scan_layout::geometry(u.density);
+  const Rect r = g.picker;
+  p.g.fillRect(r.x, r.y, r.w, r.h, kPanel);
+  char t[80];
+  if (s.scan.mode == ScanMode::unavailable) {                                       // no scanner yet: the same layout, every control off, and the reason
+    p.label("NO PLAN SELECTED", r.x + 8, r.y + 18, r);
+    p.label("Nothing to scan yet: the saved", r.x + 8, r.y + 52, r);
+    p.label("list is empty or the receiver", r.x + 8, r.y + 80, r);
+    p.label("is not ready. Pick a plan with", r.x + 8, r.y + 108, r);
+    p.label("PREV and NEXT.", r.x + 8, r.y + 136, r);
+    p.button("< PREV", g.pick_prev, action_state(ActionKind::plan_prev, s, u).enabled);
+    p.button("NEXT >", g.pick_next, action_state(ActionKind::plan_next, s, u).enabled);
+    p.button("DONE", g.pick_done, true);
+    return;
+  }
+  if (s.scan.plan_options > 1) std::snprintf(t, sizeof(t), "PLAN %u OF %u", static_cast<unsigned>(s.scan.plan_option) + 1u, static_cast<unsigned>(s.scan.plan_options));
+  else std::snprintf(t, sizeof(t), "ONE PLAN");
+  p.label(t, r.x + 8, r.y + 16, r);
+  p.text(s.scan.plan_name[0] ? s.scan.plan_name : "-", r.x + 8, r.y + 48, kWhite, 2, r);
+  std::snprintf(t, sizeof(t), "%s  %u %s", scan_mode_name(s.scan.mode), static_cast<unsigned>(s.scan.planned), s.scan.planned == 1 ? "CHANNEL" : "CHANNELS");
+  p.text(t, r.x + 8, r.y + 80, kCyan, 2, r);
+  if (s.scan.est_pass_seconds) { std::snprintf(t, sizeof(t), "ONE PASS ABOUT %u:%02u", static_cast<unsigned>(s.scan.est_pass_seconds / 60), static_cast<unsigned>(s.scan.est_pass_seconds % 60)); p.label(t, r.x + 8, r.y + 108, r); }
+  const char *b1, *b2;
+  plan_blurb(s, b1, b2);
+  p.label(b1, r.x + 8, r.y + 140, r);
+  p.label(b2, r.x + 8, r.y + 168, r);
+  const ActionState pv = action_state(ActionKind::plan_prev, s, u), nx = action_state(ActionKind::plan_next, s, u);
+  p.button("< PREV", g.pick_prev, pv.enabled);
+  p.button("NEXT >", g.pick_next, nx.enabled);
+  p.button("DONE", g.pick_done, true);
+  if (!pv.enabled && !nx.enabled) p.text(disabled_text(nx.reason), r.x + 8, g.pick_prev.y - 18, kAmber, 2, r);
+}
 Rect rect_of(const Geometry& g, int w) {
   switch (w) {
     case w_status:return g.status; case w_freq:return g.freq; case w_plan:return g.plan; case w_bar:return g.bar;
     case w_counts:return g.counts; case w_ladder:return g.ladder; case w_reason:return g.reason;
     case w_start:return g.start; case w_hold:return g.hold; case w_skip:return g.skip; case w_save:return g.save;
     case w_prev:return g.plan_prev; case w_next:return g.plan_next; case w_discover:return g.discover; case w_detail:return g.detail;
-    case w_mode:return g.mode; case w_trace:return g.trace;
+    case w_mode:return g.mode; case w_trace:return g.trace; case w_picker:return g.picker;
     default:return g.row[w - w_row0];
   }
 }
@@ -346,7 +412,7 @@ uint32_t signature(int w, const Snapshot& s, const UiState& u, const Geometry& g
     case w_counts:return sig_counts(s); case w_ladder:return sig_ladder(s); case w_reason:return sig_reason(s, u);
     case w_start:case w_hold:case w_skip:case w_save:case w_prev:case w_next:case w_discover:return sig_button(w, s, u);
     case w_detail:return sig_detail(s, u);
-    case w_mode:return sig_mode(s); case w_trace:return g.trace.h ? sig_trace(s) : 0u;
+    case w_mode:return sig_mode(s); case w_trace:return g.trace.h ? sig_trace(s, u) : 0u; case w_picker:return sig_picker(s, u);
     default:return sig_row(static_cast<size_t>(w - w_row0), s, u);
   }
 }
@@ -362,7 +428,8 @@ void draw_widget(int w, Paint& p, Rect r, const Snapshot& s, const UiState& u) {
     case w_start:case w_hold:case w_skip:case w_save:case w_prev:case w_next:case w_discover:draw_button(p, r, w, s, u); break;
     case w_detail:draw_detail(p, r, s, u); break;
     case w_mode:draw_mode(p, r, s); break;
-    case w_trace:draw_trace(p, r, s); break;
+    case w_trace:draw_trace(p, r, s, u); break;
+    case w_picker:draw_picker(p, s, u); break;
     default:draw_row(p, r, static_cast<size_t>(w - w_row0), s, u); break;
   }
 }
@@ -404,19 +471,31 @@ int ScanView::paint(lgfx::LovyanGFX& display, const Snapshot& s, const UiState& 
   Paint p{display};
   const Geometry g = scan_layout::geometry(u.density);
   int painted = 0;
-  if (force) {   // static layout: cards, titles, the progress bar outline, the footer note. Painted once per entry.
-    p.card(g.a); p.card(g.b);
-    p.title("DISCOVERED SIGNALS", g.b.x + 18, g.list_title_y, g.b);
-    p.title("SELECTED SIGNAL", g.b.x + 18, g.detail_title_y, g.b);
-    p.label("Candidates are never identities.", g.b.x + 18, g.footer_y, g.b);
-    display.drawRoundRect(g.bar.x, g.bar.y, g.bar.w, g.bar.h, 3, kEdge);
+  const bool pick = plan_picker_shown(s, u);
+  const bool right_changed = force || pick != picker_shown_;      // the right-hand card swaps between the plan picker and the signal list
+  if (right_changed) {   // static layout: cards, titles, the progress bar outline, the footer note. Painted once per entry (the right card again when it swaps).
+    if (force) p.card(g.a);
+    p.card(g.b);
+    if (pick) {
+      p.title("SELECT SCAN PLAN", g.b.x + 18, g.list_title_y, g.b);
+      p.label("Pick a plan, then START SCAN.", g.b.x + 18, g.footer_y, g.b);
+    } else {
+      p.title("DISCOVERED SIGNALS", g.b.x + 18, g.list_title_y, g.b);
+      p.title("SIGNAL DETAILS", g.b.x + 18, g.detail_title_y, g.b);
+      p.label("Candidates are never identities.", g.b.x + 18, g.footer_y, g.b);
+    }
+    if (force) display.drawRoundRect(g.bar.x, g.bar.y, g.bar.w, g.bar.h, 3, kEdge);
+    picker_shown_ = pick;
   }
   for (int w = 0; w < w_count; ++w) {
+    const bool in_right = (w >= w_row0);                          // the signal rows, the details and the plan picker live in the right-hand card
+    if (in_right && (w == w_picker) != pick) continue;           // only the layout that is showing
     const uint32_t sg = signature(w, s, u, g);
-    if (!force && sg == sig_[w]) continue;
+    if (!(force || (in_right && right_changed)) && sg == sig_[w]) continue;
     sig_[w] = sg;
     if (w == w_trace && !g.trace.h) continue;     // no room for the strip in the analysis density
     const Rect r = rect_of(g, w);
+    if (r.w <= 0 || r.h <= 0) continue;            // a widget this density does not have
 #if defined(ESP_PLATFORM)
     if (w != w_trace && r.w > 0 && r.h > 0) {
       if (auto* spr = sprite_for(r)) {
@@ -448,15 +527,21 @@ Action ScanView::touch(int32_t x, int32_t y, const Snapshot& s, const UiState& u
   using layout::Rect;
   const Geometry g = scan_layout::geometry(u.density);
   struct B { Rect r; ActionKind k; };
+  const bool pick = plan_picker_shown(s, u);
   const B buttons[] = {{g.start, ActionKind::scan}, {g.hold, ActionKind::toggle_hold}, {g.skip, ActionKind::skip_frequency},
-                       {g.save, ActionKind::save_channel}, {g.plan_prev, ActionKind::plan_prev}, {g.plan_next, ActionKind::plan_next},
+                       {g.save, ActionKind::save_channel}, {g.plan_prev, ActionKind::toggle_plan},
                        {g.discover, ActionKind::open_discover}};
+  if (pick) {                                                       // the plan picker's own buttons
+    if (g.pick_prev.contains(x, y)) return action_state(ActionKind::plan_prev, s, u).enabled ? Action{ActionKind::plan_prev, 0} : Action{};
+    if (g.pick_next.contains(x, y)) return action_state(ActionKind::plan_next, s, u).enabled ? Action{ActionKind::plan_next, 0} : Action{};
+    if (g.pick_done.contains(x, y)) return {ActionKind::toggle_plan, 0};
+  }
   for (const B& b : buttons)
     if (b.r.contains(x, y)) {
       if (!action_state(b.k, s, u).enabled) return {};      // a disabled control does nothing; the screen says why
       return {b.k, b.k == ActionKind::save_channel ? u.selected_scan_hit : static_cast<uint8_t>(0)};
     }
-  const unsigned n = std::min<unsigned>(s.scan_hit_count, kScanHits);
+  const unsigned n = pick ? 0u : std::min<unsigned>(s.scan_hit_count, kScanHits);
   for (unsigned i = 0; i < n; ++i)
     if (g.row[i].contains(x, y)) return {ActionKind::select_scan_hit, static_cast<uint8_t>(i)};
   return {};
