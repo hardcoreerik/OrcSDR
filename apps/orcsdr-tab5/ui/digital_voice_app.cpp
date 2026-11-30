@@ -1627,6 +1627,8 @@ void apply_radio_action(State& st, const Action& a) {
     case ActionKind::scan:
       if (st.disc_phase) stop_discover(st);
       else if (st.scanner.active()) stop_scan(st);
+      else if (st.db.system_count() == 0 && st.saved_n == 0 && st.band_mask != 0 && receiver_ok_for_discover(st))
+        apply_radio_action(st, Action{ActionKind::discover_start, 1});        // nothing is known yet and nothing was saved: there is nothing to listen on, so DISCOVER first (FAST)
       else (void)start_scan(st);
       break;
     case ActionKind::toggle_hold: st.scanner.toggle_manual_hold(); break;

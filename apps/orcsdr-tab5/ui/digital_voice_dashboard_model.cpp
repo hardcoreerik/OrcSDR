@@ -244,7 +244,7 @@ ActionState action_state(ActionKind kind, const Snapshot& s, const UiState& u) {
 bool plan_picker_shown(const Snapshot& s, const UiState& u) {
   if (u.plan_view == 1) return true;
   if (u.plan_view == 2) return false;
-  const bool running = s.scan.phase == ScanPhase::settling || s.scan.phase == ScanPhase::scanning || s.scan.phase == ScanPhase::holding || s.scan.phase == ScanPhase::paused;
+  const bool running = s.scan.phase == ScanPhase::settling || s.scan.phase == ScanPhase::scanning || s.scan.phase == ScanPhase::holding || s.scan.phase == ScanPhase::paused || s.discover_running;
   return !running && s.scan_hit_count == 0;
 }
 bool trusted_identity(const Snapshot& s) {

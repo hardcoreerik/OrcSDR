@@ -240,7 +240,7 @@ struct BtnSpec { const char* label; bool enabled; bool selected; };
 BtnSpec button_spec(int w, const Snapshot& s, const UiState& u) {
   const bool run = running(s);
   switch (w) {
-    case w_start: return {run && s.scan.phase != ScanPhase::paused ? "STOP SCAN" : run ? "STOP SCAN" : "START SCAN",
+    case w_start: return {run || s.discover_running ? "STOP SCAN" : "START SCAN",
                           action_state(ActionKind::scan, s, u).enabled, false};
     case w_hold: return {s.scan_on_hold ? "RESUME" : "HOLD", action_state(ActionKind::toggle_hold, s, u).enabled, s.scan_on_hold};
     case w_skip: return {"SKIP", action_state(ActionKind::skip_frequency, s, u).enabled, false};

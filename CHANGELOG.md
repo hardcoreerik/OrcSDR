@@ -6,6 +6,7 @@ This is the **project-level release and current-source index**. It links the aut
 
 ### Digital Voice
 
+- START SCAN with nothing discovered and no saved channels now starts a FAST discovery instead of an empty scan; while a discovery runs the button reads STOP SCAN and the right card shows the discovered signals. Verified on COM39.
 - DISCOVER is now its own tab (the first of seven: DISCOVER, SCAN, LIVE, LAST HEARD, SYSTEMS, SIGNAL, SETUP). On SCAN the plan picker is renamed SELECT SCAN TYPE (the PLAN button is TYPE), and while no system has been discovered the DISCOVER button is highlighted and the screen says DISCOVER FIRST. Host tests pass; flashed to both Tab5s.
 - SCAN screen: START, HOLD, SKIP, SAVE, PLAN and DISCOVER now sit right under the frequency, the RF level strip is about twice as tall, and the standing 'Sync is not identity' sentence is gone. The PLAN button opens a plan picker in the right-hand card (SELECT SCAN PLAN with PREV, NEXT, DONE) that gives way to the discovered signals once a scan starts; 'Selected signal' is now 'Signal details'. Fixed a first-run defect: with no saved channel list the scanner had no plan and the screen said 'scanner not connected'; it now starts on MY BANDS. Host tests pass; flashed to both Tab5s.
 - LIVE monitor real DMR Signal Diagnostics (`d1_bridge`, `dv_voice_audio`, `dv_radio`, `digital_voice_live_monitor`, `digital_voice_app`):
