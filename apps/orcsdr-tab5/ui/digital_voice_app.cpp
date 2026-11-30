@@ -2167,6 +2167,11 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
                   static_cast<unsigned long>(have ? st.spec.channel_hz : 0u), static_cast<unsigned long>(have ? st.spec.center_hz : 0u),
                   static_cast<unsigned>(have ? st.spec.fft_size : 0u), static_cast<unsigned>(have ? st.spec.rbw_hz : 0u), static_cast<unsigned long>(dv_spectrum::input_drops()));
     write_line(line);
+    const uint32_t pn = signal_view::g_prof_n ? signal_view::g_prof_n : 1u;      // average microseconds per graph repaint: trace compose, trace+waterfall+small split
+    std::snprintf(line, sizeof(line), "RTL_DV_SPEC_PROF repaints=%lu trace_us=%lu spectrum_rest_us=%lu small_plots_us=%lu", static_cast<unsigned long>(signal_view::g_prof_n),
+                  static_cast<unsigned long>(signal_view::g_prof_us[0] / pn), static_cast<unsigned long>(signal_view::g_prof_us[1] / pn), static_cast<unsigned long>(signal_view::g_prof_us[2] / pn));
+    write_line(line);
+    signal_view::g_prof_us[0] = signal_view::g_prof_us[1] = signal_view::g_prof_us[2] = 0; signal_view::g_prof_n = 0;
     return true;
   }
   if (std::strcmp(arg, "STATUS") == 0) {

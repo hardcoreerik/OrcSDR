@@ -76,7 +76,7 @@ void configure(uint32_t channel_hz) {
   c.span_hz = dv_radio::kStreamRate;
   c.sample_rate_sps = dv_radio::kStreamRate;
   c.fft_size = 512;                    // 512 points: 2.1 ms of IQ, RBW about 700 Hz, half the work of 1024 on a core the decoder front end shares
-  c.interval_ms = 100;                 // about 10 frames a second: bounded work, plenty for a waterfall
+  c.interval_ms = 50;                  // about 20 frames a second: bounded work (512-point FFT), smooth enough for a scrolling waterfall
   c.dc_guard_bins = 3;
   c.measurement_bandwidth_hz = 0;
   rf_analysis::set_config(c);

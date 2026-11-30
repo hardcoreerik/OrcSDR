@@ -21,12 +21,21 @@
 #include <cstring>
 #if defined(ESP_PLATFORM)
 #include <esp_heap_caps.h>
+#include <esp_timer.h>
 #else
 #include <cstdlib>
 #endif
 
 namespace orcsdr::digital_voice_ui::signal_view {
 using layout::Rect;
+// Where a graph repaint spends its time (microseconds summed over repaints): the trace, the waterfall, the three small plots. RTL_DV SPEC prints them.
+inline uint64_t g_prof_us[3] = {0, 0, 0};
+inline uint32_t g_prof_n = 0;
+#if defined(ESP_PLATFORM)
+inline uint64_t prof_now() { return static_cast<uint64_t>(esp_timer_get_time()); }
+#else
+inline uint64_t prof_now() { return 0; }
+#endif
 using namespace paint;
 using live_monitor::PlotData;
 
@@ -39,7 +48,8 @@ constexpr Rect header{kPlotX, 166, kPlotW, 20};
 constexpr Rect trace{kPlotX, 190, kPlotW, 100};
 constexpr Rect freq_labels{kPlotX - 30, 292, 804, 20};
 constexpr Rect waterfall{kPlotX, 314, kPlotW, 136};
-constexpr unsigned kRows = 68;                                  // waterfall history: 68 rows x 2 px
+constexpr int kRowPx = 1;                                       // one pixel per row: the waterfall scrolls in the finest step the display has
+constexpr unsigned kRows = static_cast<unsigned>(waterfall.h / kRowPx);   // waterfall history: 136 rows
 constexpr Rect small_card(unsigned i) { return {20 + static_cast<int>(i) * 287, 466, 276, 170}; }
 constexpr Rect small_plot(unsigned i) { return {small_card(i).x + 10, small_card(i).y + 34, 256, 100}; }
 // Floor and ceiling of the power axis, tenths of dBFS (the 8-bit ADC full scale: relative, not dBm at the antenna).
@@ -207,11 +217,15 @@ struct Canvas {
 };
 
 class Plots {
-  uint8_t* history_ = nullptr;                         // kRows x hi_bins (17 KiB, PSRAM), newest row at head_-1
+  uint8_t* history_ = nullptr;                         // kRows x hi_bins (34 KiB, PSRAM), newest row at head_-1
+  int16_t smooth_[live_monitor::hi_bins] = {};         // the cyan line: the live spectrum smoothed over a few frames (display only; the waterfall shows the raw bins)
   unsigned count_ = 0, head_ = 0;
   uint32_t epoch_ = 0, seq_ = 0, center_ = 0, span_ = 0, channel_ = 0, drawn_seq_ = 0, last_ms_ = 0, drawn_sym_seq_ = 0;
   bool initialized_ = false, ok_ = false, scanning_ = false;
   unsigned drawn_sym_kind_ = 99;
+  uint64_t t_trace_ = 0;                               // microseconds the last trace composition took (profiling)
+  unsigned wf_top_ = 0;                                // the waterfall sprite is a ring: this row of it is the newest (no scrolling, no copying)
+  uint32_t last_small_ms_ = 0;                         // the three small plots repaint at most ten times a second
   unsigned pending_ = 0;                               // waterfall rows added since the waterfall sprite was last brought up to date
   bool rebuild_ = true;                                // the waterfall sprite must be rebuilt from the history (reset, new stream, entry)
 #if defined(ESP_PLATFORM)
@@ -295,6 +309,7 @@ class Plots {
     const bool hop = hopping(s);
     const bool stream_changed = !initialized_ || epoch_ != d.epoch || center_ != d.center_hz || span_ != d.span_hz || channel_ != d.channel_hz;
     if (stream_changed || !ok) { count_ = head_ = 0; pending_ = 0; rebuild_ = true; }
+    const bool fresh_frame = ok && (stream_changed || seq_ != d.spectrum_seq);
     if (ok && (stream_changed || seq_ != d.spectrum_seq)) {
       uint8_t* r = history_ + static_cast<size_t>(head_) * live_monitor::hi_bins;
       for (unsigned i = 0; i < live_monitor::hi_bins; ++i) r[i] = static_cast<uint8_t>(intensity(d.spec_live[i]));
@@ -302,17 +317,27 @@ class Plots {
       count_ = std::min(count_ + 1, kRows);
       ++pending_;
       seq_ = d.spectrum_seq;
+      for (unsigned i = 0; i < live_monitor::hi_bins; ++i)          // smoothing: 60 percent of the way to the new value, restarted with every new stream
+        smooth_[i] = stream_changed || count_ == 1 ? d.spec_live[i] : static_cast<int16_t>(smooth_[i] + (d.spec_live[i] - smooth_[i]) * 3 / 5);
     }
-    const bool due = static_cast<uint32_t>(d.now_ms - last_ms_) >= 90u;          // graphs repaint at most about ten times a second
+    (void)fresh_frame;
+    const bool due = static_cast<uint32_t>(d.now_ms - last_ms_) >= 45u;          // graphs repaint at most about twenty times a second
     const bool state_moved = force || stream_changed || ok != ok_ || hop != scanning_;
     const bool new_row = ok && seq_ != drawn_seq_;
     const unsigned kind = locked_ok(s, d) ? 2 : raw_ok(d) ? 1 : 0;
     const bool sym_moved = kind != drawn_sym_kind_ || (kind != 0 && d.symbol_seq != drawn_sym_seq_);
     if (state_moved || (due && (new_row || sym_moved || (s.rf_trace_on && live_monitor::running(s))))) {
+      const uint64_t t0 = prof_now();
       draw_spectrum(g, s, d, ok, hop, state_moved);
-      draw_level(g, s);
-      draw_symbols(g, d, kind);
-      draw_iq(g, d, ok);
+      const uint64_t t1 = prof_now();
+      if (state_moved || sym_moved || static_cast<uint32_t>(d.now_ms - last_small_ms_) >= 100u) {
+        draw_level(g, s);
+        draw_symbols(g, d, kind);
+        draw_iq(g, d, ok);
+        last_small_ms_ = d.now_ms;
+      }
+      const uint64_t t2 = prof_now();
+      g_prof_us[0] += t_trace_; g_prof_us[1] += (t1 - t0) - t_trace_; g_prof_us[2] += t2 - t1; ++g_prof_n;
       drawn_seq_ = seq_;
       drawn_sym_seq_ = d.symbol_seq;
       drawn_sym_kind_ = kind;
@@ -350,6 +375,8 @@ class Plots {
       }
     }
     // The trace is composed off screen and pushed once.
+    const uint64_t tt0 = prof_now();
+    t_trace_ = 0;
     Canvas c = open(g, 0, trace);
     c.fillRect(trace.x, trace.y, trace.w, trace.h, kBg);
     if (!ok) {
@@ -366,7 +393,7 @@ class Plots {
       const int x = trace.x + static_cast<int>(i) * kBinPx;
       const int ya = ty(d.spec_avg[i]);
       c.fillRect(x, ya, kBinPx, trace.y + trace.h - ya, kSelected);
-      const int yl = ty(d.spec_live[i]);
+      const int yl = ty(smooth_[i]);
       if (prev_y >= 0) c.drawLine(x - kBinPx, prev_y, x, yl, kCyan); else c.drawPixel(x, yl, kCyan);
       prev_y = yl;
       c.drawPixel(x + 1, ty(d.spec_peak[i]), kAmber);
@@ -380,6 +407,7 @@ class Plots {
     }
     if (xc >= 0) c.drawFastVLine(xc, trace.y, trace.h, kWhite);
     if (xt >= 0) for (int y = trace.y; y < trace.y + trace.h; y += 8) c.drawFastVLine(xt, y, 2, kMuted);
+    t_trace_ = prof_now() - tt0;
     close(g, 0, trace, c);
     // The waterfall. On the device it lives in a sprite: a new frame scrolls it down two pixels, writes the newest row at the top and pushes the
     // sprite once (a handful of milliseconds, nothing blanked on screen). Off the device (host tests) every row is overwritten in place.
@@ -395,24 +423,31 @@ class Plots {
     if (auto* w = sprite(4, kPlotW, waterfall.h)) {
       if (statics || rebuild_) {
         w->fillRect(0, 0, kPlotW, waterfall.h, kBg);
-        for (unsigned r = 0; r < count_; ++r) { make_line(r); w->pushImage(0, static_cast<int>(r) * 2, kPlotW, 1, line); w->pushImage(0, static_cast<int>(r) * 2 + 1, kPlotW, 1, line); }
+        wf_top_ = 0;
+        for (unsigned r = 0; r < count_; ++r) { make_line(r); w->pushImage(0, static_cast<int>(r) * kRowPx, kPlotW, kRowPx, line); }
       } else if (pending_) {
         const unsigned n = std::min(pending_, count_);
-        w->scroll(0, static_cast<int>(2 * n));
-        for (unsigned r = 0; r < n; ++r) { make_line(r); w->pushImage(0, static_cast<int>(r) * 2, kPlotW, 1, line); w->pushImage(0, static_cast<int>(r) * 2 + 1, kPlotW, 1, line); }
+        for (unsigned k = n; k-- > 0;) {                          // oldest of the new rows first: the newest ends up on top
+          wf_top_ = (wf_top_ + kRows - 1) % kRows;
+          make_line(k);
+          w->pushImage(0, static_cast<int>(wf_top_) * kRowPx, kPlotW, kRowPx, line);
+        }
       }
       pending_ = 0; rebuild_ = false;
-      w->pushSprite(&g, waterfall.x, waterfall.y);
+      // The ring goes to the display in two pieces (newest row to the end, then the wrap-around): no copy inside the sprite.
+      const uint16_t* buf = static_cast<const uint16_t*>(w->getBuffer());
+      const int top_rows = static_cast<int>(kRows - wf_top_);
+      g.pushImage(waterfall.x, waterfall.y, kPlotW, top_rows, buf + static_cast<size_t>(wf_top_) * kPlotW);
+      if (wf_top_) g.pushImage(waterfall.x, waterfall.y + top_rows, kPlotW, static_cast<int>(wf_top_), buf);
       return;
     }
 #endif
     for (unsigned r = 0; r < kRows; ++r) {
       if (r < count_) {
         make_line(r);
-        g.pushImage(waterfall.x, waterfall.y + static_cast<int>(r) * 2, kPlotW, 1, line);
-        g.pushImage(waterfall.x, waterfall.y + static_cast<int>(r) * 2 + 1, kPlotW, 1, line);
+        g.pushImage(waterfall.x, waterfall.y + static_cast<int>(r) * kRowPx, kPlotW, kRowPx, line);
       } else if (statics || r == count_) {                  // rows nobody measured yet: blank them once (or as the history first grows)
-        g.fillRect(waterfall.x, waterfall.y + static_cast<int>(r) * 2, kPlotW, 2, kBg);
+        g.fillRect(waterfall.x, waterfall.y + static_cast<int>(r) * kRowPx, kPlotW, kRowPx, kBg);
       }
     }
     pending_ = 0; rebuild_ = false;
@@ -466,10 +501,10 @@ class Plots {
     } else {
       auto yv = [&](int v) { return r.y + r.h / 2 - v * (r.h / 2 - 2) / 127; };
       const unsigned n = d.iq_count;
-      for (unsigned i = 1; i < n; ++i) {
-        const int x0 = r.x + static_cast<int>(i - 1) * (r.w - 1) / (static_cast<int>(n) - 1), x1 = r.x + static_cast<int>(i) * (r.w - 1) / (static_cast<int>(n) - 1);
-        c.drawLine(x0, yv(d.iq_i[i - 1]), x1, yv(d.iq_i[i]), kCyan);
-        c.drawLine(x0, yv(d.iq_q[i - 1]), x1, yv(d.iq_q[i]), kAmber);
+      for (unsigned i = 2; i < n; i += 2) {                    // every other point: 127 segments are plenty for 256 pixels
+        const int x0 = r.x + static_cast<int>(i - 2) * (r.w - 1) / (static_cast<int>(n) - 1), x1 = r.x + static_cast<int>(i) * (r.w - 1) / (static_cast<int>(n) - 1);
+        c.drawLine(x0, yv(d.iq_i[i - 2]), x1, yv(d.iq_i[i]), kCyan);
+        c.drawLine(x0, yv(d.iq_q[i - 2]), x1, yv(d.iq_q[i]), kAmber);
       }
       c.text("I", r.x + 4, r.y + 8, kCyan, 1);
       c.text("Q", r.x + 16, r.y + 8, kAmber, 1);

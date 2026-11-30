@@ -342,13 +342,13 @@ int main(){
     FCHK(host_stub::contains("SIGNAL SUMMARY")&&host_stub::contains("-19.8 REL dB")&&host_stub::contains("PEAK")&&host_stub::contains("NOISE FLOOR")&&host_stub::contains("CHANNEL SNR"));
     FCHK(host_stub::contains("12.50 kHz")&&host_stub::contains("240 kS/s")&&host_stub::contains("DECODER / IQ DIAGNOSTICS")&&host_stub::contains("CLIPPING"));
     FCHK(host_stub::contains("LEVEL (LIVE)")&&host_stub::contains("SYMBOLS")&&host_stub::contains("I / Q SCOPE")&&host_stub::contains("NOT LOCKED")&&!host_stub::contains("NOT SAMPLING"));
-    FCHK(host_stub::contains("TUNER 464.3025 MHz")&&host_stub::contains("CH 464.3625 MHz")&&host_stub::pushed_images>=2);
+    FCHK(host_stub::contains("TUNER 464.3025 MHz")&&host_stub::contains("CH 464.3625 MHz")&&host_stub::pushed_images>=1);
     FCHK(host_stub::full_clear_count==0&&!host_stub::out_of_bounds);
     // a new frame adds one waterfall row; no card is refilled and nothing is blanked first
     ++pd.spectrum_seq;pd.now_ms=1100;pd.spectrum_ms=1100;show();
-    FCHK(host_stub::pushed_images>=4&&host_stub::full_clear_count==0&&!host_stub::out_of_bounds);
+    FCHK(host_stub::pushed_images>=2&&host_stub::full_clear_count==0&&!host_stub::out_of_bounds);
     for(const auto& c:host_stub::calls) FCHK(!((c.kind==host_stub::Prim::round_fill||c.kind==host_stub::Prim::round_line)&&c.w>=100));
-    // faster than ten frames a second: the screen is not repainted for every one of them
+    // faster than twenty frames a second: the screen is not repainted for every one of them
     ++pd.spectrum_seq;pd.now_ms=1120;pd.spectrum_ms=1120;show();
     FCHK(host_stub::pushed_images==0);
     // the decoder's carrier offset is shown when it measured one, the spectrum's own estimate otherwise
@@ -366,10 +366,10 @@ int main(){
     pd.now_ms=2300;++ss.revision;show();FCHK(host_stub::contains("NO SPECTRUM (NO FRESH IQ FOR THIS CHANNEL)")&&host_stub::contains("NO FRESH IQ")&&host_stub::pushed_images==0);
     // hopping between channels: one waterfall cannot belong to one station
     ss.follow_active=false;ss.scan.phase=ScanPhase::scanning;pd.now_ms=2400;pd.spectrum_ms=2400;++pd.spectrum_seq;pd.epoch=6;pd.spectrum_epoch=6;pd.symbol_epoch=6;pd.symbol_ms=2400;++ss.revision;show();
-    FCHK(host_stub::pushed_images==2);                                             // the new epoch started the history over: one row
+    FCHK(host_stub::pushed_images==1);                                             // the new epoch started the history over: one row
     // a new epoch starts the history over again, and the header names the real tuner centre
     ss.follow_active=true;ss.scan.phase=ScanPhase::holding;pd.epoch=7;pd.spectrum_epoch=7;pd.symbol_epoch=7;pd.now_ms=2500;pd.spectrum_ms=2500;pd.symbol_ms=2500;++pd.spectrum_seq;++ss.revision;show();
-    FCHK(host_stub::pushed_images==2&&host_stub::contains("TUNER 464.3025 MHz"));
+    FCHK(host_stub::pushed_images==1&&host_stub::contains("TUNER 464.3025 MHz"));
     // analysis density: the same screen, still inside the content area, never a full clear
     su.density=Density::analysis_first;ss.revision+=5;show();FCHK(host_stub::contains("SIGNAL SUMMARY")&&!host_stub::out_of_bounds&&host_stub::full_clear_count==0);
     // leaving and coming back repaints the layout once and the history starts over
