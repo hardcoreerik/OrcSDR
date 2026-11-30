@@ -1,4 +1,10 @@
 # OrcSDR changelog
+## Unreleased â€” Digital Voice protocol expansion review (2026-11-29)
+
+- Added a review of the DMR/NXDN foundation, channelizer filter-risk analysis, discovery persistence compatibility findings, and controlled wideband-discovery A/B procedure (docs/digital-voice/REVIEW_2026-11-29.md).
+- Added protocol-expansion sequencing, front-end fit assessment, metadata-first scope, integration contract, verification gates, and codec licensing questions (docs/digital-voice/PROTOCOL_EXPANSION_PLAN.md).
+- Added protocol readiness matrix (docs/digital-voice/PROTOCOL_STATUS.md) and protocol research notes for P25 Phase 1, YSF, D-STAR, TETRA and dPMR under docs/digital-voice/research/. Existing D-STAR/YSF hard-bit metadata component is host-tested only; no new protocol is represented as Tab5 RF-supported.
+
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
@@ -162,7 +168,7 @@ This is the **project-level release and current-source index**. It links the aut
 - **Also:** shortened "No inference from missing encryption bits" on Live, which was cut off at the panel edge.
 - **Scan list:** the saved scan list had been overwritten with one frequency by the live-hunt test scripts, so the scan sat on 152.1575 MHz. Restored on the Tab5 to 152.1575, 152.685, 152.345 and 153.068 MHz. The test scripts still use `RTL_DV PLAN`, which replaces the saved list; they should not run against a unit used for scanning.
 
-## Unreleased — NXDN: real-air replay results, opaque SACCH reassembly, fetcher fix — 2026-11-25
+## Unreleased ï¿½ NXDN: real-air replay results, opaque SACCH reassembly, fetcher fix ï¿½ 2026-11-25
 
 ## Unreleased â€” NXDN: real-air replay results, opaque SACCH reassembly, fetcher fix â€” 2026-11-25
 
