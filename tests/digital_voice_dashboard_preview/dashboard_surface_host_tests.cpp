@@ -15,7 +15,11 @@ namespace orcsdr::screens {
 bool g_owns=false;
 bool owns(Id id){ return id==Id::digital_voice && g_owns; }
 }
-namespace {int headers=0;void header(){++headers;}}
+namespace {int headers=0;void header(){++headers;}
+int g_pad_result=0;int g_pad_draws=0;const char* g_pad_text="";
+void pad_draw(const char*,const char*,const char*,const char*){++g_pad_draws;}
+int pad_touch(int,int,char* entry,size_t n){std::snprintf(entry,n,"%s",g_pad_text);return g_pad_result;}
+const KeypadOps g_pad{pad_draw,pad_touch};}
 int main(){
   lgfx::LovyanGFX display;
   Surface ui;
@@ -45,6 +49,40 @@ int main(){
   orcsdr::screens::g_owns=false;
   assert(!ui.update(display,scan,false));
   assert(ui.touch(60,550,scan,false).kind==ActionKind::none);
+  // Direct tune: tap the frequency, the shared number pad opens, a typed frequency comes back as a tune action, an impossible one keeps the pad open,
+  // CANCEL closes it. The receiver owner (not the surface) starts the tuning.
+  {
+    orcsdr::screens::g_owns=true;ui.enter();ui.set_keypad(&g_pad);
+    auto ks=demo::make(demo::Case::disconnected);ks.revision=40;ks.follow_active=true;ks.follow_frequency_hz=463400000;ks.can_scan=true;ks.receiver=Receiver::receiving;
+    assert(ui.draw(display,ks,false,header));
+    assert(ui.touch(500,130,ks,false).kind==ActionKind::none&&ui.state().view==View::explore);              // SCAN: not the frequency
+    // SIGNAL tab (tab 5): the frequency is in the strip, large
+    assert(ui.touch(990,675,ks,false).kind==ActionKind::none&&ui.state().view==View::signal);
+    ks.revision=41;host_stub::reset();assert(ui.update(display,ks,false));
+    assert(host_stub::contains("463.400000 MHz")&&host_stub::contains("TAP TO TUNE")&&!host_stub::contains("DISCOVERY FIRST")&&!host_stub::contains("ANALYSIS FIRST"));
+    assert(ui.touch(500,130,ks,false).kind==ActionKind::none&&ui.state().keypad_open);                       // tapping the frequency opens the pad (UI only)
+    g_pad_draws=0;ks.revision=42;assert(ui.update(display,ks,false)&&g_pad_draws==1);
+    ks.revision=43;assert(ui.update(display,ks,false)&&g_pad_draws==1);                                        // drawn once, the pad repaints its own field
+    g_pad_result=1;g_pad_text="463.";assert(ui.touch(300,300,ks,false).kind==ActionKind::none&&ui.state().keypad_open);   // a key
+    g_pad_result=3;g_pad_text="5.0";assert(ui.touch(700,660,ks,false).kind==ActionKind::none&&ui.state().keypad_open&&ui.state().keypad_entry[0]==0);   // 5 MHz is not tunable here
+    g_pad_text="2000";assert(ui.touch(700,660,ks,false).kind==ActionKind::none&&ui.state().keypad_open);
+    g_pad_text="154.6";const Action tune=ui.touch(700,660,ks,false);
+    assert(tune.kind==ActionKind::tune_frequency&&tune.arg==154600000&&!ui.state().keypad_open&&ui.state().view==View::signal);     // SIGNAL stays on SIGNAL
+    g_pad_draws=0;ks.revision=44;host_stub::reset();assert(ui.update(display,ks,false)&&g_pad_draws==0&&host_stub::contains("SIGNAL SUMMARY"));   // the screen is back
+    assert(ui.touch(500,130,ks,false).kind==ActionKind::none&&ui.state().keypad_open);
+    g_pad_result=2;assert(ui.touch(300,660,ks,false).kind==ActionKind::none&&!ui.state().keypad_open);        // CANCEL
+    // LIVE: the big frequency opens the pad too, and a tune from SCAN moves to LIVE
+    assert(ui.touch(460,675,ks,false).kind==ActionKind::none&&ui.state().view==View::live);
+    ks.revision=45;assert(ui.update(display,ks,false));
+    assert(ui.touch(100,220,ks,false).kind==ActionKind::none&&ui.state().keypad_open);
+    g_pad_result=3;g_pad_text="463.4";assert(ui.touch(700,660,ks,false).arg==463400000);
+    assert(ui.touch(280,675,ks,false).kind==ActionKind::none&&ui.state().view==View::explore);
+    ks.revision=46;assert(ui.update(display,ks,false));
+    assert(ui.touch(100,290,ks,false).kind==ActionKind::none&&ui.state().keypad_open);                         // SCAN: the frequency is tappable
+    g_pad_text="462.5625";const Action t2=ui.touch(700,660,ks,false);
+    assert(t2.kind==ActionKind::tune_frequency&&t2.arg==462562500&&ui.state().view==View::live);             // a typed frequency from SCAN lands on LIVE
+    ui.leave();orcsdr::screens::g_owns=false;
+  }
   ui.leave();assert(!ui.active());
   std::puts("PASS ScreenController owner, shared header, overlay, navigation and scan dispatch");
 }

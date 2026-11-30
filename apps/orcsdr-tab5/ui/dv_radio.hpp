@@ -36,6 +36,9 @@ struct Hooks {
   bool (*spawn_worker)(void (*fn)(void*), void* arg) = nullptr;
   void (*join_worker)() = nullptr;
   void (*sleep_ms)(uint32_t ms) = nullptr;
+  // Optional read-only tap on the raw 240 kS/s CU8 block, called on the DSP task after the continuity checks and before channelizing. It must be
+  // non-blocking and allocation-free (the spectrum analyser copies the block and returns). epoch and channel_hz say which stream the block belongs to.
+  void (*raw_iq_tap)(const uint8_t* cu8, size_t bytes, uint32_t epoch, uint32_t channel_hz) = nullptr;
 };
 // ESP-IDF only (dv_radio_task.cpp): fills the three worker hooks with a PSRAM-stack FreeRTOS task pinned to core 0.
 void fill_platform_hooks(Hooks& hooks);

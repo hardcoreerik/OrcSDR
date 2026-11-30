@@ -226,18 +226,20 @@ struct UiState {
   bool info_open = false;      // the (i) help card for the current view is showing instead of the view
   bool discover_pick_mode = false; // DISCOVER: user tapped START DISCOVERY and is choosing FAST / DEEP / EXHAUSTIVE
   uint8_t plan_view = 0;       // SCAN: 0 automatic (the plan picker shows while nothing is scanning and nothing was discovered), 1 picker open, 2 picker closed
+  bool keypad_open = false;    // the shared direct-tune number pad is showing (tap a frequency to open it)
+  char keypad_entry[12] = {};  // what has been typed so far, in MHz
   uint8_t popup = 0;           // LIVE monitor: 0 none, 1 AUDIO, 2 FILTER, 3 TUNE, 4 OPTIONS (presentation only: the popup replaces the right-hand column)
 };
 enum class ActionKind : uint8_t { none, switch_view, selected_history, save_channel, scan, setup_protocol,
                                   toggle_hold, skip_frequency, toggle_density, select_scan_hit,
                                   select_system, page_history, plan_prev, plan_next, set_listen, toggle_save_speech, toggle_band, toggle_save_iq, page_systems,
                                   open_discover, close_discover, discover_start, discover_stop, discover_save, monitor_filter,
-                                  follow_system, follow_stop, toggle_log_data, toggle_info, toggle_popup, toggle_discover_picker, toggle_plan };
+                                  follow_system, follow_stop, toggle_log_data, toggle_info, toggle_popup, toggle_discover_picker, toggle_plan, open_keypad, tune_frequency };
 // Why a control is unavailable, in words the screen can show. `none` = the control is usable.
 enum class Disabled : uint8_t { none, no_receiver, no_plan, not_scanning, no_signal_selected, not_verified, already_saved,
                                 list_full, no_storage, scan_running, single_plan, no_frequency };
 struct ActionState { bool enabled = false; Disabled reason = Disabled::none; };
-struct Action { ActionKind kind = ActionKind::none; uint8_t value = 0; };
+struct Action { ActionKind kind = ActionKind::none; uint8_t value = 0; uint32_t arg = 0; };   // arg: a frequency in Hz for tune_frequency
 const char* protocol_name(Protocol p);
 const char* receiver_name(Receiver r);
 const char* evidence_name(Evidence e);

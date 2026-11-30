@@ -806,6 +806,7 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
   if (reset || gap) g_iq.reset();
   g_last_block_ms.store(t, std::memory_order_release);
   if (!from_replay) g_iq.feed(cu8, bytes);
+  if (!from_replay && g_hooks.raw_iq_tap) g_hooks.raw_iq_tap(cu8, bytes, g_epoch.load(std::memory_order_relaxed), g_channel_hz.load(std::memory_order_relaxed));
   g_blocks.fetch_add(1, std::memory_order_relaxed);
   const size_t pairs_total = bytes / 2;
   g_samples.fetch_add(pairs_total, std::memory_order_relaxed);

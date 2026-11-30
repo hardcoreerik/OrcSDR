@@ -529,6 +529,7 @@ Action ScanView::touch(int32_t x, int32_t y, const Snapshot& s, const UiState& u
   using layout::Rect;
   const Geometry g = scan_layout::geometry(u.density);
   struct B { Rect r; ActionKind k; };
+  if (g.freq.contains(x, y)) return {ActionKind::open_keypad, 0};      // tap the frequency: direct tune
   const bool pick = plan_picker_shown(s, u);
   const B buttons[] = {{g.start, ActionKind::scan}, {g.hold, ActionKind::toggle_hold}, {g.skip, ActionKind::skip_frequency},
                        {g.save, ActionKind::save_channel}, {g.plan_prev, ActionKind::toggle_plan},

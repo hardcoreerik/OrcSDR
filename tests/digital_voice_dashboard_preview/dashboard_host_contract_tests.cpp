@@ -323,6 +323,59 @@ int main(){
       iu.info_open=true;FCHK(apply_ui_action(iu,{ActionKind::switch_view,1},is)&&!iu.info_open);   // switching view closes the card
     }
   }
+  {
+    // SIGNAL: everything on one screen: a real spectrum + waterfall, the RF level history, the symbols, the I/Q scope, and measurements that are
+    // dashes until somebody measured them. Nothing may clear the screen, flicker or draw outside its area.
+    using namespace live_monitor;
+    Dashboard sd;lgfx::LovyanGFX sdisp;UiState su{};su.view=View::signal;su.density=Density::discovery_first;
+    Snapshot ss{};ss.revision=1;ss.receiver=Receiver::receiving;ss.protocol=Protocol::dmr;ss.relative_level_valid=true;ss.relative_level_tenths_db=-198;
+    ss.scan.phase=ScanPhase::holding;ss.follow_active=true;ss.rf_trace_on=true;ss.diagnostics_valid=true;ss.sync_count=12;ss.integrity_frames=7;ss.fec_corrected=3;ss.crc_failures=1;ss.iq_drops=0;
+    for(size_t i=0;i<Snapshot::kFollowTrace;++i)ss.follow_trace[i]=static_cast<uint8_t>(100+(i%7)*5);
+    PlotData pd{};pd.epoch=5;pd.now_ms=1000;pd.spectrum_valid=true;pd.spectrum_epoch=5;pd.spectrum_ms=1000;pd.spectrum_seq=1;
+    pd.center_hz=464302500;pd.span_hz=240000;pd.channel_hz=464362500;pd.floor=-950;pd.ceiling=-150;pd.noise_tenths=-860;pd.rbw_hz=351;pd.clip_permille=2;
+    for(unsigned i=0;i<hi_bins;++i){pd.spec_live[i]=-870;pd.spec_avg[i]=-870;pd.spec_peak[i]=-860;}
+    for(unsigned i=190;i<=196;++i){pd.spec_live[i]=-400;pd.spec_avg[i]=-420;pd.spec_peak[i]=-380;}   // a carrier on the selected channel (+60 kHz = bin 192)
+    pd.iq_count=64;for(unsigned i=0;i<64;++i){pd.iq_i[i]=static_cast<int8_t>(i*2-60);pd.iq_q[i]=static_cast<int8_t>(60-i*2);}
+    sd.set_plot(&pd);
+    auto show=[&](){host_stub::reset();FCHK(sd.present(sdisp,ss,su,true,false));};
+    show();
+    FCHK(host_stub::contains("SIGNAL SUMMARY")&&host_stub::contains("-19.8 REL dB")&&host_stub::contains("PEAK")&&host_stub::contains("NOISE FLOOR")&&host_stub::contains("CHANNEL SNR"));
+    FCHK(host_stub::contains("12.50 kHz")&&host_stub::contains("240 kS/s")&&host_stub::contains("DECODER / IQ DIAGNOSTICS")&&host_stub::contains("CLIPPING"));
+    FCHK(host_stub::contains("LEVEL (LIVE)")&&host_stub::contains("SYMBOLS")&&host_stub::contains("I / Q SCOPE")&&host_stub::contains("NOT LOCKED")&&!host_stub::contains("NOT SAMPLING"));
+    FCHK(host_stub::contains("TUNER 464.3025 MHz")&&host_stub::contains("CH 464.3625 MHz")&&host_stub::pushed_images>=2);
+    FCHK(host_stub::full_clear_count==0&&!host_stub::out_of_bounds);
+    // a new frame adds one waterfall row; no card is refilled and nothing is blanked first
+    ++pd.spectrum_seq;pd.now_ms=1100;pd.spectrum_ms=1100;show();
+    FCHK(host_stub::pushed_images>=4&&host_stub::full_clear_count==0&&!host_stub::out_of_bounds);
+    for(const auto& c:host_stub::calls) FCHK(!((c.kind==host_stub::Prim::round_fill||c.kind==host_stub::Prim::round_line)&&c.w>=100));
+    // faster than ten frames a second: the screen is not repainted for every one of them
+    ++pd.spectrum_seq;pd.now_ms=1120;pd.spectrum_ms=1120;show();
+    FCHK(host_stub::pushed_images==0);
+    // the decoder's carrier offset is shown when it measured one, the spectrum's own estimate otherwise
+    pd.cfo={true,470};++ss.revision;show();FCHK(host_stub::contains("+47 Hz DEC"));
+    pd.cfo={false,0};++ss.revision;show();FCHK(host_stub::contains("SPEC"));
+    // 4FSK symbols appear only for a locked decoder; raw discriminator samples are labelled as such
+    pd.now_ms=1300;pd.spectrum_ms=1300;++pd.spectrum_seq;pd.symbol_valid=true;pd.symbol_epoch=5;pd.symbol_ms=1300;pd.symbol_seq=1;pd.symbol_protocol=Protocol::unknown;pd.extent_hz=3000;pd.symbol_count=40;pd.reference_count=0;
+    for(unsigned i=0;i<40;++i)pd.deviation[i]=static_cast<int16_t>(((i*37)%200)-100);
+    show();FCHK(host_stub::contains("RAW DISC (NO LOCK)")&&!host_stub::contains("NOT LOCKED"));
+    pd.symbol_protocol=Protocol::dmr;pd.reference_count=4;pd.reference={1944,648,-648,-1944};for(unsigned i=0;i<40;++i)pd.deviation[i]=static_cast<int16_t>((i%4)*1296-1944);
+    ++pd.symbol_seq;pd.now_ms=1400;pd.spectrum_ms=1400;++pd.spectrum_seq;pd.symbol_ms=1400;show();FCHK(host_stub::contains("4FSK DECISIONS")&&!host_stub::contains("RAW DISC"));
+    // the level plot says so when nothing is being sampled
+    ss.rf_trace_on=false;++ss.revision;pd.now_ms=1500;pd.spectrum_ms=1500;++pd.spectrum_seq;pd.symbol_ms=1500;show();FCHK(host_stub::contains("NOT SAMPLING"));ss.rf_trace_on=true;
+    // stale: nothing is drawn as current
+    pd.now_ms=2300;++ss.revision;show();FCHK(host_stub::contains("NO SPECTRUM (NO FRESH IQ FOR THIS CHANNEL)")&&host_stub::contains("NO FRESH IQ")&&host_stub::pushed_images==0);
+    // hopping between channels: one waterfall cannot belong to one station
+    ss.follow_active=false;ss.scan.phase=ScanPhase::scanning;pd.now_ms=2400;pd.spectrum_ms=2400;++pd.spectrum_seq;pd.epoch=6;pd.spectrum_epoch=6;pd.symbol_epoch=6;pd.symbol_ms=2400;++ss.revision;show();
+    FCHK(host_stub::pushed_images==2);                                             // the new epoch started the history over: one row
+    // a new epoch starts the history over again, and the header names the real tuner centre
+    ss.follow_active=true;ss.scan.phase=ScanPhase::holding;pd.epoch=7;pd.spectrum_epoch=7;pd.symbol_epoch=7;pd.now_ms=2500;pd.spectrum_ms=2500;pd.symbol_ms=2500;++pd.spectrum_seq;++ss.revision;show();
+    FCHK(host_stub::pushed_images==2&&host_stub::contains("TUNER 464.3025 MHz"));
+    // analysis density: the same screen, still inside the content area, never a full clear
+    su.density=Density::analysis_first;ss.revision+=5;show();FCHK(host_stub::contains("SIGNAL SUMMARY")&&!host_stub::out_of_bounds&&host_stub::full_clear_count==0);
+    // leaving and coming back repaints the layout once and the history starts over
+    FCHK(apply_ui_action(su,{ActionKind::switch_view,static_cast<uint8_t>(View::live)},ss));
+    sd.set_plot(nullptr);
+  }
   ui.density=Density::analysis_first;
   host_stub::reset();assert(dashboard.present(display,s,ui,true,false));
   assert(host_stub::contains("ANALYSIS FIRST"));
@@ -331,8 +384,8 @@ int main(){
   ui.view=View::signal;
   auto none=demo::make(demo::Case::signal_empty);none.revision=4;
   host_stub::reset();assert(dashboard.present(display,none,ui,true,false));
-  assert(host_stub::contains("NO VERIFIED MEASUREMENTS"));
-  assert(!host_stub::contains("REL dB"));
+  assert(host_stub::contains("SIGNAL SUMMARY")&&host_stub::contains("DECODER / IQ DIAGNOSTICS")&&host_stub::contains("NO SPECTRUM"));   // nothing measured: dashes and the reason, never a made-up trace
+  assert(host_stub::contains("-- REL dB")&&!host_stub::contains("-19.8"));
   ui.view=View::systems;
   host_stub::reset();assert(dashboard.present(display,none,ui,true,false));
   assert(host_stub::contains("SYSTEM LEARNING NOT INTEGRATED"));

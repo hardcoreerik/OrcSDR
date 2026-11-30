@@ -88,12 +88,22 @@ void protocol_facts(Paint& p,const Snapshot& s,Rect card,int x,int y) {
   }
 }
 constexpr Rect kInfoButton{info_button::kX,info_button::kY,info_button::kW,info_button::kH};   // in the header, the same place on every dashboard
-void context(Paint& p,const Snapshot& s,Density mode,bool info) {
+constexpr Rect kStripFreq{380,114,520,34};           // SIGNAL: the tuned frequency in the context strip; tapping it opens the direct-tune number pad
+void context(Paint& p,const Snapshot& s,Density mode,bool info,View view) {
   const Rect r=layout::kContext;
   p.fillRoundRect(r.x,r.y,r.w,r.h,6,kPanel);
   p.drawRoundRect(r.x,r.y,r.w,r.h,6,kEdge);
   p.text("DIGITAL VOICE  /  RECEIVE ONLY",r.x+14,r.y+r.h/2,kCyan,2,r);
-  p.text(mode==Density::discovery_first?"DISCOVERY FIRST":"ANALYSIS FIRST",r.x+540,r.y+r.h/2,kGreen,2,r);
+  if(view==View::signal) {                  // SIGNAL names the frequency it is looking at, large, where the density label sits on the other screens
+    uint32_t hz=0;
+    char f[32];
+    if(live_common::tuned_frequency(s,&hz)&&(scan_is_running(s)||s.follow_active||s.discover_running||s.has_frequency)) std::snprintf(f,sizeof(f),"%lu.%06lu MHz",static_cast<unsigned long>(hz/1000000u),static_cast<unsigned long>(hz%1000000u));
+    else std::snprintf(f,sizeof(f),"-- MHz");
+    p.text(f,r.x+410,r.y+r.h/2,hz?kWhite:kMuted,3,r);
+    p.text("TAP TO TUNE",r.x+700,r.y+r.h/2,kMuted,2,r);
+  } else {
+    p.text(mode==Density::discovery_first?"DISCOVERY FIRST":"ANALYSIS FIRST",r.x+540,r.y+r.h/2,kGreen,2,r);
+  }
   p.text(origin_name(s.origin),r.x+864,r.y+r.h/2,
          s.origin==Origin::live?kWhite:kAmber,2,r);
   info_button::draw(p.g,info);              // the help card for this screen: the standard header (i)
@@ -670,40 +680,7 @@ void follow_page(Paint& p,const Snapshot& s,const UiState&) {
   p.button("BACK",follow_back_button(),true);
   p.button(s.save_speech?"RECORD: ON":"RECORD: OFF",follow_record_button(),s.can_save_speech,s.save_speech);
 }
-void signal(Paint& p,const Snapshot& s,Density mode) {
-  const auto a=mode==Density::discovery_first?layout::kBasicHero:layout::kAdvancedMain;
-  const auto b=mode==Density::discovery_first?layout::kBasicFacts:layout::kAdvancedFacts;
-  p.card(a);p.card(b);
-  p.title("DECODER / IQ DIAGNOSTICS",a.x+18,a.y+32,a);
-  if (!s.diagnostics_valid) {
-    p.text("NO VERIFIED MEASUREMENTS",a.x+18,a.y+135,kAmber,2,a);
-    p.label("No fabricated SNR / BER / dBm",a.x+18,a.y+184,a);
-  } else {
-    char v[36];
-    number(v,s.sync_count);p.fact("SYNC EVENTS",v,a.x+18,a.y+108,a);
-    number(v,s.integrity_frames);p.fact("INTEGRITY FRAMES",v,a.x+18,a.y+161,a);
-    number(v,s.fec_corrected);p.fact("FEC CORRECTIONS",v,a.x+18,a.y+214,a);
-    number(v,s.crc_failures);p.fact("CRC FAILURES",v,a.x+18,a.y+267,a);
-    number(v,s.iq_drops);p.fact("IQ DISCONTINUITY",v,a.x+18,a.y+320,a,s.iq_drops?kAmber:kGreen);
-  }
-  p.title("RF LEVEL",b.x+18,b.y+32,b);
-  if(s.relative_level_valid) {
-    char v[36];std::snprintf(v,sizeof(v),"%ld.%01ld REL dB",static_cast<long>(s.relative_level_tenths_db/10),
-      static_cast<long>(s.relative_level_tenths_db<0?-s.relative_level_tenths_db%10:s.relative_level_tenths_db%10));
-    p.text(v,b.x+18,b.y+108,kWhite,2,b);
-    p.label("UNCALIBRATED / RELATIVE ONLY",b.x+18,b.y+153,b);
-  } else {
-    p.text("RF LEVEL NOT MEASURED",b.x+18,b.y+108,kAmber,2,b);
-  }
-  p.hr(b.x+18,b.y+200,b.w-36);
-  p.label("No synthetic waterfall",b.x+18,b.y+250,b);
-  p.label("Unknown values remain unknown",b.x+18,b.y+293,b);
-  if((s.protocol==Protocol::nxdn48||s.protocol==Protocol::nxdn96) && s.nxdn.cac_metrics_valid) {
-    char v[36];number(v,s.nxdn.cac_crc_valid);
-    p.fact("CAC CRC OK",v,b.x+18,b.y+354,b,kGreen);
-  }
-  p.label(origin_name(s.origin),b.x+18,b.y+420,b);
-}
+// SIGNAL is drawn by signal_service() (digital_voice_signal_view.hpp), not as a page.
 Rect band_button(Rect b,unsigned i) {return {b.x+14+static_cast<int>(i%2)*206,b.y+60+static_cast<int>(i/2)*52,198,44};}
 void setup(Paint& p,const Snapshot& s,Density mode) {
   const auto a=mode==Density::discovery_first?layout::kBasicHero:layout::kAdvancedMain;
@@ -849,7 +826,7 @@ void page(Paint& p,const Snapshot& s,const UiState& u) {
     case View::systems:systems(p,s,u);break;
     case View::discover:discover(p,s,u);break;
     case View::follow:follow_page(p,s,u);break;
-    case View::signal:signal(p,s,u.density);break;
+    case View::signal:break;   // signal_service()
     case View::setup:setup(p,s,u.density);break;
     default:break;
   }
@@ -857,6 +834,65 @@ void page(Paint& p,const Snapshot& s,const UiState& u) {
 } // namespace
 
 void Dashboard::PageBuffers::release() {valid=false;}
+bool Dashboard::SignalBuf::ensure() {
+  if(g) return true;
+#if defined(ESP_PLATFORM)
+  void* m=heap_caps_calloc(1,sizeof(signal_view::Plots),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+#else
+  void* m=std::calloc(1,sizeof(signal_view::Plots));
+#endif
+  if(!m) return false;
+  g=new(m) signal_view::Plots();
+  if(!g->ensure()) {release();return false;}
+  return true;
+}
+void Dashboard::SignalBuf::release() {
+  if(!g) return;
+  g->release();
+  g->~Plots();
+#if defined(ESP_PLATFORM)
+  heap_caps_free(g);
+#else
+  std::free(g);
+#endif
+  g=nullptr;
+}
+// The SIGNAL screen. Its chips and measurement panels are retained widgets (their own diff slots, repainted only when what they show changed);
+// the selected analysis (spectrum + waterfall, discriminator, symbols, I/Q) is drawn straight to the display when a new frame arrives.
+void Dashboard::signal_service(lgfx::LovyanGFX& display,const Snapshot& s,const UiState& state,bool entry) {
+  using namespace signal_view;
+  static live_monitor::PlotData* none=nullptr;
+  const live_monitor::PlotData* pdp=plot_;
+  if(!pdp) {
+    if(!none) none=new live_monitor::PlotData();
+    pdp=none;
+  }
+  const live_monitor::PlotData& pd=*pdp;
+  const uint32_t t=millis();
+  if(entry) sig_ready_=false;
+  const bool first=!sig_ready_;
+  const bool plots_ok=plots_.ensure();
+  const bool spec_ok=live_monitor::spectrum_ok(pd)&&pd.channel_hz!=0;
+  const bool due=first||static_cast<uint32_t>(t-sig_ms_)>=120u;
+  bool force=first;
+  if(plots_ok&&first) plots_.g->reset();
+  if(due) {
+    sig_ms_=t;
+    Paint p{display};
+    if(pb_.ensure_diff()) p.diff=&pb_.diff;
+    for(unsigned id=0;id<kPanelCount;++id) {
+      uint32_t sg=2166136261u;
+      {Paint dry{display,&sg};panel(dry,s,pd,state,spec_ok,id);}
+      if(first) {if(p.diff&&p.diff->h)p.diff->reset_slot(1+id);}
+      else if(sg==sig_sig_[id]) continue;
+      sig_sig_[id]=sg;
+      widget(p,1+id,kPanel,[&]{panel(p,s,pd,state,spec_ok,id);});
+      if(id==kFrame) force=true;                                     // the cards were painted: the graphs go over them again
+    }
+  }
+  if(plots_ok) plots_.g->draw(display,s,pd,force);
+  sig_ready_=true;
+}
 bool Dashboard::GraphBuf::ensure() {
   if(g) return true;
 #if defined(ESP_PLATFORM)
@@ -968,16 +1004,26 @@ void Dashboard::present_page(lgfx::LovyanGFX& display,const Snapshot& s,const Ui
 
 bool Dashboard::present(lgfx::LovyanGFX& display,const Snapshot& s,
                         const UiState& state,bool owns_screen,bool overlay_open) {
-  const bool entry=!ready_||last_state_.view!=state.view||last_state_.density!=state.density||last_state_.info_open!=state.info_open;
+  const bool entry=!ready_||last_state_.view!=state.view||last_state_.density!=state.density||last_state_.info_open!=state.info_open||last_state_.keypad_open!=state.keypad_open;
   const bool drew=present_main(display,s,state,owns_screen,overlay_open);
-  if(drew&&ready_&&state.view==View::live&&state.density==Density::discovery_first&&!state.info_open)live_service(display,s,state,entry);
+  if(drew&&ready_&&state.view==View::live&&state.density==Density::discovery_first&&!state.info_open&&!state.keypad_open)live_service(display,s,state,entry);
+  if(drew&&ready_&&state.view==View::signal&&!state.info_open&&!state.keypad_open)signal_service(display,s,state,entry);
   return drew;
 }
 bool Dashboard::present_main(lgfx::LovyanGFX& display,const Snapshot& s,
                              const UiState& state,bool owns_screen,bool overlay_open) {
   if(!owns_screen||overlay_open||state.view>=View::count)return false;
-  const bool monitor=state.view==View::live&&state.density==Density::discovery_first;   // drawn by live_service(), not as a page
-  const bool entry = !ready_ || last_state_.view!=state.view || last_state_.density!=state.density || last_state_.info_open!=state.info_open;
+  if(state.keypad_open) {                      // the shared direct-tune number pad covers the screen below the header: drawn once, edited by the keypad itself
+    if(!keypad_drawn_||!last_state_.keypad_open) {
+      if(keypad_&&keypad_->draw) keypad_->draw("ENTER FREQUENCY","24 - 1766","MHz",state.keypad_entry);
+      keypad_drawn_=true;
+    }
+    last_state_=state;ready_=true;
+    return true;
+  }
+  keypad_drawn_=false;
+  const bool monitor=(state.view==View::live&&state.density==Density::discovery_first)||state.view==View::signal;   // drawn by live_service() / signal_service(), not as a page
+  const bool entry = !ready_ || last_state_.view!=state.view || last_state_.density!=state.density || last_state_.info_open!=state.info_open || last_state_.keypad_open!=state.keypad_open;
   // A page other than SCAN whose only news is a faster-than-readable value change (a heard counter, a level) repaints at most every 250 ms.
   // Anything the user did (a view, a selection, a page) changes the UI state and is drawn at once.
   if(!entry && state.view!=View::explore && old_.revision!=s.revision &&
@@ -1011,8 +1057,9 @@ bool Dashboard::present_main(lgfx::LovyanGFX& display,const Snapshot& s,
     pb_.diff.reset();               // ... and nothing that was drawn before is on it any more
   }
   // The context strip shows only the origin and the density: repaint it when one of those changed, not on every revision.
-  const uint32_t ctx=static_cast<uint32_t>(s.origin)|(static_cast<uint32_t>(state.density)<<8)|0x10000u|(state.info_open?0x20000u:0u);
-  if(entry||ctx!=ctx_sig_) {context(p,s,state.density,state.info_open);ctx_sig_=ctx;}
+  uint32_t ctx=static_cast<uint32_t>(s.origin)|(static_cast<uint32_t>(state.density)<<8)|0x10000u|(state.info_open?0x20000u:0u);
+  if(state.view==View::signal) {uint32_t hz=0;live_common::tuned_frequency(s,&hz);ctx=(ctx^(hz*2654435761u))|0x40000u;}   // the strip shows the frequency on SIGNAL
+  if(entry||ctx!=ctx_sig_) {context(p,s,state.density,state.info_open,state.view);ctx_sig_=ctx;}
   if(state.info_open) {
     present_page(display,s,state);                         // the help card: one static page, diff painted like the others
   } else if(state.view==View::explore) {
@@ -1043,8 +1090,11 @@ Action Dashboard::handle_touch(int32_t x,int32_t y,const Snapshot& s,
     if(layout::tab(i).contains(x,y))return {ActionKind::switch_view,static_cast<uint8_t>(kTabView[i])};
   if(kInfoButton.contains(x,y))return {ActionKind::toggle_info,0};
   if(state.info_open)return kInfoClose.contains(x,y)?Action{ActionKind::toggle_info,0}:Action{};     // while the help card is open only it, the tabs and (i) react
+  if(state.keypad_open)return {};                                                                    // the number pad is handled by the Surface
+  if(state.view==View::signal&&kStripFreq.contains(x,y))return {ActionKind::open_keypad,0};          // tap the frequency: direct tune
   if(state.view==View::explore)return scan_.touch(x,y,s,state);
   if(state.view==View::live&&state.density==Density::discovery_first)return live_monitor::touch(x,y,s,state.popup);
+  if(state.view==View::signal)return {};                                   // SIGNAL has no controls: it follows what the receiver does
   if(state.view==View::live&&s.voice.available) {
     const Rect vr=voice_rect(state.density);
     for(int i=0;i<4;++i)

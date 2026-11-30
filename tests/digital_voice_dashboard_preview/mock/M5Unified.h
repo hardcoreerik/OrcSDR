@@ -43,6 +43,8 @@ class LovyanGFX {
   void drawRoundRect(int x,int y,int w,int h,int,uint16_t){host_stub::record(host_stub::Prim::round_line,x,y,w,h);}
   void drawFastHLine(int x,int y,int w,uint16_t){host_stub::record(host_stub::Prim::line,x,y,w,1);}
   void drawFastVLine(int x,int y,int h,uint16_t){host_stub::record(host_stub::Prim::line,x,y,1,h);}
+  void drawLine(int x0,int y0,int x1,int y1,uint16_t){int x=x0<x1?x0:x1,y=y0<y1?y0:y1;host_stub::record(host_stub::Prim::line,x,y,(x1>x0?x1-x0:x0-x1)+1,(y1>y0?y1-y0:y0-y1)+1);}
+  void drawPixel(int x,int y,uint16_t){host_stub::record(host_stub::Prim::line,x,y,1,1);}
   void drawRect(int x,int y,int w,int h,uint16_t){host_stub::record(host_stub::Prim::line,x,y,w,h);}
   void pushImage(int x,int y,int w,int h,const uint16_t*){host_stub::record(host_stub::Prim::fill,x,y,w,h);++host_stub::pushed_images;}
   void setClipRect(int x,int y,int w,int h){host_stub::record(host_stub::Prim::line,x,y,w,h); ++host_stub::clipped_calls;host_stub::clip_x=x;host_stub::clip_y=y;host_stub::clip_w=w;host_stub::clip_h=h;}

@@ -37,6 +37,7 @@ constexpr bool geometry_ok() {
 }
 static_assert(geometry_ok(),"Live layout");
 constexpr unsigned bins=141, rows=41, points=96;
+constexpr unsigned hi_bins=256, iq_points=256;   // the SIGNAL screen's full-resolution spectrum and I/Q scope
 struct Metric {bool valid=false;int32_t tenths=0;};
 // Optional presentation fields: fill only from existing qualified producers. No synthetic fallbacks.
 // DMR outer deviation, slicer SNR, rolling Golay/BPTC BER, and 4FSK symbols are fed from d1_frontend/d1_bridge/d1_protocol/orcsdr_vocoder;
@@ -56,6 +57,15 @@ struct PlotData {
   std::array<int16_t,4> reference{};
   uint32_t metric_epoch=0,metric_ms=0;
   Metric rssi{},snr{},ber{},dev{}; // dBm, dB, %, Hz respectively, all tenths
+  // SIGNAL screen (real measurements; see dv_spectrum.hpp). The spectrum is centred 60 kHz below the selected channel.
+  Metric cfo{};                                // decoder carrier-frequency offset, tenths of Hz
+  uint32_t channel_hz=0;                       // the selected channel (power[] and spec_* are centred on center_hz = channel - 60 kHz)
+  std::array<int16_t,hi_bins> spec_live{},spec_avg{},spec_peak{};   // tenths of dBFS (uncalibrated: relative to the 8-bit ADC full scale)
+  int16_t noise_tenths=-1600,strongest_tenths=-1600;
+  int32_t strongest_offset_hz=0;               // of the strongest bin, from center_hz
+  uint16_t rbw_hz=0,clip_permille=0;
+  uint16_t iq_count=0;
+  std::array<int8_t,iq_points> iq_i{},iq_q{};
   bool directory_valid=false;
   uint32_t directory_epoch=0,directory_hz=0;
   char directory_hint[36]{},directory_source[24]{};
@@ -89,6 +99,7 @@ inline const char* popup_name(Popup p) {
 inline Action touch(int x,int y,const Snapshot& s,uint8_t popup_id) {
   const Popup open=static_cast<Popup>(popup_id);
   auto launch=[](Popup p){return Action{ActionKind::toggle_popup,static_cast<uint8_t>(p)};};
+  if(open==Popup::none&&Rect{20,196,430,56}.contains(x,y))return {ActionKind::open_keypad,0};   // tap the big frequency: direct tune
   if(open!=Popup::none) {
     if(popup_close.contains(x,y))return {ActionKind::toggle_popup,0};
     switch(open) {

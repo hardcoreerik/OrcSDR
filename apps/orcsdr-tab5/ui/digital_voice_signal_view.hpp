@@ -1,0 +1,481 @@
+#pragma once
+// The SIGNAL screen of the Digital Voice dashboard: an RF analysis workspace where everything is visible at once. Draw-only; every number and
+// every trace comes from a real measurement (PlotData is filled by digital_voice_app.cpp from the raw-IQ spectrum producer, the DMR decoder's
+// diagnostics and the receiver's own counters). A value nobody measured is a dash or a message. Nothing is interpolated or invented.
+//
+// Layout (1280 x 720; the shared header and the tab bar are not ours):
+//   spectrum card ........ real spectrum + scrolling waterfall of the raw 240 kS/s IQ, the selected channel marked at its true offset
+//   three small cards .... LEVEL (the receiver's RF level history), SYMBOLS (4FSK decisions, or the raw discriminator while unlocked), I/Q SCOPE
+//   right column ......... SIGNAL SUMMARY and DECODER / IQ DIAGNOSTICS
+//
+// No flicker: a graph is composed off screen (a PSRAM sprite) and pushed once; the waterfall rows are overwritten in place; nothing is
+// cleared and redrawn on screen. Graphs repaint at most ten times a second and only when their data moved.
+#include "digital_voice_dashboard_model.hpp"
+#include "digital_voice_dashboard_paint.hpp"
+#include "digital_voice_live_monitor.hpp"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdint>
+#include <cstring>
+#if defined(ESP_PLATFORM)
+#include <esp_heap_caps.h>
+#else
+#include <cstdlib>
+#endif
+
+namespace orcsdr::digital_voice_ui::signal_view {
+using layout::Rect;
+using namespace paint;
+using live_monitor::PlotData;
+
+constexpr Rect graph{20, 158, 850, 300};
+constexpr Rect summary{882, 158, 378, 236};
+constexpr Rect diag{882, 404, 378, 232};
+constexpr int kBinPx = 3;                                       // 256 bins x 3 px = 768 px
+constexpr int kPlotX = 96, kPlotW = static_cast<int>(live_monitor::hi_bins) * kBinPx;
+constexpr Rect header{kPlotX, 166, kPlotW, 20};
+constexpr Rect trace{kPlotX, 190, kPlotW, 100};
+constexpr Rect freq_labels{kPlotX - 30, 292, 804, 20};
+constexpr Rect waterfall{kPlotX, 314, kPlotW, 136};
+constexpr unsigned kRows = 68;                                  // waterfall history: 68 rows x 2 px
+constexpr Rect small_card(unsigned i) { return {20 + static_cast<int>(i) * 287, 466, 276, 170}; }
+constexpr Rect small_plot(unsigned i) { return {small_card(i).x + 10, small_card(i).y + 34, 256, 100}; }
+// Floor and ceiling of the power axis, tenths of dBFS (the 8-bit ADC full scale: relative, not dBm at the antenna).
+constexpr int kFloor = -950, kCeil = -150;
+constexpr int kValueX = 206;                                    // value column of the right-hand panels (labels are at most 15 characters)
+
+constexpr bool geometry_ok() {
+  for (unsigned i = 0; i < 3; ++i) {
+    if (!layout::inside(small_card(i), layout::kContent) || !layout::inside(small_plot(i), small_card(i))) return false;
+    if (small_card(i).intersects(graph) || small_card(i).intersects(summary) || small_card(i).intersects(diag)) return false;
+    for (unsigned j = i + 1; j < 3; ++j) if (small_card(i).intersects(small_card(j))) return false;
+  }
+  return layout::inside(graph, layout::kContent) && layout::inside(summary, layout::kContent) && layout::inside(diag, layout::kContent) &&
+         layout::inside(header, graph) && layout::inside(trace, graph) && layout::inside(freq_labels, graph) && layout::inside(waterfall, graph) &&
+         !graph.intersects(summary) && !graph.intersects(diag) && !summary.intersects(diag) &&
+         !header.intersects(trace) && !trace.intersects(freq_labels) && !freq_labels.intersects(waterfall);
+}
+static_assert(geometry_ok(), "Signal layout");
+
+inline Action touch(int, int) { return {}; }   // the screen has no controls of its own: it follows what the receiver is doing
+
+// ---- measurements derived from the real spectrum frame (no invented numbers) ----
+struct Channel {
+  bool valid = false;
+  int first = 0, last = 0;              // bin range of the selected channel inside the spectrum
+  int mean_tenths = -1600, peak_tenths = -1600;
+  int snr_tenths = 0;                   // channel mean above the analyser's noise floor
+  int offset_hz = 0;                    // strongest bin in the channel, from the channel centre
+  bool offset_valid = false;
+};
+inline int channel_width_hz(Protocol p) { return p == Protocol::nxdn48 ? 6250 : 12500; }
+inline int bin_x(const PlotData& d, int64_t hz) {      // frequency -> x inside the plot, or -1 when outside the span
+  if (!d.span_hz) return -1;
+  const int64_t rel = hz - (static_cast<int64_t>(d.center_hz) - static_cast<int64_t>(d.span_hz) / 2);
+  if (rel < 0 || rel >= static_cast<int64_t>(d.span_hz)) return -1;
+  return kPlotX + static_cast<int>(rel * kPlotW / d.span_hz);
+}
+inline Channel measure(const PlotData& d, Protocol proto, bool spectrum_valid) {
+  Channel c;
+  if (!spectrum_valid || !d.span_hz || !d.channel_hz) return c;
+  const double bin_hz = static_cast<double>(d.span_hz) / live_monitor::hi_bins;
+  const double centre_bin = (static_cast<double>(d.channel_hz) - (static_cast<double>(d.center_hz) - d.span_hz / 2.0)) / bin_hz;
+  const double half = channel_width_hz(proto) / 2.0 / bin_hz;
+  c.first = std::max(0, static_cast<int>(std::floor(centre_bin - half)));
+  c.last = std::min<int>(live_monitor::hi_bins - 1, static_cast<int>(std::ceil(centre_bin + half)));
+  if (c.last <= c.first) return c;
+  double lin = 0; int n = 0, best = -1600, best_bin = c.first;
+  for (int i = c.first; i <= c.last; ++i) {
+    lin += std::pow(10.0, d.spec_avg[i] / 100.0);
+    ++n;
+    if (d.spec_live[i] > best) { best = d.spec_live[i]; best_bin = i; }
+  }
+  c.mean_tenths = static_cast<int>(std::lround(100.0 * std::log10(lin / n + 1e-20)));
+  c.peak_tenths = best;
+  c.snr_tenths = std::max(0, c.mean_tenths - d.noise_tenths);
+  // Only a clear carrier gives a trustworthy offset: the strongest bin must stand well above the floor.
+  c.offset_valid = best - d.noise_tenths >= 100;
+  c.offset_hz = static_cast<int>(std::lround((best_bin + 0.5 - centre_bin) * bin_hz));
+  c.valid = true;
+  return c;
+}
+
+// ---- the cards and the right-hand panels (retained widgets: Paint diff, slots chosen by the Dashboard) ----
+enum Panel : unsigned { kFrame = 0, kSummary, kDiag, kPanelCount };
+inline void db(char* b, size_t n, int tenths, const char* unit) {
+  std::snprintf(b, n, "%s%d.%d %s", tenths < 0 ? "-" : "", std::abs(tenths) / 10, std::abs(tenths) % 10, unit);
+}
+inline void row(Paint& p, const char* k, const char* v, int y, Rect clip, uint16_t col = kWhite) {
+  p.text(k, clip.x + 14, y, kMuted, 2, clip);
+  p.text(v, clip.x + kValueX, y, col, 2, clip);
+}
+inline void panel(Paint& p, const Snapshot& s, const PlotData& d, const UiState&, bool spectrum_valid, unsigned id) {
+  char b[48];
+  switch (id) {
+  case kFrame:
+    p.card(graph);
+    p.card(small_card(0)); p.card(small_card(1)); p.card(small_card(2));
+    p.title("LEVEL (LIVE)", small_card(0).x + 12, small_card(0).y + 16, small_card(0));
+    p.title("SYMBOLS", small_card(1).x + 12, small_card(1).y + 16, small_card(1));
+    p.title("I / Q SCOPE", small_card(2).x + 12, small_card(2).y + 16, small_card(2));
+    p.label("RF level, last 6 s", small_card(0).x + 12, small_card(0).y + 152, small_card(0));
+    p.label("Scale +-1.0  240 kS/s", small_card(2).x + 12, small_card(2).y + 152, small_card(2));
+    break;
+  case kSummary: {
+    p.card(summary);
+    p.title("SIGNAL SUMMARY", summary.x + 14, summary.y + 20, summary);
+    const bool lvl = s.relative_level_valid && live_monitor::running(s);
+    if (lvl) db(b, sizeof(b), s.relative_level_tenths_db, "REL dB"); else std::snprintf(b, sizeof(b), "-- REL dB");
+    p.text(b, summary.x + 14, summary.y + 50, lvl ? kWhite : kMuted, 3, summary);
+    const Channel c = measure(d, s.protocol == Protocol::unknown ? Protocol::dmr : s.protocol, spectrum_valid);
+    const int y0 = summary.y + 84, dy = 22;
+    auto line = [&](int i, const char* k, bool ok, int tenths, const char* unit) {
+      if (ok) db(b, sizeof(b), tenths, unit); else std::snprintf(b, sizeof(b), "--");
+      row(p, k, b, y0 + i * dy, summary, ok ? kWhite : kMuted);
+    };
+    line(0, "PEAK", c.valid, c.peak_tenths, "dBFS");
+    line(1, "AVERAGE", c.valid, c.mean_tenths, "dBFS");
+    line(2, "NOISE FLOOR", spectrum_valid, d.noise_tenths, "dBFS");
+    line(3, "CHANNEL SNR", c.valid, c.snr_tenths, "dB");
+    std::snprintf(b, sizeof(b), "%.2f kHz", channel_width_hz(s.protocol == Protocol::unknown ? Protocol::dmr : s.protocol) / 1000.0);
+    row(p, "CHANNEL BW", live_monitor::running(s) ? b : "--", y0 + 4 * dy, summary, live_monitor::running(s) ? kWhite : kMuted);
+    if (d.cfo.valid) { std::snprintf(b, sizeof(b), "%+d Hz DEC", static_cast<int>(d.cfo.tenths / 10)); row(p, "FREQ OFFSET", b, y0 + 5 * dy, summary); }
+    else if (c.valid && c.offset_valid) { std::snprintf(b, sizeof(b), "%+d Hz SPEC", c.offset_hz); row(p, "FREQ OFFSET", b, y0 + 5 * dy, summary); }
+    else row(p, "FREQ OFFSET", "--", y0 + 5 * dy, summary, kMuted);
+    row(p, "SAMPLE RATE", spectrum_valid ? "240 kS/s" : "--", y0 + 6 * dy, summary, spectrum_valid ? kWhite : kMuted);
+    break; }
+  case kDiag: {
+    p.card(diag);
+    p.title("DECODER / IQ DIAGNOSTICS", diag.x + 14, diag.y + 20, diag);
+    const int y0 = diag.y + 50, dy = 22;
+    auto cnt = [&](int i, const char* k, uint32_t v, bool valid) {
+      std::snprintf(b, sizeof(b), valid ? "%lu" : "--", static_cast<unsigned long>(v));
+      row(p, k, b, y0 + i * dy, diag, valid ? kWhite : kMuted);
+    };
+    cnt(0, "SYNC EVENTS", s.sync_count, s.diagnostics_valid);
+    cnt(1, "INTEGRITY", s.integrity_frames, s.diagnostics_valid);
+    cnt(2, "FEC CORRECTED", s.fec_corrected, s.diagnostics_valid);
+    cnt(3, "CRC FAILURES", s.crc_failures, s.diagnostics_valid);
+    std::snprintf(b, sizeof(b), "%lu", static_cast<unsigned long>(s.iq_drops));
+    row(p, "IQ GAPS", b, y0 + 4 * dy, diag, s.iq_drops ? kAmber : kGreen);
+    const bool f = d.metric_epoch == d.epoch && live_monitor::fresh(d.now_ms, d.metric_ms);
+    if ((s.protocol == Protocol::nxdn48 || s.protocol == Protocol::nxdn96) && s.nxdn.cac_metrics_valid) {
+      std::snprintf(b, sizeof(b), "%lu", static_cast<unsigned long>(s.nxdn.cac_crc_valid));
+      row(p, "CAC CRC OK", b, y0 + 5 * dy, diag, kGreen);                 // NXDN: the decoder's own count
+    } else {
+      if (f && d.snr.valid) db(b, sizeof(b), d.snr.tenths, "dB"); else std::snprintf(b, sizeof(b), "--");
+      row(p, "SLICER SNR", b, y0 + 5 * dy, diag, f && d.snr.valid ? kWhite : kMuted);
+    }
+    if (f && d.ber.valid) db(b, sizeof(b), d.ber.tenths, "%"); else std::snprintf(b, sizeof(b), "--");
+    row(p, "BER PRE-FEC", b, y0 + 6 * dy, diag, f && d.ber.valid ? kWhite : kMuted);
+    if (spectrum_valid) std::snprintf(b, sizeof(b), "%u.%u %%", d.clip_permille / 10, d.clip_permille % 10); else std::snprintf(b, sizeof(b), "--");
+    row(p, "CLIPPING", b, y0 + 7 * dy, diag, spectrum_valid ? (d.clip_permille > 5 ? kAmber : kWhite) : kMuted);
+    break; }
+  default: break;
+  }
+}
+
+// ---- the graphs (direct M5GFX drawing; bounded history) ----
+inline uint16_t heat(int v) {                          // 0..255 -> dark blue, cyan, green, yellow, red (RGB565)
+  v = std::clamp(v, 0, 255);
+  if (v < 64) return static_cast<uint16_t>(v * 31 / 64);
+  if (v < 128) return static_cast<uint16_t>(31 | ((v - 64) * 63 / 64 << 5));
+  if (v < 192) return static_cast<uint16_t>((63 << 5) | (31 - (v - 128) * 31 / 64) | ((v - 128) * 31 / 64 << 11));
+  return static_cast<uint16_t>((31 << 11) | ((255 - v) * 63 / 63 << 5));
+}
+inline uint16_t swap565(uint16_t c) { return static_cast<uint16_t>((c >> 8) | (c << 8)); }   // pushImage takes big-endian RGB565
+inline int intensity(int tenths) { return std::clamp((tenths - kFloor) * 255 / (kCeil - kFloor), 0, 255); }
+inline int ty(int tenths) {                            // power -> y inside the trace
+  const int h = std::clamp((tenths - kFloor) * (trace.h - 1) / (kCeil - kFloor), 0, trace.h - 1);
+  return trace.y + trace.h - 1 - h;
+}
+
+// Drawing target with an origin: a sprite (coordinates shifted so absolute screen coordinates still work) or the display itself.
+struct Canvas {
+  lgfx::LovyanGFX* g;
+  int ox, oy;
+  void fillRect(int x, int y, int w, int h, uint16_t c) { g->fillRect(x - ox, y - oy, w, h, c); }
+  void drawFastHLine(int x, int y, int w, uint16_t c) { g->drawFastHLine(x - ox, y - oy, w, c); }
+  void drawFastVLine(int x, int y, int h, uint16_t c) { g->drawFastVLine(x - ox, y - oy, h, c); }
+  void drawLine(int x0, int y0, int x1, int y1, uint16_t c) { g->drawLine(x0 - ox, y0 - oy, x1 - ox, y1 - oy, c); }
+  void drawPixel(int x, int y, uint16_t c) { g->drawPixel(x - ox, y - oy, c); }
+  void text(const char* t, int x, int y, uint16_t c, int size = 2) {
+    g->setFont(nullptr); g->setTextSize(size); g->setTextDatum(middle_left); g->setTextColor(c); g->drawString(t, x - ox, y - oy);
+  }
+};
+
+class Plots {
+  uint8_t* history_ = nullptr;                         // kRows x hi_bins (17 KiB, PSRAM), newest row at head_-1
+  unsigned count_ = 0, head_ = 0;
+  uint32_t epoch_ = 0, seq_ = 0, center_ = 0, span_ = 0, channel_ = 0, drawn_seq_ = 0, last_ms_ = 0, drawn_sym_seq_ = 0;
+  bool initialized_ = false, ok_ = false, scanning_ = false;
+  unsigned drawn_sym_kind_ = 99;
+  unsigned pending_ = 0;                               // waterfall rows added since the waterfall sprite was last brought up to date
+  bool rebuild_ = true;                                // the waterfall sprite must be rebuilt from the history (reset, new stream, entry)
+#if defined(ESP_PLATFORM)
+  lgfx::LGFX_Sprite* spr_[5] = {};                     // the spectrum trace (768 x 100), the three small plots (256 x 100) and the waterfall (768 x 136), all PSRAM
+  lgfx::LGFX_Sprite* sprite(unsigned i, int w, int h) {
+    if (spr_[i]) return spr_[i];
+    auto* s = new lgfx::LGFX_Sprite();
+    s->setColorDepth(16);
+    s->setPsram(true);
+    if (!s->createSprite(w, h)) { delete s; return nullptr; }
+    return spr_[i] = s;
+  }
+#endif
+  // A canvas for rect r: the sprite when there is one (composed off screen, pushed once), the display otherwise.
+  Canvas open(lgfx::LovyanGFX& g, unsigned slot, Rect r) {
+#if defined(ESP_PLATFORM)
+    if (auto* s = sprite(slot, r.w, r.h)) return Canvas{s, r.x, r.y};
+#else
+    (void)slot;
+#endif
+    return Canvas{&g, 0, 0};
+  }
+  void close(lgfx::LovyanGFX& g, unsigned slot, Rect r, const Canvas& c) {
+#if defined(ESP_PLATFORM)
+    if (c.g != &g && spr_[slot]) { spr_[slot]->pushSprite(&g, r.x, r.y); return; }
+#else
+    (void)g; (void)slot; (void)r; (void)c;
+#endif
+  }
+  static void text(lgfx::LovyanGFX& g, const char* t, int x, int y, uint16_t c, int size = 2) {
+    g.setFont(nullptr); g.setTextSize(size); g.setTextDatum(middle_left); g.setTextColor(c); g.drawString(t, x, y);
+  }
+  // Raw FM discriminator samples (no lock) and locked DMR symbol decisions are different things and are never mixed up.
+  static bool raw_ok(const PlotData& d) {
+    return d.symbol_valid && d.epoch == d.symbol_epoch && live_monitor::fresh(d.now_ms, d.symbol_ms) && d.symbol_protocol == Protocol::unknown && d.reference_count == 0 && d.symbol_count > 0;
+  }
+  static bool locked_ok(const Snapshot& s, const PlotData& d) {
+    return live_monitor::symbols_ok(d, s.protocol == Protocol::unknown ? Protocol::dmr : s.protocol) && d.reference_count == 4;
+  }
+  // Hopping between channels: one waterfall cannot belong to one station then.
+  static bool hopping(const Snapshot& s) {
+    return s.discover_running || (!s.follow_active && !s.scan_on_hold && (s.scan.phase == ScanPhase::scanning || s.scan.phase == ScanPhase::settling));
+  }
+  static int symbol_y(const PlotData& d, int v, Rect r) {
+    const int64_t e = std::max<int64_t>(1, d.extent_hz);
+    const int64_t b = std::clamp<int64_t>(v, -e, e);
+    return r.y + static_cast<int>((e - b) * (r.h - 1) / (2 * e));
+  }
+
+ public:
+  bool ensure() {
+    if (history_) return true;
+#if defined(ESP_PLATFORM)
+    history_ = static_cast<uint8_t*>(heap_caps_calloc(1, kRows * live_monitor::hi_bins, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+#else
+    history_ = static_cast<uint8_t*>(std::calloc(1, kRows * live_monitor::hi_bins));
+#endif
+    return history_ != nullptr;
+  }
+  void release() {
+    if (history_) {
+#if defined(ESP_PLATFORM)
+      heap_caps_free(history_);
+#else
+      std::free(history_);
+#endif
+      history_ = nullptr;
+    }
+#if defined(ESP_PLATFORM)
+    for (auto*& s : spr_) { delete s; s = nullptr; }
+#endif
+    reset();
+  }
+  void reset() { count_ = head_ = 0; initialized_ = ok_ = false; drawn_seq_ = 0; last_ms_ = 0; drawn_sym_kind_ = 99; pending_ = 0; rebuild_ = true; }
+  unsigned rows_held() const { return count_; }
+
+  // One call per UI tick. force = entry, a card repaint, or an overlay dismissal. Everything else is decided here from the data.
+  void draw(lgfx::LovyanGFX& g, const Snapshot& s, const PlotData& d, bool force) {
+    if (!history_) return;
+    const bool ok = live_monitor::spectrum_ok(d) && d.channel_hz != 0;
+    const bool hop = hopping(s);
+    const bool stream_changed = !initialized_ || epoch_ != d.epoch || center_ != d.center_hz || span_ != d.span_hz || channel_ != d.channel_hz;
+    if (stream_changed || !ok) { count_ = head_ = 0; pending_ = 0; rebuild_ = true; }
+    if (ok && (stream_changed || seq_ != d.spectrum_seq)) {
+      uint8_t* r = history_ + static_cast<size_t>(head_) * live_monitor::hi_bins;
+      for (unsigned i = 0; i < live_monitor::hi_bins; ++i) r[i] = static_cast<uint8_t>(intensity(d.spec_live[i]));
+      head_ = (head_ + 1) % kRows;
+      count_ = std::min(count_ + 1, kRows);
+      ++pending_;
+      seq_ = d.spectrum_seq;
+    }
+    const bool due = static_cast<uint32_t>(d.now_ms - last_ms_) >= 90u;          // graphs repaint at most about ten times a second
+    const bool state_moved = force || stream_changed || ok != ok_ || hop != scanning_;
+    const bool new_row = ok && seq_ != drawn_seq_;
+    const unsigned kind = locked_ok(s, d) ? 2 : raw_ok(d) ? 1 : 0;
+    const bool sym_moved = kind != drawn_sym_kind_ || (kind != 0 && d.symbol_seq != drawn_sym_seq_);
+    if (state_moved || (due && (new_row || sym_moved || (s.rf_trace_on && live_monitor::running(s))))) {
+      draw_spectrum(g, s, d, ok, hop, state_moved);
+      draw_level(g, s);
+      draw_symbols(g, d, kind);
+      draw_iq(g, d, ok);
+      drawn_seq_ = seq_;
+      drawn_sym_seq_ = d.symbol_seq;
+      drawn_sym_kind_ = kind;
+      last_ms_ = d.now_ms;
+    }
+    ok_ = ok; scanning_ = hop; initialized_ = true;
+    epoch_ = d.epoch; center_ = d.center_hz; span_ = d.span_hz; channel_ = d.channel_hz;
+  }
+
+ private:
+  void draw_spectrum(lgfx::LovyanGFX& g, const Snapshot& s, const PlotData& d, bool ok, bool hop, bool statics) {
+    const Protocol proto = s.protocol == Protocol::unknown ? Protocol::dmr : s.protocol;
+    if (statics) {                                           // the labels around the plot: only when the stream or the layout changed
+      g.fillRect(graph.x + 2, graph.y + 2, 90, graph.h - 4, kPanel);                       // power axis column
+      g.fillRect(freq_labels.x, freq_labels.y, freq_labels.w, freq_labels.h, kPanel);
+      g.fillRect(header.x, header.y, header.w, header.h, kPanel);
+      for (int t = -100; t <= -20; t += 20) {
+        char b[12]; std::snprintf(b, sizeof(b), "%d", t);
+        g.setFont(nullptr); g.setTextSize(2); g.setTextDatum(middle_left); g.setTextColor(kMuted);
+        g.drawString(b, kPlotX - 8 - static_cast<int>(g.textWidth(b)), ty(t * 10));
+      }
+      text(g, "dBFS", graph.x + 10, header.y + 10, kCyan);
+      if (ok) {
+        char b[96];
+        std::snprintf(b, sizeof(b), "TUNER %.4f MHz  SPAN %u kHz  RBW %u Hz  CH %.4f MHz", d.center_hz / 1e6, static_cast<unsigned>(d.span_hz / 1000), static_cast<unsigned>(d.rbw_hz), d.channel_hz / 1e6);
+        text(g, b, header.x, header.y + 10, kMuted);
+        for (int i = 0; i <= 8; i += 2) {
+          const int x = trace.x + i * (trace.w - 1) / 8;
+          const int64_t hz = static_cast<int64_t>(d.center_hz) - static_cast<int64_t>(d.span_hz) / 2 + static_cast<int64_t>(d.span_hz) * i / 8;
+          std::snprintf(b, sizeof(b), "%.3f", static_cast<double>(hz) / 1e6);
+          g.setFont(nullptr); g.setTextSize(2); g.setTextDatum(middle_left); g.setTextColor(kMuted);
+          const int tw = static_cast<int>(g.textWidth(b));
+          g.drawString(b, std::clamp(x - tw / 2, graph.x + 4, graph.x + graph.w - 4 - tw), freq_labels.y + 10);
+        }
+      }
+    }
+    // The trace is composed off screen and pushed once.
+    Canvas c = open(g, 0, trace);
+    c.fillRect(trace.x, trace.y, trace.w, trace.h, kBg);
+    if (!ok) {
+      c.text(hop ? "SCANNING: NO SINGLE-CHANNEL SPECTRUM" : "NO SPECTRUM (NO FRESH IQ FOR THIS CHANNEL)", kPlotX + 16, trace.y + 30, kAmber);
+      c.text(hop ? "The waterfall restarts at every channel change." : "Start FOLLOW, HOLD a channel, or SCAN.", kPlotX + 16, trace.y + 62, kMuted);
+      close(g, 0, trace, c);
+      if (statics) g.fillRect(waterfall.x, waterfall.y, waterfall.w, waterfall.h, kBg);
+      return;
+    }
+    for (int t = -100; t <= -20; t += 20) c.drawFastHLine(trace.x, ty(t * 10), trace.w, kEdge);
+    for (int i = 0; i <= 8; ++i) c.drawFastVLine(trace.x + i * (trace.w - 1) / 8, trace.y, trace.h, kEdge);
+    int prev_y = -1;
+    for (unsigned i = 0; i < live_monitor::hi_bins; ++i) {   // averaged power as filled bars, the live power as a cyan line, the slow peak hold as amber dots
+      const int x = trace.x + static_cast<int>(i) * kBinPx;
+      const int ya = ty(d.spec_avg[i]);
+      c.fillRect(x, ya, kBinPx, trace.y + trace.h - ya, kSelected);
+      const int yl = ty(d.spec_live[i]);
+      if (prev_y >= 0) c.drawLine(x - kBinPx, prev_y, x, yl, kCyan); else c.drawPixel(x, yl, kCyan);
+      prev_y = yl;
+      c.drawPixel(x + 1, ty(d.spec_peak[i]), kAmber);
+    }
+    const int half = channel_width_hz(proto) / 2;           // the selected channel (amber edges, white centre) and the true tuner centre (dim)
+    const int xl = bin_x(d, static_cast<int64_t>(d.channel_hz) - half), xr = bin_x(d, static_cast<int64_t>(d.channel_hz) + half);
+    const int xc = bin_x(d, d.channel_hz), xt = bin_x(d, d.center_hz);
+    for (int y = trace.y; y < trace.y + trace.h; y += 6) {
+      if (xl >= 0) c.drawFastVLine(xl, y, 3, kAmber);
+      if (xr >= 0) c.drawFastVLine(xr, y, 3, kAmber);
+    }
+    if (xc >= 0) c.drawFastVLine(xc, trace.y, trace.h, kWhite);
+    if (xt >= 0) for (int y = trace.y; y < trace.y + trace.h; y += 8) c.drawFastVLine(xt, y, 2, kMuted);
+    close(g, 0, trace, c);
+    // The waterfall. On the device it lives in a sprite: a new frame scrolls it down two pixels, writes the newest row at the top and pushes the
+    // sprite once (a handful of milliseconds, nothing blanked on screen). Off the device (host tests) every row is overwritten in place.
+    const int mx0 = xl >= 0 ? xl - waterfall.x : -1, mx1 = xr >= 0 ? xr - waterfall.x : -1;
+    uint16_t line[live_monitor::hi_bins * kBinPx];
+    auto make_line = [&](unsigned age) {
+      const uint8_t* src = history_ + static_cast<size_t>((head_ + kRows - 1 - age) % kRows) * live_monitor::hi_bins;
+      for (unsigned i = 0; i < live_monitor::hi_bins; ++i) { const uint16_t col = swap565(heat(src[i])); for (int k = 0; k < kBinPx; ++k) line[i * kBinPx + k] = col; }
+      if (mx0 >= 0 && mx0 < kPlotW) line[mx0] = swap565(kAmber);               // the selected channel's edges ride along with every row
+      if (mx1 >= 0 && mx1 < kPlotW) line[mx1] = swap565(kAmber);
+    };
+#if defined(ESP_PLATFORM)
+    if (auto* w = sprite(4, kPlotW, waterfall.h)) {
+      if (statics || rebuild_) {
+        w->fillRect(0, 0, kPlotW, waterfall.h, kBg);
+        for (unsigned r = 0; r < count_; ++r) { make_line(r); w->pushImage(0, static_cast<int>(r) * 2, kPlotW, 1, line); w->pushImage(0, static_cast<int>(r) * 2 + 1, kPlotW, 1, line); }
+      } else if (pending_) {
+        const unsigned n = std::min(pending_, count_);
+        w->scroll(0, static_cast<int>(2 * n));
+        for (unsigned r = 0; r < n; ++r) { make_line(r); w->pushImage(0, static_cast<int>(r) * 2, kPlotW, 1, line); w->pushImage(0, static_cast<int>(r) * 2 + 1, kPlotW, 1, line); }
+      }
+      pending_ = 0; rebuild_ = false;
+      w->pushSprite(&g, waterfall.x, waterfall.y);
+      return;
+    }
+#endif
+    for (unsigned r = 0; r < kRows; ++r) {
+      if (r < count_) {
+        make_line(r);
+        g.pushImage(waterfall.x, waterfall.y + static_cast<int>(r) * 2, kPlotW, 1, line);
+        g.pushImage(waterfall.x, waterfall.y + static_cast<int>(r) * 2 + 1, kPlotW, 1, line);
+      } else if (statics || r == count_) {                  // rows nobody measured yet: blank them once (or as the history first grows)
+        g.fillRect(waterfall.x, waterfall.y + static_cast<int>(r) * 2, kPlotW, 2, kBg);
+      }
+    }
+    pending_ = 0; rebuild_ = false;
+  }
+
+  // LEVEL: the receiver's own relative RF level, the last 64 tenths of a second (see Snapshot::follow_trace). Real data, scaled -60..0 dB.
+  void draw_level(lgfx::LovyanGFX& g, const Snapshot& s) {
+    const Rect r = small_plot(0);
+    Canvas c = open(g, 1, r);
+    c.fillRect(r.x, r.y, r.w, r.h, kBg);
+    for (int k = 0; k <= 5; ++k) c.drawFastHLine(r.x, r.y + k * (r.h - 1) / 5, r.w, kEdge);
+    if (!(s.rf_trace_on && live_monitor::running(s))) {
+      c.text("NOT SAMPLING", r.x + 8, r.y + r.h / 2, kMuted);
+    } else {
+      const int bw = std::max(1, r.w / static_cast<int>(Snapshot::kFollowTrace));
+      int px = -1, py = -1;
+      for (size_t i = 0; i < Snapshot::kFollowTrace; ++i) {
+        if (!s.follow_trace[i]) { px = -1; continue; }
+        const int x = r.x + static_cast<int>(i) * bw, y = r.y + r.h - 1 - s.follow_trace[i] * (r.h - 1) / 255;
+        if (px >= 0) c.drawLine(px, py, x, y, kGreen);
+        px = x; py = y;
+      }
+    }
+    close(g, 1, r, c);
+  }
+  void draw_symbols(lgfx::LovyanGFX& g, const PlotData& d, unsigned kind) {
+    const Rect r = small_plot(1);
+    Canvas c = open(g, 2, r);
+    c.fillRect(r.x, r.y, r.w, r.h, kBg);
+    if (kind == 0) {
+      c.text("NOT LOCKED", r.x + 8, r.y + r.h / 2, kMuted);
+    } else {
+      if (kind == 2) for (unsigned i = 0; i < 4; ++i) c.drawFastHLine(r.x, symbol_y(d, d.reference[i], r), r.w, kEdge);
+      else c.drawFastHLine(r.x, r.y + r.h / 2, r.w, kEdge);
+      for (unsigned i = 0; i < d.symbol_count; ++i) {
+        const int x = r.x + static_cast<int>(i) * (r.w - 3) / std::max(1, static_cast<int>(d.symbol_count) - 1);
+        c.fillRect(x, symbol_y(d, d.deviation[i], r) - 1, 2, 2, kind == 2 ? kGreen : kCyan);
+      }
+      c.text(kind == 2 ? "4FSK DECISIONS" : "RAW DISC (NO LOCK)", r.x + 4, r.y + 8, kMuted, 1);
+    }
+    close(g, 2, r, c);
+  }
+  void draw_iq(lgfx::LovyanGFX& g, const PlotData& d, bool ok) {
+    const Rect r = small_plot(2);
+    Canvas c = open(g, 3, r);
+    c.fillRect(r.x, r.y, r.w, r.h, kBg);
+    c.drawFastHLine(r.x, r.y + r.h / 2, r.w, kEdge);
+    for (int k = 1; k < 4; ++k) c.drawFastVLine(r.x + k * r.w / 4, r.y, r.h, kEdge);
+    if (!ok || !d.iq_count) {
+      c.text("NO FRESH IQ", r.x + 8, r.y + r.h / 2 - 14, kMuted);
+    } else {
+      auto yv = [&](int v) { return r.y + r.h / 2 - v * (r.h / 2 - 2) / 127; };
+      const unsigned n = d.iq_count;
+      for (unsigned i = 1; i < n; ++i) {
+        const int x0 = r.x + static_cast<int>(i - 1) * (r.w - 1) / (static_cast<int>(n) - 1), x1 = r.x + static_cast<int>(i) * (r.w - 1) / (static_cast<int>(n) - 1);
+        c.drawLine(x0, yv(d.iq_i[i - 1]), x1, yv(d.iq_i[i]), kCyan);
+        c.drawLine(x0, yv(d.iq_q[i - 1]), x1, yv(d.iq_q[i]), kAmber);
+      }
+      c.text("I", r.x + 4, r.y + 8, kCyan, 1);
+      c.text("Q", r.x + 16, r.y + 8, kAmber, 1);
+    }
+    close(g, 3, r, c);
+  }
+};
+
+}  // namespace orcsdr::digital_voice_ui::signal_view

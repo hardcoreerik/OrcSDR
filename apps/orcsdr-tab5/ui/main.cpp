@@ -5759,7 +5759,6 @@ void draw_sdr_controls(RtlBand band, bool running) {
       {200, running ? "STOP" : "START",
        static_cast<uint32_t>(running ? TFT_MAROON : TFT_DARKGREEN)},
   };
-  const bool gfx_on = rtl_graphics_enabled.load(std::memory_order_acquire);
   const bool sound_on = rtl_audio_enabled.load(std::memory_order_acquire);
   const orcsdr::radio_ui::Button tune_row[] = {
       {170, "FREQ -", TFT_DARKGREY},
@@ -5768,8 +5767,7 @@ void draw_sdr_controls(RtlBand band, bool running) {
        static_cast<uint32_t>(sound_on ? TFT_DARKGREEN : TFT_MAROON)},
       {150, "VOL -", TFT_NAVY},
       {150, "VOL +", TFT_NAVY},
-      {220, gfx_on ? "GFX ON" : "GFX OFF",
-       static_cast<uint32_t>(gfx_on ? TFT_DARKGREEN : TFT_MAROON)},
+      // No GFX ON/OFF button: pausing the scope was easy to hit by accident and left a banner over the screen. The scope always runs.
   };
   orcsdr::radio_ui::draw_button_row(kSdrEdge, kSdrBandY, kSdrControlsHeight,
                                     kSdrGap, band_row, std::size(band_row));
@@ -16816,6 +16814,13 @@ void handle_sdr_touch(int32_t x, int32_t y) {
     (void)handle_lora_touch(x, y);
     return;
   }
+  // Everything below is the legacy radio screen's own control rows (band buttons, START/STOP, REC, SOUND, GFX). A touch that no dashboard claimed
+  // must never reach them while another screen is on the display: a tap on a dashboard's bottom-right tab once toggled GFX OFF and painted the
+  // 'GRAPHICS OFF' banner over the Home screen.
+  {
+    const orcsdr::screens::Id shown = orcsdr::screens::status().active;
+    if (shown != orcsdr::screens::Id::radio && shown != orcsdr::screens::Id::none) return;
+  }
   if (handle_tool_tab_touch(x, y)) return;
   const orcsdr::radio_ui::ControlLayout control_layout{
       kSdrEdge, kSdrBandY, kSdrTuneY, kSdrControlsHeight, kSdrGap};
@@ -16933,6 +16938,7 @@ void handle_sdr_touch(int32_t x, int32_t y) {
   } else if (action == orcsdr::radio_ui::ControlAction::volume_up) {
     adjust_rtl_volume(static_cast<int>(kRtlVolumeStep));
   } else if (action == orcsdr::radio_ui::ControlAction::toggle_graphics) {
+    return;                                  // GFX OFF is not offered any more; a touch where the button used to be does nothing
     const bool next =
         !rtl_graphics_enabled.load(std::memory_order_acquire);
     rtl_graphics_enabled.store(next, std::memory_order_release);

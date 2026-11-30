@@ -7,9 +7,15 @@
 #include "digital_voice_dashboard_model.hpp"
 #include "digital_voice_scan_view.hpp"
 #include "digital_voice_live_monitor.hpp"
+#include "digital_voice_signal_view.hpp"
 #include <M5Unified.h>
 
 namespace orcsdr::digital_voice_ui {
+// The shared direct-tune number pad (freq_keypad) is owned by the application; the dashboard only asks for it to be drawn and forwards touches.
+struct KeypadOps {
+  void (*draw)(const char* title, const char* hint, const char* unit, const char* entry) = nullptr;
+  int (*touch)(int x, int y, char* entry, size_t entry_size) = nullptr;   // 0 nothing, 1 changed, 2 cancelled, 3 submitted
+};
 class Dashboard final {
  public:
   // Use only after the owning UI task is granted the screen, with overlays closed.
@@ -18,17 +24,21 @@ class Dashboard final {
                const UiState& state, bool owns_screen, bool overlay_open);
   Action handle_touch(int32_t x, int32_t y, const Snapshot& snapshot,
                       const UiState& state) const;
-  void leave() { ready_ = false; sys_ready_ = false; disc_ready_ = false; live_ready_ = false; scan_.release(); pb_.release(); graphs_.release(); }
+  void leave() { ready_ = false; sys_ready_ = false; disc_ready_ = false; live_ready_ = false; scan_.release(); pb_.release(); graphs_.release(); plots_.release(); sig_ready_ = false; }
   bool active() const { return ready_; }
   // Optional real telemetry for the LIVE monitor (spectrum, symbol levels, SNR / BER / deviation, directory hint). The owner keeps the object
   // alive and refreshes it on the UI task; nullptr (the default) means no producer: every plot then shows that it has no data.
   void set_plot(const live_monitor::PlotData* plot) { plot_ = plot; }
+  void set_keypad(const KeypadOps* ops) { keypad_ = ops; }
+  const KeypadOps* keypad() const { return keypad_; }
  private:
   // Pages other than SCAN and SYSTEMS repaint only when something they show has changed.
   void present_page(lgfx::LovyanGFX& display, const Snapshot& s, const UiState& state);
   bool present_main(lgfx::LovyanGFX& display, const Snapshot& snapshot, const UiState& state, bool owns_screen, bool overlay_open);
   // The LIVE monitor: five retained panels, the RF level fallback, a popup and the graphs, each repainted only when what it shows changed.
   void live_service(lgfx::LovyanGFX& display, const Snapshot& s, const UiState& state, bool entry);
+  // The SIGNAL screen: chips, the graph card, two measurement panels, and the selected analysis drawn straight to the display.
+  void signal_service(lgfx::LovyanGFX& display, const Snapshot& s, const UiState& state, bool entry);
   // Signature of the page the screen shows (see present_page); copying a Dashboard starts with no page shown.
   struct PageBuffers {
     bool valid = false;
@@ -69,7 +79,22 @@ class Dashboard final {
     void release();
   };
   GraphBuf graphs_;
+  struct SignalBuf {                                 // the SIGNAL screen's plots (25.6 KiB of waterfall history in PSRAM, allocated when SIGNAL is first shown)
+    signal_view::Plots* g = nullptr;
+    SignalBuf() = default;
+    SignalBuf(const SignalBuf&) {}
+    SignalBuf& operator=(const SignalBuf&) { release(); return *this; }
+    ~SignalBuf() { release(); }
+    bool ensure();
+    void release();
+  };
+  SignalBuf plots_;
+  uint32_t sig_sig_[signal_view::kPanelCount] = {};
+  uint32_t sig_ms_ = 0;
+  bool sig_ready_ = false, sig_spectrum_ok_ = false;
   const live_monitor::PlotData* plot_ = nullptr;
+  const KeypadOps* keypad_ = nullptr;
+  bool keypad_drawn_ = false;
   uint32_t live_sig_[live_monitor::kPanelCount] = {};
   uint32_t live_ms_ = 0;
   uint8_t live_popup_ = 0;

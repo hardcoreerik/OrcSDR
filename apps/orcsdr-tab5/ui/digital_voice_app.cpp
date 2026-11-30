@@ -16,6 +16,8 @@
 #include "dv_bandplan.hpp"
 #include "dv_discovery_bridge.hpp"
 #include "dv_radio.hpp"
+#include "dv_spectrum.hpp"
+#include "freq_keypad.hpp"
 #include "dv_scanner.hpp"
 #include "dv_survey.hpp"
 #include "dv_capture.hpp"
@@ -80,6 +82,7 @@ struct State {
   Surface surface;
   Snapshot snapshot;
   live_monitor::PlotData plot{};
+  dv_spectrum::Frame spec{};                   // the newest spectrum frame (PSRAM, with the rest of State)
   dv::Scanner scanner;
   uint32_t last_loss_events = 0;
   uint32_t last_epoch = 0;
@@ -241,7 +244,7 @@ void refresh_plot(State& st, const dv_radio::Status& rs, const dv_radio::SignalD
   const uint32_t t = now();
   pd.epoch = rs.epoch;
   pd.now_ms = t;
-  // Unproduced visualizations stay explicitly invalid until a qualified producer exists.
+  // Anything without a producer (calibrated RSSI, directory hints) stays explicitly invalid. The spectrum has one: dv_spectrum.
   pd.spectrum_valid = false;
   pd.rssi = {false, 0};
   pd.directory_valid = false;
@@ -258,6 +261,42 @@ void refresh_plot(State& st, const dv_radio::Status& rs, const dv_radio::SignalD
                               sd.ber_updated_ms != 0 &&
                               static_cast<uint32_t>(t - sd.ber_updated_ms) <= 2000u;
 
+  // The spectrum analyser only runs while a screen that shows it (LIVE or SIGNAL) is up and the receiver is running; it is handed back otherwise.
+  {
+    const View vw = st.surface.state().view;
+    dv_spectrum::set_active(rs.running && (vw == View::live || vw == View::signal) && st.surface.active());
+  }
+  pd.channel_hz = rs.channel_hz;
+  pd.cfo = (dmr_fresh && sd.dev_valid) ? live_monitor::Metric{true, sd.cfo_tenths_hz} : live_monitor::Metric{false, 0};
+  if (run && dv_spectrum::active() && rs.channel_hz != 0) {
+    dv_spectrum::Frame& f = st.spec;
+    if (dv_spectrum::read(&f) && f.epoch == rs.epoch && f.channel_hz == rs.channel_hz && static_cast<uint32_t>(t - f.t_ms) <= 500u) {
+      pd.spectrum_valid = true;
+      pd.spectrum_epoch = f.epoch;
+      pd.spectrum_ms = f.t_ms;
+      pd.spectrum_seq = f.seq;
+      pd.center_hz = f.center_hz;
+      pd.span_hz = f.span_hz;
+      pd.calibrated_dbm = false;                  // dBFS of the 8-bit samples: relative, not dBm at the antenna
+      pd.floor = -950;
+      pd.ceiling = -150;
+      for (size_t i = 0; i < live_monitor::bins; ++i) {   // the LIVE monitor's compact trace: max over the source bins of each of its 141
+        const size_t first = i * dv_spectrum::kBins / live_monitor::bins;
+        const size_t last = std::max(first + 1, (i + 1) * dv_spectrum::kBins / live_monitor::bins);
+        int16_t best = dv_spectrum::kFloorTenths;
+        for (size_t k = first; k < last && k < dv_spectrum::kBins; ++k) best = std::max(best, f.live[k]);
+        pd.power[i] = best;
+      }
+      for (size_t i = 0; i < live_monitor::hi_bins; ++i) { pd.spec_live[i] = f.live[i]; pd.spec_avg[i] = f.avg[i]; pd.spec_peak[i] = f.peak[i]; }
+      pd.noise_tenths = f.noise_tenths;
+      pd.strongest_tenths = f.strongest_tenths;
+      pd.strongest_offset_hz = f.strongest_offset_hz;
+      pd.rbw_hz = f.rbw_hz;
+      pd.clip_permille = f.clip_permille;
+      pd.iq_count = f.iq_count;
+      for (size_t i = 0; i < live_monitor::iq_points; ++i) { pd.iq_i[i] = f.iq_i[i]; pd.iq_q[i] = f.iq_q[i]; }
+    }
+  }
   if (dmr_fresh && sd.dev_valid) {
     pd.dev = {true, sd.dev_tenths_hz};
   } else if (diag_fresh && sd.disc_valid && sd.disc_rms_tenths_hz > 0) {
@@ -310,6 +349,18 @@ void refresh_plot(State& st, const dv_radio::Status& rs, const dv_radio::SignalD
   }
 }
 
+// The shared direct-tune number pad (the one FM, AM and Home use), offered to the dashboard through two small wrappers.
+void keypad_draw(const char* title, const char* hint, const char* unit, const char* entry) { freq_keypad::draw(104, 0x0000, title, hint, unit, entry); }
+int keypad_touch(int x, int y, char* entry, size_t n) {
+  switch (freq_keypad::handle_touch(x, y, entry, n)) {
+    case freq_keypad::Result::changed: return 1;
+    case freq_keypad::Result::cancelled: return 2;
+    case freq_keypad::Result::submitted: return 3;
+    default: return 0;
+  }
+}
+const KeypadOps g_keypad_ops{keypad_draw, keypad_touch};
+
 void install_radio_hooks() {
   dv_radio::Hooks h;
   h.device_ready = g_hooks.receiver_ready;
@@ -319,6 +370,7 @@ void install_radio_hooks() {
   h.micros = g_hooks.micros;
   h.lost_samples = g_hooks.lost_samples;
   h.utc_epoch = g_hooks.utc_epoch;
+  h.raw_iq_tap = dv_spectrum::tap;          // read-only tap on the raw IQ block for the spectrum; a no-op while the analyser is off
   dv_radio::fill_platform_hooks(h);   // decode worker on core 0: the DSP task never decodes
   dv_radio::install(h);
 }
@@ -1545,7 +1597,7 @@ bool follow_arm(State& st) {
 }
 bool follow_begin(State& st, uint32_t hz, Protocol pr, uint8_t area, bool area_valid,
                   const uint32_t* grp_hz = nullptr, const uint8_t* grp_mask = nullptr, uint8_t grp_n = 0) {
-  if (hz == 0 || mask_for_protocol(pr) == 0) return false;
+  if (hz == 0 || (mask_for_protocol(pr) == 0 && pr != Protocol::unknown)) return false;      // unknown = a frequency typed in: every decoder rotates through the dwell
   if (st.disc_phase) stop_discover(st);
   const bool was_scanning = st.scanner.active();
   if (was_scanning) stop_scan(st);
@@ -1620,6 +1672,9 @@ void apply_radio_action(State& st, const Action& a) {
       return;
     }
     case ActionKind::follow_stop: follow_end(st); return;
+    case ActionKind::tune_frequency:                 // a typed frequency (shared number pad): stay on that one channel with every decoder rotating
+      if (a.arg < 24000000u || a.arg > 1766000000u || !follow_begin(st, a.arg, Protocol::unknown, 0, false)) ++g_unapplied_actions;
+      return;
     default: break;
   }
   if (st.follow_on && (a.kind == ActionKind::scan || a.kind == ActionKind::discover_start)) follow_end(st);   // a scan or discovery ends FOLLOW first
@@ -1715,6 +1770,7 @@ void open() {
   if (g_state && g_state->background) {        // back from Home with the receiver still running: just show the screen again
     g_state->background = false;
     g_state->surface.set_plot(&g_state->plot);
+    g_state->surface.set_keypad(&g_keypad_ops);
     screens::begin_transition(screens::Id::digital_voice, now());
     screens::finish_transition();
     if (!full_draw()) {
@@ -1745,6 +1801,7 @@ void open() {
   g_state->db_saved_structure = g_state->db.structure_revision();
   fill_systems(*g_state);
   g_state->surface.set_plot(&g_state->plot);
+  g_state->surface.set_keypad(&g_keypad_ops);
   refresh(*g_state);
   g_state->snapshot.revision = 1;
   screens::begin_transition(screens::Id::digital_voice, now());
@@ -1760,6 +1817,7 @@ void hide() {
   // Nothing to keep when the receiver is not running: leave exactly as before.
   if (!dv_radio::running()) { close(); return; }
   g_state->background = true;                  // tick() keeps scanning and decoding; drawing is skipped (the screen is not ours)
+  dv_spectrum::stop();                         // give the shared RF analyser back
   g_state->surface.leave();                    // not an active screen any more (other screens ask active())
 }
 
@@ -1767,6 +1825,7 @@ bool in_background() { return g_state != nullptr && g_state->background; }
 
 void close() {
   if (!g_state) return;
+  dv_spectrum::stop();                         // give the shared RF analyser back before the receiver goes
   stop_replay(*g_state);
   service_persistence(*g_state, true);        // flush what was learned; the buffer outlives this call
   g_state->scanner.stop();
@@ -2097,6 +2156,18 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
   char line[768];
   if (std::strncmp(arg, "AUDIO", 5) == 0) {
     return dv_voice_service::handle_command(arg, authenticated, write_line);
+  }
+  if (std::strcmp(arg, "SPEC") == 0) {          // the spectrum producer: is it on, how fresh is the newest frame, how many blocks did it have to drop
+    if (!g_state) { write_line("RTL_DV_SPEC open=0"); return true; }
+    State& st = *g_state;
+    const bool have = dv_spectrum::read(&st.spec);
+    std::snprintf(line, sizeof(line), "RTL_DV_SPEC active=%d have=%d seq=%lu age_ms=%lu epoch=%lu channel_hz=%lu center_hz=%lu fft=%u rbw_hz=%u drops=%lu",
+                  dv_spectrum::active() ? 1 : 0, have ? 1 : 0, static_cast<unsigned long>(have ? st.spec.seq : 0u),
+                  static_cast<unsigned long>(have ? static_cast<uint32_t>(now() - st.spec.t_ms) : 0u), static_cast<unsigned long>(have ? st.spec.epoch : 0u),
+                  static_cast<unsigned long>(have ? st.spec.channel_hz : 0u), static_cast<unsigned long>(have ? st.spec.center_hz : 0u),
+                  static_cast<unsigned>(have ? st.spec.fft_size : 0u), static_cast<unsigned>(have ? st.spec.rbw_hz : 0u), static_cast<unsigned long>(dv_spectrum::input_drops()));
+    write_line(line);
+    return true;
   }
   if (std::strcmp(arg, "STATUS") == 0) {
     describe(line, sizeof(line));

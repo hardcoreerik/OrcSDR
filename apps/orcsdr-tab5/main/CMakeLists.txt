@@ -209,6 +209,7 @@ idf_component_register(
         "../ui/dv_capture.cpp"
         "../ui/dv_radio.cpp"
         "../ui/dv_radio_task.cpp"
+        "../ui/dv_spectrum.cpp"
         "../ui/dv_voice_audio.cpp"
         "../ui/dv_event_log.cpp"
         "../ui/dv_speech_rec.cpp"

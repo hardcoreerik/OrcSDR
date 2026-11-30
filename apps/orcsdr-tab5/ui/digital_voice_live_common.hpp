@@ -11,6 +11,13 @@ using namespace paint;
 using layout::Rect;
 
 struct ModeInfo {const char* name;uint16_t color;char detail[96];const char* state;};
+// The frequency the receiver is on, when it is on one: the followed channel, the scan's current channel, or the last tuned channel.
+inline bool tuned_frequency(const Snapshot& s,uint32_t* hz) {
+  if(s.follow_active&&s.follow_frequency_hz){*hz=s.follow_frequency_hz;return true;}
+  if(s.scan.current_frequency_valid&&s.scan.current_frequency_hz){*hz=s.scan.current_frequency_hz;return true;}
+  if(s.has_frequency&&s.frequency_hz){*hz=s.frequency_hz;return true;}
+  return false;
+}
 inline bool scan_is_running(const Snapshot& s) {
   return s.scan.phase==ScanPhase::settling||s.scan.phase==ScanPhase::scanning||s.scan.phase==ScanPhase::holding||s.scan.phase==ScanPhase::paused;
 }
