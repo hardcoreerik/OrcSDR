@@ -230,7 +230,7 @@ class Plots {
 #if defined(ESP_PLATFORM)
     if (auto* s = sprite(slot, r.w, r.h)) return Canvas{s, r.x, r.y};
 #else
-    (void)slot;
+    (void)slot; (void)r;
 #endif
     return Canvas{&g, 0, 0};
   }
