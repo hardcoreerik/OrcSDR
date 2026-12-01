@@ -11,6 +11,7 @@
 #include "orcsdr_dmr/d1_bridge.hpp"
 #include "orcsdr_dmr/d1_call.hpp"
 #include "orcsdr_nxdn/decoder.hpp"
+#include "p25_decoder_core.hpp"
 #include "orcsdr_nxdn/frontend.hpp"
 
 #if defined(ESP_PLATFORM)
@@ -101,7 +102,7 @@ std::atomic<uint32_t> g_max_us{0}, g_level_milli{0};
 std::atomic<uint64_t> g_total_us{0}, g_samples{0}, g_us_ch{0}, g_us_dmr{0}, g_us_n48{0}, g_us_n96{0};
 // Samples actually delivered to each decoder (48 kS/s for DMR and NXDN96, 24 kS/s after the half-rate decimator for NXDN48). `pairs` counts the raw
 // 240 kS/s complex input pairs and is not comparable with these.
-std::atomic<uint64_t> g_smp_dmr{0}, g_smp_n48{0}, g_smp_n96{0};
+std::atomic<uint64_t> g_smp_dmr{0}, g_smp_n48{0}, g_smp_n96{0}, g_us_p25{0}, g_smp_p25{0};
 std::atomic<uint32_t> g_verified_ms{0}, g_identity_ms{0};
 std::atomic<uint32_t> g_dmr_acq{0}, g_dmr_id{0}, g_dmr_ev{0};
 std::atomic<uint32_t> g_n48_frames{0}, g_n48_valid{0}, g_n96_frames{0}, g_n96_valid{0};
@@ -304,6 +305,7 @@ void publish_diag(const SignalDiag& d) {
 
 void reset_channelizer() { g_state->channelizer.reset(); }
 void reset_decoders() {
+  p25core::reset(now());                           // idle unless the P25 measurement stage is enabled
   g_state->dec->dmr.reset();
   g_state->dec->calls.reset();
   g_state->dec->dmr.set_voice_sink(on_voice_group, nullptr);
@@ -517,6 +519,14 @@ void decode_samples(const dv::Iq48* in, size_t n, uint8_t mask) {
     if (mask & kMaskNxdn96) { (void)st.dec->f96.feed(st.nx_in, n, on_dibit_96, nullptr); g_smp_n96.fetch_add(n, std::memory_order_relaxed); }
     g_us_n96.fetch_add(micros32() - b, std::memory_order_relaxed);
   }
+  if (mask & kMaskP25) {   // Phase 0 measurement: the unchanged p25core Phase 1 receiver on the shared 48 kS/s channel stream (its own front end expects raw cu8 counts, not +-1)
+    a = micros32();
+    const uint32_t t_ms = now();
+    for (size_t i = 0; i < n; ++i) p25core::process_channel_iq(in[i].re * 127.5f, in[i].im * 127.5f, t_ms);
+    p25core::process_cu8(nullptr, 0, t_ms);          // prepare / finish / modulation selection, no IQ
+    g_smp_p25.fetch_add(n, std::memory_order_relaxed);
+    g_us_p25.fetch_add(micros32() - a, std::memory_order_relaxed);
+  }
 }
 
 // Worker: drains the ring in small chunks. A reset request from the DSP task discards every sample queued before it.
@@ -628,7 +638,7 @@ bool start() {
   g_state->diag = SignalDiag{};
   g_max_us = g_level_milli = 0; g_total_us = 0; g_samples = 0; g_verified_ms = 0; g_identity_ms = 0;
   g_us_ch = g_us_dmr = g_us_n48 = g_us_n96 = 0;
-  g_smp_dmr = g_smp_n48 = g_smp_n96 = 0;
+  g_smp_dmr = g_smp_n48 = g_smp_n96 = g_us_p25 = g_smp_p25 = 0;
   g_dmr_acq = g_dmr_id = g_dmr_ev = 0;
   g_n48_frames = g_n48_valid = g_n96_frames = g_n96_valid = 0;
   g_replay = false; g_candidate = false; g_channel_hz = 0; g_epoch = 0; g_settle_until = 0; g_last_block_ms = 0;
@@ -685,7 +695,8 @@ void request_decoder_reset() {
     reset_decoders();
   }
 }
-void set_protocol_mask(uint8_t mask) { g_mask.store(mask & kMaskAuto, std::memory_order_relaxed); }
+void set_protocol_mask(uint8_t mask) { g_mask.store(mask & (kMaskAuto | kMaskP25), std::memory_order_relaxed); }
+P25Stats p25_stats() { return {g_us_p25.load(std::memory_order_relaxed), g_smp_p25.load(std::memory_order_relaxed)}; }
 
 bool tune_channel(uint32_t channel_hz) {
   if (!g_running.load() || !g_state || !g_hooks.tune || channel_hz <= static_cast<uint32_t>(kChannelOffsetHz)) return false;

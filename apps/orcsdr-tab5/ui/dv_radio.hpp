@@ -23,6 +23,12 @@ namespace orcsdr::dv_radio {
 constexpr uint32_t kStreamRate = 240000;
 constexpr int32_t kChannelOffsetHz = 60000;
 constexpr uint8_t kMaskDmr = 1, kMaskNxdn48 = 2, kMaskNxdn96 = 4, kMaskAuto = 7;
+constexpr uint8_t kMaskP25 = 8;        // P25 Phase 1 (the shared p25core receiver), a Phase 0 measurement stage: never part of kMaskAuto, only via RTL_DV MASK 8..15
+struct P25Stats { uint64_t us = 0, samples = 0; };
+P25Stats p25_stats();
+#if defined(ESP_PLATFORM)
+uint32_t worker_stack_free_min();      // dv_radio_task.cpp: smallest free stack (bytes) the decode worker has seen
+#endif                  // time and 48 kS/s samples the P25 stage has consumed since the stream started
 
 struct Hooks {
   bool (*device_ready)() = nullptr;

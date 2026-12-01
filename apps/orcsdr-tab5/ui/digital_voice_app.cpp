@@ -17,6 +17,7 @@
 #include "dv_discovery_bridge.hpp"
 #include "dv_radio.hpp"
 #include "dv_spectrum.hpp"
+#include "p25_decoder_core.hpp"
 #include "freq_keypad.hpp"
 #include "dv_scanner.hpp"
 #include "dv_survey.hpp"
@@ -2432,9 +2433,28 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
     write_line(ok ? "RTL_DV_SAVE_OK added to the saved channel list" : "RTL_DV_SAVE_REFUSED needs a verified signal with a frequency, not already saved, list not full");
     return true;
   }
+  if (std::strcmp(arg, "P25") == 0) {              // Phase 0 measurement: what the P25 stage consumed and what the shared p25core decoded
+    const dv_radio::P25Stats ps = dv_radio::p25_stats();
+    const p25core::Snapshot sn = p25core::snapshot();
+    std::snprintf(line, sizeof(line),
+                  "RTL_DV_P25 stack_free_min=%lu mask=%u us=%llu samples=%llu us_per_sample_x1000=%llu mod=%s sync=%d identity=%d nac=%03X wacn=%05lX sysid=%03X nid_good=%lu nid_failed=%lu tsbk_good=%lu tsbk_failed=%lu lock_q=%.1f timing=%.3f carrier_hz=%.1f rate_hz=%.1f grants=%d tg=%u",
+#if defined(ESP_PLATFORM)
+                  static_cast<unsigned long>(dv_radio::worker_stack_free_min()),
+#else
+                  0ul,
+#endif
+                  static_cast<unsigned>(dv_radio::status().mask), static_cast<unsigned long long>(ps.us), static_cast<unsigned long long>(ps.samples),
+                  static_cast<unsigned long long>(ps.samples ? ps.us * 1000ull / ps.samples : 0ull), p25core::modulation_name(sn.selected_modulation),
+                  sn.frame_sync ? 1 : 0, sn.identity_valid ? 1 : 0, static_cast<unsigned>(sn.nac), static_cast<unsigned long>(sn.wacn), static_cast<unsigned>(sn.system_id),
+                  static_cast<unsigned long>(sn.nid_good), static_cast<unsigned long>(sn.nid_failed), static_cast<unsigned long>(sn.tsbk_good), static_cast<unsigned long>(sn.tsbk_failed),
+                  static_cast<double>(sn.lock_quality_percent), static_cast<double>(sn.timing_error), static_cast<double>(sn.carrier_error_hz), static_cast<double>(sn.decode_rate_hz),
+                  sn.current_grant.valid ? 1 : 0, static_cast<unsigned>(sn.current_grant.talkgroup));
+    write_line(line);
+    return true;
+  }
   if (std::strncmp(arg, "MASK ", 5) == 0) {
     const int m = std::atoi(arg + 5);
-    if (m < 1 || m > 7) { write_line("RTL_DV_MASK_INVALID 1..7 (1=DMR 2=NXDN48 4=NXDN96)"); return true; }
+    if (m < 1 || m > 15) { write_line("RTL_DV_MASK_INVALID 1..15 (1=DMR 2=NXDN48 4=NXDN96 8=P25 measurement)"); return true; }
     st.mask_override = static_cast<uint8_t>(m);
     dv_radio::set_protocol_mask(static_cast<uint8_t>(m));
     dv_radio::request_decoder_reset();

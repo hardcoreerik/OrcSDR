@@ -25,7 +25,7 @@ bool spawn(void (*fn)(void*), void* arg) {
   g_fn = fn;
   g_arg = arg;
   g_done.store(false, std::memory_order_release);
-  return xTaskCreatePinnedToCoreWithCaps(trampoline, "dv_rx", 12288, nullptr, 2, &g_task, 0,
+  return xTaskCreatePinnedToCoreWithCaps(trampoline, "dv_rx", 28672, nullptr, 2, &g_task, 0,
                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS;
 }
 void join() {
@@ -36,6 +36,8 @@ void join() {
 }
 void sleep_ms(uint32_t ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }
 }  // namespace
+
+uint32_t worker_stack_free_min() { return g_task ? static_cast<uint32_t>(uxTaskGetStackHighWaterMark(g_task)) : 0u; }
 
 void fill_platform_hooks(Hooks& hooks) {
   hooks.spawn_worker = spawn;
