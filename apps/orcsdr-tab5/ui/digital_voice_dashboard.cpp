@@ -696,7 +696,11 @@ void setup(Paint& p,const Snapshot& s,Density mode) {
   p.fact("FREQUENCY","SCAN / TUNE",a.x+18,a.y+102,a);
   p.fact("PROTOCOL","BY SCAN ENTRY",a.x+18,a.y+155,a);
   p.fact("SCAN PLAN",s.can_scan?"AVAILABLE":"NOT AVAILABLE",a.x+18,a.y+208,a,s.can_scan?kGreen:kAmber);
-  p.fact("HOLD / FILTER",s.can_filter?"AVAILABLE":"NOT AVAILABLE",a.x+18,a.y+261,a,s.can_filter?kGreen:kAmber);
+  {
+    char t[64];
+    if(s.p25_system[0])std::snprintf(t,sizeof(t),"P25: %.28s",s.p25_system);else std::snprintf(t,sizeof(t),"P25 SYSTEM: NONE");
+    p.button(t,{a.x+18,a.y+262,370,44},s.p25_system[0]!=0);
+  }
   {
     char t[48];
     const char* pn=s.monitor_proto==1?"DMR":s.monitor_proto==2?"NXDN48":s.monitor_proto==3?"NXDN96":"ALL";
@@ -1136,6 +1140,7 @@ Action Dashboard::handle_touch(int32_t x,int32_t y,const Snapshot& s,
     if(s.can_scan&&Rect{a.x+18,a.y+322,370,44}.contains(x,y))return {ActionKind::monitor_filter};
     {
       const auto pb=state.density==Density::discovery_first?layout::kBasicFacts:layout::kAdvancedFacts;
+      if(s.p25_system[0]&&Rect{a.x+18,a.y+262,370,44}.contains(x,y))return {ActionKind::next_p25_system};
       if(p25_button(a,pb,0).contains(x,y))return {ActionKind::import_p25_channels};
       if(p25_button(a,pb,1).contains(x,y))return {ActionKind::toggle_p25_follow};
       if(p25_button(a,pb,2).contains(x,y))return {ActionKind::toggle_p25_skip_encrypted};

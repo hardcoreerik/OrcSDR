@@ -13507,6 +13507,19 @@ void open_digital_voice_dashboard() {
     f.close();
     return got > 0 ? static_cast<size_t>(got) : 0u;
   };
+  app.p25_profile = [](bool next, char* name, size_t capacity) -> bool {
+    if (name == nullptr || capacity == 0 || !ensure_tab5_sd() || g_sd_fs == nullptr) return false;
+    char error[64]{};
+    if (!orcsdr::p25config::refresh(*g_sd_fs, &p25_profiles, error, sizeof(error)) || p25_profiles.count == 0) return false;
+    int index = p25_profiles.active_index;
+    if (next) {
+      index = (index + 1) % static_cast<int>(p25_profiles.count);
+      if (!p25_select_profile_hook(p25_profiles.profiles[index].id, error, sizeof(error))) return false;
+    }
+    if (index < 0 || index >= static_cast<int>(p25_profiles.count)) return false;
+    snprintf(name, capacity, "%s", p25_profiles.profiles[index].name);
+    return true;
+  };
   app.db_save = [](const char* data, size_t length) {
     if (!ensure_tab5_sd()) return false;
     return orcsdr::sd_writer::shared().submit("/orcsdr/dv_discovery.txt", nullptr, 0, data, length);

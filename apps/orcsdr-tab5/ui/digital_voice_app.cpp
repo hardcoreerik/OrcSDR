@@ -141,6 +141,7 @@ struct State {
   uint32_t auto_switch_ms = 0;
   dv_p25_follow::Follower p25f;                // P25 trunk following (control channel -> grant's voice channel -> back)
   bool rot_pinned = false;                     // true while on a P25 control channel: the decoder rotation stays on P25 so sync is not reset every 300 ms
+  char p25_system[40] = {};                    // name of the active P25 system profile
   bool p25_follow = true, p25_skip_enc = true;  // SETUP: P25 trunk following and skipping encrypted talkgroups (persisted as "dv_p25")
   uint8_t p25_mod = 0;                         // SETUP: 0 AUTO, 1 C4FM, 2 CQPSK
   uint32_t p25_visit_ms = 0;                   // when the receiver settled on the current P25 control channel (the scan moves on after kP25ControlDwellMs)
@@ -1290,6 +1291,7 @@ void refresh(State& st) {
     if (s.save_log != st.log_on || (st.log_on && (st.elog.lines() >> 4) != (s.log_lines >> 4))) ++s.revision;      // the count moves the button text: update it every 16 lines at most
     s.save_log = st.log_on; s.log_lines = st.elog.lines();
     s.p25_follow = st.p25_follow; s.p25_skip_encrypted = st.p25_skip_enc; s.p25_modulation = st.p25_mod;
+    std::snprintf(s.p25_system, sizeof(s.p25_system), "%s", st.p25_system);
     const uint16_t ch = static_cast<uint16_t>(std::min<size_t>(my_bands_channels(st), 65535));
     const uint16_t mins = static_cast<uint16_t>((my_bands_channels(st) * 1300u + 59999u) / 60000u);
     if (s.band_mask != st.band_mask || s.band_channels != ch || s.band_minutes != mins) ++s.revision;
@@ -1931,6 +1933,17 @@ void apply_radio_action(State& st, const Action& a) {
       ++st.snapshot.revision;
       break;
     }
+    case ActionKind::next_p25_system: {
+      if (!g_hooks.p25_profile) { ++g_unapplied_actions; return; }
+      char nm[40] = {};
+      if (g_hooks.p25_profile(true, nm, sizeof(nm))) {
+        std::snprintf(st.p25_system, sizeof(st.p25_system), "%s", nm);
+        apply_p25_settings(st);                                 // the profile switch reconfigures the shared receiver: put the DV settings back
+        (void)names_reload();                                   // the new system's talkgroup names
+        ++st.snapshot.revision;
+      }
+      break;
+    }
     case ActionKind::import_p25_channels:
       (void)import_p25_channels(st);
       break;
@@ -2003,6 +2016,7 @@ void open() {
     const uint32_t v = g_hooks.u32_load("dv_p25", 3u);
     g_state->p25_follow = (v & 1u) != 0; g_state->p25_skip_enc = (v & 2u) != 0; g_state->p25_mod = static_cast<uint8_t>((v >> 2) % 3u);
   }
+  if (g_hooks.p25_profile) { char nm[40] = {}; if (g_hooks.p25_profile(false, nm, sizeof(nm))) std::snprintf(g_state->p25_system, sizeof(g_state->p25_system), "%s", nm); }
   apply_p25_settings(*g_state);
   (void)names_reload();                         // talkgroup names from the SD card (empty when there are none: nothing is invented)
   g_state->db.clear();

@@ -48,6 +48,9 @@ struct Hooks {
   bool (*db_save)(const char* data, size_t length) = nullptr;
   // Read one whole file below /orcsdr/ (names, lists the user put on the card). Returns the byte count, 0 = missing or empty. Never writes.
   size_t (*file_load)(const char* path, char* out, size_t capacity) = nullptr;
+  // The installed P25 system profiles (SD card). next = false: the active profile's name (false when none is active). next = true: switch to the
+  // following installed profile (wrapping) and return its name. The profile's own settings and control channels are applied by the owner.
+  bool (*p25_profile)(bool next, char* name, size_t capacity) = nullptr;
   int (*db_save_result)() = nullptr;
 };
 

@@ -183,6 +183,7 @@ struct Snapshot {
   uint32_t log_lines = 0;                 // lines logged this visit
   bool p25_follow = true, p25_skip_encrypted = true;   // SETUP: P25 trunk following (grant -> voice channel -> back) and skipping encrypted talkgroups
   uint8_t p25_modulation = 0;             // SETUP: P25 demodulator, 0 AUTO, 1 C4FM, 2 CQPSK
+  char p25_system[40]{};                  // SETUP: name of the active P25 system profile (empty = none installed)
   bool save_iq = false;                   // SETUP (DEV): keep IQ around call-like events
   uint16_t iq_files = 0;
   uint16_t band_mask = 0;                 // SETUP band picker: bit i = built-in band i is part of MY BANDS
@@ -238,7 +239,7 @@ enum class ActionKind : uint8_t { none, switch_view, selected_history, save_chan
                                   toggle_hold, skip_frequency, toggle_density, select_scan_hit,
                                   select_system, page_history, plan_prev, plan_next, set_listen, toggle_save_speech, toggle_band, toggle_save_iq, page_systems,
                                   open_discover, close_discover, discover_start, discover_stop, discover_save, monitor_filter,
-                                  follow_system, follow_stop, toggle_log_data, toggle_info, toggle_p25_follow, toggle_p25_skip_encrypted, import_p25_channels, cycle_p25_modulation, toggle_popup, toggle_discover_picker, toggle_plan, open_keypad, tune_frequency };
+                                  follow_system, follow_stop, toggle_log_data, toggle_info, toggle_p25_follow, toggle_p25_skip_encrypted, import_p25_channels, next_p25_system, cycle_p25_modulation, toggle_popup, toggle_discover_picker, toggle_plan, open_keypad, tune_frequency };
 // Why a control is unavailable, in words the screen can show. `none` = the control is usable.
 enum class Disabled : uint8_t { none, no_receiver, no_plan, not_scanning, no_signal_selected, not_verified, already_saved,
                                 list_full, no_storage, scan_running, single_plan, no_frequency };
