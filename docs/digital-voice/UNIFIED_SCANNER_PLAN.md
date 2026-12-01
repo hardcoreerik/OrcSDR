@@ -41,7 +41,11 @@ SETUP also cycles the installed P25 system profiles (the button shows the active
 
 Also done: HOLD binds a P25 talkgroup (playing, or next), SETUP IMP and DEL (two taps) manage P25 profiles, SIGNAL diagnostics show P25 lock, modulation and control message counts, and every entry point (Home tile, `RTL_UI OPEN P25`) opens Digital Voice. The standalone screen is only `RTL_UI OPEN P25_CLASSIC` (development). A control-channel survey is the scan itself: the saved list holds the system's control channels and the scanner settles on the one that decodes. Profile export and rename remain serial commands (`RTL_P25_PROFILE_EXPORT`, `RTL_P25_PROFILE_RENAME`).
 
-Still open (not done, not claimed): the `/orcsdr/systems/<id>/` version 3 folder layout in firmware (the web builder spec exists), per-system name tables, a user setting for the 30 s control dwell, Phase 2 voice, CQPSK (simulcast) systems on the air, and deleting the classic P25 source files.
+Version 3 system folders are read now: the P25 store lists `/orcsdr/systems/<id>/system.cfg` (`version=3`, `protocol=p25`; other protocols are ignored here) next to the original `/orcsdr/p25/<id>/profile.cfg` (an id in both is listed once, from the folder), and the names loader prefers `/orcsdr/systems/<id>/talkgroups.csv` and `system.cfg` over the profile copies. Names are per system because the table is reloaded for the active system. `sites.csv` is not read yet. A SETUP button sets the control channel dwell (15 s, 30 s, 60 s, 120 s or never; default 30 s).
+
+Checked on the air: forcing the CQPSK demodulator on the Lane County control channel (a C4FM signal) decodes nothing, as expected, while C4FM and AUTO decode about 53 control messages a second. A real CQPSK (simulcast LSM) site has not been available, so CQPSK on the air is still unverified.
+
+Still open (not done, not claimed): Phase 2 voice (the receiver parses Phase 2 control and bursts but no Phase 2 voice decoder exists in the project), CQPSK on a real LSM site, reading `sites.csv` and DMR/NXDN systems from the version 3 folders, deleting a version 3 system from the tablet (DEL only removes P25 profiles), the 16 entry cap of the P25 profile list (a fixed array in internal RAM, which has no room to grow), and deleting the classic P25 source files (the screen is already unreachable except `RTL_UI OPEN P25_CLASSIC`; delete it after a soak period).
 
 ## Phases
 

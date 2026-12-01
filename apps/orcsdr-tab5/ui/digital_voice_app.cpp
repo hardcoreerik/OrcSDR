@@ -146,6 +146,7 @@ struct State {
   uint32_t p25_delete_until_ms = 0;
   bool p25_follow = true, p25_skip_enc = true;  // SETUP: P25 trunk following and skipping encrypted talkgroups (persisted as "dv_p25")
   uint8_t p25_mod = 0;                         // SETUP: 0 AUTO, 1 C4FM, 2 CQPSK
+  uint8_t p25_dwell_index = 1;                 // SETUP: control channel dwell, see kP25DwellMs
   uint32_t p25_visit_ms = 0;                   // when the receiver settled on the current P25 control channel (the scan moves on after kP25ControlDwellMs)
   uint32_t p25_follow_calls_seen = 0;
   dv::Discovery db;                  // persistent: live observations only (what the Tab5's own receiver validated)
@@ -782,6 +783,18 @@ void apply_p25_settings(State& st) {
   dv_p25::configure(st.p25_mod == 1 ? p25core::Modulation::c4fm : st.p25_mod == 2 ? p25core::Modulation::cqpsk : p25core::Modulation::auto_detect, 0.0f, 0.0f);   // 0 = the core's stable default gains
 }
 
+// Where a system's files are: the version 3 folder (/orcsdr/systems/<id>/system.cfg + talkgroups.csv) when it exists, else the P25 profile folder.
+void system_files(const char* id, char* cfg, size_t cfg_cap, char* csv, size_t csv_cap) {
+  char probe[2];
+  std::snprintf(cfg, cfg_cap, "/orcsdr/systems/%s/system.cfg", id);
+  if (g_hooks.file_load && g_hooks.file_load(cfg, probe, 1) > 0) {
+    std::snprintf(csv, csv_cap, "/orcsdr/systems/%s/talkgroups.csv", id);
+    return;
+  }
+  std::snprintf(cfg, cfg_cap, "/orcsdr/p25/%s/profile.cfg", id);
+  std::snprintf(csv, csv_cap, "/orcsdr/p25/%s/talkgroups.csv", id);
+}
+
 // ---- Talkgroup names: the active P25 profile's `talkgroup=` lines and an optional talkgroups.csv next to it (see dv_names.hpp). Real data only.
 size_t names_reload() {
   dv_names::clear();
@@ -793,8 +806,7 @@ size_t names_reload() {
   for (size_t i = 0; i < idn; ++i) if (id[i] == '\r' || id[i] == '\n') { id[i] = '\0'; break; }
   if (id[0] == '\0' || std::strchr(id, '/') != nullptr || std::strstr(id, "..") != nullptr) return 0;
   char cfg_path[96], csv_path[96];
-  std::snprintf(cfg_path, sizeof(cfg_path), "/orcsdr/p25/%s/profile.cfg", id);
-  std::snprintf(csv_path, sizeof(csv_path), "/orcsdr/p25/%s/talkgroups.csv", id);
+  system_files(id, cfg_path, sizeof(cfg_path), csv_path, sizeof(csv_path));
   constexpr size_t kBuf = 1024 * 1024;                           // one temporary buffer, freed before returning
 #if defined(ESP_PLATFORM)
   char* buf = static_cast<char*>(heap_caps_calloc(1, kBuf, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -831,8 +843,8 @@ size_t import_p25_channels(State& st) {
   if (idn == 0) return 0;
   for (size_t i = 0; i < idn; ++i) if (id[i] == '\r' || id[i] == '\n') { id[i] = '\0'; break; }
   if (id[0] == '\0' || std::strchr(id, '/') != nullptr || std::strstr(id, "..") != nullptr) return 0;
-  char path[96];
-  std::snprintf(path, sizeof(path), "/orcsdr/p25/%s/profile.cfg", id);
+  char path[96], csv_unused[96];
+  system_files(id, path, sizeof(path), csv_unused, sizeof(csv_unused));
   constexpr size_t kBuf = 16 * 1024;
   char* buf = static_cast<char*>(heap_caps_calloc(1, kBuf + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (!buf) return 0;
@@ -914,14 +926,14 @@ void p25_on_event(State& st, const dv_radio::Event& e) {
   }
 }
 
-constexpr uint32_t kP25ControlDwellMs = 30000;   // time on a P25 control channel before the scan list moves on (a busy system would otherwise hold the scanner forever)
+constexpr uint32_t kP25DwellMs[5] = {15000u, 30000u, 60000u, 120000u, 0u};   // SETUP choices: time on a P25 control channel before the scan list moves on (0 = never; a busy system holds the scanner then)
 
 void service_p25_trunk(State& st) {
   if (st.p25_delete_armed && static_cast<int32_t>(now() - st.p25_delete_until_ms) >= 0) { st.p25_delete_armed = false; ++st.snapshot.revision; }   // the confirmation window closed
   if (st.p25f.phase() == dv_p25_follow::Phase::off) return;
   if (!st.scanner.active() && !st.follow_on) { st.p25f.stop(); st.rot_pinned = false; return; }
   if (st.p25f.phase() == dv_p25_follow::Phase::voice) { p25_apply(st, st.p25f.tick(now(), p25_activity())); return; }
-  if (st.p25f.phase() == dv_p25_follow::Phase::control && !st.follow_on && st.scanner.plan_count() > 1 && now() - st.p25_visit_ms >= kP25ControlDwellMs) {
+  if (st.p25f.phase() == dv_p25_follow::Phase::control && !st.follow_on && st.scanner.plan_count() > 1 && kP25DwellMs[st.p25_dwell_index < 5 ? st.p25_dwell_index : 1] != 0 && now() - st.p25_visit_ms >= kP25DwellMs[st.p25_dwell_index < 5 ? st.p25_dwell_index : 1]) {
     st.p25f.stop(); st.rot_pinned = false;                      // other entries want their turn: leave the control channel
     st.scanner.skip(now());
   }
@@ -1303,7 +1315,7 @@ void refresh(State& st) {
     s.can_save_speech = can; s.save_speech = on; s.speech_files = st.speech_files;
     if (s.save_log != st.log_on || (st.log_on && (st.elog.lines() >> 4) != (s.log_lines >> 4))) ++s.revision;      // the count moves the button text: update it every 16 lines at most
     s.save_log = st.log_on; s.log_lines = st.elog.lines();
-    s.p25_follow = st.p25_follow; s.p25_skip_encrypted = st.p25_skip_enc; s.p25_modulation = st.p25_mod;
+    s.p25_follow = st.p25_follow; s.p25_skip_encrypted = st.p25_skip_enc; s.p25_modulation = st.p25_mod; s.p25_dwell_index = st.p25_dwell_index;
     std::snprintf(s.p25_system, sizeof(s.p25_system), "%s", st.p25_system);
     s.p25_delete_armed = st.p25_delete_armed;
     const uint16_t ch = static_cast<uint16_t>(std::min<size_t>(my_bands_channels(st), 65535));
@@ -1965,6 +1977,11 @@ void apply_radio_action(State& st, const Action& a) {
       }
       break;
     }
+    case ActionKind::cycle_p25_dwell:
+      st.p25_dwell_index = static_cast<uint8_t>((st.p25_dwell_index + 1u) % 5u);
+      if (g_hooks.u32_store) g_hooks.u32_store("dv_p25", (st.p25_follow ? 1u : 0u) | (st.p25_skip_enc ? 2u : 0u) | (static_cast<uint32_t>(st.p25_mod) << 2) | (static_cast<uint32_t>(st.p25_dwell_index) << 4) | 128u);
+      ++st.snapshot.revision;
+      break;
     case ActionKind::import_p25_profile:
     case ActionKind::delete_p25_profile: {
       if (!g_hooks.p25_profile_op) { ++g_unapplied_actions; return; }
@@ -1993,7 +2010,7 @@ void apply_radio_action(State& st, const Action& a) {
       else if (a.kind == ActionKind::toggle_p25_skip_encrypted) st.p25_skip_enc = !st.p25_skip_enc;
       else st.p25_mod = static_cast<uint8_t>((st.p25_mod + 1u) % 3u);
       apply_p25_settings(st);
-      if (g_hooks.u32_store) g_hooks.u32_store("dv_p25", (st.p25_follow ? 1u : 0u) | (st.p25_skip_enc ? 2u : 0u) | (static_cast<uint32_t>(st.p25_mod) << 2));
+      if (g_hooks.u32_store) g_hooks.u32_store("dv_p25", (st.p25_follow ? 1u : 0u) | (st.p25_skip_enc ? 2u : 0u) | (static_cast<uint32_t>(st.p25_mod) << 2) | (static_cast<uint32_t>(st.p25_dwell_index) << 4) | 128u);
       ++st.snapshot.revision;
       break;
     }
@@ -2053,7 +2070,7 @@ void open() {
   load_saved_plan();
   if (g_hooks.u32_load) {                       // P25 options from the last visit (default: follow on, skip encrypted on, demodulator AUTO)
     const uint32_t v = g_hooks.u32_load("dv_p25", 3u);
-    g_state->p25_follow = (v & 1u) != 0; g_state->p25_skip_enc = (v & 2u) != 0; g_state->p25_mod = static_cast<uint8_t>((v >> 2) % 3u);
+    g_state->p25_follow = (v & 1u) != 0; g_state->p25_skip_enc = (v & 2u) != 0; g_state->p25_mod = static_cast<uint8_t>((v >> 2) % 3u); g_state->p25_dwell_index = (v & 128u) && ((v >> 4) & 7u) < 5u ? static_cast<uint8_t>((v >> 4) & 7u) : 1u;   // bit 7 says the dwell was chosen; older saved values keep the 30 s default
   }
   if (g_hooks.p25_profile) { char nm[40] = {}; if (g_hooks.p25_profile(false, nm, sizeof(nm))) std::snprintf(g_state->p25_system, sizeof(g_state->p25_system), "%s", nm); }
   apply_p25_settings(*g_state);

@@ -188,6 +188,31 @@ struct Run {
                  &config, error, sizeof(error)));
     CHECK(!parse("version=2\nsystem_name=Bad\nunknown=value\n",
                  &config, error, sizeof(error)));
+    {  // version 3 system folders (/orcsdr/systems/<id>/system.cfg, written by the web builder) next to the original profiles
+      std::filesystem::remove_all(host_path("/orcsdr/p25"));   // start from an empty card
+      StoreState s3{};
+      write_text("/orcsdr/systems/example-county/system.cfg",
+                 "version=3\nprotocol=p25\nsystem_name=Example County\ncontrol_channel_hz=453925000\ncontrol_channel_hz=453812500\ntalkgroup=12345,Example Fire\n");
+      write_text("/orcsdr/systems/example-dmr/system.cfg",
+                 "version=3\nprotocol=dmr\nsystem_name=Example DMR\ncontrol_channel_hz=463250000\n");   // not a P25 system: never listed here
+      write_text("/orcsdr/p25/example-county/profile.cfg",
+                 "version=2\nsystem_name=Old Copy\ncontrol_channel_hz=851012500\n");                      // same id: the version 3 folder wins
+      write_text("/orcsdr/p25/other/profile.cfg", "version=2\nsystem_name=Other\ncontrol_channel_hz=851012500\n");
+      CHECK(refresh(fs, &s3, error, sizeof(error)));
+      CHECK(s3.count == 2);
+      bool saw_example = false, saw_other = false, saw_dmr = false;
+      for (size_t i = 0; i < s3.count; ++i) {
+        if (std::strcmp(s3.profiles[i].id, "example-county") == 0) saw_example = std::strcmp(s3.profiles[i].name, "Example County") == 0;
+        if (std::strcmp(s3.profiles[i].id, "other") == 0) saw_other = true;
+        if (std::strcmp(s3.profiles[i].id, "example-dmr") == 0) saw_dmr = true;
+      }
+      CHECK(saw_example && saw_other && !saw_dmr);
+      Config c3{};
+      CHECK(select(fs, "example-county", &c3, &s3, error, sizeof(error)));
+      CHECK(c3.control_channel_count == 2 && c3.control_channels_hz[0] == 453925000 && std::strcmp(c3.system_name, "Example County") == 0);
+      CHECK(!parse("version=3\nprotocol=dmr\nsystem_name=X\ncontrol_channel_hz=453925000\n", &c3, error, sizeof(error)));
+      CHECK(parse("version=3\nprotocol=p25\nsystem_name=X\ncontrol_channel_hz=453925000\n", &c3, error, sizeof(error)));
+    }
     CHECK(valid_profile_id("wacn-12345_sys-123"));
     CHECK(!valid_profile_id("../escape"));
     CHECK(self_check());

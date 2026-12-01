@@ -695,7 +695,11 @@ void setup(Paint& p,const Snapshot& s,Density mode) {
   p.title("RECEIVE CONTROLS",a.x+18,a.y+32,a);
   p.fact("FREQUENCY","SCAN / TUNE",a.x+18,a.y+102,a);
   p.fact("PROTOCOL","BY SCAN ENTRY",a.x+18,a.y+155,a);
-  p.fact("SCAN PLAN",s.can_scan?"AVAILABLE":"NOT AVAILABLE",a.x+18,a.y+208,a,s.can_scan?kGreen:kAmber);
+  {
+    static const char* const kDwell[]={"15 S","30 S","60 S","120 S","NEVER"};
+    char t[40];std::snprintf(t,sizeof(t),"P25 CONTROL DWELL: %s",kDwell[s.p25_dwell_index<5?s.p25_dwell_index:1]);
+    p.button(t,{a.x+18,a.y+208,370,44},true);
+  }
   {
     char t[64];
     if(s.p25_system[0])std::snprintf(t,sizeof(t),"P25: %.28s",s.p25_system);else std::snprintf(t,sizeof(t),"P25 SYSTEM: NONE");
@@ -1142,6 +1146,7 @@ Action Dashboard::handle_touch(int32_t x,int32_t y,const Snapshot& s,
     if(s.can_scan&&Rect{a.x+18,a.y+322,370,44}.contains(x,y))return {ActionKind::monitor_filter};
     {
       const auto pb=state.density==Density::discovery_first?layout::kBasicFacts:layout::kAdvancedFacts;
+      if(Rect{a.x+18,a.y+208,370,44}.contains(x,y))return {ActionKind::cycle_p25_dwell};
       if(s.p25_system[0]&&Rect{a.x+18,a.y+262,246,44}.contains(x,y))return {ActionKind::next_p25_system};
       if(Rect{a.x+268,a.y+262,58,44}.contains(x,y))return {ActionKind::import_p25_profile};
       if(s.p25_system[0]&&Rect{a.x+330,a.y+262,58,44}.contains(x,y))return {ActionKind::delete_p25_profile};
