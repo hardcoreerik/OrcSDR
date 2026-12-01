@@ -19,8 +19,8 @@ ESP32-P4. The onboard ESP32-C6 runs matching ESP-Hosted 3.0.6 firmware and uses
 historical and unsupported.
 
 The portable receiver boundary is the external `esp-rtl-sdr` component,
-published release `v0.9.6` (it reports `0.9.6`), pinned immutably at
-`dabdda1aff6aa196f3c1523d791adf80d2c24ccc` by
+release `v0.9.6` plus the live sample-rate change and bias kept across stop/start (driver branch `claude/live-rate-change`, not yet released), pinned immutably at
+`8fdcd4de2e22b5f2faac104761e228b5963e6096` (v0.9.6 itself is `dabdda1aff6aa196f3c1523d791adf80d2c24ccc`) by
 `apps/orcsdr-tab5/main/idf_component.yml` and
 `apps/orcsdr-tab5/dependencies.lock`. OrcSDR uses callback delivery and owns
 DSP, UI, storage, and product behavior above that driver. The old local USB
@@ -50,9 +50,9 @@ screen permission to draw while radio/decoder work continues independently.
 `navigation_service` owns Home/Settings handoff mechanics; feature dashboards
 render snapshots rather than owning receiver state.
 
-ScreenController IDs: `none`, `home`, `fm`, `p25`, `adsb`, `lora`, `shortwave`, `radio`, `visualizer`, `rf_lab`, `wifi_analysis`, `pocsag`, `settings`, `am`, `documentation`, `cb`, `airband`, `ft8`, `sstv`, `acars`, `dead_air`, `maps`, `ais`.
+ScreenController IDs: `none`, `home`, `fm`, `p25`, `adsb`, `lora`, `shortwave`, `radio`, `visualizer`, `rf_lab`, `wifi_analysis`, `pocsag`, `settings`, `am`, `documentation`, `cb`, `airband`, `ft8`, `sstv`, `acars`, `dead_air`, `maps`, `ais`, `digital_voice`.
 
-Dashboard IDs: `home`, `fm`, `p25`, `adsb`, `shortwave`, `weather`, `cb`, `lora`, `airband`, `marine`, `satellite`, `utilities`, `settings`, `rf_lab`, `wifi_analysis`, `pocsag`, `am`, `ft8`, `sstv`, `acars`, `dead_air`, `ais`, `visualizer`.
+Dashboard IDs: `home`, `fm`, `p25`, `adsb`, `shortwave`, `weather`, `cb`, `lora`, `airband`, `marine`, `satellite`, `utilities`, `settings`, `rf_lab`, `wifi_analysis`, `pocsag`, `am`, `ft8`, `sstv`, `acars`, `dead_air`, `ais`, `digital_voice`, `visualizer`.
 
 Dead Air is integrated into the normal Tab5 dashboard dispatcher, with six native M5GFX panels, real RF/audio observations, bounded events, environmental sensor readings and separate logging. The M5Stack Unit ENV III has working Tab5 temperature, humidity and pressure reads per maintainer acceptance. The opt-in VEIL-26 engine maps measured frequency/level to deterministic symbolic interpretations, distinguished from measurement; it does not identify paranormal causes. See docs/dead-air/CHANGELOG.md, docs/dead-air/VEIL26.md and docs/MAINTAINER_FIELD_ACCEPTANCE_2026-11-04.md. The initial DEVELOPMENT_HANDOFF.md is historical.
 
@@ -72,7 +72,7 @@ receiver routing and do not imply dedicated digital decoders.
 
 - `radio_session` serializes receiver ownership and generation changes.
 - `scan_engine` supplies bounded scan behavior shared by supported modes.
-- `fm_dashboard`, `am_dashboard`, `p25_dashboard`, `adsb_dashboard`,
+- `fm_dashboard`, `am_dashboard`, `adsb_dashboard`,
   `lora_dashboard`, and `pocsag_dashboard` own presentation for their modes.
 - `sstv_app` owns the SSTV dashboard lifecycle, settings and hand-off to the background SD archive
   (`sstv_archive`); `sstv_receiver` is the host-testable decoder. `main.cpp` supplies only tuning, SD,

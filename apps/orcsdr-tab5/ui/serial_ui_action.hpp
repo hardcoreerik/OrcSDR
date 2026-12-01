@@ -1,5 +1,5 @@
 #pragma once
-// RTL_UI ACTION <FM|AM|AIRBAND|CB|P25|LORA|SETTINGS> <action> [value]: drives a dashboard's own controls over serial,
+// RTL_UI ACTION <FM|AM|AIRBAND|CB|LORA|SETTINGS> <action> [value]: drives a dashboard's own controls over serial,
 // the way a tap would.
 //
 // A serial command family moved out of process_command() in main.cpp (see docs/SERIAL_COMMAND_MODULES.md). The two
@@ -13,7 +13,6 @@
 #include "cb_dashboard.hpp"
 #include "fm_dashboard.hpp"
 #include "lora_dashboard.hpp"
-#include "p25_dashboard.hpp"
 #include "settings_app.hpp"
 
 namespace orcsdr::serial_ui_action {
@@ -28,7 +27,6 @@ struct Hooks {
   void (*am_action)(const am::Action& action) = nullptr;
   bool (*cb_active)() = nullptr;                     // the receiver's band is CB
   void (*cb_action)(const cb::Action& action) = nullptr;
-  void (*p25_action)(const p25::Action& action) = nullptr;
   size_t (*lora_region_count)() = nullptr;
   uint16_t (*lora_slot_count)() = nullptr;           // slots in the selected region
   void (*lora_action)(const lora::Action& action) = nullptr;

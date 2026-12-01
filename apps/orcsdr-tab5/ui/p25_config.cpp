@@ -14,6 +14,13 @@ namespace {
 constexpr uint32_t kP25MinHz = 24000000;
 constexpr uint32_t kP25MaxHz = 1766000000;
 
+constexpr char kSystemsRoot[] = "/orcsdr/systems";      // version 3 layout: /orcsdr/systems/<id>/system.cfg (+ sites.csv, talkgroups.csv)
+
+bool system_path(const char* id, char* path, size_t size) {
+  if (!valid_profile_id(id) || path == nullptr || size == 0) return false;
+  return snprintf(path, size, "%s/%s/system.cfg", kSystemsRoot, id) > 0;
+}
+
 bool profile_path(const char* id, char* path, size_t size) {
   if (!valid_profile_id(id) || path == nullptr || size == 0) return false;
   return snprintf(path, size, "%s/%s/profile.cfg", kProfilesRoot, id) > 0;
@@ -121,12 +128,17 @@ bool parse_text_impl(const char* text, Config* config, char* error, size_t error
     char* field = trim(equals + 1);
     uint32_t number = 0;
     if (strcmp(key, "version") == 0) {
-      if (!parse_uint(field, &number) || (number != 1 && number != kSchemaVersion)) {
+      if (!parse_uint(field, &number) || (number != 1 && number != kSchemaVersion && number != 3)) {      // 3 = the system.cfg of /orcsdr/systems/<id>/
         snprintf(error, error_size, "line %lu version", static_cast<unsigned long>(line_number));
         return false;
       }
       parsed.version = kSchemaVersion;
       has_version = true;
+    } else if (strcmp(key, "protocol") == 0) {                        // version 3 system.cfg: only P25 systems belong to this store
+      if (strcmp(field, "p25") != 0) {
+        snprintf(error, error_size, "line %lu protocol", static_cast<unsigned long>(line_number));
+        return false;
+      }
     } else if (strcmp(key, "system_name") == 0) {
       if (*field == '\0' || strlen(field) >= sizeof(parsed.system_name)) {
         snprintf(error, error_size, "line %lu system_name", static_cast<unsigned long>(line_number));
@@ -401,26 +413,33 @@ bool refresh(orcsdr::storage::FileSystem& fs, StoreState* state, char* error,
     if (newline) *newline = '\0';
     if (!valid_profile_id(state->active_id)) state->active_id[0] = '\0';
   }
-  File root = fs.open(kProfilesRoot, FILE_READ);
-  if (!root || !root.isDirectory()) return true;
-  while (state->count < kMaxProfiles) {
-    File entry = root.openNextFile();
-    if (!entry) break;
-    if (!entry.isDirectory()) continue;
-    const char* name = strrchr(entry.name(), '/');
-    const char* id = name ? name + 1 : entry.name();
-    if (!valid_profile_id(id)) continue;
-    char path[96]{};
-    Config config{};
-    if (!profile_path(id, path, sizeof(path))) continue;
-    if (load(fs, path, &config, error, error_size) != LoadResult::ok) {
-      char backup[112]{};
-      snprintf(backup, sizeof(backup), "%s.bak", path);
-      if (load(fs, backup, &config, error, error_size) != LoadResult::ok) continue;
+  // Two places hold systems: the version 3 folders (/orcsdr/systems/<id>/system.cfg, written by the web builder) and the original P25 profiles
+  // (/orcsdr/p25/<id>/profile.cfg). An id found in both is listed once, from the version 3 folder.
+  for (int pass = 0; pass < 2; ++pass) {
+    File root = fs.open(pass == 0 ? kSystemsRoot : kProfilesRoot, FILE_READ);
+    if (!root || !root.isDirectory()) continue;
+    while (state->count < kMaxProfiles) {
+      File entry = root.openNextFile();
+      if (!entry) break;
+      if (!entry.isDirectory()) continue;
+      const char* name = strrchr(entry.name(), '/');
+      const char* id = name ? name + 1 : entry.name();
+      if (!valid_profile_id(id)) continue;
+      bool listed = false;
+      for (size_t i = 0; i < state->count; ++i) if (strcmp(state->profiles[i].id, id) == 0) listed = true;
+      if (listed) continue;
+      char path[96]{};
+      Config config{};
+      if (!(pass == 0 ? system_path(id, path, sizeof(path)) : profile_path(id, path, sizeof(path)))) continue;
+      if (load(fs, path, &config, error, error_size) != LoadResult::ok) {
+        char backup[112]{};
+        snprintf(backup, sizeof(backup), "%s.bak", path);
+        if (pass == 0 || load(fs, backup, &config, error, error_size) != LoadResult::ok) continue;
+      }
+      ProfileSummary& summary = state->profiles[state->count++];
+      snprintf(summary.id, sizeof(summary.id), "%s", id);
+      snprintf(summary.name, sizeof(summary.name), "%s", config.system_name);
     }
-    ProfileSummary& summary = state->profiles[state->count++];
-    snprintf(summary.id, sizeof(summary.id), "%s", id);
-    snprintf(summary.name, sizeof(summary.name), "%s", config.system_name);
   }
   std::sort(std::begin(state->profiles), std::begin(state->profiles) + state->count,
             [](const ProfileSummary& a, const ProfileSummary& b) {
@@ -436,6 +455,10 @@ bool select(orcsdr::storage::FileSystem& fs, const char* id, Config* config,
             StoreState* state, char* error, size_t error_size) {
   char path[96]{};
   if (!profile_path(id, path, sizeof(path))) return false;
+  {                                                                  // a version 3 system folder wins over a profile with the same id
+    char sys[96]{};
+    if (system_path(id, sys, sizeof(sys)) && fs.exists(sys)) snprintf(path, sizeof(path), "%s", sys);
+  }
   if (load(fs, path, config, error, error_size) != LoadResult::ok) {
     char backup[112]{};
     snprintf(backup, sizeof(backup), "%s.bak", path);
@@ -463,17 +486,17 @@ bool import_profile(orcsdr::storage::FileSystem& fs, const char* source_path,
   }
   Config config{};
   if (load(fs, source_path, &config, error, error_size) != LoadResult::ok) return false;
-  StoreState current{};
-  if (!refresh(fs, &current, error, error_size)) return false;
-  if (current.count >= kMaxProfiles) {
+  StoreState* current = state;      // the live store (10 KB, in PSRAM) doubles as the scratch copy: no second one on the stack or the heap
+  if (!refresh(fs, current, error, error_size)) return false;
+  if (current->count >= kMaxProfiles) {
     set_error(error, error_size, "profile limit reached");
     return false;
   }
   if (config.wacn != 0 && config.system_id != 0) {
-    for (size_t i = 0; i < current.count; ++i) {
+    for (size_t i = 0; i < current->count; ++i) {
       char existing_path[96]{};
       Config existing{};
-      if (profile_path(current.profiles[i].id, existing_path, sizeof(existing_path)) &&
+      if (profile_path(current->profiles[i].id, existing_path, sizeof(existing_path)) &&
           load(fs, existing_path, &existing, error, error_size) == LoadResult::ok &&
           existing.wacn == config.wacn && existing.system_id == config.system_id &&
           existing.rfss == config.rfss && existing.site == config.site) {

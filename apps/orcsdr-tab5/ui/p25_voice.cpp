@@ -39,6 +39,18 @@ void Decoder::reset() {
   mbe_initMbeParms(&current_, &previous_, &enhanced_);
 }
 
+bool Decoder::process_8k(const p25core::VoiceFrame& frame, int16_t pcm8k[160], Result* result) {
+  if (pcm8k == nullptr) return false;
+  char matrix[8][23]{};
+  char decoded[88]{};
+  char error_text[64]{};
+  int errors = 0, total_errors = 0;
+  make_matrix(frame, matrix);
+  mbe_processImbe7200x4400Frame(pcm8k, &errors, &total_errors, error_text, matrix, decoded, &current_, &previous_, &enhanced_, 1);
+  if (result != nullptr) *result = {160, static_cast<uint32_t>(std::max(0, total_errors))};
+  return true;
+}
+
 bool Decoder::process(const p25core::VoiceFrame& frame,
                       int16_t output[kPcmSamplesPerFrame], Result* result) {
   if (output == nullptr) return false;

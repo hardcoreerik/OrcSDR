@@ -101,6 +101,9 @@ enum class ActionKind : uint8_t {
   mode_close,
   mode_set,          // value = 0 AUTO, 1 NFM, 2 AM, 3 WFM, 4 USB, 5 LSB
   keypad_open,       // tap on the frequency readout
+  bias_open,         // tap on BIAS in the footer: asks first
+  bias_close,
+  bias_set,          // confirmed; value 1 = antenna-port power on, 0 = off
 };
 
 struct Action {
@@ -120,6 +123,8 @@ uint32_t step_span(uint32_t span_hz, int direction);
 bool active();
 // A gain or filter popup is showing; close_popup() dismisses it.
 bool popup_open();
+// Opens the BIAS confirmation popup (the red BIAS ON rectangle in the shared header was tapped). No-op unless Home is showing.
+void open_bias_popup();
 // Scroll position of the "Last used" list; the keyboard focus map depends on it.
 int32_t list_scroll_px();
 void close_popup();

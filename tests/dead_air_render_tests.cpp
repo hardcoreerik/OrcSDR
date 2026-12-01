@@ -286,7 +286,7 @@ int main() {
     assert(da::draw_fx(30000));                 // the body was just repainted, so the orb is drawn
     bool beacon = false, big = false;
     for (const Prim& p : host_display::prims) {
-      beacon = beacon || in(p, 800, 13, 852, 65);
+      beacon = beacon || in(p, 744, 13, 796, 65);       // the header orb sits left of the shared (i) button (x804)
       big = big || in(p, 500, 138, 620, 258);
     }
     assert(beacon && big);
@@ -343,7 +343,7 @@ int main() {
     bool big_on_spectrum = false, beacon_on_spectrum = false;
     for (const Prim& p : host_display::prims) {
       big_on_spectrum = big_on_spectrum || in(p, 500, 138, 620, 258);
-      beacon_on_spectrum = beacon_on_spectrum || in(p, 800, 13, 852, 65);
+      beacon_on_spectrum = beacon_on_spectrum || in(p, 744, 13, 796, 65);
     }
     assert(!big_on_spectrum && beacon_on_spectrum);
     da::handle_touch(40, 673, 3060);
@@ -899,7 +899,7 @@ int main() {
   assert(!displayed("MIC LISTENING"));
   // (i) popup: opens on every tab with that tab's text, pages, hides the body, and closes cleanly.
   host_display::reset();
-  assert(da::handle_touch(396, 39, 8470).kind == da::ActionKind::none);
+  assert(da::handle_touch(828, 40, 8470).kind == da::ActionKind::none);
   assert(displayed("ABOUT THIS PAGE  -  REVIEW") && displayed("SESSION ARCHIVE") && displayed("PAGE 1/2"));
   validate_bounds();
   host_display::reset();
@@ -911,11 +911,11 @@ int main() {
   assert(!displayed("EVIDENCE REVIEW"));
   assert(da::handle_touch(1000, 586, 8490).kind == da::ActionKind::none);  // CLOSE
   assert(displayed("EVIDENCE REVIEW"));
-  da::handle_touch(396, 39, 8500);
+  da::handle_touch(828, 40, 8500);
   da::handle_touch(50, 300, 8510);  // a tap outside the popup closes it
   assert(displayed("EVIDENCE REVIEW"));
   da::handle_touch(20 + 0 * 210 + 40, 673, 8520);  // Overview has its own text
-  da::handle_touch(396, 39, 8530);
+  da::handle_touch(828, 40, 8530);
   assert(displayed("ABOUT THIS PAGE  -  OVERVIEW") && displayed("does not detect ghosts"));
   da::handle_touch(1000, 586, 8540);
   da::handle_touch(20 + 5 * 210 + 40, 673, 8550);

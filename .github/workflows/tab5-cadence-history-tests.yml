@@ -81,7 +81,6 @@ on:
       - 'tests/session_identity_tests.cpp'
       - 'tests/serial_ft8_tests.cpp'
       - 'tests/shortwave_actions_tests.cpp'
-      - 'tests/p25_actions_tests.cpp'
       - 'tests/spectrum_compute_tests.cpp'
       - 'tests/rtl_autostart_tests.cpp'
       - 'tests/wifi_supervisor_tests.cpp'

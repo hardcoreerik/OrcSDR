@@ -2,8 +2,8 @@
 
 The public driver API is maintained in
 [`hardcoreerik/esp-rtl-sdr`](https://github.com/hardcoreerik/esp-rtl-sdr).
-Current OrcSDR uses the driver's published release **`v0.9.6`** (it reports `0.9.6`) at immutable
-commit `dabdda1aff6aa196f3c1523d791adf80d2c24ccc`. The same SHA is recorded in
+Current OrcSDR uses the driver's published release **`v0.9.6`** (commit `dabdda1aff6aa196f3c1523d791adf80d2c24ccc`) plus the live sample-rate change and bias kept across stop/start (driver branch `claude/live-rate-change`, not yet released) at immutable
+commit `8fdcd4de2e22b5f2faac104761e228b5963e6096`. The same SHA is recorded in
 `apps/orcsdr-tab5/main/idf_component.yml` and
 `apps/orcsdr-tab5/dependencies.lock`.
 

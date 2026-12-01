@@ -108,7 +108,6 @@ idf_component_register(
         "../ui/action_io.cpp"
         "../ui/shortwave_actions.cpp"
         "../ui/shortwave_library_actions.cpp"
-        "../ui/p25_actions.cpp"
         "../ui/spectrum_compute.cpp"
         "../ui/rtl_autostart.cpp"
         "../ui/wifi_supervisor.cpp"
@@ -199,7 +198,37 @@ idf_component_register(
         "../ui/map_http_stream.cpp"
         "../ui/cb_dashboard.cpp"
         "../ui/cb_scanner.cpp"
+        "../ui/bias_confirm.cpp"
         "../ui/dashboard_audio_control.cpp"
+        "../ui/digital_voice_app.cpp"
+        "../ui/dv_channelizer.cpp"
+        "../ui/audio_rate_conv.cpp"
+        "../ui/dv_discovery.cpp"
+        "../ui/dv_survey.cpp"
+        "../ui/dv_capture.cpp"
+        "../ui/dv_radio.cpp"
+        "../ui/dv_p25.cpp"
+        "../ui/dv_names.cpp"
+        "../ui/dv_radio_task.cpp"
+        "../ui/dv_spectrum.cpp"
+        "../ui/dv_voice_audio.cpp"
+        "../ui/dv_event_log.cpp"
+        "../ui/dv_speech_rec.cpp"
+        "../ui/dv_iq_rec.cpp"
+        "../ui/dv_voice_service.cpp"
+        "../ui/dv_voice_service_task.cpp"
+        "../ui/dv_scanner.cpp"
+        "../../../components/orcsdr_dmr/src/d0.cpp"
+        "../../../components/orcsdr_dmr/d1_protocol/src/d1.cpp"
+        "../../../components/orcsdr_dmr/d1_protocol/src/d1_call.cpp"
+        "../../../components/orcsdr_dmr/d1_frontend/src/frontend.cpp"
+        "../../../components/orcsdr_dmr/d1_integration/src/d1_bridge.cpp"
+        "../../../components/orcsdr_nxdn/src/decoder.cpp"
+        "../../../components/orcsdr_nxdn/src/frontend.cpp"
+        "../ui/digital_voice_dashboard.cpp"
+        "../ui/digital_voice_scan_view.cpp"
+        "../ui/digital_voice_dashboard_model.cpp"
+        "../ui/digital_voice_dashboard_surface.cpp"
         "../ui/dashboard_registry.cpp"
         "../ui/device_status_service.cpp"
         "../ui/screen_controller.cpp"
@@ -230,7 +259,6 @@ idf_component_register(
         "../ui/setup_ui.cpp"
         "../ui/navigation_service.cpp"
         "../ui/nvs_store.cpp"
-        "../ui/p25_dashboard.cpp"
         "../ui/p25_config.cpp"
         "../ui/p25_decoder.cpp"
         "../ui/p25_decoder_core.cpp"
@@ -317,12 +345,16 @@ idf_component_register(
         "../ui/rf24_dashboard.cpp"
         "../ui/wifi_service.cpp"
     INCLUDE_DIRS "." "../ui" "../dsp" "${CMAKE_CURRENT_BINARY_DIR}"
+        "../../../components/orcsdr_dmr/include" "../../../components/orcsdr_dmr/d1_protocol/include"
+        "../../../components/orcsdr_dmr/d1_frontend/include" "../../../components/orcsdr_dmr/d1_integration/include"
+        "../../../components/orcsdr_nxdn/include"
     REQUIRES
         bootloader_support
         mbedtls
         m5unified
         m5gfx
         mbelib
+        orcsdr_vocoder
         nvs_flash
         esp_rtl_sdr
         orcmaps

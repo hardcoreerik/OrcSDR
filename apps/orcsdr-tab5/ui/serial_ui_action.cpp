@@ -16,7 +16,7 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
     char domain[12]{}, action[24]{};
     unsigned long value = 0;
     const int fields = sscanf(command + 14, "%11s %23s %lu", domain, action, &value);
-    if (fields < 2) { hooks.write_line("RTL_UI_ACTION_INVALID usage: RTL_UI ACTION <FM|AM|AIRBAND|CB|P25|LORA|SETTINGS> <action> [value]"); return true; }
+    if (fields < 2) { hooks.write_line("RTL_UI_ACTION_INVALID usage: RTL_UI ACTION <FM|AM|AIRBAND|CB|LORA|SETTINGS> <action> [value]"); return true; }
     if (strcmp(domain, "AIRBAND") == 0) {
       const bool applied = hooks.airband_action(action, fields == 3, static_cast<uint32_t>(value));
       hooks.write_line(applied ? "RTL_UI_ACTION_OK" : "RTL_UI_ACTION_INVALID airband_action");
@@ -104,18 +104,6 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
       else if (!strcmp(action, "SKIP")) kind=K::skip;
       else if (!strcmp(action, "MODE")) kind=K::mode_cycle;
       if (kind != K::none) { hooks.cb_action(cb::Action{kind}); hooks.write_line("RTL_UI_ACTION_OK"); return true; }
-    } else if (strcmp(domain, "P25") == 0) {
-      using K = orcsdr::p25::ActionKind; K kind = K::none;
-      if (!strcmp(action, "TUNE")) kind=K::tune_hz; else if (!strcmp(action, "PREV")) kind=K::previous_candidate;
-      else if (!strcmp(action, "NEXT")) kind=K::next_candidate; else if (!strcmp(action, "SURVEY")) kind=K::survey_toggle;
-      else if (!strcmp(action, "HOLD")) kind=K::hold_toggle; else if (!strcmp(action, "HOLD_TG")) kind=K::hold_talkgroup;
-      else if (!strcmp(action, "SKIP")) kind=K::skip_talkgroup; else if (!strcmp(action, "FOLLOW")) kind=K::auto_follow_toggle;
-      else if (!strcmp(action, "ENCRYPT_SKIP")) kind=K::encryption_skip_toggle; else if (!strcmp(action, "RELOAD")) kind=K::reload_config;
-      else if (!strcmp(action, "SPAN_DOWN")) kind=K::span_down; else if (!strcmp(action, "SPAN_UP")) kind=K::span_up;
-      else if (!strcmp(action, "SOUND")) kind=K::sound_toggle; else if (!strcmp(action, "VOL_DOWN")) kind=K::volume_down;
-      else if (!strcmp(action, "VOL_UP")) kind=K::volume_up; else if (!strcmp(action, "SETTINGS")) kind=K::open_device_settings;
-      else if (!strcmp(action, "HOME")) kind=K::exit_to_home;
-      if (kind != K::none) { hooks.p25_action(p25::Action{kind, static_cast<uint32_t>(value)}); hooks.write_line("RTL_UI_ACTION_OK"); return true; }
     } else if (strcmp(domain, "LORA") == 0) {
       using K = orcsdr::lora::ActionKind; K kind = K::none;
       if (!strcmp(action, "VIEW")) kind=K::select_view; else if (!strcmp(action, "NODE")) kind=K::select_node;
