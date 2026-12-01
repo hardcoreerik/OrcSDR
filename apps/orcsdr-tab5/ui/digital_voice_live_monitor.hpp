@@ -70,7 +70,8 @@ struct PlotData {
   uint32_t directory_epoch=0,directory_hz=0;
   char directory_hint[36]{},directory_source[24]{};
 };
-inline bool fresh(uint32_t now,uint32_t then) {return uint32_t(now-then)<=500;}
+// A short stall of the UI or the analyser keeps the last picture instead of restarting the waterfall.
+inline bool fresh(uint32_t now,uint32_t then) {return uint32_t(now-then)<=1500;}
 inline bool spectrum_ok(const PlotData& d) {
   return d.spectrum_valid&&d.epoch==d.spectrum_epoch&&fresh(d.now_ms,d.spectrum_ms)&&d.span_hz&&d.ceiling>d.floor;
 }
@@ -346,8 +347,50 @@ class Graphs {
     g.fillRect(symbols.x,symbols.y,symbols.w,symbols.h,kBg);
     draw_symbols_on(g,symbols.x,symbols.y,d,so);
   }
+  static uint16_t swap565(uint16_t c){return uint16_t((c>>8)|(c<<8));}   // pushImage takes big-endian RGB565
+  template <class G> void trace_on(G& t,int ox,int oy,const Snapshot& s,const PlotData& d){
+    t.fillRect(trace.x-ox,trace.y-oy,trace.w,trace.h,kBg);
+    for(int i=0;i<5;++i)t.drawFastHLine(trace.x-ox,trace.y-oy+i*(trace.h-1)/4,trace.w,kEdge);
+    for(int i=0;i<9;++i)t.drawFastVLine(trace.x-ox+i*(trace.w-1)/8,trace.y-oy,trace.h,kEdge);
+    for(unsigned i=0;i<bins;++i) {
+      int h=intensity(d,d.power[i])*(trace.h-1)/255;
+      t.fillRect(trace.x-ox+int(i)*4,trace.y-oy+trace.h-1-h,3,h+1,kGreen);
+    }
+    if(s.has_frequency) {
+      int64_t pos=(int64_t(s.frequency_hz)-d.center_hz)*trace.w/d.span_hz+trace.w/2;
+      if(pos>=0&&pos<trace.w)t.drawFastVLine(trace.x-ox+int(pos),trace.y-oy,trace.h,kAmber);
+    }
+  }
+  template <class G> void waterfall_on(G& t,int ox,int oy){
+    uint16_t line[bins*4];
+    t.fillRect(waterfall.x-ox,waterfall.y-oy,waterfall.w,waterfall.h,kBg);
+    for(unsigned r=0;r<count_;++r){const auto& row=history_[(head_+rows-1-r)%rows];
+      for(unsigned i=0;i<bins;++i){const uint16_t c=swap565(heat(row[i]));for(unsigned k=0;k<4;++k)line[i*4+k]=c;}
+      t.pushImage(waterfall.x-ox,waterfall.y-oy+int(r)*2,int(bins)*4,1,line);
+      t.pushImage(waterfall.x-ox,waterfall.y-oy+int(r)*2+1,int(bins)*4,1,line);}
+  }
+  void draw_trace_and_waterfall(lgfx::LovyanGFX& g,const Snapshot& s,const PlotData& d,bool){
+#if defined(ESP_PLATFORM)
+    auto make=[](lgfx::LGFX_Sprite*& sp,int w,int h)->lgfx::LGFX_Sprite*{
+      if(!sp){auto* n=new lgfx::LGFX_Sprite();n->setColorDepth(16);n->setPsram(true);
+        if(n->createSprite(w,h))sp=n;else delete n;}
+      return sp;};
+    auto* ts=make(trace_spr_,trace.w,trace.h);
+    auto* ws=make(wf_spr_,waterfall.w,waterfall.h);
+    if(ts&&ws){
+      trace_on(*ts,trace.x,trace.y,s,d);ts->pushSprite(&g,trace.x,trace.y);
+      waterfall_on(*ws,waterfall.x,waterfall.y);ws->pushSprite(&g,waterfall.x,waterfall.y);
+      return;
+    }
+#endif
+    g.fillRect(waterfall.x,waterfall.y,waterfall.w,waterfall.h,kBg);
+    trace_on(g,0,0,s,d);
+    waterfall_on(g,0,0);
+  }
 #if defined(ESP_PLATFORM)
   lgfx::LGFX_Sprite* sym_spr_=nullptr;
+  lgfx::LGFX_Sprite* trace_spr_=nullptr;
+  lgfx::LGFX_Sprite* wf_spr_=nullptr;
 #endif
   void clear_history(){count_=head_=0;}
  public:
@@ -358,6 +401,10 @@ class Graphs {
 #if defined(ESP_PLATFORM)
     delete sym_spr_;
     sym_spr_=nullptr;
+    delete trace_spr_;
+    trace_spr_=nullptr;
+    delete wf_spr_;
+    wf_spr_=nullptr;
 #endif
   }
   void reset(){clear_history();initialized_=have_=have_symbols_=previous_ok_=false;}
@@ -366,7 +413,8 @@ class Graphs {
   // Call on the UI owner at a bounded cadence. force=true after entry, popup dismissal or a card repaint (the panels fill over the graph areas).
   void draw(lgfx::LovyanGFX& g,const Snapshot& s,const PlotData& d,bool force=false,bool symbols_visible=true) {
     const bool ok=spectrum_ok(d);
-    const bool change=!initialized_||epoch_!=d.epoch||center_!=d.center_hz||span_!=d.span_hz||floor_!=d.floor||ceiling_!=d.ceiling||calibrated_!=d.calibrated_dbm;
+    const bool statics_due=force;                          // the caller's force = entry / card repaint / popup dismissal: the axis column must be redrawn too
+    const bool change=!initialized_||center_!=d.center_hz||span_!=d.span_hz||floor_!=d.floor||ceiling_!=d.ceiling||calibrated_!=d.calibrated_dbm;
     if(change||!ok){clear_history();have_=false;}
     if(ok&&(!have_||seq_!=d.spectrum_seq)){
       for(unsigned i=0;i<bins;++i)history_[head_][i]=uint8_t(intensity(d,d.power[i]));
@@ -374,28 +422,16 @@ class Graphs {
       force=true;
     }
     if(force||change||(!ok&&initialized_&&previous_ok_)){
-      g.fillRect(waterfall.x,waterfall.y,waterfall.w,waterfall.h,kBg);
+      const bool statics=statics_due||change||!ok||!previous_ok_;
       if(ok) {
-        g.fillRect(trace.x,trace.y,trace.w,trace.h,kBg);
-        for(int i=0;i<5;++i)g.drawFastHLine(trace.x,trace.y+i*(trace.h-1)/4,trace.w,kEdge);
-        for(int i=0;i<9;++i)g.drawFastVLine(trace.x+i*(trace.w-1)/8,trace.y,trace.h,kEdge);
-        for(unsigned i=0;i<bins;++i) {
-          int h=intensity(d,d.power[i])*(trace.h-1)/255;
-          g.fillRect(trace.x+int(i)*4,trace.y+trace.h-1-h,3,h+1,kGreen);
+        // The trace and the waterfall are composed off screen (PSRAM sprites) and pushed once each: nothing is blanked on the display first.
+        draw_trace_and_waterfall(g,s,d,statics);
+        if(statics){
+          g.fillRect(32,trace.y,44,trace.h,kPanel);
+          label(g,d.calibrated_dbm?"dBm":"rel",{32,trace.y,44,24});
         }
-        if(s.has_frequency) {
-          int64_t pos=(int64_t(s.frequency_hz)-d.center_hz)*trace.w/d.span_hz+trace.w/2;
-          if(pos>=0&&pos<trace.w)g.drawFastVLine(trace.x+int(pos),trace.y,trace.h,kAmber);
-        }
-        // One row of the waterfall is a 564 x 1 strip pushed twice: 82 small transfers instead of thousands of tiny fills.
-        uint16_t line[bins*4];
-        for(unsigned r=0;r<count_;++r){const auto& row=history_[(head_+rows-1-r)%rows];
-          for(unsigned i=0;i<bins;++i){const uint16_t c=heat(row[i]);for(unsigned k=0;k<4;++k)line[i*4+k]=c;}
-          g.pushImage(waterfall.x,waterfall.y+int(r)*2,int(bins)*4,1,line);
-          g.pushImage(waterfall.x,waterfall.y+int(r)*2+1,int(bins)*4,1,line);}
-        g.fillRect(32,trace.y,44,trace.h,kPanel);
-        label(g,d.calibrated_dbm?"dBm":"rel",{32,trace.y,44,24});
       } else {
+        g.fillRect(waterfall.x,waterfall.y,waterfall.w,waterfall.h,kBg);
         label(g,"NO WATERFALL",waterfall);
       }
     }

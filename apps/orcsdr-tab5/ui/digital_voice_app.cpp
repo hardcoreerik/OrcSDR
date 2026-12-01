@@ -270,9 +270,10 @@ void refresh_plot(State& st, const dv_radio::Status& rs, const dv_radio::SignalD
   pd.cfo = (dmr_fresh && sd.dev_valid) ? live_monitor::Metric{true, sd.cfo_tenths_hz} : live_monitor::Metric{false, 0};
   if (run && dv_spectrum::active() && rs.channel_hz != 0) {
     dv_spectrum::Frame& f = st.spec;
-    if (dv_spectrum::read(&f) && f.epoch == rs.epoch && f.channel_hz == rs.channel_hz && static_cast<uint32_t>(t - f.t_ms) <= 500u) {
+    // The spectrum belongs to the channel, not to the decoder epoch: a decoder reset does not restart the waterfall.
+    if (dv_spectrum::read(&f) && f.channel_hz == rs.channel_hz && static_cast<uint32_t>(t - f.t_ms) <= 1500u) {
       pd.spectrum_valid = true;
-      pd.spectrum_epoch = f.epoch;
+      pd.spectrum_epoch = rs.epoch;
       pd.spectrum_ms = f.t_ms;
       pd.spectrum_seq = f.seq;
       pd.center_hz = f.center_hz;

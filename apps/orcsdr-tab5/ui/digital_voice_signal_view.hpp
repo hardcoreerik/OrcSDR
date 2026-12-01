@@ -225,7 +225,8 @@ class Plots {
   unsigned drawn_sym_kind_ = 99;
   uint64_t t_trace_ = 0;                               // microseconds the last trace composition took (profiling)
   unsigned wf_top_ = 0;                                // the waterfall sprite is a ring: this row of it is the newest (no scrolling, no copying)
-  uint32_t last_small_ms_ = 0;                         // the three small plots repaint at most ten times a second
+  uint32_t cost_ms_ = 0;                               // smoothed milliseconds one graph repaint takes (paces the next one)
+  uint32_t last_small_ms_ = 0;                        // the three small plots repaint at most ten times a second
   unsigned pending_ = 0;                               // waterfall rows added since the waterfall sprite was last brought up to date
   bool rebuild_ = true;                                // the waterfall sprite must be rebuilt from the history (reset, new stream, entry)
 #if defined(ESP_PLATFORM)
@@ -307,7 +308,7 @@ class Plots {
     if (!history_) return;
     const bool ok = live_monitor::spectrum_ok(d) && d.channel_hz != 0;
     const bool hop = hopping(s);
-    const bool stream_changed = !initialized_ || epoch_ != d.epoch || center_ != d.center_hz || span_ != d.span_hz || channel_ != d.channel_hz;
+    const bool stream_changed = !initialized_ || center_ != d.center_hz || span_ != d.span_hz || channel_ != d.channel_hz;
     if (stream_changed || !ok) { count_ = head_ = 0; pending_ = 0; rebuild_ = true; }
     const bool fresh_frame = ok && (stream_changed || seq_ != d.spectrum_seq);
     if (ok && (stream_changed || seq_ != d.spectrum_seq)) {
@@ -321,7 +322,9 @@ class Plots {
         smooth_[i] = stream_changed || count_ == 1 ? d.spec_live[i] : static_cast<int16_t>(smooth_[i] + (d.spec_live[i] - smooth_[i]) * 3 / 5);
     }
     (void)fresh_frame;
-    const bool due = static_cast<uint32_t>(d.now_ms - last_ms_) >= 45u;          // graphs repaint at most about twenty times a second
+    // Graphs repaint at most about twenty times a second, and never faster than the last repaint took plus a little: a slow unit (more
+    // background load) then repaints at a steady pace instead of alternating between one and two new rows per push.
+    const bool due = static_cast<uint32_t>(d.now_ms - last_ms_) >= std::max<uint32_t>(45u, cost_ms_ + 12u);
     const bool state_moved = force || stream_changed || ok != ok_ || hop != scanning_;
     const bool new_row = ok && seq_ != drawn_seq_;
     const unsigned kind = locked_ok(s, d) ? 2 : raw_ok(d) ? 1 : 0;
@@ -330,13 +333,14 @@ class Plots {
       const uint64_t t0 = prof_now();
       draw_spectrum(g, s, d, ok, hop, state_moved);
       const uint64_t t1 = prof_now();
-      if (state_moved || sym_moved || static_cast<uint32_t>(d.now_ms - last_small_ms_) >= 100u) {
+      if (state_moved || sym_moved || static_cast<uint32_t>(d.now_ms - last_small_ms_) >= 200u) {   // diagnostics: five times a second is enough
         draw_level(g, s);
         draw_symbols(g, d, kind);
         draw_iq(g, d, ok);
         last_small_ms_ = d.now_ms;
       }
       const uint64_t t2 = prof_now();
+      cost_ms_ = (cost_ms_ * 3u + static_cast<uint32_t>((t2 - t0) / 1000u)) / 4u;      // smoothed repaint cost (0 off the device)
       g_prof_us[0] += t_trace_; g_prof_us[1] += (t1 - t0) - t_trace_; g_prof_us[2] += t2 - t1; ++g_prof_n;
       drawn_seq_ = seq_;
       drawn_sym_seq_ = d.symbol_seq;

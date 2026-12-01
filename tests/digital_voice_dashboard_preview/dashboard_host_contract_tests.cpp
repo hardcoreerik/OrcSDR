@@ -263,7 +263,8 @@ int main(){
     FCHK(host_stub::pushed_images>=2&&host_stub::full_clear_count==0&&!host_stub::out_of_bounds);
     ++pd.spectrum_seq;pd.now_ms=1100;pd.spectrum_ms=1100;show(ls);                                     // a new frame adds a waterfall row
     FCHK(host_stub::pushed_images>=4&&host_stub::full_clear_count==0);
-    pd.now_ms=1900;show(ls);                                                                           // no frame for 800 ms: stale, so not drawn
+    pd.now_ms=1900;show(ls);FCHK(!host_stub::contains("SPECTRUM DATA UNAVAILABLE")&&!host_stub::contains("NO WATERFALL"));                    // a stall of 800 ms keeps the last picture (the waterfall does not restart)
+    pd.now_ms=2700;show(ls);                                                                           // no frame for 1.6 s: stale, so not drawn
     FCHK(host_stub::contains("SPECTRUM DATA UNAVAILABLE")&&host_stub::contains("NO WATERFALL"));
     pd.now_ms=2000;pd.spectrum_ms=2000;++pd.spectrum_seq;pd.epoch=6;show(ls);                           // the channel changed: the old epoch's frame is not shown
     FCHK(host_stub::pushed_images==0&&!host_stub::contains("SPECTRUM / WATERFALL"));
@@ -361,15 +362,15 @@ int main(){
     pd.symbol_protocol=Protocol::dmr;pd.reference_count=4;pd.reference={1944,648,-648,-1944};for(unsigned i=0;i<40;++i)pd.deviation[i]=static_cast<int16_t>((i%4)*1296-1944);
     ++pd.symbol_seq;pd.now_ms=1400;pd.spectrum_ms=1400;++pd.spectrum_seq;pd.symbol_ms=1400;show();FCHK(host_stub::contains("4FSK DECISIONS")&&!host_stub::contains("RAW DISC"));
     // the level plot says so when nothing is being sampled
-    ss.rf_trace_on=false;++ss.revision;pd.now_ms=1500;pd.spectrum_ms=1500;++pd.spectrum_seq;pd.symbol_ms=1500;show();FCHK(host_stub::contains("NOT SAMPLING"));ss.rf_trace_on=true;
+    ss.rf_trace_on=false;++ss.revision;pd.now_ms=1700;pd.spectrum_ms=1700;++pd.spectrum_seq;pd.symbol_ms=1700;show();FCHK(host_stub::contains("NOT SAMPLING"));ss.rf_trace_on=true;
     // stale: nothing is drawn as current
-    pd.now_ms=2300;++ss.revision;show();FCHK(host_stub::contains("NO SPECTRUM (NO FRESH IQ FOR THIS CHANNEL)")&&host_stub::contains("NO FRESH IQ")&&host_stub::pushed_images==0);
+    pd.now_ms=3300;++ss.revision;show();FCHK(host_stub::contains("NO SPECTRUM (NO FRESH IQ FOR THIS CHANNEL)")&&host_stub::contains("NO FRESH IQ")&&host_stub::pushed_images==0);
     // hopping between channels: one waterfall cannot belong to one station
     ss.follow_active=false;ss.scan.phase=ScanPhase::scanning;pd.now_ms=2400;pd.spectrum_ms=2400;++pd.spectrum_seq;pd.epoch=6;pd.spectrum_epoch=6;pd.symbol_epoch=6;pd.symbol_ms=2400;++ss.revision;show();
     FCHK(host_stub::pushed_images==1);                                             // the new epoch started the history over: one row
     // a new epoch starts the history over again, and the header names the real tuner centre
     ss.follow_active=true;ss.scan.phase=ScanPhase::holding;pd.epoch=7;pd.spectrum_epoch=7;pd.symbol_epoch=7;pd.now_ms=2500;pd.spectrum_ms=2500;pd.symbol_ms=2500;++pd.spectrum_seq;++ss.revision;show();
-    FCHK(host_stub::pushed_images==1&&host_stub::contains("TUNER 464.3025 MHz"));
+    FCHK(host_stub::pushed_images>=1&&host_stub::contains("TUNER 464.3025 MHz"));        // a decoder epoch change alone does not restart the waterfall (the channel did not change)
     // analysis density: the same screen, still inside the content area, never a full clear
     su.density=Density::analysis_first;ss.revision+=5;show();FCHK(host_stub::contains("SIGNAL SUMMARY")&&!host_stub::out_of_bounds&&host_stub::full_clear_count==0);
     // leaving and coming back repaints the layout once and the history starts over
