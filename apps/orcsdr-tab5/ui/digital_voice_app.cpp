@@ -21,6 +21,7 @@
 #include "dv_names.hpp"
 #include "dv_p25.hpp"
 #include "dv_p25_follow.hpp"
+#include "dv_sites_csv.hpp"
 #include "freq_keypad.hpp"
 #include "dv_scanner.hpp"
 #include "dv_survey.hpp"
@@ -869,6 +870,28 @@ size_t import_p25_channels(State& st) {
     }
     if (!nl) break;
     p = nl + 1;
+  }
+  // A version 3 folder may also carry sites.csv: its control channels (any number, not the 8 of the old profile format) join the list too.
+  {
+    char sites_path[96];
+    std::snprintf(sites_path, sizeof(sites_path), "/orcsdr/systems/%s/sites.csv", id);
+    constexpr size_t kSitesBuf = 256 * 1024;
+    char* sb = static_cast<char*>(heap_caps_calloc(1, kSitesBuf, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    uint32_t* fr = static_cast<uint32_t*>(heap_caps_calloc(dv::kMaxScanChannels, sizeof(uint32_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (sb && fr) {
+      const size_t sn = g_hooks.file_load(sites_path, sb, kSitesBuf);
+      const size_t nfreq = sn ? dv_sites::parse_control_frequencies(sb, sn, fr, dv::kMaxScanChannels) : 0;
+      for (size_t k = 0; k < nfreq && st.saved_n < dv::kMaxScanChannels; ++k) {
+        bool dup = false;
+        for (uint8_t i = 0; i < st.saved_n; ++i) {
+          const uint32_t d = st.saved_hz[i] >= fr[k] ? st.saved_hz[i] - fr[k] : fr[k] - st.saved_hz[i];
+          if (d <= 6250u) { dup = true; break; }
+        }
+        if (!dup) { st.saved_hz[st.saved_n] = fr[k]; st.saved_mask[st.saved_n] = dv_radio::kMaskP25; ++st.saved_n; ++added; }
+      }
+    }
+    if (sb) heap_caps_free(sb);
+    if (fr) heap_caps_free(fr);
   }
   heap_caps_free(buf);
   if (added) { save_list(st); if (st.plan_option == 0) apply_plan_option(st); ++st.snapshot.revision; }
