@@ -46,6 +46,10 @@ struct PlotData {
   uint32_t epoch=0, now_ms=0, spectrum_epoch=0, spectrum_ms=0, spectrum_seq=0;
   uint32_t center_hz=0, span_hz=0;
   bool spectrum_valid=false, calibrated_dbm=false;
+  // P25 receiver health (shared p25core), valid while the P25 decoder is running: lock, control messages, decode rate
+  bool p25_valid=false, p25_cqpsk=false, p25_sync=false;
+  uint16_t p25_lock_permille=0, p25_rate_x10=0;
+  uint32_t p25_tsbk_good=0, p25_tsbk_failed=0, p25_nid_good=0;
   int16_t floor=-1000, ceiling=0; // tenths of declared units
   std::array<int16_t,bins> power{}; // low to high frequency
   uint32_t symbol_epoch=0,symbol_ms=0,symbol_seq=0;

@@ -13520,6 +13520,35 @@ void open_digital_voice_dashboard() {
     snprintf(name, capacity, "%s", p25_profiles.profiles[index].name);
     return true;
   };
+  app.p25_profile_op = [](int op, char* name, size_t capacity) -> bool {
+    if (name == nullptr || capacity == 0 || !ensure_tab5_sd() || g_sd_fs == nullptr) return false;
+    char error[64]{};
+    name[0] = '\0';
+    if (!orcsdr::p25config::refresh(*g_sd_fs, &p25_profiles, error, sizeof(error))) return false;
+    bool ok = false;
+    if (op == 1) {
+      char id[32]{};
+      for (unsigned n = 1; n < 1000 && !ok; ++n) {                         // the first import-N that is not taken
+        snprintf(id, sizeof(id), "import-%u", n);
+        bool taken = false;
+        for (uint8_t i = 0; i < p25_profiles.count; ++i) if (strcmp(p25_profiles.profiles[i].id, id) == 0) taken = true;
+        if (taken) continue;
+        ok = orcsdr::p25config::import_profile(*g_sd_fs, "/orcsdr/p25-import.cfg", id, &p25_profiles, error, sizeof(error));
+        break;
+      }
+      if (ok) ok = p25_select_profile_hook(id, error, sizeof(error));
+    } else if (op == 2 && p25_profiles.active_index >= 0 && p25_profiles.active_index < static_cast<int>(p25_profiles.count)) {
+      char id[32]{};
+      snprintf(id, sizeof(id), "%s", p25_profiles.profiles[p25_profiles.active_index].id);
+      ok = orcsdr::p25config::delete_profile(*g_sd_fs, id, &p25_profiles, error, sizeof(error));
+      if (ok) load_p25_config();
+    }
+    if (!ok) return false;
+    orcsdr::p25config::refresh(*g_sd_fs, &p25_profiles, error, sizeof(error));
+    if (p25_profiles.active_index >= 0 && p25_profiles.active_index < static_cast<int>(p25_profiles.count))
+      snprintf(name, capacity, "%s", p25_profiles.profiles[p25_profiles.active_index].name);
+    return true;
+  };
   app.db_save = [](const char* data, size_t length) {
     if (!ensure_tab5_sd()) return false;
     return orcsdr::sd_writer::shared().submit("/orcsdr/dv_discovery.txt", nullptr, 0, data, length);
@@ -19419,7 +19448,8 @@ static constexpr orcsdr::serial_ui_nav::Hooks kSerialUiNavHooks{
         case Target::shortwave: open_dashboard(Id::shortwave); break;
         case Target::airband: open_dashboard(Id::airband); break;
         case Target::cb: open_dashboard(Id::cb); break;
-        case Target::p25: open_dashboard(Id::p25); break;
+        case Target::p25: open_dashboard(Id::digital_voice); break;     // P25 lives in Digital Voice now
+        case Target::p25_classic: open_dashboard(Id::p25); break;       // the retired standalone screen, development only
         case Target::adsb: open_dashboard(Id::adsb); break;
         case Target::lora: open_dashboard(Id::lora); break;
         case Target::rf_lab: open_dashboard(Id::rf_lab); break;

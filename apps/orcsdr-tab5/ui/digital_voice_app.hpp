@@ -51,6 +51,9 @@ struct Hooks {
   // The installed P25 system profiles (SD card). next = false: the active profile's name (false when none is active). next = true: switch to the
   // following installed profile (wrapping) and return its name. The profile's own settings and control channels are applied by the owner.
   bool (*p25_profile)(bool next, char* name, size_t capacity) = nullptr;
+  // Manage the profiles: op 1 = import /orcsdr/p25-import.cfg as a new profile and make it active, op 2 = delete the active profile (the caller confirms).
+  // name returns the resulting active profile name ("" when none is left). False on any failure.
+  bool (*p25_profile_op)(int op, char* name, size_t capacity) = nullptr;
   int (*db_save_result)() = nullptr;
 };
 

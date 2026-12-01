@@ -36,6 +36,7 @@ enum class Target : uint8_t {
   satellite,
   utilities,
   digital_voice,
+  p25_classic,                           // the retired standalone P25 screen (development only); appended so the order of the others never moves
 };
 
 // Every pointer must be set.

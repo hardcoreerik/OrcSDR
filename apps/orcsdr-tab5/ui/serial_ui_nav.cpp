@@ -33,6 +33,7 @@ constexpr NamedTarget kTargets[] = {
     {"AIRBAND", Target::airband},
     {"CB", Target::cb},
     {"P25", Target::p25},
+    {"P25_CLASSIC", Target::p25_classic},
     {"ADSB", Target::adsb},
     {"LORA", Target::lora},
     {"RF_LAB", Target::rf_lab},

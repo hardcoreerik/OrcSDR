@@ -70,6 +70,22 @@ int main() {
     Grant g = grant(20051); g.encrypted = true;
     CHECK(f.on_grant(g, 0, Activity{}).kind == Action::Kind::go_voice);
   }
+  {  // HOLD: bind the talkgroup being followed, or the next one that would be followed
+    Follower f; f.start(kControl); Activity a;
+    (void)f.on_grant(grant(20391), 0, a);
+    f.hold_tg(f.talkgroup());                                                // HOLD during a call
+    CHECK(f.held_tg() == 20391);
+    (void)f.tick(10000, a);                                                  // call over
+    CHECK(f.on_grant(grant(20205), 20000, a).kind == Action::Kind::none);    // other talkgroups are ignored while held
+    CHECK(f.on_grant(grant(20391), 20000, a).kind == Action::Kind::go_voice);
+    f.release_hold(); f.start(kControl);
+    CHECK(f.held_tg() == 0);
+    Follower g; g.start(kControl); g.hold_next();                            // HOLD with nothing playing
+    CHECK(g.hold_pending() && g.held_tg() == 0);
+    Grant enc = grant(20051); enc.encrypted = true;
+    CHECK(g.on_grant(enc, 0, a).kind == Action::Kind::none && g.hold_pending());   // an encrypted grant is not followed, so it does not bind
+    CHECK(g.on_grant(grant(20203), 0, a).kind == Action::Kind::go_voice && g.held_tg() == 20203 && !g.hold_pending());
+  }
   std::printf(g_fail ? "dv_p25_follow_tests: %d FAILED\n" : "dv_p25_follow_tests: all passed\n", g_fail);
   return g_fail ? 1 : 0;
 }

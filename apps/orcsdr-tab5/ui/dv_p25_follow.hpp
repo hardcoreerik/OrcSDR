@@ -56,6 +56,13 @@ class Follower {
   uint32_t voice_hz() const noexcept { return voice_hz_; }
   uint16_t talkgroup() const noexcept { return tg_; }
   uint32_t source() const noexcept { return src_; }
+  // HOLD: follow one talkgroup only. hold_tg(tg) binds it now; hold_next() binds the next grant that would be followed (HOLD with nothing playing);
+  // release_hold() goes back to every talkgroup. A bound talkgroup is the config's hold_tg.
+  void hold_tg(uint16_t tg) noexcept { cfg_.hold_tg = tg; hold_next_ = false; }
+  void hold_next() noexcept { cfg_.hold_tg = 0; hold_next_ = true; }
+  void release_hold() noexcept { cfg_.hold_tg = 0; hold_next_ = false; }
+  bool hold_pending() const noexcept { return hold_next_; }
+  uint16_t held_tg() const noexcept { return cfg_.hold_tg; }
   uint32_t calls() const noexcept { return calls_; }
   uint32_t returns_no_voice() const noexcept { return ret_no_voice_; }
   uint32_t returns_hang() const noexcept { return ret_hang_; }
@@ -74,6 +81,7 @@ class Follower {
     if (g.encrypted && cfg_.skip_encrypted) return {};
     if (skip_tg_ != 0 && g.talkgroup == skip_tg_ && static_cast<int32_t>(skip_until_ - now_ms) > 0) return {};
     if (cfg_.hold_tg != 0 && g.talkgroup != cfg_.hold_tg) return {};
+    if (hold_next_) { cfg_.hold_tg = g.talkgroup; hold_next_ = false; }   // HOLD NEXT binds the first talkgroup that is actually followed
     phase_ = Phase::voice; voice_hz_ = g.voice_hz; tg_ = g.talkgroup; src_ = g.source;
     started_ms_ = now_ms; last_voice_ms_ = 0;
     base_frames_ = last_frames_ = a.voice_frames; base_es_ = a.es_total;
@@ -105,6 +113,7 @@ class Follower {
   uint32_t base_frames_ = 0, last_frames_ = 0, base_es_ = 0;
   uint16_t tg_ = 0, skip_tg_ = 0;
   uint32_t src_ = 0;
+  bool hold_next_ = false;
   uint32_t skip_until_ = 0;
   uint32_t calls_ = 0, ret_no_voice_ = 0, ret_hang_ = 0, ret_enc_ = 0;
 };

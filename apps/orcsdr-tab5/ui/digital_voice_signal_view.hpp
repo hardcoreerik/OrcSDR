@@ -172,6 +172,15 @@ inline void panel(Paint& p, const Snapshot& s, const PlotData& d, const UiState&
     std::snprintf(b, sizeof(b), "%lu", static_cast<unsigned long>(s.iq_drops));
     row(p, "IQ GAPS", b, y0 + 4 * dy, diag, s.iq_drops ? kAmber : kGreen);
     const bool f = d.metric_epoch == d.epoch && live_monitor::fresh(d.now_ms, d.metric_ms);
+    if ((s.protocol == Protocol::p25_phase1 || s.protocol == Protocol::p25_phase2) && d.p25_valid) {
+      std::snprintf(b, sizeof(b), "%s %u.%u %%", d.p25_cqpsk ? "CQPSK" : "C4FM", d.p25_lock_permille / 10, d.p25_lock_permille % 10);
+      row(p, "P25 LOCK", b, y0 + 5 * dy, diag, d.p25_sync ? kGreen : kAmber);
+      std::snprintf(b, sizeof(b), "%lu / %lu", static_cast<unsigned long>(d.p25_tsbk_good), static_cast<unsigned long>(d.p25_tsbk_failed));
+      row(p, "TSBK OK / BAD", b, y0 + 6 * dy, diag, d.p25_tsbk_failed * 20u > d.p25_tsbk_good && d.p25_tsbk_good ? kAmber : kWhite);
+      if (spectrum_valid) std::snprintf(b, sizeof(b), "%u.%u %%", d.clip_permille / 10, d.clip_permille % 10); else std::snprintf(b, sizeof(b), "--");
+      row(p, "CLIPPING", b, y0 + 7 * dy, diag, spectrum_valid ? (d.clip_permille > 5 ? kAmber : kWhite) : kMuted);
+      break;
+    }
     if ((s.protocol == Protocol::nxdn48 || s.protocol == Protocol::nxdn96) && s.nxdn.cac_metrics_valid) {
       std::snprintf(b, sizeof(b), "%lu", static_cast<unsigned long>(s.nxdn.cac_crc_valid));
       row(p, "CAC CRC OK", b, y0 + 5 * dy, diag, kGreen);                 // NXDN: the decoder's own count

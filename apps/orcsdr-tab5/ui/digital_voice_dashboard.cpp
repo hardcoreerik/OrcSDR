@@ -699,7 +699,9 @@ void setup(Paint& p,const Snapshot& s,Density mode) {
   {
     char t[64];
     if(s.p25_system[0])std::snprintf(t,sizeof(t),"P25: %.28s",s.p25_system);else std::snprintf(t,sizeof(t),"P25 SYSTEM: NONE");
-    p.button(t,{a.x+18,a.y+262,370,44},s.p25_system[0]!=0);
+    p.button(t,{a.x+18,a.y+262,246,44},s.p25_system[0]!=0);
+    p.button("IMP",{a.x+268,a.y+262,58,44},true);
+    p.button(s.p25_delete_armed?"SURE?":"DEL",{a.x+330,a.y+262,58,44},s.p25_system[0]!=0,s.p25_delete_armed);
   }
   {
     char t[48];
@@ -1140,7 +1142,9 @@ Action Dashboard::handle_touch(int32_t x,int32_t y,const Snapshot& s,
     if(s.can_scan&&Rect{a.x+18,a.y+322,370,44}.contains(x,y))return {ActionKind::monitor_filter};
     {
       const auto pb=state.density==Density::discovery_first?layout::kBasicFacts:layout::kAdvancedFacts;
-      if(s.p25_system[0]&&Rect{a.x+18,a.y+262,370,44}.contains(x,y))return {ActionKind::next_p25_system};
+      if(s.p25_system[0]&&Rect{a.x+18,a.y+262,246,44}.contains(x,y))return {ActionKind::next_p25_system};
+      if(Rect{a.x+268,a.y+262,58,44}.contains(x,y))return {ActionKind::import_p25_profile};
+      if(s.p25_system[0]&&Rect{a.x+330,a.y+262,58,44}.contains(x,y))return {ActionKind::delete_p25_profile};
       if(p25_button(a,pb,0).contains(x,y))return {ActionKind::import_p25_channels};
       if(p25_button(a,pb,1).contains(x,y))return {ActionKind::toggle_p25_follow};
       if(p25_button(a,pb,2).contains(x,y))return {ActionKind::toggle_p25_skip_encrypted};

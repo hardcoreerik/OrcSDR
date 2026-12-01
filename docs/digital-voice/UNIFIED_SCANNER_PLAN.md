@@ -39,7 +39,9 @@ Built and verified on a Tab5 against the live Lane County system:
 
 SETUP also cycles the installed P25 system profiles (the button shows the active one) and reloads its names.
 
-Still open (not done, not claimed): profile import, export, rename and delete in Digital Voice (they still live in the classic screen; selecting a profile is done), a control-channel survey and talkgroup HOLD buttons in DV, RF health tiles for P25, the `/orcsdr/systems/<id>/` version 3 folder layout in firmware (the web builder spec exists), per-system name tables, a user setting for the 30 s control dwell, Phase 2 voice, CQPSK (simulcast) systems on the air, and deleting the classic P25 screen.
+Also done: HOLD binds a P25 talkgroup (playing, or next), SETUP IMP and DEL (two taps) manage P25 profiles, SIGNAL diagnostics show P25 lock, modulation and control message counts, and every entry point (Home tile, `RTL_UI OPEN P25`) opens Digital Voice. The standalone screen is only `RTL_UI OPEN P25_CLASSIC` (development). A control-channel survey is the scan itself: the saved list holds the system's control channels and the scanner settles on the one that decodes. Profile export and rename remain serial commands (`RTL_P25_PROFILE_EXPORT`, `RTL_P25_PROFILE_RENAME`).
+
+Still open (not done, not claimed): the `/orcsdr/systems/<id>/` version 3 folder layout in firmware (the web builder spec exists), per-system name tables, a user setting for the 30 s control dwell, Phase 2 voice, CQPSK (simulcast) systems on the air, and deleting the classic P25 source files.
 
 ## Phases
 
