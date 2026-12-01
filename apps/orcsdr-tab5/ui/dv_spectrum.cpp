@@ -15,6 +15,7 @@ namespace orcsdr::dv_spectrum {
 namespace {
 
 Frame* g_frame = nullptr;                    // PSRAM
+Frame* g_scratch = nullptr;                  // PSRAM: the UI task copies into it first (no new internal-RAM statics)
 std::atomic<uint32_t> g_ver{0};              // seqlock: odd while the observer is writing
 std::atomic<bool> g_on{false};
 std::atomic<uint32_t> g_epoch{0}, g_channel{0};
@@ -86,7 +87,8 @@ void configure(uint32_t channel_hz) {
 
 bool start() {
   if (!g_frame) g_frame = static_cast<Frame*>(heap_caps_calloc(1, sizeof(Frame), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  if (!g_frame) return false;
+  if (!g_scratch) g_scratch = static_cast<Frame*>(heap_caps_calloc(1, sizeof(Frame), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!g_frame || !g_scratch) return false;
   return rf_analysis::initialize();
 }
 
@@ -123,14 +125,14 @@ void tap(const uint8_t* cu8, size_t bytes, uint32_t epoch, uint32_t channel_hz) 
 }
 
 bool read(Frame* out) {
-  if (!out || !g_frame) return false;
+  if (!out || !g_frame || !g_scratch) return false;
   for (int attempt = 0; attempt < 4; ++attempt) {
     const uint32_t v1 = g_ver.load(std::memory_order_acquire);
     if (v1 & 1u) continue;
     if (g_frame->seq == 0) return false;
-    std::memcpy(out, g_frame, sizeof(Frame));
+    std::memcpy(g_scratch, g_frame, sizeof(Frame));           // UI task only: a torn copy never reaches the caller's last good frame
     std::atomic_thread_fence(std::memory_order_acquire);
-    if (g_ver.load(std::memory_order_acquire) == v1) return true;
+    if (g_ver.load(std::memory_order_acquire) == v1) { std::memcpy(out, g_scratch, sizeof(Frame)); return true; }
   }
   return false;
 }

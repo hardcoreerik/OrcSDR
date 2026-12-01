@@ -264,7 +264,8 @@ int main(){
     ++pd.spectrum_seq;pd.now_ms=1100;pd.spectrum_ms=1100;show(ls);                                     // a new frame adds a waterfall row
     FCHK(host_stub::pushed_images>=4&&host_stub::full_clear_count==0);
     pd.now_ms=1900;show(ls);FCHK(!host_stub::contains("SPECTRUM DATA UNAVAILABLE")&&!host_stub::contains("NO WATERFALL"));                    // a stall of 800 ms keeps the last picture (the waterfall does not restart)
-    pd.now_ms=2700;show(ls);                                                                           // no frame for 1.6 s: stale, so not drawn
+    pd.now_ms=1950;pd.spectrum_ms=1953;++pd.spectrum_seq;show(ls);FCHK(!host_stub::contains("SPECTRUM DATA UNAVAILABLE")&&!host_stub::contains("NO WATERFALL"));   // a frame stamped 3 ms after the tick began is fresh (regression: it wrapped to 49 days and restarted the waterfall)
+    pd.now_ms=10000;show(ls);                                                                           // no frame for 8 s: stale, so not drawn
     FCHK(host_stub::contains("SPECTRUM DATA UNAVAILABLE")&&host_stub::contains("NO WATERFALL"));
     pd.now_ms=2000;pd.spectrum_ms=2000;++pd.spectrum_seq;pd.epoch=6;show(ls);                           // the channel changed: the old epoch's frame is not shown
     FCHK(host_stub::pushed_images==0&&!host_stub::contains("SPECTRUM / WATERFALL"));
@@ -364,7 +365,7 @@ int main(){
     // the level plot says so when nothing is being sampled
     ss.rf_trace_on=false;++ss.revision;pd.now_ms=1700;pd.spectrum_ms=1700;++pd.spectrum_seq;pd.symbol_ms=1700;show();FCHK(host_stub::contains("NOT SAMPLING"));ss.rf_trace_on=true;
     // stale: nothing is drawn as current
-    pd.now_ms=3300;++ss.revision;show();FCHK(host_stub::contains("NO SPECTRUM (NO FRESH IQ FOR THIS CHANNEL)")&&host_stub::contains("NO FRESH IQ")&&host_stub::pushed_images==0);
+    pd.now_ms=10000;++ss.revision;show();FCHK(host_stub::contains("NO SPECTRUM (NO FRESH IQ FOR THIS CHANNEL)")&&host_stub::contains("NO FRESH IQ")&&host_stub::pushed_images==0);
     // hopping between channels: one waterfall cannot belong to one station
     ss.follow_active=false;ss.scan.phase=ScanPhase::scanning;pd.now_ms=2400;pd.spectrum_ms=2400;++pd.spectrum_seq;pd.epoch=6;pd.spectrum_epoch=6;pd.symbol_epoch=6;pd.symbol_ms=2400;++ss.revision;show();
     FCHK(host_stub::pushed_images==1);                                             // the new epoch started the history over: one row

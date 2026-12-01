@@ -73,7 +73,7 @@ struct PlotData {
 // A short stall of the UI or the analyser keeps the last picture instead of restarting the waterfall.
 inline bool fresh(uint32_t now,uint32_t then) {return uint32_t(now-then)<=1500;}
 inline bool spectrum_ok(const PlotData& d) {
-  return d.spectrum_valid&&d.epoch==d.spectrum_epoch&&fresh(d.now_ms,d.spectrum_ms)&&d.span_hz&&d.ceiling>d.floor;
+  return d.spectrum_valid&&d.epoch==d.spectrum_epoch&&int32_t(d.now_ms-d.spectrum_ms)<=8000&&   /* signed: a frame stamped a moment after this tick began is fresh, not 49 days old */   /* measured: while a voice call is decoded the analyser can go quiet for a few seconds; keep the picture through it */d.span_hz&&d.ceiling>d.floor;
 }
 inline bool symbols_ok(const PlotData& d,Protocol p) {
   const bool raw_disc=(d.symbol_protocol==Protocol::unknown&&d.reference_count==0);

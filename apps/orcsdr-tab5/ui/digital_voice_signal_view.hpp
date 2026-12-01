@@ -31,6 +31,7 @@ using layout::Rect;
 // Where a graph repaint spends its time (microseconds summed over repaints): the trace, the waterfall, the three small plots. RTL_DV SPEC prints them.
 inline uint64_t g_prof_us[3] = {0, 0, 0};
 inline uint32_t g_prof_n = 0;
+inline uint32_t g_restart[4] = {0, 0, 0, 0};   // waterfall restarts: [0] stream changed (centre/span/channel), [1] spectrum not valid, [2] first start, [3] last reason code
 #if defined(ESP_PLATFORM)
 inline uint64_t prof_now() { return static_cast<uint64_t>(esp_timer_get_time()); }
 #else
@@ -309,6 +310,7 @@ class Plots {
     const bool ok = live_monitor::spectrum_ok(d) && d.channel_hz != 0;
     const bool hop = hopping(s);
     const bool stream_changed = !initialized_ || center_ != d.center_hz || span_ != d.span_hz || channel_ != d.channel_hz;
+    if ((stream_changed || !ok) && count_ != 0) { if (!ok) ++g_restart[1]; else if (initialized_) ++g_restart[0]; else ++g_restart[2]; }
     if (stream_changed || !ok) { count_ = head_ = 0; pending_ = 0; rebuild_ = true; }
     const bool fresh_frame = ok && (stream_changed || seq_ != d.spectrum_seq);
     if (ok && (stream_changed || seq_ != d.spectrum_seq)) {

@@ -161,6 +161,8 @@ Hooks g_hooks{};
 uint32_t g_open_failed = 0, g_unapplied_actions = 0, g_repaints = 0, g_painted_revision = 0;
 uint64_t g_render_us_total = 0;                 // time spent in Surface::update when it drew something (UI task), from the micros hook
 uint32_t g_render_n = 0, g_render_us_max = 0;
+uint32_t g_spec_drop[8] = {}, g_spec_drop_ms = 0, g_spec_age_max = 0, g_spec_read_fail = 0;
+bool g_spec_read_ok = false;   // valid -> invalid spectrum transitions by reason (see refresh_plot), time of the last one
 
 uint32_t now() { return g_hooks.now_ms ? g_hooks.now_ms() : 0; }
 bool overlay() { return g_hooks.overlay_open && g_hooks.overlay_open(); }
@@ -268,11 +270,20 @@ void refresh_plot(State& st, const dv_radio::Status& rs, const dv_radio::SignalD
   }
   pd.channel_hz = rs.channel_hz;
   pd.cfo = (dmr_fresh && sd.dev_valid) ? live_monitor::Metric{true, sd.cfo_tenths_hz} : live_monitor::Metric{false, 0};
+  uint32_t spec_why = 0;                          // diagnostics: why the spectrum is not valid right now (0 = valid)
+  if (!run) spec_why = rs.running ? 1 : 2;       // 1: nothing scanning/following, 2: receiver not running
+  else if (!dv_spectrum::active()) spec_why = 3;
+  else if (rs.channel_hz == 0) spec_why = 4;
   if (run && dv_spectrum::active() && rs.channel_hz != 0) {
     dv_spectrum::Frame& f = st.spec;
     // The spectrum belongs to the channel, not to the decoder epoch: a decoder reset does not restart the waterfall.
-    if (dv_spectrum::read(&f) && f.channel_hz == rs.channel_hz && static_cast<uint32_t>(t - f.t_ms) <= 1500u) {
+    // A read can fail while the analyser is in the middle of writing a frame (it runs on the other core): keep the last good frame then.
+    // Treating that as "no spectrum" restarted the waterfall.
+    const bool got = dv_spectrum::read(&f);
+    if (got) g_spec_read_ok = true; else ++g_spec_read_fail;
+    if ((got || f.seq != 0) && f.channel_hz == rs.channel_hz && static_cast<int32_t>(t - f.t_ms) <= 8000) {   // signed: the analyser may stamp a frame just after t was taken
       pd.spectrum_valid = true;
+      if (static_cast<int32_t>(t - f.t_ms) > static_cast<int32_t>(g_spec_age_max)) g_spec_age_max = static_cast<uint32_t>(t - f.t_ms);
       pd.spectrum_epoch = rs.epoch;
       pd.spectrum_ms = f.t_ms;
       pd.spectrum_seq = f.seq;
@@ -296,7 +307,14 @@ void refresh_plot(State& st, const dv_radio::Status& rs, const dv_radio::SignalD
       pd.clip_permille = f.clip_permille;
       pd.iq_count = f.iq_count;
       for (size_t i = 0; i < live_monitor::iq_points; ++i) { pd.iq_i[i] = f.iq_i[i]; pd.iq_q[i] = f.iq_q[i]; }
+    } else {
+      spec_why = !f.seq ? 5 : f.channel_hz != rs.channel_hz ? 6 : 7;   // 5: no frame yet / read failed, 6: frame is for another channel, 7: frame older than 1.5 s
     }
+  }
+  {
+    static bool was_valid = false;
+    if (was_valid && !pd.spectrum_valid) { ++g_spec_drop[spec_why < 8 ? spec_why : 7]; g_spec_drop_ms = t; }
+    was_valid = pd.spectrum_valid;
   }
   if (dmr_fresh && sd.dev_valid) {
     pd.dev = {true, sd.dev_tenths_hz};
@@ -2169,6 +2187,10 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
                   static_cast<unsigned>(have ? st.spec.fft_size : 0u), static_cast<unsigned>(have ? st.spec.rbw_hz : 0u), static_cast<unsigned long>(dv_spectrum::input_drops()));
     write_line(line);
     const uint32_t pn = signal_view::g_prof_n ? signal_view::g_prof_n : 1u;      // average microseconds per graph repaint: trace compose, trace+waterfall+small split
+    std::snprintf(line, sizeof(line), "RTL_DV_SPEC_WHY drop_not_scanning=%lu drop_rx_stopped=%lu drop_inactive=%lu drop_nochan=%lu drop_noframe=%lu drop_other_chan=%lu drop_stale=%lu read_fail=%lu max_age_ms=%lu last_ms=%lu wf_restart_stream=%lu wf_restart_invalid=%lu wf_restart_first=%lu",
+                  static_cast<unsigned long>(g_spec_drop[1]), static_cast<unsigned long>(g_spec_drop[2]), static_cast<unsigned long>(g_spec_drop[3]), static_cast<unsigned long>(g_spec_drop[4]), static_cast<unsigned long>(g_spec_drop[5]), static_cast<unsigned long>(g_spec_drop[6]), static_cast<unsigned long>(g_spec_drop[7]), static_cast<unsigned long>(g_spec_read_fail), static_cast<unsigned long>(g_spec_age_max), static_cast<unsigned long>(g_spec_drop_ms),
+                  static_cast<unsigned long>(signal_view::g_restart[0]), static_cast<unsigned long>(signal_view::g_restart[1]), static_cast<unsigned long>(signal_view::g_restart[2]));
+    write_line(line);
     std::snprintf(line, sizeof(line), "RTL_DV_SPEC_PROF repaints=%lu trace_us=%lu spectrum_rest_us=%lu small_plots_us=%lu", static_cast<unsigned long>(signal_view::g_prof_n),
                   static_cast<unsigned long>(signal_view::g_prof_us[0] / pn), static_cast<unsigned long>(signal_view::g_prof_us[1] / pn), static_cast<unsigned long>(signal_view::g_prof_us[2] / pn));
     write_line(line);
