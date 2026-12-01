@@ -197,9 +197,10 @@ inline void panel(Paint& p,const Snapshot& s,const PlotData& d,const UiState& u,
     const bool on_air=v.available&&(v.phase==VoicePhase::decoding||v.phase==VoicePhase::acquiring||v.phase==VoicePhase::buffering||
                                     v.phase==VoicePhase::degraded||v.phase==VoicePhase::silence_frame||v.phase==VoicePhase::call_ended);
     bool have=false,grp=false;uint32_t src=0,dst=0;
-    if(run&&on_air&&v.source_id) {have=true;src=v.source_id;dst=v.destination_id;grp=v.group_call;}
-    else if(run&&trusted_identity(s)&&s.has_source&&s.has_destination) {have=true;src=s.source_id;dst=s.destination_id;grp=s.group_call;}
-    if(have) {std::snprintf(a,sizeof(a),"%lu",(unsigned long)src);std::snprintf(b,sizeof(b),"%lu",(unsigned long)dst);}
+    if(run&&on_air&&(v.source_id||v.destination_id)) {have=true;src=v.source_id;dst=v.destination_id;grp=v.group_call;}
+    else if(run&&trusted_identity(s)&&s.has_destination&&(s.has_source||s.protocol==Protocol::p25_phase1)) {have=true;src=s.has_source?s.source_id:0;dst=s.destination_id;grp=s.group_call;}
+    if(have) {if(src)std::snprintf(a,sizeof(a),"%lu",(unsigned long)src);else std::snprintf(a,sizeof(a),"UNKNOWN");
+      if(s.destination_label[0]&&s.destination_id==dst)std::snprintf(b,sizeof(b),"%lu %.16s",(unsigned long)dst,s.destination_label);else std::snprintf(b,sizeof(b),"%lu",(unsigned long)dst);}
     else {std::snprintf(a,sizeof(a),"UNKNOWN");std::snprintf(b,sizeof(b),"UNKNOWN");}
     p.fact("SOURCE",a,32,282,listening,have?kWhite:kMuted,90);p.fact(grp?"TG":"DEST",b,330,282,listening,have?kWhite:kMuted,66);
     // Directory hint: a suggestion from a local or imported list, never over-air evidence. Shown only for the tuned frequency in this epoch.

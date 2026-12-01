@@ -42,6 +42,7 @@ void set_agc(bool on);              // 8 kHz speech leveler + soft limiter (on b
 bool agc();
 void set_gain(float gain);          // playback trim/gain for decoded speech, 0.25 to 16 (default 1.0 with AGC on); recordings stay raw
 float gain();
+void note_p25_call(uint32_t talkgroup, uint32_t source);   // the P25 call being followed (labels the voiced call); any thread
 void reset();           // drop audio and codec state
 void set_buffer_ms(uint32_t ms);
 // Optional recording of DECODED DMR speech (SETUP toggle "SAVE DMR SPEECH"). Off by default. The pump thread collects the call, the UI

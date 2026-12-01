@@ -497,6 +497,48 @@ void Engine::handle(const dv_radio::VoiceMsg& m, uint32_t now_ms, bool defer) {
   if (!defer) (void)service(now_ms, kFramesPerGroup);
 }
 
+void Engine::handle_pcm8k(const int16_t pcm[160], uint32_t call, uint32_t src, uint32_t dst, bool group, uint32_t now_ms) {
+  if (!running() || !pcm || !enabled_ || muted_ || listen_ == Listen::mute) return;
+  constexpr uint8_t kSlot = 1;
+  Slot& s = slots_[kSlot];
+  if (!s.live || s.serial != call) {                          // a new call: no filter or AGC state bridges two calls
+    std::memset(s.hist, 0, sizeof(s.hist));
+    s.hp_z1 = s.hp_z2 = 0.0f;
+    s.eq_z1 = s.eq_z2 = 0.0f;
+    s.agc_gain = kAgcInitGain;
+    s.agc_fresh = true;
+    s.live = true;
+    s.serial = call;
+    ++stats_.calls;
+  }
+  privacy_[kSlot] = 1;
+  if (voiced_slot_ != kSlot) { voiced_slot_ = kSlot; voiced_serial_ = call; }
+  src_ = src; dst_ = dst; group_call_ = group; cc_ = 0;
+  if (wr_ == rd_) { first_group_ms_ = now_ms; playing_ = false; }
+  last_group_ms_ = now_ms;
+  pending_now_ms_ = now_ms;
+  push_frame(kSlot, pcm, false);
+  ++stats_.frames; ++stats_.frames_speech;
+  int64_t sq = 0; int32_t peak = 0;
+  for (size_t i = 0; i < kFrameSamples8k; ++i) { const int32_t v = pcm[i]; sq += static_cast<int64_t>(v) * v; const int32_t a = v < 0 ? -v : v; if (a > peak) peak = a; }
+  stats_.peak_last = peak;
+  stats_.rms_last = static_cast<int32_t>(std::sqrt(static_cast<double>(sq) / static_cast<double>(kFrameSamples8k)));
+}
+
+void Engine::note_protected_stream(uint32_t now_ms) {
+  if (!running()) return;
+  privacy_[1] = 2;
+  last_protected_ms_ = now_ms;
+  if (voiced_slot_ == 1) { voiced_slot_ = 0; slots_[1].live = false; }
+}
+
+void Engine::end_pcm8k_call(uint32_t now_ms) {
+  if (!running()) return;
+  if (voiced_slot_ == 1) { voiced_slot_ = 0; last_end_ms_ = now_ms; }
+  if (privacy_[1] == 1) privacy_[1] = 0;
+  slots_[1].live = false;
+}
+
 size_t Engine::pull(int16_t* out, size_t n, uint32_t now_ms) {
   if (!running() || !out || n == 0) return 0;
   if (voiced_slot_ && now_ms - last_group_ms_ > 2500u) { voiced_slot_ = 0; last_end_ms_ = now_ms; }   // no end notice arrived

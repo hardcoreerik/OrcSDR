@@ -47,7 +47,9 @@ void call_identity(Paint& p,const Snapshot& s,Rect card,int x,int y) {
   if (!trusted_identity(s) || !s.has_destination) {
     p.fact("DEST / TG","UNKNOWN",x,y+92,card,kAmber);
   } else {
-    number(v,s.destination_id);p.fact(s.group_call?"TALKGROUP":"DESTINATION",v,x,y+92,card,kGreen);
+    number(v,s.destination_id);
+    if(s.destination_label[0]){char w[64];std::snprintf(w,sizeof(w),"%s %.14s",v,s.destination_label);p.fact(s.group_call?"TALKGROUP":"DESTINATION",w,x,y+92,card,kGreen);}
+    else p.fact(s.group_call?"TALKGROUP":"DESTINATION",v,x,y+92,card,kGreen);
   }
   p.fact("CALL TYPE",(!trusted_identity(s)||!s.has_destination)?"UNKNOWN":s.group_call?"GROUP":"PRIVATE",x,y+132,card);
 }
@@ -237,7 +239,9 @@ void last_heard(Paint& p,const Snapshot& s,Density mode,uint8_t offset,uint8_t s
       number(v,h.source_id);p.fact("SOURCE",v,b.x+18,b.y+206,b,kGreen);
     } else p.fact("SOURCE","UNKNOWN",b.x+18,b.y+206,b,kAmber);
     if(h.evidence==Evidence::identity_valid && h.has_destination) {
-      number(v,h.destination_id);p.fact("DEST",v,b.x+18,b.y+252,b,kGreen);
+      number(v,h.destination_id);
+      if(h.label[0]){char w[64];std::snprintf(w,sizeof(w),"%s %.14s",v,h.label);p.fact("DEST",w,b.x+18,b.y+252,b,kGreen);}
+      else p.fact("DEST",v,b.x+18,b.y+252,b,kGreen);
     } else p.fact("DEST","UNKNOWN",b.x+18,b.y+252,b,kAmber);
     p.fact("EVIDENCE",evidence_name(h.evidence),b.x+18,b.y+301,b);
     char area[16];area_text(area,h.protocol,h.colour_code,h.colour_code_valid,h.ran,h.ran_valid);
@@ -681,14 +685,16 @@ void follow_page(Paint& p,const Snapshot& s,const UiState&) {
   p.button(s.save_speech?"RECORD: ON":"RECORD: OFF",follow_record_button(),s.can_save_speech,s.save_speech);
 }
 // SIGNAL is drawn by signal_service() (digital_voice_signal_view.hpp), not as a page.
+// The four P25 settings sit in the right column of the receive card, left of the band picker card (never over it).
+Rect p25_button(Rect a,Rect b,unsigned i) {return {a.x+408,a.y+52+static_cast<int>(i)*54,b.x-(a.x+408)-14,44};}
 Rect band_button(Rect b,unsigned i) {return {b.x+14+static_cast<int>(i%2)*206,b.y+60+static_cast<int>(i/2)*52,198,44};}
 void setup(Paint& p,const Snapshot& s,Density mode) {
   const auto a=mode==Density::discovery_first?layout::kBasicHero:layout::kAdvancedMain;
   const auto b=mode==Density::discovery_first?layout::kBasicFacts:layout::kAdvancedFacts;
   p.card(a);p.card(b);
   p.title("RECEIVE CONTROLS",a.x+18,a.y+32,a);
-  p.fact("FREQUENCY","EXTERNAL RECEIVER OWNER",a.x+18,a.y+102,a);
-  p.fact("PROTOCOL","SELECTOR NOT INTEGRATED",a.x+18,a.y+155,a,kAmber);
+  p.fact("FREQUENCY","SCAN / TUNE",a.x+18,a.y+102,a);
+  p.fact("PROTOCOL","BY SCAN ENTRY",a.x+18,a.y+155,a);
   p.fact("SCAN PLAN",s.can_scan?"AVAILABLE":"NOT AVAILABLE",a.x+18,a.y+208,a,s.can_scan?kGreen:kAmber);
   p.fact("HOLD / FILTER",s.can_filter?"AVAILABLE":"NOT AVAILABLE",a.x+18,a.y+261,a,s.can_filter?kGreen:kAmber);
   {
@@ -721,6 +727,14 @@ void setup(Paint& p,const Snapshot& s,Density mode) {
     else if(s.save_log)std::snprintf(t,sizeof(t),"LOG DATA: ON (%lu)",static_cast<unsigned long>(s.log_lines));
     else std::snprintf(t,sizeof(t),"LOG DATA: OFF");
     p.button(t,{a.x+408,a.y+268,376,44},s.can_save_speech,s.save_log);
+  }
+  {
+    char t[48];
+    p.button("P25 ADD CHANNELS",p25_button(a,b,0),true);
+    p.button(s.p25_follow?"P25 FOLLOW: ON":"P25 FOLLOW: OFF",p25_button(a,b,1),true,s.p25_follow);
+    p.button(s.p25_skip_encrypted?"P25 SKIP ENC: ON":"P25 SKIP ENC: OFF",p25_button(a,b,2),true,s.p25_skip_encrypted);
+    std::snprintf(t,sizeof(t),"P25 DEMOD: %s",s.p25_modulation==1?"C4FM":s.p25_modulation==2?"CQPSK":"AUTO");
+    p.button(t,p25_button(a,b,3),true,s.p25_modulation!=0);
   }
   p.label("Speech: decoded clear calls only",a.x+408,a.y+440,a);
   p.title("SCAN BANDS (MY BANDS)",b.x+18,b.y+32,b);
@@ -1120,6 +1134,13 @@ Action Dashboard::handle_touch(int32_t x,int32_t y,const Snapshot& s,
     const auto a=state.density==Density::discovery_first?layout::kBasicHero:layout::kAdvancedMain;
     if(Rect{a.x+18,a.y+376,370,44}.contains(x,y))return {ActionKind::toggle_density};
     if(s.can_scan&&Rect{a.x+18,a.y+322,370,44}.contains(x,y))return {ActionKind::monitor_filter};
+    {
+      const auto pb=state.density==Density::discovery_first?layout::kBasicFacts:layout::kAdvancedFacts;
+      if(p25_button(a,pb,0).contains(x,y))return {ActionKind::import_p25_channels};
+      if(p25_button(a,pb,1).contains(x,y))return {ActionKind::toggle_p25_follow};
+      if(p25_button(a,pb,2).contains(x,y))return {ActionKind::toggle_p25_skip_encrypted};
+      if(p25_button(a,pb,3).contains(x,y))return {ActionKind::cycle_p25_modulation};
+    }
     if(s.can_save_speech&&Rect{a.x+408,a.y+268,376,44}.contains(x,y))return {ActionKind::toggle_log_data};
     if(s.can_save_speech&&Rect{a.x+408,a.y+322,376,44}.contains(x,y))return {ActionKind::toggle_save_speech};
     if(s.can_save_speech&&Rect{a.x+408,a.y+376,376,44}.contains(x,y))return {ActionKind::toggle_save_iq};

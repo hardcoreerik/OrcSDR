@@ -11,7 +11,7 @@
 #include "orcsdr_dmr/d1_bridge.hpp"
 #include "orcsdr_dmr/d1_call.hpp"
 #include "orcsdr_nxdn/decoder.hpp"
-#include "p25_decoder_core.hpp"
+#include "dv_p25.hpp"
 #include "orcsdr_nxdn/frontend.hpp"
 
 #if defined(ESP_PLATFORM)
@@ -176,6 +176,8 @@ void push(const Event& base) {
   g_candidate.store(true, std::memory_order_relaxed);   // a verified event is more than a candidate
 }
 
+void on_p25_event(const Event& e) { push(e); }   // dv_p25 sink: P25 identity and grant events join the same ring as DMR and NXDN
+
 void push_voice(const VoiceMsg& m) {
   if (!g_state || !g_voice_queue_on.load(std::memory_order_relaxed)) return;
   const uint32_t head = g_vring_head.load(std::memory_order_relaxed);
@@ -305,7 +307,7 @@ void publish_diag(const SignalDiag& d) {
 
 void reset_channelizer() { g_state->channelizer.reset(); }
 void reset_decoders() {
-  p25core::reset(now());                           // idle unless the P25 measurement stage is enabled
+  dv_p25::reset(now());                            // idle unless the P25 decoder is in the mask
   g_state->dec->dmr.reset();
   g_state->dec->calls.reset();
   g_state->dec->dmr.set_voice_sink(on_voice_group, nullptr);
@@ -519,11 +521,9 @@ void decode_samples(const dv::Iq48* in, size_t n, uint8_t mask) {
     if (mask & kMaskNxdn96) { (void)st.dec->f96.feed(st.nx_in, n, on_dibit_96, nullptr); g_smp_n96.fetch_add(n, std::memory_order_relaxed); }
     g_us_n96.fetch_add(micros32() - b, std::memory_order_relaxed);
   }
-  if (mask & kMaskP25) {   // Phase 0 measurement: the unchanged p25core Phase 1 receiver on the shared 48 kS/s channel stream (its own front end expects raw cu8 counts, not +-1)
+  if (mask & kMaskP25) {   // P25: the unchanged p25core receiver on the shared 48 kS/s channel stream, events and voice frames out (dv_p25.cpp)
     a = micros32();
-    const uint32_t t_ms = now();
-    for (size_t i = 0; i < n; ++i) p25core::process_channel_iq(in[i].re * 127.5f, in[i].im * 127.5f, t_ms);
-    p25core::process_cu8(nullptr, 0, t_ms);          // prepare / finish / modulation selection, no IQ
+    dv_p25::process(in, n, now(), on_p25_event);
     g_smp_p25.fetch_add(n, std::memory_order_relaxed);
     g_us_p25.fetch_add(micros32() - a, std::memory_order_relaxed);
   }
@@ -610,6 +610,7 @@ bool start() {
       g_state = nullptr;
       return false;
     }
+    (void)dv_p25::init();                       // P25 voice ring; without it P25 still decodes events, just no audio
     g_state->dec = new (dm) Decoders();
     g_state->dec_internal = internal;
     g_dec_internal_bytes.store(internal ? static_cast<uint32_t>(sizeof(Decoders)) : 0u);
@@ -676,6 +677,7 @@ void stop() {
   }
   if (g_owns_rate && g_hooks.release) g_hooks.release();
   g_owns_rate = false;
+  dv_p25::release();
   if (g_ring) { free_state(g_ring); g_ring = nullptr; }
   if (g_state->dec) { g_state->dec->~Decoders(); free_state(g_state->dec); g_state->dec = nullptr; }
   g_state->~State();
@@ -695,7 +697,7 @@ void request_decoder_reset() {
     reset_decoders();
   }
 }
-void set_protocol_mask(uint8_t mask) { g_mask.store(mask & (kMaskAuto | kMaskP25), std::memory_order_relaxed); }
+void set_protocol_mask(uint8_t mask) { g_mask.store(mask & kMaskAll, std::memory_order_relaxed); }
 P25Stats p25_stats() { return {g_us_p25.load(std::memory_order_relaxed), g_smp_p25.load(std::memory_order_relaxed)}; }
 
 bool tune_channel(uint32_t channel_hz) {
@@ -742,7 +744,7 @@ void iq_saving() { g_iq.saving(); }
 void iq_snap() { g_iq.trigger(now(), g_channel_hz.load(std::memory_order_relaxed), g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0u); }
 void iq_release(bool saved) { g_iq.release(saved, now()); }
 dv_iq_rec::Stats iq_stats() { return g_iq.stats(); }
-void set_voice_queue_enabled(bool enabled) { g_voice_queue_on.store(enabled, std::memory_order_release); }
+void set_voice_queue_enabled(bool enabled) { g_voice_queue_on.store(enabled, std::memory_order_release); dv_p25::set_voice_enabled(enabled); }
 VoiceStatus voice_status() {
   VoiceStatus v;
   v.anchors = g_vs[0].load(std::memory_order_relaxed); v.groups_seen = g_vs[1].load(std::memory_order_relaxed);

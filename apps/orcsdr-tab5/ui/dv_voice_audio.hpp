@@ -122,6 +122,12 @@ public:
   // Synthesize up to max_frames of the pending group. Returns the frames done. busy() is true while a group is pending.
   size_t service(uint32_t now_ms, size_t max_frames);
   bool busy() const { return pending_active_; }
+  // P25 (and any other single stream decoded outside the engine): one frame of 8 kHz speech from a vocoder that is not ours. It goes through
+  // the same leveler (speech AGC, user gain), resampler and playout ring as DMR speech, voiced on slot 1. call identifies the call: a new
+  // value resets the speech filters and the AGC. note_protected_stream() records withheld audio (encrypted P25).
+  void handle_pcm8k(const int16_t pcm[160], uint32_t call, uint32_t src, uint32_t dst, bool group, uint32_t now_ms);
+  void note_protected_stream(uint32_t now_ms);
+  void end_pcm8k_call(uint32_t now_ms);
   // Playback: copy up to n 48 kHz mono samples. Returns the real samples produced (0 while buffering / idle). Never pads.
   size_t pull(int16_t* out, size_t n, uint32_t now_ms);
   size_t buffered_samples() const;

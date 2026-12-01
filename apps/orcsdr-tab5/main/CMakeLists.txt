@@ -208,6 +208,8 @@ idf_component_register(
         "../ui/dv_survey.cpp"
         "../ui/dv_capture.cpp"
         "../ui/dv_radio.cpp"
+        "../ui/dv_p25.cpp"
+        "../ui/dv_names.cpp"
         "../ui/dv_radio_task.cpp"
         "../ui/dv_spectrum.cpp"
         "../ui/dv_voice_audio.cpp"

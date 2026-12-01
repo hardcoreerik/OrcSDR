@@ -23,12 +23,13 @@ namespace orcsdr::dv_radio {
 constexpr uint32_t kStreamRate = 240000;
 constexpr int32_t kChannelOffsetHz = 60000;
 constexpr uint8_t kMaskDmr = 1, kMaskNxdn48 = 2, kMaskNxdn96 = 4, kMaskAuto = 7;
-constexpr uint8_t kMaskP25 = 8;        // P25 Phase 1 (the shared p25core receiver), a Phase 0 measurement stage: never part of kMaskAuto, only via RTL_DV MASK 8..15
+constexpr uint8_t kMaskP25 = 8;        // P25 (the shared p25core receiver, see dv_p25.hpp). Not part of kMaskAuto: a scan entry or the user asks for it
+constexpr uint8_t kMaskAll = 15;       // every decoder
 struct P25Stats { uint64_t us = 0, samples = 0; };
-P25Stats p25_stats();
+P25Stats p25_stats();                  // time and 48 kS/s samples the P25 decoder has consumed since the stream started
 #if defined(ESP_PLATFORM)
 uint32_t worker_stack_free_min();      // dv_radio_task.cpp: smallest free stack (bytes) the decode worker has seen
-#endif                  // time and 48 kS/s samples the P25 stage has consumed since the stream started
+#endif
 
 struct Hooks {
   bool (*device_ready)() = nullptr;
@@ -66,6 +67,12 @@ struct Event {
   bool has_data_type = false, late_entry = false, info_valid = false;
   uint8_t data_type = 0, flco = 0, feature_id = 0, service_options = 0;
   uint8_t info[12] = {};             // the 96 BPTC-decoded information bits of a data burst, MSB first
+  // P25 (protocol p25_phase1 / p25_phase2), from the shared p25core receiver. Valid flags are explicit as above.
+  bool nac_valid = false, p25_identity = false, encrypted = false, emergency = false;
+  uint16_t nac = 0, sysid = 0;
+  uint32_t wacn = 0;
+  uint8_t rfss = 0, site = 0;
+  uint32_t grant_hz = 0;             // a grant's voice channel (the event's frequency_hz stays the channel that was tuned)
 };
 
 struct Status {

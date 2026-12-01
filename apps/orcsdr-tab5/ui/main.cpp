@@ -13499,6 +13499,14 @@ void open_digital_voice_dashboard() {
     f.close();
     return got > 0 ? static_cast<size_t>(got) : 0u;
   };
+  app.file_load = [](const char* path, char* out, size_t capacity) -> size_t {
+    if (path == nullptr || strncmp(path, "/orcsdr/", 8) != 0 || strstr(path, "..") != nullptr || !ensure_tab5_sd() || g_sd_fs == nullptr) return 0u;
+    File f = g_sd_fs->open(path, FILE_READ);
+    if (!f) return 0u;
+    const int got = static_cast<int>(f.read(reinterpret_cast<uint8_t*>(out), capacity));
+    f.close();
+    return got > 0 ? static_cast<size_t>(got) : 0u;
+  };
   app.db_save = [](const char* data, size_t length) {
     if (!ensure_tab5_sd()) return false;
     return orcsdr::sd_writer::shared().submit("/orcsdr/dv_discovery.txt", nullptr, 0, data, length);
@@ -13869,7 +13877,10 @@ void print_rtl_gain_status() {
 void handle_home_action(const orcsdr::home::Action& action) {
   using orcsdr::home::ActionKind;
   switch (action.kind) {
-    case ActionKind::open_dashboard: open_dashboard(action.dashboard); return;
+    // P25 now lives in Digital Voice: the Home P25 tile opens it. The classic P25 screen stays reachable with `RTL_UI OPEN P25` while profile management moves over.
+    case ActionKind::open_dashboard:
+      open_dashboard(action.dashboard == orcsdr::dashboards::Id::p25 ? orcsdr::dashboards::Id::digital_voice : action.dashboard);
+      return;
     case ActionKind::open_device_settings:
       open_global_settings(orcsdr::settings::Section::connectivity);
       return;

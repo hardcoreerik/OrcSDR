@@ -7,6 +7,9 @@
 #include <cstring>
 #include <new>
 
+#include "dv_p25.hpp"
+#include "p25_voice.hpp"
+
 #if defined(ESP_PLATFORM)
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
@@ -46,6 +49,20 @@ std::atomic<uint32_t> g_seq{0};
 Published* g_pub = nullptr;
 uint32_t g_revision = 0;
 Published* g_last_sig = nullptr;
+
+// P25 voice (IMBE through mbelib) joins the same engine. Frames are held until the call's own encryption sync arrives (the receiver's enc field is
+// stale until the first LDU2 of a call), so an encrypted call never leaks a burst of noise. State is in PSRAM (allocated by start()).
+constexpr size_t kP25Hold = 18;
+struct P25Rx {
+  p25voice::Decoder decoder;
+  uint32_t call = 0, base_es = 0, last_frame_ms = 0, src = 0, dst = 0;
+  bool active = false, decided = false, clear = false;
+  size_t held = 0;
+  dv_p25::VoiceMsg hold[kP25Hold];
+  uint32_t frames_played = 0, frames_withheld = 0, errors = 0, synth_us_max = 0;
+};
+P25Rx* g_p25 = nullptr;
+std::atomic<uint32_t> g_p25_tg{0}, g_p25_src{0};      // the talkgroup and source the scanner is following (from the grant): labels the voiced call
 
 uint32_t now_ms() { return g_hooks.now_ms ? g_hooks.now_ms() : 0u; }
 uint32_t micros() {
@@ -131,6 +148,7 @@ bool agc() { return g_agc_on.load(std::memory_order_relaxed); }
 void set_gain(float g) { const uint32_t x = static_cast<uint32_t>((g < 0.25f ? 0.25f : g > 16.0f ? 16.0f : g) * 100.0f + 0.5f); g_gain_x100.store(x, std::memory_order_relaxed); g_gain_req.store(x, std::memory_order_release); }
 float gain() { return static_cast<float>(g_gain_x100.load(std::memory_order_relaxed)) / 100.0f; }
 void reset() { g_reset_req.store(true, std::memory_order_release); }
+void note_p25_call(uint32_t tg, uint32_t src) { g_p25_tg.store(tg, std::memory_order_relaxed); g_p25_src.store(src, std::memory_order_relaxed); }
 void set_buffer_ms(uint32_t ms) { g_buffer_req.store(ms, std::memory_order_release); }
 bool play_tone(uint32_t ms) {
   if (!running() || ms == 0) return false;
@@ -165,6 +183,7 @@ bool start() {
   g_engine->set_enabled(g_enabled.load());
   g_rec = new (alloc(sizeof(dv_speech_rec::Recorder))) dv_speech_rec::Recorder();
   g_engine->set_speech_sink(speech_sink, nullptr);
+  g_p25 = new (alloc(sizeof(P25Rx))) P25Rx();
   if (g_save_on.load() && g_rec->begin()) g_rec->set_enabled(true);
   g_last_pull_ms = now_ms();
   g_pumps = g_max_pump_us = 0;
@@ -203,8 +222,59 @@ void stop() {
     release(g_engine);
     g_engine = nullptr;
   }
+  if (g_p25) { g_p25->~P25Rx(); release(g_p25); g_p25 = nullptr; }
   if (g_rec) { g_rec->~Recorder(); release(g_rec); g_rec = nullptr; }
   if (g_pub) { release(g_pub); g_pub = nullptr; g_last_sig = nullptr; }   // g_last_sig shares g_pub's block
+}
+
+void p25_play(P25Rx& r, Engine& e, const dv_p25::VoiceMsg& m, uint32_t now) {
+  p25core::VoiceFrame f{};
+  std::memcpy(f.bits, m.bits, sizeof(f.bits));
+  f.sequence = m.seq;
+  int16_t pcm[160];
+  p25voice::Result res{};
+  const uint32_t t0 = micros();
+  r.decoder.process_8k(f, pcm, &res);
+  const uint32_t us = micros() - t0;
+  if (us > r.synth_us_max) r.synth_us_max = us;
+  r.errors += res.errors;
+  e.handle_pcm8k(pcm, m.call, r.src, r.dst, true, now);
+  ++r.frames_played;
+}
+
+// One queued IMBE frame. Rules: audio only after this call's own encryption sync says CLEAR; encrypted calls are withheld and reported.
+void p25_frame(P25Rx& r, Engine& e, const dv_p25::VoiceMsg& m, uint32_t now) {
+  if (!r.active || m.call != r.call) {                       // a new call: forget the old one, start deciding again
+    if (r.active) e.end_pcm8k_call(now);
+    r.decoder.reset();
+    r.call = m.call; r.base_es = m.es_total; r.active = true; r.decided = false; r.clear = false; r.held = 0;
+    r.src = g_p25_src.load(std::memory_order_relaxed); r.dst = g_p25_tg.load(std::memory_order_relaxed);
+  }
+  r.last_frame_ms = now;
+  if (m.es_total != r.base_es && m.enc.valid) {              // an LDU2 of THIS call was decoded: its encryption state is current
+    const bool was_clear = r.decided && r.clear;
+    r.decided = true;
+    r.clear = !m.enc.encrypted;
+    if (!r.clear && was_clear) e.end_pcm8k_call(now);        // the call became protected mid-call
+    r.base_es = m.es_total;
+  }
+  if (!r.decided) {
+    if (r.held < kP25Hold) r.hold[r.held++] = m;             // wait for the encryption sync, at most about 360 ms of speech
+    else ++r.frames_withheld;
+    return;
+  }
+  if (!r.clear) { ++r.frames_withheld; e.note_protected_stream(now); r.held = 0; return; }
+  for (size_t i = 0; i < r.held; ++i) p25_play(r, e, r.hold[i], now);   // the held frames of a call that turned out to be clear
+  r.held = 0;
+  p25_play(r, e, m, now);
+}
+
+void p25_housekeeping(P25Rx& r, Engine& e, uint32_t now) {
+  if (r.active && now - r.last_frame_ms > 600u) {            // no voice for 600 ms: the call ended
+    if (r.decided && !r.clear) e.note_protected_stream(now);
+    e.end_pcm8k_call(now);
+    r.active = false; r.held = 0;
+  }
 }
 
 void pump() {
@@ -244,6 +314,11 @@ void pump() {
   }
   dv_radio::VoiceMsg m;
   for (int n = 0; n < 8 && dv_radio::pop_voice(&m); ++n) e.handle(m, now, true);
+  if (g_p25) {
+    dv_p25::VoiceMsg pm;
+    for (int n = 0; n < 6 && dv_p25::pop_voice(&pm); ++n) p25_frame(*g_p25, e, pm, now);
+    p25_housekeeping(*g_p25, e, now);
+  }
   (void)e.service(now, 3);                    // about 20 ms of codec work per step: the speaker keeps being fed in between
   // Real-time playout: ask for exactly the samples that elapsed since the last step (no catch-up burst after a stall).
   uint32_t dt = now - g_last_pull_ms;

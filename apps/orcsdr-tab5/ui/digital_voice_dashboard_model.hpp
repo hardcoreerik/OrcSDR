@@ -136,6 +136,7 @@ struct Heard {
   uint8_t colour_code = 0, timeslot = 0;
   bool colour_code_valid = false, timeslot_valid = false, group_call = false;
   char time_utc[12]{}; // time from receiver with known provenance, not guessed host time
+  char label[32]{};    // name of destination_id when a file on the SD card has one
 };
 struct Snapshot {
   uint32_t revision = 0;
@@ -151,6 +152,7 @@ struct Snapshot {
   bool colour_code_valid = false, timeslot_valid = false, ran_valid = false;
   NxdnFacts nxdn{};
   uint16_t nac = 0;
+  char destination_label[32]{};      // a name for destination_id from a file on the SD card (P25 talkgroups); empty = no name known
   char dstar_my[12]{}, dstar_ur[12]{}, dstar_rpt1[12]{}, dstar_rpt2[12]{};
   bool dstar_header_valid = false;
   uint32_t ysf_fich_raw = 0;
@@ -179,6 +181,8 @@ struct Snapshot {
   uint16_t speech_files = 0;              // recordings written this visit
   bool save_log = false;                  // SETUP: write every verified event (and DMR data-burst bytes) to the SD card as JSON lines
   uint32_t log_lines = 0;                 // lines logged this visit
+  bool p25_follow = true, p25_skip_encrypted = true;   // SETUP: P25 trunk following (grant -> voice channel -> back) and skipping encrypted talkgroups
+  uint8_t p25_modulation = 0;             // SETUP: P25 demodulator, 0 AUTO, 1 C4FM, 2 CQPSK
   bool save_iq = false;                   // SETUP (DEV): keep IQ around call-like events
   uint16_t iq_files = 0;
   uint16_t band_mask = 0;                 // SETUP band picker: bit i = built-in band i is part of MY BANDS
@@ -234,7 +238,7 @@ enum class ActionKind : uint8_t { none, switch_view, selected_history, save_chan
                                   toggle_hold, skip_frequency, toggle_density, select_scan_hit,
                                   select_system, page_history, plan_prev, plan_next, set_listen, toggle_save_speech, toggle_band, toggle_save_iq, page_systems,
                                   open_discover, close_discover, discover_start, discover_stop, discover_save, monitor_filter,
-                                  follow_system, follow_stop, toggle_log_data, toggle_info, toggle_popup, toggle_discover_picker, toggle_plan, open_keypad, tune_frequency };
+                                  follow_system, follow_stop, toggle_log_data, toggle_info, toggle_p25_follow, toggle_p25_skip_encrypted, import_p25_channels, cycle_p25_modulation, toggle_popup, toggle_discover_picker, toggle_plan, open_keypad, tune_frequency };
 // Why a control is unavailable, in words the screen can show. `none` = the control is usable.
 enum class Disabled : uint8_t { none, no_receiver, no_plan, not_scanning, no_signal_selected, not_verified, already_saved,
                                 list_full, no_storage, scan_running, single_plan, no_frequency };

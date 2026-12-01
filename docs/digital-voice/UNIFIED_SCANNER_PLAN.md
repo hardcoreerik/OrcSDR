@@ -27,6 +27,18 @@ One Digital Voice dashboard that scans, follows and decodes all digital voice mo
 
 The P25 talkgroup names (for example Firecom 1) are lines in the SD profile, not IQ, NVS or firmware. Network identity (NAC, WACN, system ID) comes from the air.
 
+## Status 2026-12-01 (P25 absorbed into Digital Voice; measured on COM17 only)
+
+Built and verified on a Tab5 against the live Lane County system:
+- **P25 decoder inside the DV receiver** (`dv_p25.cpp`): the unchanged `p25core` receiver on the shared 48 kS/s channel stream; identity and grant events use the same `dv_radio::Event` ring as DMR and NXDN (LIVE, LAST HEARD, SYSTEMS, discovery database); about 10 percent of one core.
+- **P25 voice through the DV audio path**: IMBE (mbelib) to the same engine as DMR (speech AGC, user gain, resampler, playout ring); frames are held until the call's own encryption sync says clear, so encrypted calls never leak noise. Measured raw IMBE level is low (peaks mostly under 6000 of 32767); the AGC brings it up, no clipping.
+- **Scanner coexistence**: P25 rides with the DMR window of the decoder rotation; a P25 control channel is pinned and followed (`dv_p25_follow.hpp`, host-tested): clear grant to the voice channel, back after the call (hang 1.8 s, no voice 3 s, encrypted skipped 30 s, Phase 2 never followed). The scan moves on after 30 s on a control channel. In 4 minutes on the Lane system: 26 calls followed, all returns, 0 ring drops, 0 IQ loss.
+- **Names**: `dv_names` reads the active P25 profile's `talkgroup=` lines (no cap of 8) and an optional `talkgroups.csv` next to it, sorted in PSRAM, tested with 20,000 entries. Shown on LIVE and LAST HEARD only when a file has a name (for example `TG 38130 OSP Springfield`).
+- **SETUP**: P25 FOLLOW, P25 SKIP ENC, P25 DEMOD (AUTO, C4FM, CQPSK), P25 ADD CHANNELS (adds the profile's control channels to the saved scan list).
+- **Home**: the P25 tile opens Digital Voice. The classic P25 screen stays reachable with `RTL_UI OPEN P25`.
+
+Still open (not done, not claimed): profile management in the DV Systems tab (select, import, export, rename, delete still live in the classic screen), a control-channel survey and talkgroup HOLD buttons in DV, RF health tiles for P25, the `/orcsdr/systems/<id>/` version 3 folder layout in firmware (the web builder spec exists), per-system name tables, a user setting for the 30 s control dwell, Phase 2 voice, CQPSK (simulcast) systems on the air, and deleting the classic P25 screen.
+
 ## Phases
 
 Each phase ends with a working, flashed, measured state. Nothing is removed until the last phase.
@@ -56,6 +68,7 @@ The unchanged `p25core` Phase 1 receiver was fed from the DV channelizer's 48 kS
 - Alias key is system plus talkgroup. Lookup order: profile or user entry for that system, then RF-captured, then an entry marked global, then "Unknown".
 - Import the existing P25 `profile.cfg` format without change, and keep exporting it. Raise the parser caps (control channels, aliases per system) and stream the file instead of holding it in a fixed buffer.
 - Migrate the DMR discovery database (128 systems) into the same store.
+- **File layout on the SD card (owner decision 2026-11-30):** one folder per system under `/orcsdr/systems/<id>/` with `system.cfg` (key=value, version 3, `protocol=p25|dmr|nxdn`), optional `sites.csv` and `talkgroups.csv`. The tablet scans that folder (a Reload button on the Systems page); it never decompresses a zip. A web database builder (separate project, prompt in WEB_DATABASE_BUILDER_PROMPT.md) writes a zip the user extracts at the SD root, or writes the folders directly from Chrome. Old `/orcsdr/p25/<id>/profile.cfg` files keep loading and are migrated.
 - Tests: host tests for lookup, paging, import and export round trip; a test with thousands of entries; an on-device load and save timing.
 
 **Sizing reference (owner note, 2026-11-30):** a typical consumer DMR handheld (for example the Baofeng DM-32UV) holds 4,000 channels and 50,000 contacts. The store should hold at least that many channels and contact (radio ID) names so a user can load a handheld-class codeplug, and more for DX use.

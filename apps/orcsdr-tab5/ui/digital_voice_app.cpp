@@ -18,6 +18,9 @@
 #include "dv_radio.hpp"
 #include "dv_spectrum.hpp"
 #include "p25_decoder_core.hpp"
+#include "dv_names.hpp"
+#include "dv_p25.hpp"
+#include "dv_p25_follow.hpp"
 #include "freq_keypad.hpp"
 #include "dv_scanner.hpp"
 #include "dv_survey.hpp"
@@ -136,6 +139,12 @@ struct State {
   uint8_t mask_override = 0;                   // RTL_DV MASK: forces one mask on every channel
   uint8_t auto_phase = 0;
   uint32_t auto_switch_ms = 0;
+  dv_p25_follow::Follower p25f;                // P25 trunk following (control channel -> grant's voice channel -> back)
+  bool rot_pinned = false;                     // true while on a P25 control channel: the decoder rotation stays on P25 so sync is not reset every 300 ms
+  bool p25_follow = true, p25_skip_enc = true;  // SETUP: P25 trunk following and skipping encrypted talkgroups (persisted as "dv_p25")
+  uint8_t p25_mod = 0;                         // SETUP: 0 AUTO, 1 C4FM, 2 CQPSK
+  uint32_t p25_visit_ms = 0;                   // when the receiver settled on the current P25 control channel (the scan moves on after kP25ControlDwellMs)
+  uint32_t p25_follow_calls_seen = 0;
   dv::Discovery db;                  // persistent: live observations only (what the Tab5's own receiver validated)
   dv::Discovery replay_db;           // RAM only: recorded-IQ replays never touch the persistent database
   bool show_replay_db = false;       // the newest event came from a replay (and is not being learned)
@@ -413,6 +422,7 @@ size_t parse_plan(const char* csv, uint32_t* out, uint8_t* masks, size_t capacit
       if (std::strncmp(p, "dmr", 3) == 0) { mask = dv_radio::kMaskDmr; p += 3; }
       else if (std::strncmp(p, "nxdn48", 6) == 0) { mask = dv_radio::kMaskNxdn48; p += 6; }
       else if (std::strncmp(p, "nxdn96", 6) == 0) { mask = dv_radio::kMaskNxdn96; p += 6; }
+      else if (std::strncmp(p, "p25", 3) == 0) { mask = dv_radio::kMaskP25; p += 3; }
       else if (std::strncmp(p, "auto", 4) == 0) { mask = 0; p += 4; }
       else return 0;
     }
@@ -430,6 +440,7 @@ uint8_t mask_for_protocol(Protocol p) {
     case Protocol::dmr: return dv_radio::kMaskDmr;
     case Protocol::nxdn48: return dv_radio::kMaskNxdn48;
     case Protocol::nxdn96: return dv_radio::kMaskNxdn96;
+    case Protocol::p25_phase1: case Protocol::p25_phase2: return dv_radio::kMaskP25;
     default: return 0;
   }
 }
@@ -437,6 +448,7 @@ Protocol protocol_for_mask(uint8_t m) {
   if (m == dv_radio::kMaskDmr) return Protocol::dmr;
   if (m == dv_radio::kMaskNxdn48) return Protocol::nxdn48;
   if (m == dv_radio::kMaskNxdn96) return Protocol::nxdn96;
+  if (m == dv_radio::kMaskP25) return Protocol::p25_phase1;
   return Protocol::unknown;
 }
 size_t monitor_option(const State& st) { return 2 + dv::kBandPresetCount + (st.custom_start ? 1 : 0); }     // the last plan option
@@ -555,7 +567,7 @@ void save_list(State& st) {
   csv[0] = 0;
   for (size_t i = 0; i < st.saved_n && w + 28 < kCsv; ++i) {
     const uint8_t m = st.saved_mask[i];
-    const char* tok = m == dv_radio::kMaskDmr ? "dmr" : m == dv_radio::kMaskNxdn48 ? "nxdn48" : m == dv_radio::kMaskNxdn96 ? "nxdn96" : "auto";
+    const char* tok = m == dv_radio::kMaskDmr ? "dmr" : m == dv_radio::kMaskNxdn48 ? "nxdn48" : m == dv_radio::kMaskNxdn96 ? "nxdn96" : m == dv_radio::kMaskP25 ? "p25" : "auto";
     w += static_cast<size_t>(std::snprintf(csv + w, kCsv - w, "%s%lu.%06lu:%s", i ? "," : "", static_cast<unsigned long>(st.saved_hz[i] / 1000000u),
                                            static_cast<unsigned long>(st.saved_hz[i] % 1000000u), tok));
   }
@@ -749,10 +761,163 @@ void log_event(State& st, const dv_radio::Event& e, uint32_t utc) {
   st.elog.add(en, e.t_ms);
 }
 
+void apply_p25_settings(State& st) {
+  dv_p25_follow::Config c = st.p25f.config();
+  c.follow = st.p25_follow;
+  c.skip_encrypted = st.p25_skip_enc;
+  st.p25f.configure(c);
+  dv_p25::configure(st.p25_mod == 1 ? p25core::Modulation::c4fm : st.p25_mod == 2 ? p25core::Modulation::cqpsk : p25core::Modulation::auto_detect, 0.0f, 0.0f);   // 0 = the core's stable default gains
+}
+
+// ---- Talkgroup names: the active P25 profile's `talkgroup=` lines and an optional talkgroups.csv next to it (see dv_names.hpp). Real data only.
+size_t names_reload() {
+  dv_names::clear();
+  if (!g_hooks.file_load) return 0;
+  char id[48] = {};
+  const size_t idn = g_hooks.file_load("/orcsdr/p25/active.txt", id, sizeof(id) - 1);
+  if (idn == 0) return 0;
+  id[idn] = '\0';
+  for (size_t i = 0; i < idn; ++i) if (id[i] == '\r' || id[i] == '\n') { id[i] = '\0'; break; }
+  if (id[0] == '\0' || std::strchr(id, '/') != nullptr || std::strstr(id, "..") != nullptr) return 0;
+  char cfg_path[96], csv_path[96];
+  std::snprintf(cfg_path, sizeof(cfg_path), "/orcsdr/p25/%s/profile.cfg", id);
+  std::snprintf(csv_path, sizeof(csv_path), "/orcsdr/p25/%s/talkgroups.csv", id);
+  constexpr size_t kBuf = 1024 * 1024;                           // one temporary buffer, freed before returning
+#if defined(ESP_PLATFORM)
+  char* buf = static_cast<char*>(heap_caps_calloc(1, kBuf, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+#else
+  char* buf = static_cast<char*>(std::calloc(1, kBuf));
+#endif
+  if (!buf) return 0;
+  size_t lines = 0;
+  size_t n_cfg = g_hooks.file_load(cfg_path, buf, kBuf);
+  lines += dv_names::count_lines(buf, n_cfg);
+  const size_t n_csv_probe = g_hooks.file_load(csv_path, buf, kBuf);
+  lines += dv_names::count_lines(buf, n_csv_probe);
+  size_t added = 0;
+  if (lines > 0 && dv_names::reserve(lines)) {
+    if (n_csv_probe) added += dv_names::parse_talkgroup_csv(buf, n_csv_probe);       // bulk list first ...
+    n_cfg = g_hooks.file_load(cfg_path, buf, kBuf);
+    added += dv_names::parse_profile_cfg(buf, n_cfg);                                // ... the hand written profile wins duplicates
+    dv_names::finalize();
+  }
+#if defined(ESP_PLATFORM)
+  heap_caps_free(buf);
+#else
+  std::free(buf);
+#endif
+  return added;
+}
+
+// The control channels of the active P25 system profile (`control_channel_hz=` lines, no cap of 8) joined to the saved scan list with the P25 decoder.
+// Returns how many were added. Nothing is written unless the user asks (SETUP button or RTL_DV P25 IMPORT).
+size_t import_p25_channels(State& st) {
+  if (!g_hooks.file_load || !g_hooks.save_plan) return 0;
+  char id[48] = {};
+  const size_t idn = g_hooks.file_load("/orcsdr/p25/active.txt", id, sizeof(id) - 1);
+  if (idn == 0) return 0;
+  for (size_t i = 0; i < idn; ++i) if (id[i] == '\r' || id[i] == '\n') { id[i] = '\0'; break; }
+  if (id[0] == '\0' || std::strchr(id, '/') != nullptr || std::strstr(id, "..") != nullptr) return 0;
+  char path[96];
+  std::snprintf(path, sizeof(path), "/orcsdr/p25/%s/profile.cfg", id);
+  constexpr size_t kBuf = 16 * 1024;
+  char* buf = static_cast<char*>(heap_caps_calloc(1, kBuf + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!buf) return 0;
+  const size_t n = g_hooks.file_load(path, buf, kBuf);
+  size_t added = 0;
+  const char* p = buf;
+  const char* end = buf + n;
+  while (p < end) {
+    const char* nl = static_cast<const char*>(std::memchr(p, '\n', static_cast<size_t>(end - p)));
+    const size_t len = nl ? static_cast<size_t>(nl - p) : static_cast<size_t>(end - p);
+    static const char kKey[] = "control_channel_hz=";
+    if (len > sizeof(kKey) - 1 && std::strncmp(p, kKey, sizeof(kKey) - 1) == 0) {
+      const uint32_t hz = static_cast<uint32_t>(std::strtoul(p + sizeof(kKey) - 1, nullptr, 10));
+      if (hz >= dv::kMinChannelHz && hz <= dv::kMaxChannelHz) {
+        bool dup = false;
+        for (uint8_t i = 0; i < st.saved_n; ++i) {
+          const uint32_t d = st.saved_hz[i] >= hz ? st.saved_hz[i] - hz : hz - st.saved_hz[i];
+          if (d <= 6250u) { dup = true; break; }
+        }
+        if (!dup && st.saved_n < dv::kMaxScanChannels) { st.saved_hz[st.saved_n] = hz; st.saved_mask[st.saved_n] = dv_radio::kMaskP25; ++st.saved_n; ++added; }
+      }
+    }
+    if (!nl) break;
+    p = nl + 1;
+  }
+  heap_caps_free(buf);
+  if (added) { save_list(st); if (st.plan_option == 0) apply_plan_option(st); ++st.snapshot.revision; }
+  return added;
+}
+
+// ---- P25 trunk following (dv_p25_follow.hpp): on a P25 control channel a clear grant sends the receiver to the voice channel and it comes back after the call.
+dv_p25_follow::Activity p25_activity() {
+  const p25core::Snapshot sn = dv_p25::snapshot();
+  dv_p25_follow::Activity a;
+  a.voice_frames = sn.voice_frames;
+  a.es_total = sn.encryption_sync_good + sn.encryption_sync_failed;
+  a.es_valid = sn.voice_encryption.valid;
+  a.es_encrypted = sn.voice_encryption.encrypted;
+  return a;
+}
+
+void p25_apply(State& st, const dv_p25_follow::Action& act) {
+  using K = dv_p25_follow::Action::Kind;
+  if (act.kind == K::go_voice) {
+    dv_voice_service::note_p25_call(st.p25f.talkgroup(), st.p25f.source());   // label the voiced call with the grant's talkgroup and source
+    st.scanner.pause();                                         // keeps the scan position; no tuning while the call is followed
+    if (dv_radio::tune_channel(act.hz)) {
+      dv_radio::set_protocol_mask(dv_radio::kMaskP25);
+      dv_radio::request_decoder_reset();                        // a different channel: the P25 receiver starts clean on it
+      ++st.snapshot.revision;
+    } else {
+      const uint32_t ch = st.p25f.control_hz();                 // the voice channel was refused: stay on the control channel
+      st.p25f.stop(); st.p25f.start(ch);
+      st.scanner.resume(now());
+    }
+  } else if (act.kind == K::go_control) {
+    (void)dv_radio::tune_channel(act.hz);
+    dv_radio::set_protocol_mask(dv_radio::kMaskP25);
+    dv_radio::request_decoder_reset();
+    st.scanner.resume(now());
+    ++st.snapshot.revision;
+  }
+}
+
+// P25 events steer the follower: an identity on the channel we are tuned to means "this is a P25 control channel", a grant starts a call.
+void p25_on_event(State& st, const dv_radio::Event& e) {
+  if (e.protocol != Protocol::p25_phase1 && e.protocol != Protocol::p25_phase2) return;
+  if (st.p25f.phase() == dv_p25_follow::Phase::voice) return;
+  if (st.p25f.phase() == dv_p25_follow::Phase::off && (st.scanner.active() || st.follow_on) && !e.replay) {
+    st.p25f.start(e.frequency_hz);
+    st.p25_visit_ms = now();
+    st.rot_pinned = true;                                       // stay on P25 here: rotating decoders would reset its sync every 300 ms
+  }
+  if (e.grant_hz != 0 && e.has_destination) {
+    dv_p25_follow::Grant g;
+    g.voice_hz = e.grant_hz; g.talkgroup = static_cast<uint16_t>(e.destination_id); g.source = e.source_id;
+    g.encrypted = e.encrypted; g.tdma = e.protocol == Protocol::p25_phase2;
+    p25_apply(st, st.p25f.on_grant(g, now(), p25_activity()));
+  }
+}
+
+constexpr uint32_t kP25ControlDwellMs = 30000;   // time on a P25 control channel before the scan list moves on (a busy system would otherwise hold the scanner forever)
+
+void service_p25_trunk(State& st) {
+  if (st.p25f.phase() == dv_p25_follow::Phase::off) return;
+  if (!st.scanner.active() && !st.follow_on) { st.p25f.stop(); st.rot_pinned = false; return; }
+  if (st.p25f.phase() == dv_p25_follow::Phase::voice) { p25_apply(st, st.p25f.tick(now(), p25_activity())); return; }
+  if (st.p25f.phase() == dv_p25_follow::Phase::control && !st.follow_on && st.scanner.plan_count() > 1 && now() - st.p25_visit_ms >= kP25ControlDwellMs) {
+    st.p25f.stop(); st.rot_pinned = false;                      // other entries want their turn: leave the control channel
+    st.scanner.skip(now());
+  }
+}
+
 void note_event(State& st, const dv_radio::Event& e) {
   Snapshot& s = st.snapshot;
   const uint32_t clock_utc = g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0;
   log_event(st, e, clock_utc);
+  p25_on_event(st, e);
   const bool identity = e.evidence == Evidence::identity_valid;
   // Discovery: validated observations only. Replays go to their own RAM table, never the persistent one.
   const bool to_replay_table = e.replay && !st.learn_replay;
@@ -826,6 +991,12 @@ void note_event(State& st, const dv_radio::Event& e) {
   s.colour_code = e.colour_code; s.colour_code_valid = e.colour_code_valid;
   s.timeslot = e.slot; s.timeslot_valid = e.slot_valid;
   s.ran = e.ran; s.ran_valid = e.ran_valid;
+  {                                                                        // a name for a P25 talkgroup, only when a file on the SD card has one
+    const char* nm = (e.protocol == Protocol::p25_phase1 || e.protocol == Protocol::p25_phase2) && e.has_destination ? dv_names::find(e.destination_id) : nullptr;
+    std::snprintf(s.destination_label, sizeof(s.destination_label), "%s", nm ? nm : "");
+  }
+  s.nac = e.nac; s.nac_valid = e.nac_valid ? 1u : 0u;                      // P25 network access code (valid once a NID passed its check)
+  s.is_encrypted = e.encrypted; s.encryption_known = e.protocol == Protocol::p25_phase1 || e.protocol == Protocol::p25_phase2 ? identity : false;
   s.nxdn = {};
   if (e.nxdn_rf_valid) {
     s.nxdn.channel = nxdn_channel(e.nxdn_rf_channel);
@@ -846,6 +1017,7 @@ void note_event(State& st, const dv_radio::Event& e) {
   h.protocol = e.protocol; h.evidence = e.evidence; h.origin = e.replay ? Origin::real_iq_replay : Origin::live; h.frequency_hz = e.frequency_hz;
   h.source_id = e.source_id; h.destination_id = e.destination_id;
   h.has_source = e.has_source; h.has_destination = e.has_destination;
+  std::snprintf(h.label, sizeof(h.label), "%s", s.destination_label);
   h.ran = e.ran; h.ran_valid = e.ran_valid;
   h.colour_code = e.colour_code; h.colour_code_valid = e.colour_code_valid;
   h.timeslot = e.slot; h.timeslot_valid = e.slot_valid; h.group_call = e.group_call;
@@ -859,6 +1031,7 @@ void clear_call(State& st) {
   s.protocol = Protocol::unknown; s.evidence = Evidence::none;
   s.source_id = s.destination_id = 0; s.has_source = s.has_destination = s.group_call = false;
   s.colour_code = s.timeslot = s.ran = 0; s.colour_code_valid = s.timeslot_valid = s.ran_valid = false;
+  s.destination_label[0] = '\0';
   s.nxdn = {};
   st.mbc_tracker.reset();
   st.live_role_flags = 0; st.live_has_sys = false; st.live_sys_model = 0; st.live_net_id = 0; st.live_site_id = 0; st.live_ctrl_since_ms = 0;
@@ -914,7 +1087,7 @@ void refresh(State& st) {
   Receiver rx = ready ? Receiver::ready : Receiver::disconnected;
   if (ready && rs.running && rs.link == dv_radio::Link::receiving) rx = Receiver::receiving;
   if (st.replaying) rx = Receiver::receiving;
-  if (ss.state == dv::ScanState::paused) rx = Receiver::paused;
+  if (ss.state == dv::ScanState::paused) rx = st.p25f.phase() == dv_p25_follow::Phase::voice ? Receiver::receiving : Receiver::paused;
   if (ss.state == dv::ScanState::failed && ready) rx = Receiver::error;
   const bool can_scan = ready && st.scanner.plan_count() > 0 && !st.replaying;
   const ScanPhase phase = ready || ss.state == dv::ScanState::idle ? map_phase(ss.state) : ScanPhase::unavailable;
@@ -974,7 +1147,7 @@ void refresh(State& st) {
   }
   const Evidence cur_evidence = st.have_call ? s.evidence : synced ? Evidence::sync : Evidence::none;
   if (ss.state == dv::ScanState::failed) scan.stage = ScanStage::error;
-  else if (ss.state == dv::ScanState::paused) scan.stage = ScanStage::paused;
+  else if (ss.state == dv::ScanState::paused) scan.stage = st.p25f.phase() == dv_p25_follow::Phase::voice ? ScanStage::hold : ScanStage::paused;   // a followed P25 call is a hold, not a pause
   else if (ss.state == dv::ScanState::holding) scan.stage = ScanStage::hold;
   else if (active) scan.stage = !st.have_call ? (synced ? ScanStage::sync : ScanStage::scanning)
                                               : (s.evidence == Evidence::identity_valid ? ScanStage::identity : ScanStage::integrity);
@@ -1116,6 +1289,7 @@ void refresh(State& st) {
     s.can_save_speech = can; s.save_speech = on; s.speech_files = st.speech_files;
     if (s.save_log != st.log_on || (st.log_on && (st.elog.lines() >> 4) != (s.log_lines >> 4))) ++s.revision;      // the count moves the button text: update it every 16 lines at most
     s.save_log = st.log_on; s.log_lines = st.elog.lines();
+    s.p25_follow = st.p25_follow; s.p25_skip_encrypted = st.p25_skip_enc; s.p25_modulation = st.p25_mod;
     const uint16_t ch = static_cast<uint16_t>(std::min<size_t>(my_bands_channels(st), 65535));
     const uint16_t mins = static_cast<uint16_t>((my_bands_channels(st) * 1300u + 59999u) / 60000u);
     if (s.band_mask != st.band_mask || s.band_channels != ch || s.band_minutes != mins) ++s.revision;
@@ -1124,6 +1298,7 @@ void refresh(State& st) {
 }
 
 void stop_scan(State& st) {
+  st.p25f.stop(); st.rot_pinned = false;
   st.scanner.stop();
   dv_radio::stop();                 // gives the sample rate back to the receiver owner
   clear_call(st);
@@ -1508,15 +1683,16 @@ void run_scanner(State& st) {
       const uint8_t entry = entry_mask(st);
       st.auto_phase = 0;
       st.auto_switch_ms = now();
-      dv_radio::set_protocol_mask(st.mask_override ? st.mask_override : entry ? entry : dv_radio::kMaskDmr);
+      st.p25f.stop(); st.rot_pinned = false;     // a new channel visit: any P25 control-channel state belongs to the old channel
+      dv_radio::set_protocol_mask(st.mask_override ? st.mask_override : entry ? entry : static_cast<uint8_t>(dv_radio::kMaskDmr | dv_radio::kMaskP25));
     }
   }
   // An "auto" entry cannot run every decoder at once (NXDN48 alone needs more than one core on the Tab5): it rotates them
   // through the dwell, restarting the decoder set at each switch so no decoder bridges a window it did not see.
   const uint32_t rot_ms = (st.disc_running && st.disc_mode == 2u) ? 400u : 300u;
-  if (st.scanner.active() && !st.mask_override && entry_mask(st) == 0 &&
+  if (st.scanner.active() && !st.mask_override && !st.rot_pinned && entry_mask(st) == 0 &&
       st.scanner.status().state == dv::ScanState::sampling && now() - st.auto_switch_ms >= rot_ms) {
-    static constexpr uint8_t kRotation[3] = {dv_radio::kMaskDmr, dv_radio::kMaskNxdn96, dv_radio::kMaskNxdn48};
+    static constexpr uint8_t kRotation[3] = {dv_radio::kMaskDmr | dv_radio::kMaskP25, dv_radio::kMaskNxdn96, dv_radio::kMaskNxdn48};   // P25 costs about 8 percent of a core: it rides along with the DMR window
     st.auto_phase = static_cast<uint8_t>((st.auto_phase + 1) % 3);
     st.auto_switch_ms = now();
     dv_radio::set_protocol_mask(kRotation[st.auto_phase]);
@@ -1755,6 +1931,20 @@ void apply_radio_action(State& st, const Action& a) {
       ++st.snapshot.revision;
       break;
     }
+    case ActionKind::import_p25_channels:
+      (void)import_p25_channels(st);
+      break;
+    case ActionKind::toggle_p25_follow:
+    case ActionKind::toggle_p25_skip_encrypted:
+    case ActionKind::cycle_p25_modulation: {
+      if (a.kind == ActionKind::toggle_p25_follow) st.p25_follow = !st.p25_follow;
+      else if (a.kind == ActionKind::toggle_p25_skip_encrypted) st.p25_skip_enc = !st.p25_skip_enc;
+      else st.p25_mod = static_cast<uint8_t>((st.p25_mod + 1u) % 3u);
+      apply_p25_settings(st);
+      if (g_hooks.u32_store) g_hooks.u32_store("dv_p25", (st.p25_follow ? 1u : 0u) | (st.p25_skip_enc ? 2u : 0u) | (static_cast<uint32_t>(st.p25_mod) << 2));
+      ++st.snapshot.revision;
+      break;
+    }
     case ActionKind::toggle_log_data: {
       if (!g_hooks.flag_store || !g_hooks.file_save) { ++g_unapplied_actions; return; }
       st.log_on = !st.log_on;
@@ -1809,6 +1999,12 @@ void open() {
   if (g_hooks.u32_load) g_state->band_mask = static_cast<uint16_t>(g_hooks.u32_load("dv_bands", g_state->band_mask) & ((1u << dv::kBandPresetCount) - 1u));
   start_voice_service();
   load_saved_plan();
+  if (g_hooks.u32_load) {                       // P25 options from the last visit (default: follow on, skip encrypted on, demodulator AUTO)
+    const uint32_t v = g_hooks.u32_load("dv_p25", 3u);
+    g_state->p25_follow = (v & 1u) != 0; g_state->p25_skip_enc = (v & 2u) != 0; g_state->p25_mod = static_cast<uint8_t>((v >> 2) % 3u);
+  }
+  apply_p25_settings(*g_state);
+  (void)names_reload();                         // talkgroup names from the SD card (empty when there are none: nothing is invented)
   g_state->db.clear();
   if (g_hooks.db_load) {
     if (!g_persist) g_persist = static_cast<char*>(heap_caps_malloc(dv::kMaxSerializedBytes + 64, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -2019,6 +2215,7 @@ void tick() {
   service_candidates(*g_state, false); lap(1, t_lap);
   service_persistence(*g_state, false); lap(2, t_lap);
   service_follow(*g_state);
+  service_p25_trunk(*g_state);
   run_scanner(*g_state); lap(3, t_lap);
   refresh(*g_state); lap(4, t_lap);
   // update() also returns true when it correctly drew nothing; count only real model changes as repaints.
@@ -2433,6 +2630,24 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
     write_line(ok ? "RTL_DV_SAVE_OK added to the saved channel list" : "RTL_DV_SAVE_REFUSED needs a verified signal with a frequency, not already saved, list not full");
     return true;
   }
+  if (std::strcmp(arg, "P25 IMPORT") == 0) {         // add the active P25 profile's control channels to the saved scan list
+    const size_t n = import_p25_channels(st);
+    std::snprintf(line, sizeof(line), "RTL_DV_P25_IMPORT added=%lu saved=%u", static_cast<unsigned long>(n), static_cast<unsigned>(st.saved_n));
+    write_line(line);
+    return true;
+  }
+  if (std::strncmp(arg, "NAMES", 5) == 0) {         // RTL_DV NAMES [RELOAD] | NAMES FIND <id>: the talkgroup name table (SD card files, real data only)
+    if (std::strncmp(arg, "NAMES RELOAD", 12) == 0) (void)names_reload();
+    if (std::strncmp(arg, "NAMES FIND ", 11) == 0) {
+      const uint32_t id = static_cast<uint32_t>(std::strtoul(arg + 11, nullptr, 10));
+      const char* nm = dv_names::find(id);
+      std::snprintf(line, sizeof(line), "RTL_DV_NAMES id=%lu name=\"%s\"", static_cast<unsigned long>(id), nm ? nm : "");
+    } else {
+      std::snprintf(line, sizeof(line), "RTL_DV_NAMES count=%lu", static_cast<unsigned long>(dv_names::count()));
+    }
+    write_line(line);
+    return true;
+  }
   if (std::strcmp(arg, "P25") == 0) {              // Phase 0 measurement: what the P25 stage consumed and what the shared p25core decoded
     const dv_radio::P25Stats ps = dv_radio::p25_stats();
     const p25core::Snapshot sn = p25core::snapshot();
@@ -2450,6 +2665,17 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
                   static_cast<double>(sn.lock_quality_percent), static_cast<double>(sn.timing_error), static_cast<double>(sn.carrier_error_hz), static_cast<double>(sn.decode_rate_hz),
                   sn.current_grant.valid ? 1 : 0, static_cast<unsigned>(sn.current_grant.talkgroup));
     write_line(line);
+    {
+      const dv_p25::Stats p2 = dv_p25::stats();
+      static const char* const kPhase[] = {"off", "control", "voice"};
+      std::snprintf(line, sizeof(line),
+                    "RTL_DV_P25_FOLLOW phase=%s control_hz=%lu voice_hz=%lu tg=%u calls=%lu ret_no_voice=%lu ret_hang=%lu ret_encrypted=%lu events_identity=%lu events_grant=%lu voice_frames=%lu voice_dropped=%lu pinned=%d",
+                    kPhase[static_cast<unsigned>(st.p25f.phase())], static_cast<unsigned long>(st.p25f.control_hz()), static_cast<unsigned long>(st.p25f.voice_hz()),
+                    static_cast<unsigned>(st.p25f.talkgroup()), static_cast<unsigned long>(st.p25f.calls()), static_cast<unsigned long>(st.p25f.returns_no_voice()),
+                    static_cast<unsigned long>(st.p25f.returns_hang()), static_cast<unsigned long>(st.p25f.returns_encrypted()), static_cast<unsigned long>(p2.identity_events),
+                    static_cast<unsigned long>(p2.grant_events), static_cast<unsigned long>(p2.voice_frames), static_cast<unsigned long>(p2.voice_dropped), st.rot_pinned ? 1 : 0);
+      write_line(line);
+    }
     return true;
   }
   if (std::strncmp(arg, "MASK ", 5) == 0) {

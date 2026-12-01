@@ -46,6 +46,8 @@ struct Hooks {
   // reports 1 (done) or 2 (failed); 0 = still writing.
   size_t (*db_load)(char* out, size_t capacity) = nullptr;
   bool (*db_save)(const char* data, size_t length) = nullptr;
+  // Read one whole file below /orcsdr/ (names, lists the user put on the card). Returns the byte count, 0 = missing or empty. Never writes.
+  size_t (*file_load)(const char* path, char* out, size_t capacity) = nullptr;
   int (*db_save_result)() = nullptr;
 };
 
