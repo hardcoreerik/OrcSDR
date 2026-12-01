@@ -1999,7 +1999,7 @@ enum class P25FollowState : uint8_t { control, voice, phase2_probe };
 std::atomic<P25FollowState> p25_follow_state{P25FollowState::control};
 uint32_t p25_control_frequency_hz = kP25DefaultHz;
 orcsdr::p25config::Config p25_config{};
-orcsdr::p25config::StoreState p25_profiles{};
+EXT_RAM_BSS_ATTR orcsdr::p25config::StoreState p25_profiles{};   // PSRAM: 128 entries of 80 bytes
 char p25_config_status[64] = "SD profile pending";
 uint32_t p25_config_revision = 0;
 std::atomic<bool> p25_config_save_pending{false};

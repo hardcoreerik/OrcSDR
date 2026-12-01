@@ -11,7 +11,7 @@ namespace orcsdr::p25config {
 constexpr uint32_t kSchemaVersion = 2;
 constexpr size_t kMaxControlChannels = 8;
 constexpr size_t kMaxTalkgroups = 8;
-constexpr size_t kMaxProfiles = 16;
+constexpr size_t kMaxProfiles = 128;   // was 16: a fixed array, now 10 KB, so the one live store lives in PSRAM (main.cpp) and no function keeps one on its stack
 constexpr char kLegacyPath[] = "/orcsdr/P25.cfg";
 constexpr char kProfilesRoot[] = "/orcsdr/p25";
 constexpr char kActivePath[] = "/orcsdr/p25/active.txt";

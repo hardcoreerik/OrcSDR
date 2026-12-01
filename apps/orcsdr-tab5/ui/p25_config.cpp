@@ -486,17 +486,17 @@ bool import_profile(orcsdr::storage::FileSystem& fs, const char* source_path,
   }
   Config config{};
   if (load(fs, source_path, &config, error, error_size) != LoadResult::ok) return false;
-  StoreState current{};
-  if (!refresh(fs, &current, error, error_size)) return false;
-  if (current.count >= kMaxProfiles) {
+  StoreState* current = state;      // the live store (10 KB, in PSRAM) doubles as the scratch copy: no second one on the stack or the heap
+  if (!refresh(fs, current, error, error_size)) return false;
+  if (current->count >= kMaxProfiles) {
     set_error(error, error_size, "profile limit reached");
     return false;
   }
   if (config.wacn != 0 && config.system_id != 0) {
-    for (size_t i = 0; i < current.count; ++i) {
+    for (size_t i = 0; i < current->count; ++i) {
       char existing_path[96]{};
       Config existing{};
-      if (profile_path(current.profiles[i].id, existing_path, sizeof(existing_path)) &&
+      if (profile_path(current->profiles[i].id, existing_path, sizeof(existing_path)) &&
           load(fs, existing_path, &existing, error, error_size) == LoadResult::ok &&
           existing.wacn == config.wacn && existing.system_id == config.system_id &&
           existing.rfss == config.rfss && existing.site == config.site) {
