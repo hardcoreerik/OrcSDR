@@ -6,6 +6,7 @@ This is the **project-level release and current-source index**. It links the aut
 
 ### Digital Voice
 
+- Wiki: new Digital Voice page (DMR, NXDN and P25 Phase I) with seven device screenshots from COM17 on 1 December 2026, added to the wiki sidebar, Home table and Screenshot Catalog (hashes recorded there); the P25 Radio page now points to it. Wiki-only change, no firmware change.
 - SD_PUT creates missing parent folders below /orcsdr/ (for example /orcsdr/systems/<id>/), so a version 3 system folder can be copied to the card remotely. Checked on COM17: a test system folder was listed, selected, named from its talkgroups.csv and its sites.csv control channels were added.
 - The P25 profile list holds 128 systems instead of 16: the live store (about 10 KB) is now in PSRAM instead of internal RAM and import no longer keeps a second copy on the stack.
 - Standalone P25 dashboard removed (owner decision, after P25 was absorbed into Digital Voice): p25_dashboard, p25_actions and their tests, the main.cpp screen hooks, the P25 documentation-screenshot views and help media entries, and `RTL_UI ACTION P25` are deleted; `RTL_UI OPEN P25` and the Home P25 tile open Digital Voice. The P25 receiver, voice, profile store and `RTL_P25_*` serial commands stay. User guide dashboards/p25.md describes the Digital Voice workflow. Device build, host tests (serial UI action and navigation, cadence-history suite, P25 core, live and dashboard suites) pass; checked on COM17 (P25 scan and follow after the change).
