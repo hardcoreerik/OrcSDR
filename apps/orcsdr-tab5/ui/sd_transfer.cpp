@@ -385,6 +385,16 @@ void put_begin(const Hooks& hooks, char* arguments) {
   }
   orcsdr::storage::FileSystem* fs = hooks.fs();
 
+  /* A target in a folder that does not exist yet (for example /orcsdr/systems/<id>/system.cfg) gets its parent folders made first. The path was
+     already checked: it is below /orcsdr/, plain ASCII, no "..". */
+  for (size_t i = 8; target[i] != 0; ++i) {
+    if (target[i] != 0x2f) continue;                      /* a slash: everything before it is a parent folder */
+    char parent[sizeof(target)];
+    memcpy(parent, target, i);
+    parent[i] = 0;
+    if (!fs->exists(parent)) (void)fs->mkdir(parent);
+  }
+
   strlcpy(g_sd_put.target, target, sizeof(g_sd_put.target));
   snprintf(g_sd_put.temporary, sizeof(g_sd_put.temporary), "%s.part", target);
   fs->remove(g_sd_put.temporary);
