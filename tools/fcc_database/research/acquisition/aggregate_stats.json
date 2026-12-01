@@ -1,0 +1,7425 @@
+{
+  "generated_utc": "2026-12-01T08:11:32.259186+00:00",
+  "storage": {
+    "total_compressed_bytes": 5828541030,
+    "total_expanded_bytes": 40941140950,
+    "by_country": {
+      "AU": {
+        "compressed_bytes": 72061041,
+        "expanded_bytes": 607184238,
+        "items": 1
+      },
+      "CA": {
+        "compressed_bytes": 201090827,
+        "expanded_bytes": 2121361257,
+        "items": 16
+      },
+      "DOCS": {
+        "compressed_bytes": 10254011,
+        "expanded_bytes": 10254011,
+        "items": 23
+      },
+      "US": {
+        "compressed_bytes": 5545135151,
+        "expanded_bytes": 38202341444,
+        "items": 42
+      }
+    },
+    "estimated_normalized_footprint_note": "Raw expanded archives total ~40.3 GB (dominated by ULS applications, history, and LMS Form 399). Normalized active+historical frequency/site/license tables without raw application/financial blobs are estimated at ~1.5-3.0 GB uncompressed / ~400-800 MB indexed binary across US+CA+AU (exact size pending v2 builder)."
+  },
+  "us_uls": {
+    "license_archives_count": 14,
+    "application_archives_count": 19,
+    "other_archives_count": 5,
+    "hd_licenses_total": 5265184,
+    "hd_unique_system_ids_dedup": 5265184,
+    "hd_cross_archive_overlaps": 0,
+    "hd_status_counts": {
+      "E": 1747497,
+      "A": 2801521,
+      "C": 619566,
+      "T": 95724,
+      "(blank)": 1,
+      "P": 857,
+      "c": 1,
+      "X": 15
+    },
+    "hd_top_services": {
+      "HA": 1471377,
+      "ZA": 633266,
+      "IG": 609857,
+      "CM": 502477,
+      "SA": 343784,
+      "RR": 293198,
+      "HV": 230675,
+      "PW": 178622,
+      "CF": 160557,
+      "AC": 153383,
+      "MG": 113790,
+      "SB": 59383,
+      "MW": 45068,
+      "UU": 41138,
+      "YX": 40989,
+      "PL": 20420,
+      "AF": 19435,
+      "RP": 18872,
+      "YG": 17593,
+      "CP": 15819,
+      "ED": 15637,
+      "AS": 14365,
+      "MS": 13991,
+      "CW": 12183,
+      "MC": 11705,
+      "GS": 10644,
+      "TI": 10038,
+      "YE": 9241,
+      "PM": 9003,
+      "CD": 8291
+    },
+    "key_integrity": {
+      "HD": {
+        "missing": 2,
+        "dup_in_archive": 0
+      },
+      "LO": {
+        "missing": 0,
+        "dup_in_archive": 118
+      },
+      "AN": {
+        "missing": 3901095,
+        "dup_in_archive": 0
+      },
+      "FR": {
+        "missing": 15,
+        "dup_in_archive": 258
+      },
+      "EM": {
+        "missing": 22,
+        "dup_in_archive": 2835
+      }
+    },
+    "table_totals": {
+      "AC.dat": {
+        "rows": 153382,
+        "crlf": 153382,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "10": 153382
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "AM.dat": {
+        "rows": 1699790,
+        "crlf": 1699790,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "18": 1699790
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "AN.dat": {
+        "rows": 3901095,
+        "crlf": 3901095,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "38": 3901095
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "AS.dat": {
+        "rows": 135424,
+        "crlf": 135424,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 135424
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "BC.dat": {
+        "rows": 60954,
+        "crlf": 60954,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "11": 60954
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "BE.dat": {
+        "rows": 10166,
+        "crlf": 10166,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 10166
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "BF.dat": {
+        "rows": 6765325,
+        "crlf": 6765325,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "13": 6765325
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "BL.dat": {
+        "rows": 14433,
+        "crlf": 14433,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "10": 14433
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "BO.dat": {
+        "rows": 134226,
+        "crlf": 134226,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 134226
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "CG.dat": {
+        "rows": 36379,
+        "crlf": 36379,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "43": 35755,
+          "10": 184,
+          "34": 183,
+          "1": 254,
+          "3": 2,
+          "36": 1
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "CO.dat": {
+        "rows": 2296514,
+        "crlf": 2163056,
+        "lf": 133458,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 2240784,
+          "6": 12662,
+          "3": 12664,
+          "1": 30400,
+          "2": 3,
+          "9": 1
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "CP.dat": {
+        "rows": 1117424,
+        "crlf": 1117424,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "14": 1092077,
+          "8": 12466,
+          "7": 12466,
+          "1": 413,
+          "15": 2
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "CS.dat": {
+        "rows": 53042,
+        "crlf": 53042,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "12": 53042
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "EC.dat": {
+        "rows": 21643,
+        "crlf": 21643,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "10": 21643
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "EM.dat": {
+        "rows": 19361225,
+        "crlf": 19361225,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "16": 19361225
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "EN.dat": {
+        "rows": 6661963,
+        "crlf": 6661963,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "30": 6661906,
+          "31": 8,
+          "32": 4,
+          "17": 19,
+          "14": 19,
+          "21": 1,
+          "10": 1,
+          "9": 2,
+          "22": 2,
+          "36": 1
+        },
+        "col_mismatch_vs_2018": 57
+      },
+      "F2.dat": {
+        "rows": 133518,
+        "crlf": 133518,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "18": 133518
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "FA.dat": {
+        "rows": 795674,
+        "crlf": 795674,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "15": 795674
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "FF.dat": {
+        "rows": 41575,
+        "crlf": 41575,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "13": 36320,
+          "11": 2083,
+          "3": 2083,
+          "1": 1089
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "FR.dat": {
+        "rows": 11456911,
+        "crlf": 11456911,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "30": 11456911
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "FT.dat": {
+        "rows": 1934,
+        "crlf": 1934,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "11": 1934
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "HD.dat": {
+        "rows": 5265184,
+        "crlf": 5265184,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "59": 5265169,
+          "60": 10,
+          "33": 2,
+          "27": 2,
+          "61": 1
+        },
+        "col_mismatch_vs_2018": 15
+      },
+      "HS.dat": {
+        "rows": 25505087,
+        "crlf": 25505087,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 25505087
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "IA.dat": {
+        "rows": 19887,
+        "crlf": 19887,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "12": 19885,
+          "13": 2
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "IF.dat": {
+        "rows": 4,
+        "crlf": 4,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 4
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "L2.dat": {
+        "rows": 62580,
+        "crlf": 62580,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "15": 62580
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "LA.dat": {
+        "rows": 176554,
+        "crlf": 176554,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 176554
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "LF.dat": {
+        "rows": 53396,
+        "crlf": 53396,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "10": 51483,
+          "8": 822,
+          "3": 822,
+          "1": 269
+        },
+        "col_mismatch_vs_2018": 53396
+      },
+      "LM.dat": {
+        "rows": 967594,
+        "crlf": 967594,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 966271,
+          "7": 608,
+          "3": 608,
+          "1": 107
+        },
+        "col_mismatch_vs_2018": 967594
+      },
+      "LO.dat": {
+        "rows": 3271534,
+        "crlf": 3271534,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "51": 3271534
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "LS.dat": {
+        "rows": 55470,
+        "crlf": 55470,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 55470
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "MC.dat": {
+        "rows": 7941497,
+        "crlf": 7941497,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "16": 7941497
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "MF.dat": {
+        "rows": 492535,
+        "crlf": 492535,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "10": 492535
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "MH.dat": {
+        "rows": 63389,
+        "crlf": 63389,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 63389
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "MK.dat": {
+        "rows": 200267,
+        "crlf": 200267,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "23": 200267
+        },
+        "col_mismatch_vs_2018": 200267
+      },
+      "MP.dat": {
+        "rows": 263269,
+        "crlf": 263269,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "15": 263269
+        },
+        "col_mismatch_vs_2018": 263269
+      },
+      "MW.dat": {
+        "rows": 362233,
+        "crlf": 362233,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "14": 362233
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "O2.dat": {
+        "rows": 8219,
+        "crlf": 8219,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "12": 8219
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "OP.dat": {
+        "rows": 106623,
+        "crlf": 106623,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "10": 105513,
+          "8": 219,
+          "3": 219,
+          "1": 672
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "PA.dat": {
+        "rows": 690584,
+        "crlf": 690584,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "24": 690584
+        },
+        "col_mismatch_vs_2018": 690584
+      },
+      "PC.dat": {
+        "rows": 1147,
+        "crlf": 1147,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "23": 1147
+        },
+        "col_mismatch_vs_2018": 1147
+      },
+      "RA.dat": {
+        "rows": 1268069,
+        "crlf": 1268069,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "18": 1268069
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "RC.dat": {
+        "rows": 15,
+        "crlf": 15,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "14": 15
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "SC.dat": {
+        "rows": 861346,
+        "crlf": 861346,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 861346
+        },
+        "col_mismatch_vs_2018": 861346
+      },
+      "SE.dat": {
+        "rows": 369,
+        "crlf": 369,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "42": 369
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "SF.dat": {
+        "rows": 515046,
+        "crlf": 515046,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 34715,
+          "3": 34715,
+          "11": 392384,
+          "1": 53230,
+          "12": 2
+        },
+        "col_mismatch_vs_2018": 480331
+      },
+      "SG.dat": {
+        "rows": 709179,
+        "crlf": 709179,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "15": 709179
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "SH.dat": {
+        "rows": 403519,
+        "crlf": 403519,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "27": 403519
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "SI.dat": {
+        "rows": 2474,
+        "crlf": 2474,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "7": 2474
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "SR.dat": {
+        "rows": 133060,
+        "crlf": 133060,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "21": 133060
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "ST.dat": {
+        "rows": 545,
+        "crlf": 545,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "14": 545
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "SV.dat": {
+        "rows": 1070,
+        "crlf": 1070,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "7": 681,
+          "1": 389
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "TL.dat": {
+        "rows": 345,
+        "crlf": 345,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "12": 345
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "a3.dat": {
+        "rows": 634706,
+        "crlf": 634706,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "38": 634706
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "f3.dat": {
+        "rows": 634706,
+        "crlf": 634706,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "31": 634706
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "f5.dat": {
+        "rows": 290,
+        "crlf": 290,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "13": 290
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "f6.dat": {
+        "rows": 395,
+        "crlf": 395,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "17": 369,
+          "15": 13,
+          "3": 13
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "ir.dat": {
+        "rows": 382224,
+        "crlf": 382224,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "14": 382224
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "l3.dat": {
+        "rows": 630380,
+        "crlf": 630380,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "52": 630380
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "l4.dat": {
+        "rows": 3332,
+        "crlf": 3332,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "17": 3332
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "l5.dat": {
+        "rows": 13735,
+        "crlf": 13735,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "12": 13735
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "l6.dat": {
+        "rows": 230,
+        "crlf": 230,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "14": 230
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "lc.dat": {
+        "rows": 77044,
+        "crlf": 77044,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 77044
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "ll.dat": {
+        "rows": 77037,
+        "crlf": 77037,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "7": 77037
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "p2.dat": {
+        "rows": 4788,
+        "crlf": 4788,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "24": 4788
+        },
+        "col_mismatch_vs_2018": 0
+      },
+      "tp.dat": {
+        "rows": 92600,
+        "crlf": 92600,
+        "lf": 0,
+        "non_utf8": 0,
+        "col_hist": {
+          "14": 90954,
+          "11": 639,
+          "1": 368,
+          "4": 639
+        },
+        "col_mismatch_vs_2018": 0
+      }
+    },
+    "fr_all": {
+      "total_rows": 11456911,
+      "status_counts": {
+        "block": 509470,
+        "point": 10944615,
+        "fr_upper_invalid": 16,
+        "fr_invalid": 2551,
+        "fr_blank": 155,
+        "fr_reversed": 100,
+        "fr_fractional_hz": 4
+      },
+      "precision_decimals_mhz": {
+        "8+": 11454205,
+        "none": 2706
+      },
+      "discrete_frequencies": {
+        "unique_keys": 28530,
+        "total_records": 10944615,
+        "quantiles": {
+          "min": 1,
+          "p50": 12,
+          "p90": 670,
+          "p95": 1955,
+          "p99": 7098,
+          "p99_9": 24192,
+          "max": 79613
+        },
+        "histogram": {
+          "1": 6069,
+          "2_5": 5353,
+          "6_20": 5065,
+          "21_100": 4953,
+          "101_1000": 4688,
+          "1001_10000": 2282,
+          "gt_10000": 120
+        }
+      },
+      "continuous_blocks": {
+        "unique_keys": 1585,
+        "total_records": 509470,
+        "quantiles": {
+          "min": 1,
+          "p50": 2,
+          "p90": 167,
+          "p95": 330,
+          "p99": 5073,
+          "p99_9": 38976,
+          "max": 50299
+        },
+        "histogram": {
+          "1": 677,
+          "2_5": 377,
+          "6_20": 185,
+          "21_100": 154,
+          "101_1000": 156,
+          "1001_10000": 25,
+          "gt_10000": 11
+        }
+      }
+    },
+    "fr_active_only": {
+      "total_rows": 5274763,
+      "status_counts": {
+        "block": 303551,
+        "point": 4970399,
+        "fr_upper_invalid": 4,
+        "fr_invalid": 796,
+        "fr_reversed": 12,
+        "fr_blank": 1
+      },
+      "discrete_frequencies": {
+        "unique_keys": 21776,
+        "total_records": 4970399,
+        "quantiles": {
+          "min": 1,
+          "p50": 12,
+          "p90": 388,
+          "p95": 966,
+          "p99": 2429,
+          "p99_9": 16762,
+          "max": 70357
+        },
+        "histogram": {
+          "1": 3731,
+          "2_5": 4353,
+          "6_20": 4627,
+          "21_100": 4434,
+          "101_1000": 3626,
+          "1001_10000": 947,
+          "gt_10000": 58
+        }
+      },
+      "continuous_blocks": {
+        "unique_keys": 704,
+        "total_records": 303551,
+        "quantiles": {
+          "min": 1,
+          "p50": 2,
+          "p90": 129,
+          "p95": 448,
+          "p99": 7731,
+          "p99_9": 29803,
+          "max": 29803
+        },
+        "histogram": {
+          "1": 285,
+          "2_5": 176,
+          "6_20": 76,
+          "21_100": 86,
+          "101_1000": 62,
+          "1001_10000": 11,
+          "gt_10000": 8
+        }
+      }
+    },
+    "em_total": 19361225,
+    "em_fr_reconciliation": {
+      "exact_match": 19358050,
+      "uncomparable_fr": 19,
+      "malformed_or_non_int_em": 2556,
+      "mismatch": 238,
+      "orphan_em": 247,
+      "blank_em": 93
+    },
+    "wqfv834_technical_non_pii": [
+      {
+        "archive": "uls-l-LMpriv-0f8ff0428d39468f2691707a2216adca0151499849d1bdfad0e0be1e1d5b89d7",
+        "unique_system_id": 2852043,
+        "callsign": "WQFV834",
+        "license_status": "A",
+        "radio_service_code": "YG",
+        "grant_date": "09/25/2026",
+        "expired_date": "10/17/2036",
+        "locations": [
+          {
+            "loc_num": "1",
+            "county": "LANE",
+            "state": "OR"
+          },
+          {
+            "loc_num": "2",
+            "county": "",
+            "state": ""
+          },
+          {
+            "loc_num": "3",
+            "county": "LANE",
+            "state": "OR"
+          },
+          {
+            "loc_num": "4",
+            "county": "COOS",
+            "state": "OR"
+          },
+          {
+            "loc_num": "5",
+            "county": "",
+            "state": ""
+          }
+        ],
+        "frequencies": [
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "1",
+            "freq_assigned_mhz": "451.82500000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "2",
+            "freq_assigned_mhz": "452.10000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "3",
+            "freq_assigned_mhz": "453.00000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "4",
+            "freq_assigned_mhz": "461.72500000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "5",
+            "freq_assigned_mhz": "463.40000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "1",
+            "freq_assigned_mhz": "451.82500000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "2",
+            "freq_assigned_mhz": "456.82500000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "3",
+            "freq_assigned_mhz": "452.10000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "4",
+            "freq_assigned_mhz": "457.10000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "5",
+            "freq_assigned_mhz": "453.00000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "6",
+            "freq_assigned_mhz": "458.00000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "7",
+            "freq_assigned_mhz": "461.72500000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "8",
+            "freq_assigned_mhz": "466.72500000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "9",
+            "freq_assigned_mhz": "463.40000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "10",
+            "freq_assigned_mhz": "468.40000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "1",
+            "freq_assigned_mhz": "456.82500000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "2",
+            "freq_assigned_mhz": "457.10000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "3",
+            "freq_assigned_mhz": "458.00000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "4",
+            "freq_assigned_mhz": "461.72500000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "5",
+            "freq_assigned_mhz": "463.40000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "1",
+            "freq_assigned_mhz": "451.82500000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "2",
+            "freq_assigned_mhz": "452.10000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "3",
+            "freq_assigned_mhz": "453.00000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "4",
+            "freq_assigned_mhz": "461.72500000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "5",
+            "freq_assigned_mhz": "463.40000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "1",
+            "freq_assigned_mhz": "451.82500000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "2",
+            "freq_assigned_mhz": "456.82500000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "3",
+            "freq_assigned_mhz": "452.10000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "4",
+            "freq_assigned_mhz": "457.10000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "5",
+            "freq_assigned_mhz": "453.00000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "6",
+            "freq_assigned_mhz": "458.00000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "7",
+            "freq_assigned_mhz": "461.72500000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "8",
+            "freq_assigned_mhz": "466.72500000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "9",
+            "freq_assigned_mhz": "463.40000000",
+            "freq_upper_mhz": ""
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "10",
+            "freq_assigned_mhz": "468.40000000",
+            "freq_upper_mhz": ""
+          }
+        ],
+        "emissions": [
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "1",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "451.82500000"
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "1",
+            "seq": "3",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "451.82500000"
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "1",
+            "seq": "4",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "451.82500000"
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "2",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "452.10000000"
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "2",
+            "seq": "5",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "452.10000000"
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "2",
+            "seq": "6",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "452.10000000"
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "3",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "453.00000000"
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "3",
+            "seq": "7",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "453.00000000"
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "3",
+            "seq": "8",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "453.00000000"
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "4",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "461.72500000"
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "4",
+            "seq": "9",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "461.72500000"
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "4",
+            "seq": "10",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "461.72500000"
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "5",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "463.40000000"
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "5",
+            "seq": "11",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "463.40000000"
+          },
+          {
+            "loc_num": "1",
+            "ant_num": "1",
+            "freq_num": "5",
+            "seq": "12",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "463.40000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "1",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "451.82500000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "1",
+            "seq": "13",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "451.82500000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "1",
+            "seq": "14",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "451.82500000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "2",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "456.82500000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "2",
+            "seq": "15",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "456.82500000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "2",
+            "seq": "16",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "456.82500000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "3",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "452.10000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "3",
+            "seq": "17",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "452.10000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "3",
+            "seq": "18",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "452.10000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "4",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "457.10000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "4",
+            "seq": "19",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "457.10000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "4",
+            "seq": "20",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "457.10000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "5",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "453.00000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "5",
+            "seq": "21",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "453.00000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "5",
+            "seq": "22",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "453.00000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "6",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "458.00000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "6",
+            "seq": "23",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "458.00000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "6",
+            "seq": "24",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "458.00000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "7",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "461.72500000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "7",
+            "seq": "25",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "461.72500000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "7",
+            "seq": "26",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "461.72500000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "8",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "466.72500000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "8",
+            "seq": "27",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "466.72500000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "8",
+            "seq": "28",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "466.72500000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "9",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "463.40000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "9",
+            "seq": "29",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "463.40000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "9",
+            "seq": "30",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "463.40000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "10",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "468.40000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "10",
+            "seq": "31",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "468.40000000"
+          },
+          {
+            "loc_num": "2",
+            "ant_num": "1",
+            "freq_num": "10",
+            "seq": "32",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "468.40000000"
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "1",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "456.82500000"
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "1",
+            "seq": "33",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "456.82500000"
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "1",
+            "seq": "34",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "456.82500000"
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "2",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "457.10000000"
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "2",
+            "seq": "35",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "457.10000000"
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "2",
+            "seq": "36",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "457.10000000"
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "3",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "458.00000000"
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "3",
+            "seq": "37",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "458.00000000"
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "3",
+            "seq": "38",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "458.00000000"
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "4",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "461.72500000"
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "4",
+            "seq": "39",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "461.72500000"
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "4",
+            "seq": "40",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "461.72500000"
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "5",
+            "seq": "2",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "463.40000000"
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "5",
+            "seq": "41",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "463.40000000"
+          },
+          {
+            "loc_num": "3",
+            "ant_num": "1",
+            "freq_num": "5",
+            "seq": "42",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "463.40000000"
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "1",
+            "seq": "43",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "451.82500000"
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "1",
+            "seq": "44",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "451.82500000"
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "1",
+            "seq": "45",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "451.82500000"
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "2",
+            "seq": "46",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "452.10000000"
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "2",
+            "seq": "47",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "452.10000000"
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "2",
+            "seq": "48",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "452.10000000"
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "3",
+            "seq": "49",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "453.00000000"
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "3",
+            "seq": "50",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "453.00000000"
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "3",
+            "seq": "51",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "453.00000000"
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "4",
+            "seq": "52",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "461.72500000"
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "4",
+            "seq": "53",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "461.72500000"
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "4",
+            "seq": "54",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "461.72500000"
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "5",
+            "seq": "55",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "463.40000000"
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "5",
+            "seq": "56",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "463.40000000"
+          },
+          {
+            "loc_num": "4",
+            "ant_num": "1",
+            "freq_num": "5",
+            "seq": "57",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "463.40000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "1",
+            "seq": "58",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "451.82500000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "1",
+            "seq": "59",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "451.82500000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "1",
+            "seq": "60",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "451.82500000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "2",
+            "seq": "61",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "456.82500000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "2",
+            "seq": "62",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "456.82500000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "2",
+            "seq": "63",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "456.82500000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "3",
+            "seq": "64",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "452.10000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "3",
+            "seq": "65",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "452.10000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "3",
+            "seq": "66",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "452.10000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "4",
+            "seq": "67",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "457.10000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "4",
+            "seq": "68",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "457.10000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "4",
+            "seq": "69",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "457.10000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "5",
+            "seq": "70",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "453.00000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "5",
+            "seq": "71",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "453.00000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "5",
+            "seq": "72",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "453.00000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "6",
+            "seq": "73",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "458.00000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "6",
+            "seq": "74",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "458.00000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "6",
+            "seq": "75",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "458.00000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "7",
+            "seq": "76",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "461.72500000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "7",
+            "seq": "77",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "461.72500000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "7",
+            "seq": "78",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "461.72500000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "8",
+            "seq": "79",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "466.72500000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "8",
+            "seq": "80",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "466.72500000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "8",
+            "seq": "81",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "466.72500000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "9",
+            "seq": "82",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "463.40000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "9",
+            "seq": "83",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "463.40000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "9",
+            "seq": "84",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "463.40000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "10",
+            "seq": "85",
+            "emission_code": "11K2F3E",
+            "freq_assigned_mhz": "468.40000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "10",
+            "seq": "86",
+            "emission_code": "4K00F1E",
+            "freq_assigned_mhz": "468.40000000"
+          },
+          {
+            "loc_num": "5",
+            "ant_num": "1",
+            "freq_num": "10",
+            "seq": "87",
+            "emission_code": "4K00F1D",
+            "freq_assigned_mhz": "468.40000000"
+          }
+        ]
+      }
+    ],
+    "per_license_archive": [
+      {
+        "archive": "uls-l-aircr-b4c5e15843d6e367a310aea901526a50bae97ad7b77cbf5f00142726a484ad28",
+        "tables": {
+          "HD.dat": {
+            "rows": 153383,
+            "declared": 153383,
+            "cols": {
+              "59": 153379,
+              "60": 4
+            }
+          },
+          "AC.dat": {
+            "rows": 153382,
+            "declared": 153382,
+            "cols": {
+              "10": 153382
+            }
+          },
+          "CO.dat": {
+            "rows": 3616,
+            "declared": 3616,
+            "cols": {
+              "8": 3616
+            }
+          },
+          "EN.dat": {
+            "rows": 153383,
+            "declared": 153383,
+            "cols": {
+              "30": 153378,
+              "31": 4,
+              "32": 1
+            }
+          },
+          "HS.dat": {
+            "rows": 369868,
+            "declared": 369868,
+            "cols": {
+              "6": 369868
+            }
+          },
+          "LA.dat": {
+            "rows": 41,
+            "declared": 41,
+            "cols": {
+              "8": 41
+            }
+          },
+          "SC.dat": {
+            "rows": 3007,
+            "declared": 3007,
+            "cols": {
+              "9": 3007
+            }
+          },
+          "SF.dat": {
+            "rows": 145,
+            "declared": 145,
+            "cols": {
+              "9": 5,
+              "3": 5,
+              "11": 134,
+              "1": 1
+            }
+          }
+        }
+      },
+      {
+        "archive": "uls-l-amat-cf1dd4d460e1111e26d6c9958bfbe3a25f1c3b23014cb0c238b1e158de518c3d",
+        "tables": {
+          "HD.dat": {
+            "rows": 1702052,
+            "declared": 1702052,
+            "cols": {
+              "59": 1702052
+            }
+          },
+          "AM.dat": {
+            "rows": 1699790,
+            "declared": 1699790,
+            "cols": {
+              "18": 1699790
+            }
+          },
+          "CO.dat": {
+            "rows": 237061,
+            "declared": 237061,
+            "cols": {
+              "8": 237037,
+              "6": 10,
+              "3": 10,
+              "1": 4
+            }
+          },
+          "EN.dat": {
+            "rows": 1702052,
+            "declared": 1702052,
+            "cols": {
+              "30": 1702052
+            }
+          },
+          "HS.dat": {
+            "rows": 5191898,
+            "declared": 5191898,
+            "cols": {
+              "6": 5191898
+            }
+          },
+          "LA.dat": {
+            "rows": 4924,
+            "declared": 4924,
+            "cols": {
+              "8": 4924
+            }
+          },
+          "SC.dat": {
+            "rows": 61835,
+            "declared": 61835,
+            "cols": {
+              "9": 61835
+            }
+          },
+          "SF.dat": {
+            "rows": 86,
+            "declared": 86,
+            "cols": {
+              "11": 86
+            }
+          }
+        }
+      },
+      {
+        "archive": "uls-l-cell-2438b837d1791d2a1854214a87354274d2aa362d15ed20c85d3c7e1c28c715fd",
+        "tables": {
+          "HD.dat": {
+            "rows": 5474,
+            "declared": 5474,
+            "cols": {
+              "59": 5474
+            }
+          },
+          "AN.dat": {
+            "rows": 59019,
+            "declared": 59019,
+            "cols": {
+              "38": 59019
+            }
+          },
+          "BL.dat": {
+            "rows": 14433,
+            "declared": 14433,
+            "cols": {
+              "10": 14433
+            }
+          },
+          "CO.dat": {
+            "rows": 8037,
+            "declared": 8037,
+            "cols": {
+              "8": 6177,
+              "6": 930,
+              "3": 930
+            }
+          },
+          "CP.dat": {
+            "rows": 1885,
+            "declared": 1885,
+            "cols": {
+              "14": 1871,
+              "8": 7,
+              "7": 7
+            }
+          },
+          "EC.dat": {
+            "rows": 2411,
+            "declared": 2411,
+            "cols": {
+              "10": 2411
+            }
+          },
+          "EN.dat": {
+            "rows": 14022,
+            "declared": 14022,
+            "cols": {
+              "30": 14022
+            }
+          },
+          "HS.dat": {
+            "rows": 120281,
+            "declared": 120281,
+            "cols": {
+              "6": 120281
+            }
+          },
+          "LA.dat": {
+            "rows": 160,
+            "declared": 160,
+            "cols": {
+              "8": 160
+            }
+          },
+          "LF.dat": {
+            "rows": 5,
+            "declared": 5,
+            "cols": {
+              "10": 5
+            }
+          },
+          "LO.dat": {
+            "rows": 25156,
+            "declared": 25156,
+            "cols": {
+              "51": 25156
+            }
+          },
+          "LS.dat": {
+            "rows": 511,
+            "declared": 511,
+            "cols": {
+              "8": 511
+            }
+          },
+          "MK.dat": {
+            "rows": 2607,
+            "declared": 2607,
+            "cols": {
+              "23": 2607
+            }
+          },
+          "RA.dat": {
+            "rows": 943152,
+            "declared": 943152,
+            "cols": {
+              "18": 943152
+            }
+          },
+          "SC.dat": {
+            "rows": 1035,
+            "declared": 1035,
+            "cols": {
+              "9": 1035
+            }
+          },
+          "SF.dat": {
+            "rows": 2895,
+            "declared": 2895,
+            "cols": {
+              "11": 2584,
+              "9": 116,
+              "1": 79,
+              "3": 116
+            }
+          },
+          "SI.dat": {
+            "rows": 2474,
+            "declared": 2474,
+            "cols": {
+              "7": 2474
+            }
+          },
+          "ST.dat": {
+            "rows": 545,
+            "declared": 545,
+            "cols": {
+              "14": 545
+            }
+          },
+          "a3.dat": {
+            "rows": 609875,
+            "declared": 609875,
+            "cols": {
+              "38": 609875
+            }
+          },
+          "f3.dat": {
+            "rows": 609875,
+            "declared": 609875,
+            "cols": {
+              "31": 609875
+            }
+          },
+          "l3.dat": {
+            "rows": 610337,
+            "declared": 610337,
+            "cols": {
+              "52": 610337
+            }
+          },
+          "l4.dat": {
+            "rows": 3240,
+            "declared": 3240,
+            "cols": {
+              "17": 3240
+            }
+          },
+          "l5.dat": {
+            "rows": 11160,
+            "declared": 11160,
+            "cols": {
+              "12": 11160
+            }
+          },
+          "l6.dat": {
+            "rows": 198,
+            "declared": 198,
+            "cols": {
+              "14": 198
+            }
+          },
+          "lc.dat": {
+            "rows": 3179,
+            "declared": 3179,
+            "cols": {
+              "8": 3179
+            }
+          },
+          "ll.dat": {
+            "rows": 3179,
+            "declared": 3179,
+            "cols": {
+              "7": 3179
+            }
+          },
+          "FR.dat": {
+            "rows": 236996,
+            "declared": 236996,
+            "cols": {
+              "30": 236996
+            }
+          }
+        }
+      },
+      {
+        "archive": "uls-l-coast-a24a01e263dcb63b879402a9930cce66dc72796518878812333e4cecb650c0e1",
+        "tables": {
+          "HD.dat": {
+            "rows": 35958,
+            "declared": 35958,
+            "cols": {
+              "59": 35958
+            }
+          },
+          "AN.dat": {
+            "rows": 40425,
+            "declared": 40425,
+            "cols": {
+              "38": 40425
+            }
+          },
+          "BF.dat": {
+            "rows": 5773,
+            "declared": 5773,
+            "cols": {
+              "13": 5773
+            }
+          },
+          "CG.dat": {
+            "rows": 36379,
+            "declared": 36379,
+            "cols": {
+              "43": 35755,
+              "10": 184,
+              "34": 183,
+              "1": 254,
+              "3": 2,
+              "36": 1
+            }
+          },
+          "CO.dat": {
+            "rows": 1638,
+            "declared": 1638,
+            "cols": {
+              "8": 1638
+            }
+          },
+          "CP.dat": {
+            "rows": 10354,
+            "declared": 10354,
+            "cols": {
+              "14": 9621,
+              "8": 351,
+              "7": 351,
+              "1": 31
+            }
+          },
+          "EN.dat": {
+            "rows": 59923,
+            "declared": 59923,
+            "cols": {
+              "30": 59923
+            }
+          },
+          "FF.dat": {
+            "rows": 1205,
+            "declared": 1205,
+            "cols": {
+              "13": 1150,
+              "11": 22,
+              "3": 22,
+              "1": 11
+            }
+          },
+          "FT.dat": {
+            "rows": 1934,
+            "declared": 1934,
+            "cols": {
+              "11": 1934
+            }
+          },
+          "HS.dat": {
+            "rows": 289390,
+            "declared": 289390,
+            "cols": {
+              "6": 289390
+            }
+          },
+          "LA.dat": {
+            "rows": 3884,
+            "declared": 3884,
+            "cols": {
+              "8": 3884
+            }
+          },
+          "LF.dat": {
+            "rows": 11,
+            "declared": 11,
+            "cols": {
+              "10": 9,
+              "8": 1,
+              "3": 1
+            }
+          },
+          "LO.dat": {
+            "rows": 37166,
+            "declared": 37166,
+            "cols": {
+              "51": 37166
+            }
+          },
+          "OP.dat": {
+            "rows": 3330,
+            "declared": 3330,
+            "cols": {
+              "10": 3273,
+              "8": 24,
+              "3": 24,
+              "1": 9
+            }
+          },
+          "SC.dat": {
+            "rows": 10005,
+            "declared": 10005,
+            "cols": {
+              "9": 10005
+            }
+          },
+          "SF.dat": {
+            "rows": 11414,
+            "declared": 11414,
+            "cols": {
+              "11": 8368,
+              "9": 1243,
+              "3": 1243,
+              "1": 560
+            }
+          },
+          "ir.dat": {
+            "rows": 21432,
+            "declared": 21432,
+            "cols": {
+              "14": 21432
+            }
+          },
+          "FR.dat": {
+            "rows": 102855,
+            "declared": 102855,
+            "cols": {
+              "30": 102855
+            }
+          },
+          "EM.dat": {
+            "rows": 111506,
+            "declared": 111506,
+            "cols": {
+              "16": 111506
+            }
+          }
+        }
+      },
+      {
+        "archive": "uls-l-frc-3ddb9240fc0a2af724683fece156fe4f879a0698debf0b7320f0f31783e7e3a9",
+        "tables": {
+          "HD.dat": {
+            "rows": 795677,
+            "declared": 795677,
+            "cols": {
+              "59": 795671,
+              "33": 2,
+              "27": 2,
+              "60": 2
+            }
+          },
+          "CO.dat": {
+            "rows": 277,
+            "declared": 277,
+            "cols": {
+              "8": 277
+            }
+          },
+          "EN.dat": {
+            "rows": 795697,
+            "declared": 795697,
+            "cols": {
+              "30": 795652,
+              "17": 19,
+              "14": 19,
+              "21": 1,
+              "10": 1,
+              "32": 1,
+              "9": 2,
+              "22": 2
+            }
+          },
+          "FA.dat": {
+            "rows": 795674,
+            "declared": 795674,
+            "cols": {
+              "15": 795674
+            }
+          },
+          "HS.dat": {
+            "rows": 1075093,
+            "declared": 1075093,
+            "cols": {
+              "6": 1075093
+            }
+          },
+          "IA.dat": {
+            "rows": 19887,
+            "declared": 19887,
+            "cols": {
+              "12": 19885,
+              "13": 2
+            }
+          },
+          "LA.dat": {
+            "rows": 156,
+            "declared": 156,
+            "cols": {
+              "8": 156
+            }
+          },
+          "SC.dat": {
+            "rows": 164997,
+            "declared": 164997,
+            "cols": {
+              "9": 164997
+            }
+          },
+          "SF.dat": {
+            "rows": 48,
+            "declared": 48,
+            "cols": {
+              "11": 48
+            }
+          }
+        }
+      },
+      {
+        "archive": "uls-l-gmrs-8496362c4466143f187714093f145784c82566dda00928c2d00ffba8c7e5ecd8",
+        "tables": {
+          "HD.dat": {
+            "rows": 633266,
+            "declared": 633266,
+            "cols": {
+              "59": 633263,
+              "61": 1,
+              "60": 2
+            }
+          },
+          "CO.dat": {
+            "rows": 85,
+            "declared": 85,
+            "cols": {
+              "8": 85
+            }
+          },
+          "EN.dat": {
+            "rows": 633266,
+            "declared": 633266,
+            "cols": {
+              "30": 633262,
+              "31": 2,
+              "36": 1,
+              "32": 1
+            }
+          },
+          "HS.dat": {
+            "rows": 1072111,
+            "declared": 1072111,
+            "cols": {
+              "6": 1072111
+            }
+          },
+          "LA.dat": {
+            "rows": 158,
+            "declared": 158,
+            "cols": {
+              "8": 158
+            }
+          },
+          "SC.dat": {
+            "rows": 154279,
+            "declared": 154279,
+            "cols": {
+              "9": 154279
+            }
+          }
+        }
+      },
+      {
+        "archive": "uls-l-LMbcast-a0ab2649cd7033a52290f28db5e81ab557405bd2e6cfb7604ac488723e0029fe",
+        "tables": {
+          "HD.dat": {
+            "rows": 21579,
+            "declared": 21579,
+            "cols": {
+              "59": 21579
+            }
+          },
+          "AN.dat": {
+            "rows": 26357,
+            "declared": 26357,
+            "cols": {
+              "38": 26357
+            }
+          },
+          "AS.dat": {
+            "rows": 102,
+            "declared": 102,
+            "cols": {
+              "9": 102
+            }
+          },
+          "BC.dat": {
+            "rows": 21495,
+            "declared": 21495,
+            "cols": {
+              "11": 21495
+            }
+          },
+          "BF.dat": {
+            "rows": 4014,
+            "declared": 4014,
+            "cols": {
+              "13": 4014
+            }
+          },
+          "CO.dat": {
+            "rows": 133615,
+            "declared": 133615,
+            "cols": {
+              "6": 38,
+              "1": 119,
+              "3": 38,
+              "8": 133420
+            }
+          },
+          "CP.dat": {
+            "rows": 5482,
+            "declared": 5482,
+            "cols": {
+              "14": 5101,
+              "8": 188,
+              "7": 188,
+              "1": 5
+            }
+          },
+          "EN.dat": {
+            "rows": 31249,
+            "declared": 31249,
+            "cols": {
+              "30": 31249
+            }
+          },
+          "FF.dat": {
+            "rows": 138,
+            "declared": 138,
+            "cols": {
+              "13": 94,
+              "11": 13,
+              "1": 18,
+              "3": 13
+            }
+          },
+          "HS.dat": {
+            "rows": 489736,
+            "declared": 489736,
+            "cols": {
+              "6": 489736
+            }
+          },
+          "LA.dat": {
+            "rows": 396,
+            "declared": 396,
+            "cols": {
+              "8": 396
+            }
+          },
+          "LF.dat": {
+            "rows": 37,
+            "declared": 37,
+            "cols": {
+              "10": 34,
+              "8": 1,
+              "1": 1,
+              "3": 1
+            }
+          },
+          "LM.dat": {
+            "rows": 21609,
+            "declared": 21609,
+            "cols": {
+              "9": 21553,
+              "7": 25,
+              "3": 25,
+              "1": 6
+            }
+          },
+          "LO.dat": {
+            "rows": 25821,
+            "declared": 25821,
+            "cols": {
+              "51": 25821
+            }
+          },
+          "LS.dat": {
+            "rows": 37,
+            "declared": 37,
+            "cols": {
+              "8": 37
+            }
+          },
+          "OP.dat": {
+            "rows": 7562,
+            "declared": 7562,
+            "cols": {
+              "10": 7554,
+              "8": 3,
+              "1": 2,
+              "3": 3
+            }
+          },
+          "SC.dat": {
+            "rows": 4461,
+            "declared": 4461,
+            "cols": {
+              "9": 4461
+            }
+          },
+          "SF.dat": {
+            "rows": 5150,
+            "declared": 5150,
+            "cols": {
+              "11": 4796,
+              "9": 99,
+              "3": 99,
+              "1": 156
+            }
+          },
+          "ir.dat": {
+            "rows": 608,
+            "declared": 608,
+            "cols": {
+              "14": 608
+            }
+          },
+          "FR.dat": {
+            "rows": 49352,
+            "declared": 49352,
+            "cols": {
+              "30": 49352
+            }
+          },
+          "EM.dat": {
+            "rows": 53190,
+            "declared": 53190,
+            "cols": {
+              "16": 53190
+            }
+          }
+        }
+      },
+      {
+        "archive": "uls-l-LMcomm-a678e0bf90fcb019a97ec924db22b0fea31ffa5ffbc7789c33421377f8953cb0",
+        "tables": {
+          "HD.dat": {
+            "rows": 81087,
+            "declared": 81087,
+            "cols": {
+              "59": 81087
+            }
+          },
+          "AN.dat": {
+            "rows": 190291,
+            "declared": 190291,
+            "cols": {
+              "38": 190291
+            }
+          },
+          "AS.dat": {
+            "rows": 4554,
+            "declared": 4554,
+            "cols": {
+              "9": 4554
+            }
+          },
+          "BF.dat": {
+            "rows": 769316,
+            "declared": 769316,
+            "cols": {
+              "13": 769316
+            }
+          },
+          "CO.dat": {
+            "rows": 318855,
+            "declared": 318855,
+            "cols": {
+              "8": 297358,
+              "6": 4024,
+              "3": 4024,
+              "1": 13449
+            }
+          },
+          "CP.dat": {
+            "rows": 79231,
+            "declared": 79231,
+            "cols": {
+              "14": 78708,
+              "8": 257,
+              "7": 257,
+              "1": 9
+            }
+          },
+          "EC.dat": {
+            "rows": 27,
+            "declared": 27,
+            "cols": {
+              "10": 27
+            }
+          },
+          "EN.dat": {
+            "rows": 153260,
+            "declared": 153260,
+            "cols": {
+              "30": 153260
+            }
+          },
+          "FF.dat": {
+            "rows": 110,
+            "declared": 110,
+            "cols": {
+              "13": 108,
+              "11": 1,
+              "3": 1
+            }
+          },
+          "HS.dat": {
+            "rows": 1337363,
+            "declared": 1337363,
+            "cols": {
+              "6": 1337363
+            }
+          },
+          "LA.dat": {
+            "rows": 9008,
+            "declared": 9008,
+            "cols": {
+              "8": 9008
+            }
+          },
+          "LF.dat": {
+            "rows": 608,
+            "declared": 608,
+            "cols": {
+              "10": 605,
+              "8": 1,
+              "1": 1,
+              "3": 1
+            }
+          },
+          "LM.dat": {
+            "rows": 78999,
+            "declared": 78999,
+            "cols": {
+              "9": 78950,
+              "7": 22,
+              "1": 5,
+              "3": 22
+            }
+          },
+          "LO.dat": {
+            "rows": 185245,
+            "declared": 185245,
+            "cols": {
+              "51": 185245
+            }
+          },
+          "LS.dat": {
+            "rows": 3154,
+            "declared": 3154,
+            "cols": {
+              "8": 3154
+            }
+          },
+          "O2.dat": {
+            "rows": 8200,
+            "declared": 8200,
+            "cols": {
+              "12": 8200
+            }
+          },
+          "OP.dat": {
+            "rows": 886,
+            "declared": 886,
+            "cols": {
+              "10": 886
+            }
+          },
+          "SC.dat": {
+            "rows": 69564,
+            "declared": 69564,
+            "cols": {
+              "9": 69564
+            }
+          },
+          "SF.dat": {
+            "rows": 66618,
+            "declared": 66618,
+            "cols": {
+              "11": 59318,
+              "9": 3066,
+              "3": 3066,
+              "1": 1168
+            }
+          },
+          "a3.dat": {
+            "rows": 10455,
+            "declared": 10455,
+            "cols": {
+              "38": 10455
+            }
+          },
+          "f3.dat": {
+            "rows": 10455,
+            "declared": 10455,
+            "cols": {
+              "31": 10455
+            }
+          },
+          "f5.dat": {
+            "rows": 58,
+            "declared": 58,
+            "cols": {
+              "13": 58
+            }
+          },
+          "f6.dat": {
+            "rows": 59,
+            "declared": 59,
+            "cols": {
+              "17": 59
+            }
+          },
+          "ir.dat": {
+            "rows": 58765,
+            "declared": 58765,
+            "cols": {
+              "14": 58765
+            }
+          },
+          "l3.dat": {
+            "rows": 10455,
+            "declared": 10455,
+            "cols": {
+              "52": 10455
+            }
+          },
+          "l4.dat": {
+            "rows": 16,
+            "declared": 16,
+            "cols": {
+              "17": 16
+            }
+          },
+          "l5.dat": {
+            "rows": 2479,
+            "declared": 2479,
+            "cols": {
+              "12": 2479
+            }
+          },
+          "l6.dat": {
+            "rows": 4,
+            "declared": 4,
+            "cols": {
+              "14": 4
+            }
+          },
+          "lc.dat": {
+            "rows": 1805,
+            "declared": 1805,
+            "cols": {
+              "8": 1805
+            }
+          },
+          "ll.dat": {
+            "rows": 1799,
+            "declared": 1799,
+            "cols": {
+              "7": 1799
+            }
+          },
+          "FR.dat": {
+            "rows": 2237727,
+            "declared": 2237727,
+            "cols": {
+              "30": 2237727
+            }
+          },
+          "EM.dat": {
+            "rows": 6190002,
+            "declared": 6190002,
+            "cols": {
+              "16": 6190002
+            }
+          }
+        }
+      },
+      {
+        "archive": "uls-l-LMpriv-0f8ff0428d39468f2691707a2216adca0151499849d1bdfad0e0be1e1d5b89d7",
+        "tables": {
+          "HD.dat": {
+            "rows": 862107,
+            "declared": 862107,
+            "cols": {
+              "59": 862106,
+              "60": 1
+            }
+          },
+          "AN.dat": {
+            "rows": 2056728,
+            "declared": 2056728,
+            "cols": {
+              "38": 2056728
+            }
+          },
+          "AS.dat": {
+            "rows": 127195,
+            "declared": 127195,
+            "cols": {
+              "9": 127195
+            }
+          },
+          "BF.dat": {
+            "rows": 3247064,
+            "declared": 3247064,
+            "cols": {
+              "13": 3247064
+            }
+          },
+          "CO.dat": {
+            "rows": 545106,
+            "declared": 545106,
+            "cols": {
+              "8": 513163,
+              "6": 7607,
+              "1": 16723,
+              "3": 7609,
+              "2": 3,
+              "9": 1
+            }
+          },
+          "CP.dat": {
+            "rows": 938316,
+            "declared": 938316,
+            "cols": {
+              "14": 926876,
+              "8": 5576,
+              "7": 5576,
+              "1": 286,
+              "15": 2
+            }
+          },
+          "EN.dat": {
+            "rows": 1529090,
+            "declared": 1529090,
+            "cols": {
+              "30": 1529088,
+              "31": 2
+            }
+          },
+          "F2.dat": {
+            "rows": 38711,
+            "declared": 38711,
+            "cols": {
+              "18": 38711
+            }
+          },
+          "FF.dat": {
+            "rows": 16809,
+            "declared": 16809,
+            "cols": {
+              "13": 13622,
+              "11": 1314,
+              "1": 559,
+              "3": 1314
+            }
+          },
+          "HS.dat": {
+            "rows": 7647377,
+            "declared": 7647377,
+            "cols": {
+              "6": 7647377
+            }
+          },
+          "L2.dat": {
+            "rows": 54709,
+            "declared": 54709,
+            "cols": {
+              "15": 54709
+            }
+          },
+          "LA.dat": {
+            "rows": 52094,
+            "declared": 52094,
+            "cols": {
+              "8": 52094
+            }
+          },
+          "LF.dat": {
+            "rows": 16481,
+            "declared": 16481,
+            "cols": {
+              "10": 14656,
+              "8": 789,
+              "1": 247,
+              "3": 789
+            }
+          },
+          "LM.dat": {
+            "rows": 861230,
+            "declared": 861230,
+            "cols": {
+              "9": 860040,
+              "7": 547,
+              "3": 547,
+              "1": 96
+            }
+          },
+          "LO.dat": {
+            "rows": 2009727,
+            "declared": 2009727,
+            "cols": {
+              "51": 2009727
+            }
+          },
+          "LS.dat": {
+            "rows": 48057,
+            "declared": 48057,
+            "cols": {
+              "8": 48057
+            }
+          },
+          "MF.dat": {
+            "rows": 106,
+            "declared": 106,
+            "cols": {
+              "10": 106
+            }
+          },
+          "MK.dat": {
+            "rows": 56,
+            "declared": 56,
+            "cols": {
+              "23": 56
+            }
+          },
+          "O2.dat": {
+            "rows": 19,
+            "declared": 19,
+            "cols": {
+              "12": 19
+            }
+          },
+          "OP.dat": {
+            "rows": 92478,
+            "declared": 92478,
+            "cols": {
+              "10": 91453,
+              "8": 184,
+              "3": 184,
+              "1": 657
+            }
+          },
+          "SC.dat": {
+            "rows": 209338,
+            "declared": 209338,
+            "cols": {
+              "9": 209338
+            }
+          },
+          "SF.dat": {
+            "rows": 169589,
+            "declared": 169589,
+            "cols": {
+              "11": 93935,
+              "9": 16273,
+              "3": 16273,
+              "1": 43107,
+              "12": 1
+            }
+          },
+          "a3.dat": {
+            "rows": 3941,
+            "declared": 3941,
+            "cols": {
+              "38": 3941
+            }
+          },
+          "f3.dat": {
+            "rows": 3941,
+            "declared": 3941,
+            "cols": {
+              "31": 3941
+            }
+          },
+          "f5.dat": {
+            "rows": 8,
+            "declared": 8,
+            "cols": {
+              "13": 8
+            }
+          },
+          "f6.dat": {
+            "rows": 2,
+            "declared": 2,
+            "cols": {
+              "17": 2
+            }
+          },
+          "ir.dat": {
+            "rows": 42124,
+            "declared": 42124,
+            "cols": {
+              "14": 42124
+            }
+          },
+          "l3.dat": {
+            "rows": 3941,
+            "declared": 3941,
+            "cols": {
+              "52": 3941
+            }
+          },
+          "l4.dat": {
+            "rows": 51,
+            "declared": 51,
+            "cols": {
+              "17": 51
+            }
+          },
+          "l5.dat": {
+            "rows": 86,
+            "declared": 86,
+            "cols": {
+              "12": 86
+            }
+          },
+          "l6.dat": {
+            "rows": 18,
+            "declared": 18,
+            "cols": {
+              "14": 18
+            }
+          },
+          "lc.dat": {
+            "rows": 585,
+            "declared": 585,
+            "cols": {
+              "8": 585
+            }
+          },
+          "ll.dat": {
+            "rows": 585,
+            "declared": 585,
+            "cols": {
+              "7": 585
+            }
+          },
+          "FR.dat": {
+            "rows": 5726333,
+            "declared": 5726333,
+            "cols": {
+              "30": 5726333
+            }
+          },
+          "EM.dat": {
+            "rows": 9392561,
+            "declared": 9392561,
+            "cols": {
+              "16": 9392561
+            }
+          }
+        }
+      },
+      {
+        "archive": "uls-l-market-3cb97ded5333acdfd6a9c6a95bc96a771c053e4ad6ee9a1a746a3a9ead40ca88",
+        "tables": {
+          "HD.dat": {
+            "rows": 174518,
+            "declared": 174518,
+            "cols": {
+              "59": 174518
+            }
+          },
+          "AN.dat": {
+            "rows": 14472,
+            "declared": 14472,
+            "cols": {
+              "38": 14472
+            }
+          },
+          "BO.dat": {
+            "rows": 134226,
+            "declared": 134226,
+            "cols": {
+              "9": 134226
+            }
+          },
+          "CO.dat": {
+            "rows": 79231,
+            "declared": 79231,
+            "cols": {
+              "8": 79031,
+              "6": 48,
+              "3": 48,
+              "1": 104
+            }
+          },
+          "EC.dat": {
+            "rows": 18169,
+            "declared": 18169,
+            "cols": {
+              "10": 18169
+            }
+          },
+          "EN.dat": {
+            "rows": 415892,
+            "declared": 415892,
+            "cols": {
+              "30": 415892
+            }
+          },
+          "HS.dat": {
+            "rows": 1386655,
+            "declared": 1386655,
+            "cols": {
+              "6": 1386655
+            }
+          },
+          "IF.dat": {
+            "rows": 4,
+            "declared": 4,
+            "cols": {
+              "9": 4
+            }
+          },
+          "LA.dat": {
+            "rows": 62493,
+            "declared": 62493,
+            "cols": {
+              "8": 62493
+            }
+          },
+          "LF.dat": {
+            "rows": 2,
+            "declared": 2,
+            "cols": {
+              "10": 2
+            }
+          },
+          "LO.dat": {
+            "rows": 19258,
+            "declared": 19258,
+            "cols": {
+              "51": 19258
+            }
+          },
+          "MC.dat": {
+            "rows": 6742549,
+            "declared": 6742549,
+            "cols": {
+              "16": 6742549
+            }
+          },
+          "MF.dat": {
+            "rows": 340358,
+            "declared": 340358,
+            "cols": {
+              "10": 340358
+            }
+          },
+          "MK.dat": {
+            "rows": 174456,
+            "declared": 174456,
+            "cols": {
+              "23": 174456
+            }
+          },
+          "MP.dat": {
+            "rows": 260151,
+            "declared": 260151,
+            "cols": {
+              "15": 260151
+            }
+          },
+          "PC.dat": {
+            "rows": 18,
+            "declared": 18,
+            "cols": {
+              "23": 18
+            }
+          },
+          "RA.dat": {
+            "rows": 9328,
+            "declared": 9328,
+            "cols": {
+              "18": 9328
+            }
+          },
+          "SC.dat": {
+            "rows": 49837,
+            "declared": 49837,
+            "cols": {
+              "9": 49837
+            }
+          },
+          "SF.dat": {
+            "rows": 128443,
+            "declared": 128443,
+            "cols": {
+              "11": 110982,
+              "9": 5815,
+              "1": 5831,
+              "3": 5815
+            }
+          },
+          "TL.dat": {
+            "rows": 345,
+            "declared": 345,
+            "cols": {
+              "12": 345
+            }
+          },
+          "lc.dat": {
+            "rows": 63003,
+            "declared": 63003,
+            "cols": {
+              "8": 63003
+            }
+          },
+          "ll.dat": {
+            "rows": 63002,
+            "declared": 63002,
+            "cols": {
+              "7": 63002
+            }
+          },
+          "FR.dat": {
+            "rows": 10908,
+            "declared": 10908,
+            "cols": {
+              "30": 10908
+            }
+          },
+          "EM.dat": {
+            "rows": 2747,
+            "declared": 2747,
+            "cols": {
+              "16": 2747
+            }
+          }
+        }
+      },
+      {
+        "archive": "uls-l-mdsitfs-d102aa0260e1ee0cce1a85ffe5435c163b69e13b395c53559e44d36c6aee6492",
+        "tables": {
+          "HD.dat": {
+            "rows": 18985,
+            "declared": 18985,
+            "cols": {
+              "59": 18985
+            }
+          },
+          "AN.dat": {
+            "rows": 1079,
+            "declared": 1079,
+            "cols": {
+              "38": 1079
+            }
+          },
+          "BC.dat": {
+            "rows": 4331,
+            "declared": 4331,
+            "cols": {
+              "11": 4331
+            }
+          },
+          "BE.dat": {
+            "rows": 10166,
+            "declared": 10166,
+            "cols": {
+              "9": 10166
+            }
+          },
+          "BF.dat": {
+            "rows": 1166,
+            "declared": 1166,
+            "cols": {
+              "13": 1166
+            }
+          },
+          "CO.dat": {
+            "rows": 10343,
+            "declared": 10343,
+            "cols": {
+              "8": 10339,
+              "6": 2,
+              "3": 2
+            }
+          },
+          "EC.dat": {
+            "rows": 1032,
+            "declared": 1032,
+            "cols": {
+              "10": 1032
+            }
+          },
+          "EN.dat": {
+            "rows": 44658,
+            "declared": 44658,
+            "cols": {
+              "30": 44658
+            }
+          },
+          "F2.dat": {
+            "rows": 3207,
+            "declared": 3207,
+            "cols": {
+              "18": 3207
+            }
+          },
+          "HS.dat": {
+            "rows": 234258,
+            "declared": 234258,
+            "cols": {
+              "6": 234258
+            }
+          },
+          "L2.dat": {
+            "rows": 199,
+            "declared": 199,
+            "cols": {
+              "15": 199
+            }
+          },
+          "LA.dat": {
+            "rows": 16411,
+            "declared": 16411,
+            "cols": {
+              "8": 16411
+            }
+          },
+          "LF.dat": {
+            "rows": 52,
+            "declared": 52,
+            "cols": {
+              "10": 52
+            }
+          },
+          "LO.dat": {
+            "rows": 10045,
+            "declared": 10045,
+            "cols": {
+              "51": 10045
+            }
+          },
+          "MC.dat": {
+            "rows": 1198948,
+            "declared": 1198948,
+            "cols": {
+              "16": 1198948
+            }
+          },
+          "MF.dat": {
+            "rows": 151715,
+            "declared": 151715,
+            "cols": {
+              "10": 151715
+            }
+          },
+          "MH.dat": {
+            "rows": 63389,
+            "declared": 63389,
+            "cols": {
+              "8": 63389
+            }
+          },
+          "MK.dat": {
+            "rows": 18968,
+            "declared": 18968,
+            "cols": {
+              "23": 18968
+            }
+          },
+          "MP.dat": {
+            "rows": 3118,
+            "declared": 3118,
+            "cols": {
+              "15": 3118
+            }
+          },
+          "SC.dat": {
+            "rows": 15605,
+            "declared": 15605,
+            "cols": {
+              "9": 15605
+            }
+          },
+          "SF.dat": {
+            "rows": 4600,
+            "declared": 4600,
+            "cols": {
+              "11": 4158,
+              "9": 164,
+              "1": 114,
+              "3": 164
+            }
+          },
+          "lc.dat": {
+            "rows": 5651,
+            "declared": 5651,
+            "cols": {
+              "8": 5651
+            }
+          },
+          "ll.dat": {
+            "rows": 5651,
+            "declared": 5651,
+            "cols": {
+              "7": 5651
+            }
+          },
+          "FR.dat": {
+            "rows": 3310,
+            "declared": 3310,
+            "cols": {
+              "30": 3310
+            }
+          },
+          "EM.dat": {
+            "rows": 5570,
+            "declared": 5570,
+            "cols": {
+              "16": 5570
+            }
+          }
+        }
+      },
+      {
+        "archive": "uls-l-micro-3ec6c49d3d4bfc34ea868d5df2e1c13d1a583cb43887d289c88f06bd07a08fb3",
+        "tables": {
+          "HD.dat": {
+            "rows": 367974,
+            "declared": 367974,
+            "cols": {
+              "59": 367974
+            }
+          },
+          "AN.dat": {
+            "rows": 1476616,
+            "declared": 1476616,
+            "cols": {
+              "38": 1476616
+            }
+          },
+          "AS.dat": {
+            "rows": 3573,
+            "declared": 3573,
+            "cols": {
+              "9": 3573
+            }
+          },
+          "BC.dat": {
+            "rows": 35128,
+            "declared": 35128,
+            "cols": {
+              "11": 35128
+            }
+          },
+          "BF.dat": {
+            "rows": 2698235,
+            "declared": 2698235,
+            "cols": {
+              "13": 2698235
+            }
+          },
+          "CO.dat": {
+            "rows": 949990,
+            "declared": 949990,
+            "cols": {
+              "8": 949987,
+              "6": 1,
+              "1": 1,
+              "3": 1
+            }
+          },
+          "CP.dat": {
+            "rows": 74365,
+            "declared": 74365,
+            "cols": {
+              "14": 62119,
+              "8": 6082,
+              "7": 6082,
+              "1": 82
+            }
+          },
+          "CS.dat": {
+            "rows": 53042,
+            "declared": 53042,
+            "cols": {
+              "12": 53042
+            }
+          },
+          "EC.dat": {
+            "rows": 4,
+            "declared": 4,
+            "cols": {
+              "10": 4
+            }
+          },
+          "EN.dat": {
+            "rows": 708716,
+            "declared": 708716,
+            "cols": {
+              "30": 708716
+            }
+          },
+          "F2.dat": {
+            "rows": 91600,
+            "declared": 91600,
+            "cols": {
+              "18": 91600
+            }
+          },
+          "FF.dat": {
+            "rows": 23233,
+            "declared": 23233,
+            "cols": {
+              "11": 731,
+              "1": 501,
+              "3": 731,
+              "13": 21270
+            }
+          },
+          "HS.dat": {
+            "rows": 4971276,
+            "declared": 4971276,
+            "cols": {
+              "6": 4971276
+            }
+          },
+          "L2.dat": {
+            "rows": 7672,
+            "declared": 7672,
+            "cols": {
+              "15": 7672
+            }
+          },
+          "LA.dat": {
+            "rows": 25444,
+            "declared": 25444,
+            "cols": {
+              "8": 25444
+            }
+          },
+          "LF.dat": {
+            "rows": 36183,
+            "declared": 36183,
+            "cols": {
+              "10": 36105,
+              "8": 29,
+              "1": 20,
+              "3": 29
+            }
+          },
+          "LM.dat": {
+            "rows": 5756,
+            "declared": 5756,
+            "cols": {
+              "9": 5728,
+              "7": 14,
+              "3": 14
+            }
+          },
+          "LO.dat": {
+            "rows": 927165,
+            "declared": 927165,
+            "cols": {
+              "51": 927165
+            }
+          },
+          "LS.dat": {
+            "rows": 3692,
+            "declared": 3692,
+            "cols": {
+              "8": 3692
+            }
+          },
+          "MF.dat": {
+            "rows": 356,
+            "declared": 356,
+            "cols": {
+              "10": 356
+            }
+          },
+          "MK.dat": {
+            "rows": 4180,
+            "declared": 4180,
+            "cols": {
+              "23": 4180
+            }
+          },
+          "MW.dat": {
+            "rows": 362233,
+            "declared": 362233,
+            "cols": {
+              "14": 362233
+            }
+          },
+          "OP.dat": {
+            "rows": 2367,
+            "declared": 2367,
+            "cols": {
+              "10": 2347,
+              "8": 8,
+              "3": 8,
+              "1": 4
+            }
+          },
+          "PA.dat": {
+            "rows": 690584,
+            "declared": 690584,
+            "cols": {
+              "24": 690584
+            }
+          },
+          "RC.dat": {
+            "rows": 15,
+            "declared": 15,
+            "cols": {
+              "14": 15
+            }
+          },
+          "SC.dat": {
+            "rows": 116755,
+            "declared": 116755,
+            "cols": {
+              "9": 116755
+            }
+          },
+          "SF.dat": {
+            "rows": 122791,
+            "declared": 122791,
+            "cols": {
+              "11": 104854,
+              "9": 7880,
+              "1": 2176,
+              "3": 7880,
+              "12": 1
+            }
+          },
+          "SG.dat": {
+            "rows": 709179,
+            "declared": 709179,
+            "cols": {
+              "15": 709179
+            }
+          },
+          "a3.dat": {
+            "rows": 4788,
+            "declared": 4788,
+            "cols": {
+              "38": 4788
+            }
+          },
+          "f3.dat": {
+            "rows": 4788,
+            "declared": 4788,
+            "cols": {
+              "31": 4788
+            }
+          },
+          "f5.dat": {
+            "rows": 193,
+            "declared": 193,
+            "cols": {
+              "13": 193
+            }
+          },
+          "f6.dat": {
+            "rows": 334,
+            "declared": 334,
+            "cols": {
+              "17": 308,
+              "15": 13,
+              "3": 13
+            }
+          },
+          "ir.dat": {
+            "rows": 259295,
+            "declared": 259295,
+            "cols": {
+              "14": 259295
+            }
+          },
+          "lc.dat": {
+            "rows": 2380,
+            "declared": 2380,
+            "cols": {
+              "8": 2380
+            }
+          },
+          "ll.dat": {
+            "rows": 2380,
+            "declared": 2380,
+            "cols": {
+              "7": 2380
+            }
+          },
+          "p2.dat": {
+            "rows": 4788,
+            "declared": 4788,
+            "cols": {
+              "24": 4788
+            }
+          },
+          "tp.dat": {
+            "rows": 92600,
+            "declared": 92600,
+            "cols": {
+              "14": 90954,
+              "11": 639,
+              "1": 368,
+              "4": 639
+            }
+          },
+          "FR.dat": {
+            "rows": 3047378,
+            "declared": 3047378,
+            "cols": {
+              "30": 3047378
+            }
+          },
+          "EM.dat": {
+            "rows": 3510598,
+            "declared": 3510598,
+            "cols": {
+              "16": 3510598
+            }
+          }
+        }
+      },
+      {
+        "archive": "uls-l-paging-0dc31bf41d7b2f84eb857e6c30866bd4ab5e5edd34c3531e5894297d04c5bfec",
+        "tables": {
+          "HD.dat": {
+            "rows": 9604,
+            "declared": 9604,
+            "cols": {
+              "59": 9604
+            }
+          },
+          "AN.dat": {
+            "rows": 36108,
+            "declared": 36108,
+            "cols": {
+              "38": 36108
+            }
+          },
+          "BF.dat": {
+            "rows": 39757,
+            "declared": 39757,
+            "cols": {
+              "13": 39757
+            }
+          },
+          "CO.dat": {
+            "rows": 8283,
+            "declared": 8283,
+            "cols": {
+              "8": 8283
+            }
+          },
+          "CP.dat": {
+            "rows": 7791,
+            "declared": 7791,
+            "cols": {
+              "14": 7781,
+              "8": 5,
+              "7": 5
+            }
+          },
+          "EN.dat": {
+            "rows": 17235,
+            "declared": 17235,
+            "cols": {
+              "30": 17235
+            }
+          },
+          "FF.dat": {
+            "rows": 80,
+            "declared": 80,
+            "cols": {
+              "13": 76,
+              "11": 2,
+              "3": 2
+            }
+          },
+          "HS.dat": {
+            "rows": 123433,
+            "declared": 123433,
+            "cols": {
+              "6": 123433
+            }
+          },
+          "LA.dat": {
+            "rows": 769,
+            "declared": 769,
+            "cols": {
+              "8": 769
+            }
+          },
+          "LF.dat": {
+            "rows": 17,
+            "declared": 17,
+            "cols": {
+              "10": 15,
+              "8": 1,
+              "3": 1
+            }
+          },
+          "LO.dat": {
+            "rows": 31951,
+            "declared": 31951,
+            "cols": {
+              "51": 31951
+            }
+          },
+          "LS.dat": {
+            "rows": 19,
+            "declared": 19,
+            "cols": {
+              "8": 19
+            }
+          },
+          "PC.dat": {
+            "rows": 1129,
+            "declared": 1129,
+            "cols": {
+              "23": 1129
+            }
+          },
+          "RA.dat": {
+            "rows": 315589,
+            "declared": 315589,
+            "cols": {
+              "18": 315589
+            }
+          },
+          "SC.dat": {
+            "rows": 628,
+            "declared": 628,
+            "cols": {
+              "9": 628
+            }
+          },
+          "SF.dat": {
+            "rows": 3267,
+            "declared": 3267,
+            "cols": {
+              "11": 3121,
+              "9": 54,
+              "1": 38,
+              "3": 54
+            }
+          },
+          "a3.dat": {
+            "rows": 5647,
+            "declared": 5647,
+            "cols": {
+              "38": 5647
+            }
+          },
+          "f3.dat": {
+            "rows": 5647,
+            "declared": 5647,
+            "cols": {
+              "31": 5647
+            }
+          },
+          "f5.dat": {
+            "rows": 31,
+            "declared": 31,
+            "cols": {
+              "13": 31
+            }
+          },
+          "l3.dat": {
+            "rows": 5647,
+            "declared": 5647,
+            "cols": {
+              "52": 5647
+            }
+          },
+          "l4.dat": {
+            "rows": 25,
+            "declared": 25,
+            "cols": {
+              "17": 25
+            }
+          },
+          "l5.dat": {
+            "rows": 10,
+            "declared": 10,
+            "cols": {
+              "12": 10
+            }
+          },
+          "l6.dat": {
+            "rows": 10,
+            "declared": 10,
+            "cols": {
+              "14": 10
+            }
+          },
+          "lc.dat": {
+            "rows": 441,
+            "declared": 441,
+            "cols": {
+              "8": 441
+            }
+          },
+          "ll.dat": {
+            "rows": 441,
+            "declared": 441,
+            "cols": {
+              "7": 441
+            }
+          },
+          "FR.dat": {
+            "rows": 42052,
+            "declared": 42052,
+            "cols": {
+              "30": 42052
+            }
+          },
+          "EM.dat": {
+            "rows": 95051,
+            "declared": 95051,
+            "cols": {
+              "16": 95051
+            }
+          }
+        }
+      },
+      {
+        "archive": "uls-l-ship-ad76cfb58b1976164bd5a451c4094ed8ae61b43e0e01646037aa9fc854957a98",
+        "tables": {
+          "HD.dat": {
+            "rows": 403520,
+            "declared": 403520,
+            "cols": {
+              "59": 403519,
+              "60": 1
+            }
+          },
+          "CO.dat": {
+            "rows": 377,
+            "declared": 377,
+            "cols": {
+              "8": 373,
+              "6": 2,
+              "3": 2
+            }
+          },
+          "EN.dat": {
+            "rows": 403520,
+            "declared": 403520,
+            "cols": {
+              "30": 403519,
+              "32": 1
+            }
+          },
+          "HS.dat": {
+            "rows": 1196348,
+            "declared": 1196348,
+            "cols": {
+              "6": 1196348
+            }
+          },
+          "LA.dat": {
+            "rows": 616,
+            "declared": 616,
+            "cols": {
+              "8": 616
+            }
+          },
+          "SE.dat": {
+            "rows": 369,
+            "declared": 369,
+            "cols": {
+              "42": 369
+            }
+          },
+          "SH.dat": {
+            "rows": 403519,
+            "declared": 403519,
+            "cols": {
+              "27": 403519
+            }
+          },
+          "SR.dat": {
+            "rows": 133060,
+            "declared": 133060,
+            "cols": {
+              "21": 133060
+            }
+          },
+          "SV.dat": {
+            "rows": 1070,
+            "declared": 1070,
+            "cols": {
+              "7": 681,
+              "1": 389
+            }
+          }
+        }
+      }
+    ],
+    "application_archives": [
+      {
+        "archive": "uls-a-aatc-e78ba4af5ba53debe9c444565be1a3589c1cd050cf56bc70332b66b3b3079544",
+        "total_rows": 14508961,
+        "tables": {
+          "AD.dat": 138378,
+          "AT.dat": 118583,
+          "BD.dat": 8380,
+          "CD.dat": 870,
+          "CF.dat": 1198645,
+          "CO.dat": 59731,
+          "EC.dat": 3017,
+          "EN.dat": 385036,
+          "HD.dat": 138378,
+          "HS.dat": 1077685,
+          "MC.dat": 8617976,
+          "MF.dat": 35173,
+          "MK.dat": 20511,
+          "MP.dat": 2549840,
+          "RI.dat": 4951,
+          "SC.dat": 1026,
+          "SF.dat": 11565,
+          "TA.dat": 139216
+        }
+      },
+      {
+        "archive": "uls-a-aircr-86dbee664de64e5bbd2740ea62d4573ea415cb18eeca81f15067404f11e54643",
+        "total_rows": 1620395,
+        "tables": {
+          "AC.dat": 204521,
+          "AD.dat": 207384,
+          "AT.dat": 3995,
+          "CO.dat": 42,
+          "EN.dat": 207384,
+          "HD.dat": 207384,
+          "HS.dat": 784999,
+          "SC.dat": 4506,
+          "SF.dat": 180
+        }
+      },
+      {
+        "archive": "uls-a-amat-a579db1a1146985d2e642ab315a21a9736295c5f9c44d4a5e08b6d2b630de568",
+        "total_rows": 28854499,
+        "tables": {
+          "AD.dat": 3438068,
+          "AM.dat": 3307289,
+          "AT.dat": 16758,
+          "CO.dat": 864,
+          "EN.dat": 3438068,
+          "HD.dat": 3438068,
+          "HS.dat": 14308012,
+          "SC.dat": 11386,
+          "SF.dat": 78,
+          "VC.dat": 895908
+        }
+      },
+      {
+        "archive": "uls-a-cell-640870d9b4a81931cb9a297568587cd137fcff94d7a0bb215923d765ae652a68",
+        "total_rows": 2875330,
+        "tables": {
+          "AD.dat": 99721,
+          "AN.dat": 189340,
+          "AT.dat": 76225,
+          "CF.dat": 21802,
+          "CO.dat": 536,
+          "CP.dat": 4001,
+          "EN.dat": 144118,
+          "FR.dat": 184559,
+          "HD.dat": 99721,
+          "HS.dat": 376042,
+          "LO.dat": 75041,
+          "MK.dat": 40438,
+          "RA.dat": 1513449,
+          "SC.dat": 7306,
+          "SF.dat": 32660,
+          "SI.dat": 333,
+          "ST.dat": 752,
+          "UA.dat": 9286
+        }
+      },
+      {
+        "archive": "uls-a-coast-6523dd7c69fe52f1d6da629001cb946e85f805f17ba19c87f5f89e9ee4b9dc90",
+        "total_rows": 1724347,
+        "tables": {
+          "AD.dat": 103732,
+          "AN.dat": 24374,
+          "AT.dat": 21672,
+          "CF.dat": 5987,
+          "CG.dat": 98868,
+          "CO.dat": 390,
+          "CP.dat": 13026,
+          "EM.dat": 60324,
+          "EN.dat": 183365,
+          "FR.dat": 56995,
+          "FT.dat": 3980,
+          "HD.dat": 103732,
+          "HS.dat": 962490,
+          "LO.dat": 25373,
+          "OP.dat": 550,
+          "RZ.dat": 132,
+          "SC.dat": 17469,
+          "SF.dat": 23652,
+          "ir.dat": 18236
+        }
+      },
+      {
+        "archive": "uls-a-frc-0f135273df05bdce8122b92c197abc2a38cbad15c17ab90dbe0b690a7bc8e330",
+        "total_rows": 5952968,
+        "tables": {
+          "AD.dat": 635965,
+          "AT.dat": 6023,
+          "CO.dat": 130,
+          "EN.dat": 635973,
+          "FA.dat": 630308,
+          "HD.dat": 635969,
+          "HS.dat": 3227227,
+          "IA.dat": 24246,
+          "SC.dat": 157104,
+          "SF.dat": 23
+        }
+      },
+      {
+        "archive": "uls-a-gmrs-d034fe2a9d29370836eaa3f5db0d8d4975b6d7236f1ae520cc546363bff44b02",
+        "total_rows": 8027226,
+        "tables": {
+          "AD.dat": 816189,
+          "AT.dat": 8337,
+          "CO.dat": 152,
+          "EN.dat": 816190,
+          "HD.dat": 816189,
+          "HS.dat": 4936485,
+          "SC.dat": 632502,
+          "SF.dat": 1182
+        }
+      },
+      {
+        "archive": "uls-a-lease-608-117e1b69ea534cca8f5bf4dff60a786956bf5bfafff421e8222648b8710bd808",
+        "total_rows": 39019263,
+        "tables": {
+          "A2.dat": 280,
+          "AD.dat": 48907,
+          "AN.dat": 9474,
+          "AT.dat": 44433,
+          "BD.dat": 13625,
+          "CD.dat": 32,
+          "CF.dat": 168993,
+          "CO.dat": 1344,
+          "EC.dat": 3268,
+          "EN.dat": 217555,
+          "FR.dat": 8166,
+          "HD.dat": 48907,
+          "HS.dat": 311958,
+          "L2.dat": 1599,
+          "LC.dat": 18195,
+          "LD.dat": 130949,
+          "LO.dat": 11078,
+          "MC.dat": 36364769,
+          "MF.dat": 20247,
+          "MK.dat": 144613,
+          "MP.dat": 1399254,
+          "RI.dat": 142,
+          "SC.dat": 28,
+          "SF.dat": 6295,
+          "SG.dat": 4737,
+          "TA.dat": 40415
+        }
+      },
+      {
+        "archive": "uls-a-lease-789170fb7ed1b049cfbbbb9ac33efaee805b207883dcc79085f0a73b96ffd390",
+        "total_rows": 15816,
+        "tables": {
+          "A2.dat": 999,
+          "AD.dat": 1000,
+          "AT.dat": 5363,
+          "CO.dat": 3,
+          "EN.dat": 1781,
+          "HD.dat": 1000,
+          "HS.dat": 5670
+        }
+      },
+      {
+        "archive": "uls-a-LMbcast-d08d0ee854648fed2b90b6f787387d0d403ffac9deba8f0df74f227468a1a7ce",
+        "total_rows": 422860,
+        "tables": {
+          "AD.dat": 35352,
+          "AN.dat": 4967,
+          "AS.dat": 231,
+          "AT.dat": 2960,
+          "BC.dat": 18788,
+          "CF.dat": 2692,
+          "CO.dat": 1119,
+          "CP.dat": 4789,
+          "EM.dat": 22316,
+          "EN.dat": 66031,
+          "FC.dat": 923,
+          "FR.dat": 18574,
+          "HD.dat": 35352,
+          "HS.dat": 190601,
+          "LM.dat": 4773,
+          "LO.dat": 5116,
+          "OP.dat": 198,
+          "SC.dat": 4507,
+          "SF.dat": 3237,
+          "ir.dat": 334
+        }
+      },
+      {
+        "archive": "uls-a-LMcomm-ab15fdd4a08c10e6ca3d1f3a3fbb5cccde00915a2959da2f7e2088732952bd1c",
+        "total_rows": 44220650,
+        "tables": {
+          "AD.dat": 649797,
+          "AN.dat": 89976,
+          "AS.dat": 13267,
+          "AT.dat": 185483,
+          "CF.dat": 111832,
+          "CO.dat": 32503,
+          "CP.dat": 51479,
+          "EM.dat": 23449205,
+          "EN.dat": 988441,
+          "FC.dat": 42048,
+          "FR.dat": 8024631,
+          "HD.dat": 649797,
+          "HS.dat": 8418919,
+          "LM.dat": 446089,
+          "LO.dat": 88730,
+          "OP.dat": 484,
+          "SC.dat": 555018,
+          "SF.dat": 374109,
+          "ir.dat": 48842
+        }
+      },
+      {
+        "archive": "uls-a-LMpriv-5b6625af9b4f4672de42c76bd9eb9acbf9e9e475e1004538a483d8b1909a6743",
+        "total_rows": 61769732,
+        "tables": {
+          "A2.dat": 13192,
+          "AD.dat": 2871147,
+          "AN.dat": 1334559,
+          "AS.dat": 447148,
+          "AT.dat": 564399,
+          "CF.dat": 2548162,
+          "CO.dat": 362758,
+          "CP.dat": 792970,
+          "EM.dat": 10660473,
+          "EN.dat": 5161959,
+          "F2.dat": 50433,
+          "FC.dat": 637744,
+          "FR.dat": 5284435,
+          "HD.dat": 2871148,
+          "HS.dat": 23851446,
+          "L2.dat": 74476,
+          "LM.dat": 1677248,
+          "LO.dat": 1375112,
+          "MF.dat": 137,
+          "MK.dat": 396,
+          "OP.dat": 14990,
+          "SC.dat": 713474,
+          "SF.dat": 420905,
+          "ir.dat": 41021
+        }
+      },
+      {
+        "archive": "uls-a-market-7d3d0f1543344f0a4739dcbaac733267471d0d6f793b9f43090cc99e1b06842f",
+        "total_rows": 4656451,
+        "tables": {
+          "AD.dat": 405635,
+          "AG.dat": 1242,
+          "AN.dat": 1466,
+          "AP.dat": 3407,
+          "AT.dat": 405237,
+          "BT.dat": 249,
+          "CD.dat": 1238,
+          "CF.dat": 93260,
+          "CO.dat": 59887,
+          "EM.dat": 6456,
+          "EN.dat": 779985,
+          "FR.dat": 2729,
+          "HD.dat": 405635,
+          "HS.dat": 1760542,
+          "LO.dat": 6171,
+          "MC.dat": 31469,
+          "MF.dat": 6799,
+          "MK.dat": 487424,
+          "MP.dat": 56,
+          "PC.dat": 138,
+          "RA.dat": 21712,
+          "RI.dat": 16661,
+          "SC.dat": 70845,
+          "SF.dat": 88208
+        }
+      },
+      {
+        "archive": "uls-a-mdsitfs-e6b7bb5d08354bb464fd47f86e611404dd0b93b8174c699db2735f69813876de",
+        "total_rows": 1451780,
+        "tables": {
+          "AD.dat": 40899,
+          "AG.dat": 1841,
+          "AN.dat": 1474,
+          "AP.dat": 3855,
+          "AT.dat": 33214,
+          "BC.dat": 15944,
+          "BE.dat": 23260,
+          "BT.dat": 30,
+          "CF.dat": 3979,
+          "CO.dat": 4642,
+          "EM.dat": 6041,
+          "EN.dat": 84636,
+          "F2.dat": 4626,
+          "FR.dat": 4647,
+          "HD.dat": 40899,
+          "HS.dat": 229696,
+          "L2.dat": 435,
+          "LO.dat": 875,
+          "MC.dat": 740050,
+          "ME.dat": 3584,
+          "MF.dat": 15568,
+          "MH.dat": 126897,
+          "MK.dat": 48536,
+          "MP.dat": 376,
+          "SC.dat": 6648,
+          "SF.dat": 9128
+        }
+      },
+      {
+        "archive": "uls-a-micro-9942fa5a6dc72f149c74e69b1391e94f272edeb9b342d5a00f284a9afc4a82ad",
+        "total_rows": 47748759,
+        "tables": {
+          "A2.dat": 148979,
+          "AD.dat": 2168512,
+          "AN.dat": 2264392,
+          "AS.dat": 3751,
+          "AT.dat": 1342223,
+          "BC.dat": 62117,
+          "CF.dat": 2482371,
+          "CO.dat": 146504,
+          "CP.dat": 128092,
+          "CS.dat": 76,
+          "EM.dat": 5243840,
+          "EN.dat": 3971532,
+          "F2.dat": 148610,
+          "FC.dat": 593829,
+          "FF.dat": 154,
+          "FR.dat": 4590849,
+          "HD.dat": 2168512,
+          "HS.dat": 16724787,
+          "L2.dat": 162652,
+          "LF.dat": 38774,
+          "LM.dat": 5956,
+          "LO.dat": 1319883,
+          "LS.dat": 5154,
+          "MK.dat": 4452,
+          "MW.dat": 22004,
+          "OP.dat": 164,
+          "PA.dat": 1053855,
+          "RC.dat": 1884,
+          "SC.dat": 328557,
+          "SF.dat": 233766,
+          "SG.dat": 1961129,
+          "ir.dat": 276678,
+          "tp.dat": 144721
+        }
+      },
+      {
+        "archive": "uls-a-paging-a095ff08bf8f617269c6592d3194f9ff484dccedbf8a88256e2284598f5548b8",
+        "total_rows": 577771,
+        "tables": {
+          "AD.dat": 39569,
+          "AN.dat": 14844,
+          "AT.dat": 11019,
+          "CF.dat": 3073,
+          "CO.dat": 466,
+          "CP.dat": 1928,
+          "EM.dat": 30081,
+          "EN.dat": 68603,
+          "FR.dat": 18808,
+          "HD.dat": 39569,
+          "HS.dat": 176090,
+          "LO.dat": 12109,
+          "PC.dat": 1836,
+          "RA.dat": 154347,
+          "SC.dat": 1771,
+          "SF.dat": 3658
+        }
+      },
+      {
+        "archive": "uls-a-ship-266478e74990587efd840380563c4a7800ecf265cee742c70bb63cc97a2caad1",
+        "total_rows": 2453457,
+        "tables": {
+          "AD.dat": 234556,
+          "AT.dat": 5381,
+          "CO.dat": 89,
+          "EN.dat": 234556,
+          "HD.dat": 234556,
+          "HS.dat": 1305798,
+          "SC.dat": 8079,
+          "SE.dat": 518,
+          "SF.dat": 1178,
+          "SH.dat": 232681,
+          "SR.dat": 194675,
+          "SV.dat": 1390
+        }
+      },
+      {
+        "archive": "uls-a-tower-3d2ac6fe4ec2bcb558d0084044ff92289ea4d430183a64497ae526d76308cdc0",
+        "total_rows": 8730425,
+        "tables": {
+          "AT.dat": 60718,
+          "CO.dat": 1500161,
+          "EC.dat": 233731,
+          "EN.dat": 2788733,
+          "HS.dat": 2504123,
+          "RA.dat": 1480890,
+          "RE.dat": 109137,
+          "RS.dat": 36172,
+          "SC.dat": 16760
+        }
+      },
+      {
+        "archive": "uls-a-um-2c0e1d09360393460949711a730a6be9c33c0a2ca758f0b2eba618fa88add3cf",
+        "total_rows": 845,
+        "tables": {
+          "A4.dat": 88,
+          "C1.dat": 4,
+          "CH.dat": 386,
+          "EV.dat": 73,
+          "L1.dat": 63,
+          "NA.dat": 120,
+          "RD.dat": 60,
+          "VN.dat": 51
+        }
+      }
+    ],
+    "other_uls_archives": [
+      {
+        "archive": "uls-d-tower-7b84b8a46fc127883f8c0894ff26993ac6a7fa29af75706da33907f78b57d0c5",
+        "total_rows": 3441025,
+        "tables": {
+          "DE.dat": 1095114,
+          "DP.dat": 1765883,
+          "DR.dat": 580028
+        }
+      },
+      {
+        "archive": "uls-owner-bd17c7358d8ce8ccb7981fd9057801dd067fac39435944db41ae4503e2fdd89e",
+        "total_rows": 275513,
+        "tables": {
+          "_A.dat": 5073,
+          "_D.dat": 50762,
+          "_F.dat": 14102,
+          "_H.dat": 169921,
+          "_O.dat": 18191,
+          "_T.dat": 17464
+        }
+      },
+      {
+        "archive": "uls-r-tower-753ccc438e0ad350d5e7b563d12fcf2152d3701efae5e679ef5ba574076b473f",
+        "total_rows": 1128917,
+        "tables": {
+          "CO.dat": 203370,
+          "EN.dat": 374478,
+          "HS.dat": 325143,
+          "RA.dat": 198135,
+          "RE.dat": 23489,
+          "SC.dat": 4302
+        }
+      },
+      {
+        "archive": "uls-vs-market-b280177b2addc4a1eb61c7d40054d1b833bde08beac21f5eec0c93b32b30ab5f",
+        "total_rows": 95500,
+        "tables": {
+          "EN.dat": 19100,
+          "FR.dat": 19100,
+          "HD.dat": 19100,
+          "MK.dat": 19100,
+          "vs.dat": 19100
+        }
+      },
+      {
+        "archive": "uls-vs-site-0e6cac996f717d78745509ab7a3561f3c9f92db2e8bbb2bcfe0986865d51a18c",
+        "total_rows": 1481694,
+        "tables": {
+          "AN.dat": 246949,
+          "EN.dat": 246949,
+          "FR.dat": 246949,
+          "HD.dat": 246949,
+          "LO.dat": 246949,
+          "vs.dat": 246949
+        }
+      }
+    ]
+  },
+  "us_lms": {
+    "member_dat_count": 156,
+    "facility_total": 182030,
+    "facility_unique_ids": 182030,
+    "facility_missing_id": 0,
+    "facility_dup_id": 0,
+    "facility_status_counts": {
+      "UNKNO": 20514,
+      "LICEN": 32739,
+      "LICSL": 579,
+      "LICAN": 11660,
+      "PRCAN": 12423,
+      "CPOFF": 1733,
+      "FVOID": 26432,
+      "LICRP": 120,
+      "CPAPP": 71951,
+      "INTOP": 3,
+      "EXPER": 3875,
+      "CPIDL": 1
+    },
+    "facility_service_counts": {
+      "323": 44651,
+      "FM": 24477,
+      "FX": 23374,
+      "AM": 15297,
+      "LPT": 4503,
+      "LPX": 4115,
+      "LPA": 9530,
+      "FA": 5057,
+      "DCA": 2385,
+      "DTV": 4900,
+      "ACA": 74,
+      "LPD": 9336,
+      "FB": 969,
+      "TV": 239,
+      "TX": 2,
+      "FL": 7828,
+      "FR": 5658,
+      "DTS": 148,
+      "323E": 19487
+    },
+    "facility_with_channel": 39825,
+    "facility_freq_unit_and_status": {
+      "non_int_or_nonpos": 21,
+      "blank": 107422,
+      "mhz_inferred": 57604,
+      "khz_inferred": 16983
+    },
+    "facility_freq_precision": {
+      "1": 68970,
+      "0": 5610,
+      "8+": 7
+    },
+    "facility_discrete_frequencies": {
+      "unique_keys": 399,
+      "total_records": 74587,
+      "quantiles": {
+        "min": 1,
+        "p50": 72,
+        "p90": 537,
+        "p95": 614,
+        "p99": 714,
+        "p99_9": 866,
+        "max": 1123
+      },
+      "histogram": {
+        "1": 9,
+        "2_5": 38,
+        "6_20": 81,
+        "21_100": 94,
+        "101_1000": 176,
+        "1001_10000": 1,
+        "gt_10000": 0
+      }
+    },
+    "app_antenna_frequency_rows": 345241,
+    "app_antenna_frequency_missing_key": 0,
+    "app_antenna_frequency_dup_key": 0,
+    "app_antenna_frequency_status": {
+      "blank": 344860,
+      "ok": 381
+    },
+    "app_antenna_frequency_precision": {
+      "none": 344860,
+      "0": 381
+    },
+    "app_antenna_frequency_discrete": {
+      "unique_keys": 61,
+      "total_records": 381,
+      "quantiles": {
+        "min": 1,
+        "p50": 5,
+        "p90": 11,
+        "p95": 15,
+        "p99": 17,
+        "p99_9": 17,
+        "max": 18
+      },
+      "histogram": {
+        "1": 6,
+        "2_5": 25,
+        "6_20": 30,
+        "21_100": 0,
+        "101_1000": 0,
+        "1001_10000": 0,
+        "gt_10000": 0
+      }
+    },
+    "app_antenna_frequency_active_discrete": {
+      "unique_keys": 61,
+      "total_records": 381,
+      "quantiles": {
+        "min": 1,
+        "p50": 5,
+        "p90": 11,
+        "p95": 15,
+        "p99": 17,
+        "p99_9": 17,
+        "max": 18
+      },
+      "histogram": {
+        "1": 6,
+        "2_5": 25,
+        "6_20": 30,
+        "21_100": 0,
+        "101_1000": 0,
+        "1001_10000": 0,
+        "gt_10000": 0
+      }
+    },
+    "app_location_rows": 409862,
+    "app_location_with_lat_lon_dms": 403540,
+    "app_antenna_rows": 345242,
+    "app_dtv_channel_assignment_rows": 3331,
+    "fm_allotment_rows": 15275,
+    "unresolved_schema_notes": [
+      "facility.dat frequency column mixes units by service (AM in kHz e.g. 530-1700 vs FM in MHz); TV relies primarily on channel.",
+      "LMS records use ^|-delimited terminators with embedded newlines inside text columns and a trailing empty field after final |."
+    ],
+    "tables": {
+      "ancillary_service_revenue.dat": {
+        "bytes": 733111,
+        "rows": 3746,
+        "header_cols": 11,
+        "non_utf8": 0,
+        "col_hist": {
+          "11": 3746
+        }
+      },
+      "annual_dtv_ancillary_service.dat": {
+        "bytes": 3468608,
+        "rows": 34765,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 34765
+        }
+      },
+      "antenna_major_lobe.dat": {
+        "bytes": 3120837,
+        "rows": 24305,
+        "header_cols": 7,
+        "non_utf8": 0,
+        "col_hist": {
+          "7": 24305
+        }
+      },
+      "app_am_antenna.dat": {
+        "bytes": 26051969,
+        "rows": 87623,
+        "header_cols": 47,
+        "non_utf8": 0,
+        "col_hist": {
+          "47": 87623
+        }
+      },
+      "app_am_augmentation.dat": {
+        "bytes": 14523621,
+        "rows": 82247,
+        "header_cols": 11,
+        "non_utf8": 0,
+        "col_hist": {
+          "11": 82247
+        }
+      },
+      "app_am_tower.dat": {
+        "bytes": 31555762,
+        "rows": 144639,
+        "header_cols": 27,
+        "non_utf8": 0,
+        "col_hist": {
+          "27": 144639
+        }
+      },
+      "app_antenna.dat": {
+        "bytes": 67254082,
+        "rows": 345242,
+        "header_cols": 50,
+        "non_utf8": 0,
+        "col_hist": {
+          "50": 345242
+        }
+      },
+      "app_antenna_elevation_pattern.dat": {
+        "bytes": 446513362,
+        "rows": 3020787,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 3020787
+        }
+      },
+      "app_antenna_field_value.dat": {
+        "bytes": 460465115,
+        "rows": 3551502,
+        "header_cols": 14,
+        "non_utf8": 0,
+        "col_hist": {
+          "14": 3551502
+        }
+      },
+      "app_antenna_frequency.dat": {
+        "bytes": 48596326,
+        "rows": 345241,
+        "header_cols": 27,
+        "non_utf8": 0,
+        "col_hist": {
+          "27": 345241
+        }
+      },
+      "app_contact_rep.dat": {
+        "bytes": 350901182,
+        "rows": 1517965,
+        "header_cols": 30,
+        "non_utf8": 0,
+        "col_hist": {
+          "30": 1517965
+        }
+      },
+      "app_control_point.dat": {
+        "bytes": 2604281,
+        "rows": 26491,
+        "header_cols": 13,
+        "non_utf8": 0,
+        "col_hist": {
+          "13": 26491
+        }
+      },
+      "app_dtv_channel_assignment.dat": {
+        "bytes": 505240,
+        "rows": 3331,
+        "header_cols": 20,
+        "non_utf8": 0,
+        "col_hist": {
+          "20": 3331
+        }
+      },
+      "app_location.dat": {
+        "bytes": 104266094,
+        "rows": 409862,
+        "header_cols": 49,
+        "non_utf8": 0,
+        "col_hist": {
+          "49": 409862
+        }
+      },
+      "app_main_studio_loc.dat": {
+        "bytes": 11191692,
+        "rows": 116838,
+        "header_cols": 15,
+        "non_utf8": 0,
+        "col_hist": {
+          "15": 116838
+        }
+      },
+      "app_mm_application.dat": {
+        "bytes": 326772100,
+        "rows": 1212398,
+        "header_cols": 139,
+        "non_utf8": 0,
+        "col_hist": {
+          "139": 1212396,
+          "142": 2
+        }
+      },
+      "app_party.dat": {
+        "bytes": 468807513,
+        "rows": 1805145,
+        "header_cols": 61,
+        "non_utf8": 0,
+        "col_hist": {
+          "61": 1805143,
+          "30": 1,
+          "31": 1
+        }
+      },
+      "app_schedule381.dat": {
+        "bytes": 301749,
+        "rows": 3459,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 3459
+        }
+      },
+      "app_schedule381_certification.dat": {
+        "bytes": 468811,
+        "rows": 2368,
+        "header_cols": 27,
+        "non_utf8": 0,
+        "col_hist": {
+          "27": 2368
+        }
+      },
+      "app_shared_antenna.dat": {
+        "bytes": 17809911,
+        "rows": 129131,
+        "header_cols": 10,
+        "non_utf8": 0,
+        "col_hist": {
+          "10": 129131
+        }
+      },
+      "application.dat": {
+        "bytes": 227124731,
+        "rows": 1259115,
+        "header_cols": 32,
+        "non_utf8": 0,
+        "col_hist": {
+          "32": 1259115
+        }
+      },
+      "application_facility.dat": {
+        "bytes": 252682033,
+        "rows": 1258166,
+        "header_cols": 33,
+        "non_utf8": 0,
+        "col_hist": {
+          "33": 1258166
+        }
+      },
+      "assigned_authorization.dat": {
+        "bytes": 38294167,
+        "rows": 218979,
+        "header_cols": 14,
+        "non_utf8": 0,
+        "col_hist": {
+          "14": 218979
+        }
+      },
+      "assignment_transfer.dat": {
+        "bytes": 29441361,
+        "rows": 117431,
+        "header_cols": 84,
+        "non_utf8": 0,
+        "col_hist": {
+          "84": 117431
+        }
+      },
+      "atsc3_facility.dat": {
+        "bytes": 150197,
+        "rows": 1628,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 1628
+        }
+      },
+      "atsc3_nextgen.dat": {
+        "bytes": 81634,
+        "rows": 815,
+        "header_cols": 31,
+        "non_utf8": 0,
+        "col_hist": {
+          "31": 815
+        }
+      },
+      "audio_extension_request.dat": {
+        "bytes": 137325,
+        "rows": 2862,
+        "header_cols": 3,
+        "non_utf8": 0,
+        "col_hist": {
+          "3": 2862
+        }
+      },
+      "channel_sharing_certification.dat": {
+        "bytes": 105636,
+        "rows": 599,
+        "header_cols": 67,
+        "non_utf8": 0,
+        "col_hist": {
+          "67": 599
+        }
+      },
+      "channel_sharing_group.dat": {
+        "bytes": 28901,
+        "rows": 294,
+        "header_cols": 8,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 294
+        }
+      },
+      "childrens_tv_application.dat": {
+        "bytes": 49820089,
+        "rows": 79039,
+        "header_cols": 29,
+        "non_utf8": 0,
+        "col_hist": {
+          "29": 79030,
+          "30": 6,
+          "31": 3
+        }
+      },
+      "childrens_tv_preemption.dat": {
+        "bytes": 94902950,
+        "rows": 539031,
+        "header_cols": 18,
+        "non_utf8": 0,
+        "col_hist": {
+          "18": 538988,
+          "19": 43
+        }
+      },
+      "childrens_tv_program.dat": {
+        "bytes": 1306806624,
+        "rows": 1795742,
+        "header_cols": 30,
+        "non_utf8": 0,
+        "col_hist": {
+          "30": 1795498,
+          "31": 243,
+          "33": 1
+        }
+      },
+      "common_station.dat": {
+        "bytes": 11739580,
+        "rows": 74996,
+        "header_cols": 12,
+        "non_utf8": 0,
+        "col_hist": {
+          "12": 74996
+        }
+      },
+      "contact_information.dat": {
+        "bytes": 19015644,
+        "rows": 180862,
+        "header_cols": 14,
+        "non_utf8": 0,
+        "col_hist": {
+          "14": 180862
+        }
+      },
+      "digital_notification.dat": {
+        "bytes": 129970,
+        "rows": 1184,
+        "header_cols": 22,
+        "non_utf8": 0,
+        "col_hist": {
+          "22": 1184
+        }
+      },
+      "eeo_application.dat": {
+        "bytes": 4839986,
+        "rows": 38275,
+        "header_cols": 19,
+        "non_utf8": 0,
+        "col_hist": {
+          "19": 38275
+        }
+      },
+      "eligibility_certs.dat": {
+        "bytes": 96207,
+        "rows": 2236,
+        "header_cols": 5,
+        "non_utf8": 0,
+        "col_hist": {
+          "5": 2236
+        }
+      },
+      "facility.dat": {
+        "bytes": 42286649,
+        "rows": 182030,
+        "header_cols": 32,
+        "non_utf8": 0,
+        "col_hist": {
+          "32": 182030
+        }
+      },
+      "facility_applicant.dat": {
+        "bytes": 52670133,
+        "rows": 208105,
+        "header_cols": 22,
+        "non_utf8": 0,
+        "col_hist": {
+          "22": 208105
+        }
+      },
+      "facility_contact_information.dat": {
+        "bytes": 22760709,
+        "rows": 201414,
+        "header_cols": 16,
+        "non_utf8": 0,
+        "col_hist": {
+          "16": 201414
+        }
+      },
+      "facility_control_point.dat": {
+        "bytes": 661409,
+        "rows": 3834,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 3834
+        }
+      },
+      "facility_history.dat": {
+        "bytes": 50801487,
+        "rows": 290167,
+        "header_cols": 14,
+        "non_utf8": 0,
+        "col_hist": {
+          "14": 290167
+        }
+      },
+      "facility_postal_address.dat": {
+        "bytes": 114200255,
+        "rows": 813455,
+        "header_cols": 17,
+        "non_utf8": 0,
+        "col_hist": {
+          "17": 813454,
+          "18": 1
+        }
+      },
+      "fm_allotment.dat": {
+        "bytes": 1932361,
+        "rows": 15275,
+        "header_cols": 17,
+        "non_utf8": 0,
+        "col_hist": {
+          "17": 15275
+        }
+      },
+      "fm_sta_information.dat": {
+        "bytes": 1465162,
+        "rows": 36110,
+        "header_cols": 5,
+        "non_utf8": 0,
+        "col_hist": {
+          "5": 36110
+        }
+      },
+      "form387_application.dat": {
+        "bytes": 1143189,
+        "rows": 11618,
+        "header_cols": 8,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 11618
+        }
+      },
+      "form387_permits_and_tower_studies.dat": {
+        "bytes": 1853616,
+        "rows": 11620,
+        "header_cols": 20,
+        "non_utf8": 0,
+        "col_hist": {
+          "20": 11620
+        }
+      },
+      "form387_station_equipment.dat": {
+        "bytes": 1774962,
+        "rows": 11620,
+        "header_cols": 14,
+        "non_utf8": 0,
+        "col_hist": {
+          "14": 11620
+        }
+      },
+      "form387_tower_and_antenna.dat": {
+        "bytes": 2665701,
+        "rows": 11620,
+        "header_cols": 26,
+        "non_utf8": 0,
+        "col_hist": {
+          "26": 11620
+        }
+      },
+      "form399_antenna.dat": {
+        "bytes": 40338405,
+        "rows": 110157,
+        "header_cols": 53,
+        "non_utf8": 0,
+        "col_hist": {
+          "53": 110157
+        }
+      },
+      "form399_broadcast_station.dat": {
+        "bytes": 93,
+        "rows": 0,
+        "header_cols": 8,
+        "non_utf8": 0,
+        "col_hist": {}
+      },
+      "form399_broadcaster_information.dat": {
+        "bytes": 12732353,
+        "rows": 45766,
+        "header_cols": 17,
+        "non_utf8": 0,
+        "col_hist": {
+          "17": 45766
+        }
+      },
+      "form399_broadcaster_other_expense.dat": {
+        "bytes": 8476505,
+        "rows": 45766,
+        "header_cols": 26,
+        "non_utf8": 0,
+        "col_hist": {
+          "26": 45766
+        }
+      },
+      "form399_broadcaster_other_permit.dat": {
+        "bytes": 91,
+        "rows": 0,
+        "header_cols": 7,
+        "non_utf8": 0,
+        "col_hist": {}
+      },
+      "form399_broadcaster_shared_station.dat": {
+        "bytes": 105,
+        "rows": 0,
+        "header_cols": 7,
+        "non_utf8": 0,
+        "col_hist": {}
+      },
+      "form399_certification.dat": {
+        "bytes": 15993155,
+        "rows": 90124,
+        "header_cols": 18,
+        "non_utf8": 0,
+        "col_hist": {
+          "18": 90124
+        }
+      },
+      "form399_contact_information.dat": {
+        "bytes": 10494725,
+        "rows": 92392,
+        "header_cols": 15,
+        "non_utf8": 0,
+        "col_hist": {
+          "15": 92392
+        }
+      },
+      "form399_expense_item.dat": {
+        "bytes": 515677821,
+        "rows": 1741639,
+        "header_cols": 18,
+        "non_utf8": 0,
+        "col_hist": {
+          "18": 1741639
+        }
+      },
+      "form399_invoice.dat": {
+        "bytes": 651706538,
+        "rows": 2871501,
+        "header_cols": 13,
+        "non_utf8": 0,
+        "col_hist": {
+          "13": 2871501
+        }
+      },
+      "form399_invoice_item.dat": {
+        "bytes": 797651494,
+        "rows": 3189403,
+        "header_cols": 13,
+        "non_utf8": 0,
+        "col_hist": {
+          "13": 3189270,
+          "19": 23,
+          "15": 15,
+          "14": 95
+        }
+      },
+      "form399_mvpd.dat": {
+        "bytes": 39214,
+        "rows": 426,
+        "header_cols": 8,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 426
+        }
+      },
+      "form399_mvpd_channel.dat": {
+        "bytes": 4955472,
+        "rows": 19760,
+        "header_cols": 15,
+        "non_utf8": 0,
+        "col_hist": {
+          "15": 19760
+        }
+      },
+      "form399_mvpd_channel_group.dat": {
+        "bytes": 2166132,
+        "rows": 10912,
+        "header_cols": 17,
+        "non_utf8": 0,
+        "col_hist": {
+          "17": 10912
+        }
+      },
+      "form399_mvpd_channel_group_other_expense.dat": {
+        "bytes": 1185633,
+        "rows": 5986,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 5986
+        }
+      },
+      "form399_mvpd_non_channel_not_listed_expense.dat": {
+        "bytes": 70691,
+        "rows": 426,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 426
+        }
+      },
+      "form399_mvpd_other_not_listed_expense.dat": {
+        "bytes": 1037950,
+        "rows": 5626,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 5626
+        }
+      },
+      "form399_mvpd_professional_other_expense.dat": {
+        "bytes": 102413,
+        "rows": 548,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 548
+        }
+      },
+      "form399_mvpd_psid.dat": {
+        "bytes": 856038,
+        "rows": 4757,
+        "header_cols": 20,
+        "non_utf8": 0,
+        "col_hist": {
+          "20": 4757
+        }
+      },
+      "form399_mvpd_rf_equipment.dat": {
+        "bytes": 783490,
+        "rows": 5430,
+        "header_cols": 13,
+        "non_utf8": 0,
+        "col_hist": {
+          "13": 5430
+        }
+      },
+      "form399_mvpd_special_psid.dat": {
+        "bytes": 88834,
+        "rows": 494,
+        "header_cols": 17,
+        "non_utf8": 0,
+        "col_hist": {
+          "17": 494
+        }
+      },
+      "form399_other_antenna_expense.dat": {
+        "bytes": 10215313,
+        "rows": 46302,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 46302
+        }
+      },
+      "form399_other_not_listed_expense.dat": {
+        "bytes": 27847836,
+        "rows": 57488,
+        "header_cols": 17,
+        "non_utf8": 0,
+        "col_hist": {
+          "17": 57488
+        }
+      },
+      "form399_other_service_expense.dat": {
+        "bytes": 13781302,
+        "rows": 54976,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 54976
+        }
+      },
+      "form399_other_tower_expense.dat": {
+        "bytes": 10348205,
+        "rows": 42120,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 42120
+        }
+      },
+      "form399_other_transmission_line_expense.dat": {
+        "bytes": 8002672,
+        "rows": 34361,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 34361
+        }
+      },
+      "form399_other_transmitter_expense.dat": {
+        "bytes": 20836692,
+        "rows": 90377,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 90377
+        }
+      },
+      "form399_party.dat": {
+        "bytes": 23858144,
+        "rows": 92392,
+        "header_cols": 22,
+        "non_utf8": 0,
+        "col_hist": {
+          "22": 92392
+        }
+      },
+      "form399_postal_address.dat": {
+        "bytes": 17341060,
+        "rows": 139318,
+        "header_cols": 18,
+        "non_utf8": 0,
+        "col_hist": {
+          "18": 139318
+        }
+      },
+      "form399_professional_service.dat": {
+        "bytes": 17625699,
+        "rows": 45766,
+        "header_cols": 39,
+        "non_utf8": 0,
+        "col_hist": {
+          "39": 45766
+        }
+      },
+      "form399_reimbursement.dat": {
+        "bytes": 5870013,
+        "rows": 46192,
+        "header_cols": 10,
+        "non_utf8": 0,
+        "col_hist": {
+          "10": 46192
+        }
+      },
+      "form399_rf_channel.dat": {
+        "bytes": 3136068,
+        "rows": 25036,
+        "header_cols": 8,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 25036
+        }
+      },
+      "form399_shared_antenna.dat": {
+        "bytes": 4382078,
+        "rows": 33053,
+        "header_cols": 8,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 33053
+        }
+      },
+      "form399_shared_station.dat": {
+        "bytes": 319549,
+        "rows": 1714,
+        "header_cols": 19,
+        "non_utf8": 0,
+        "col_hist": {
+          "19": 1714
+        }
+      },
+      "form399_shared_tower_entity.dat": {
+        "bytes": 2530956,
+        "rows": 24101,
+        "header_cols": 7,
+        "non_utf8": 0,
+        "col_hist": {
+          "7": 24101
+        }
+      },
+      "form399_shared_tower_equipment.dat": {
+        "bytes": 13816711,
+        "rows": 101782,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 101782
+        }
+      },
+      "form399_shared_transmission_line.dat": {
+        "bytes": 1458555,
+        "rows": 11039,
+        "header_cols": 8,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 11039
+        }
+      },
+      "form399_shared_transmitter.dat": {
+        "bytes": 121875,
+        "rows": 916,
+        "header_cols": 8,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 916
+        }
+      },
+      "form399_tower_equipment.dat": {
+        "bytes": 15589342,
+        "rows": 48895,
+        "header_cols": 39,
+        "non_utf8": 0,
+        "col_hist": {
+          "39": 48895
+        }
+      },
+      "form399_transmission_line.dat": {
+        "bytes": 24737605,
+        "rows": 84145,
+        "header_cols": 28,
+        "non_utf8": 0,
+        "col_hist": {
+          "28": 84145
+        }
+      },
+      "form399_transmitter.dat": {
+        "bytes": 40655180,
+        "rows": 109060,
+        "header_cols": 56,
+        "non_utf8": 0,
+        "col_hist": {
+          "56": 109031,
+          "57": 29
+        }
+      },
+      "form399_xref_psid_callsign.dat": {
+        "bytes": 2443579,
+        "rows": 19185,
+        "header_cols": 8,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 19185
+        }
+      },
+      "frn_history.dat": {
+        "bytes": 112,
+        "rows": 0,
+        "header_cols": 10,
+        "non_utf8": 0,
+        "col_hist": {}
+      },
+      "international_tracking.dat": {
+        "bytes": 13103357,
+        "rows": 77812,
+        "header_cols": 26,
+        "non_utf8": 0,
+        "col_hist": {
+          "26": 77812
+        }
+      },
+      "license_filing.dat": {
+        "bytes": 20674443,
+        "rows": 215744,
+        "header_cols": 7,
+        "non_utf8": 0,
+        "col_hist": {
+          "7": 215744
+        }
+      },
+      "license_filing_version.dat": {
+        "bytes": 238828794,
+        "rows": 1259194,
+        "header_cols": 18,
+        "non_utf8": 0,
+        "col_hist": {
+          "18": 1259194
+        }
+      },
+      "license_filing_version_history.dat": {
+        "bytes": 344141383,
+        "rows": 2697729,
+        "header_cols": 8,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 2697729
+        }
+      },
+      "lkp_ant_polarization.dat": {
+        "bytes": 167,
+        "rows": 3,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 3
+        }
+      },
+      "lkp_antenna.dat": {
+        "bytes": 6530000,
+        "rows": 59549,
+        "header_cols": 12,
+        "non_utf8": 0,
+        "col_hist": {
+          "12": 59549
+        }
+      },
+      "lkp_antenna_field_value.dat": {
+        "bytes": 166965970,
+        "rows": 1445454,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 1445454
+        }
+      },
+      "lkp_antenna_type.dat": {
+        "bytes": 342,
+        "rows": 6,
+        "header_cols": 7,
+        "non_utf8": 0,
+        "col_hist": {
+          "7": 6
+        }
+      },
+      "lkp_application_purpose.dat": {
+        "bytes": 5040,
+        "rows": 55,
+        "header_cols": 7,
+        "non_utf8": 0,
+        "col_hist": {
+          "7": 55
+        }
+      },
+      "lkp_application_status.dat": {
+        "bytes": 1332,
+        "rows": 17,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 17
+        }
+      },
+      "lkp_application_sub_purpose.dat": {
+        "bytes": 6036,
+        "rows": 70,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 70
+        }
+      },
+      "lkp_authorization_type.dat": {
+        "bytes": 549,
+        "rows": 6,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 6
+        }
+      },
+      "lkp_city.dat": {
+        "bytes": 7115350,
+        "rows": 80098,
+        "header_cols": 8,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 80098
+        }
+      },
+      "lkp_contact_rep_type.dat": {
+        "bytes": 617,
+        "rows": 5,
+        "header_cols": 8,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 5
+        }
+      },
+      "lkp_country.dat": {
+        "bytes": 18520,
+        "rows": 247,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 247
+        }
+      },
+      "lkp_county.dat": {
+        "bytes": 239147,
+        "rows": 3142,
+        "header_cols": 8,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 3142
+        }
+      },
+      "lkp_dtv_allotment.dat": {
+        "bytes": 533255,
+        "rows": 3404,
+        "header_cols": 25,
+        "non_utf8": 0,
+        "col_hist": {
+          "25": 3404
+        }
+      },
+      "lkp_emission_mask.dat": {
+        "bytes": 294,
+        "rows": 3,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 3
+        }
+      },
+      "lkp_facility_status.dat": {
+        "bytes": 1311,
+        "rows": 15,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 15
+        }
+      },
+      "lkp_facility_type.dat": {
+        "bytes": 174,
+        "rows": 2,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 2
+        }
+      },
+      "lkp_filing_source.dat": {
+        "bytes": 578,
+        "rows": 5,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 5
+        }
+      },
+      "lkp_filing_status.dat": {
+        "bytes": 78,
+        "rows": 0,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {}
+      },
+      "lkp_filing_type.dat": {
+        "bytes": 581,
+        "rows": 4,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 4
+        }
+      },
+      "lkp_form399_certification_type.dat": {
+        "bytes": 277,
+        "rows": 4,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 4
+        }
+      },
+      "lkp_form399_channel_callsign.dat": {
+        "bytes": 87535,
+        "rows": 998,
+        "header_cols": 8,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 998
+        }
+      },
+      "lkp_form399_cost_catalog.dat": {
+        "bytes": 194458,
+        "rows": 604,
+        "header_cols": 27,
+        "non_utf8": 0,
+        "col_hist": {
+          "27": 604
+        }
+      },
+      "lkp_form399_cost_category.dat": {
+        "bytes": 7657,
+        "rows": 81,
+        "header_cols": 7,
+        "non_utf8": 0,
+        "col_hist": {
+          "7": 81
+        }
+      },
+      "lkp_form399_dma.dat": {
+        "bytes": 17509,
+        "rows": 212,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 212
+        }
+      },
+      "lkp_form399_document_type.dat": {
+        "bytes": 78,
+        "rows": 0,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {}
+      },
+      "lkp_form399_engineering_study_type.dat": {
+        "bytes": 685,
+        "rows": 6,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 6
+        }
+      },
+      "lkp_form399_invoice_type.dat": {
+        "bytes": 361,
+        "rows": 4,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 4
+        }
+      },
+      "lkp_form399_mvpd_type.dat": {
+        "bytes": 216,
+        "rows": 2,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 2
+        }
+      },
+      "lkp_form399_permit_type.dat": {
+        "bytes": 64,
+        "rows": 0,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {}
+      },
+      "lkp_form399_reimbursement_type.dat": {
+        "bytes": 376,
+        "rows": 4,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 4
+        }
+      },
+      "lkp_form399_rf_equipment_type.dat": {
+        "bytes": 349,
+        "rows": 4,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 4
+        }
+      },
+      "lkp_form399_tower_reinforcement_type.dat": {
+        "bytes": 436,
+        "rows": 4,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 4
+        }
+      },
+      "lkp_form399_tower_structure_type.dat": {
+        "bytes": 2502,
+        "rows": 28,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 28
+        }
+      },
+      "lkp_market_area.dat": {
+        "bytes": 19840,
+        "rows": 210,
+        "header_cols": 8,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 210
+        }
+      },
+      "lkp_party_role.dat": {
+        "bytes": 236,
+        "rows": 2,
+        "header_cols": 7,
+        "non_utf8": 0,
+        "col_hist": {
+          "7": 2
+        }
+      },
+      "lkp_party_type.dat": {
+        "bytes": 1109,
+        "rows": 13,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 13
+        }
+      },
+      "lkp_pleading_type.dat": {
+        "bytes": 1199,
+        "rows": 13,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 13
+        }
+      },
+      "lkp_positional_int_code.dat": {
+        "bytes": 725,
+        "rows": 7,
+        "header_cols": 7,
+        "non_utf8": 0,
+        "col_hist": {
+          "7": 7
+        }
+      },
+      "lkp_service_code.dat": {
+        "bytes": 3070,
+        "rows": 34,
+        "header_cols": 7,
+        "non_utf8": 0,
+        "col_hist": {
+          "7": 34
+        }
+      },
+      "lkp_service_group.dat": {
+        "bytes": 1206,
+        "rows": 14,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 14
+        }
+      },
+      "lkp_state.dat": {
+        "bytes": 9373,
+        "rows": 116,
+        "header_cols": 8,
+        "non_utf8": 0,
+        "col_hist": {
+          "8": 116
+        }
+      },
+      "lkp_state_expiration_date.dat": {
+        "bytes": 4369,
+        "rows": 56,
+        "header_cols": 7,
+        "non_utf8": 0,
+        "col_hist": {
+          "7": 56
+        }
+      },
+      "lkp_station_type.dat": {
+        "bytes": 303,
+        "rows": 7,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 7
+        }
+      },
+      "lkp_struct_type_code.dat": {
+        "bytes": 2924,
+        "rows": 28,
+        "header_cols": 7,
+        "non_utf8": 0,
+        "col_hist": {
+          "7": 28
+        }
+      },
+      "lkp_zone_code.dat": {
+        "bytes": 129,
+        "rows": 3,
+        "header_cols": 6,
+        "non_utf8": 0,
+        "col_hist": {
+          "6": 3
+        }
+      },
+      "maint_comp_qualifications.dat": {
+        "bytes": 126,
+        "rows": 0,
+        "header_cols": 7,
+        "non_utf8": 0,
+        "col_hist": {}
+      },
+      "ownership_reports_application.dat": {
+        "bytes": 72071559,
+        "rows": 224408,
+        "header_cols": 43,
+        "non_utf8": 0,
+        "col_hist": {
+          "43": 224399,
+          "44": 5,
+          "45": 3,
+          "49": 1
+        }
+      },
+      "ownership_reports_contracts.dat": {
+        "bytes": 71055073,
+        "rows": 421915,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 421915
+        }
+      },
+      "ownership_reports_newspaper_interest.dat": {
+        "bytes": 1002577,
+        "rows": 7225,
+        "header_cols": 20,
+        "non_utf8": 0,
+        "col_hist": {
+          "20": 7225
+        }
+      },
+      "ownership_reports_ownership_interest.dat": {
+        "bytes": 181133535,
+        "rows": 1219673,
+        "header_cols": 42,
+        "non_utf8": 0,
+        "col_hist": {
+          "42": 1219673
+        }
+      },
+      "ownership_reports_respondent_representative_info.dat": {
+        "bytes": 15119771,
+        "rows": 173527,
+        "header_cols": 13,
+        "non_utf8": 0,
+        "col_hist": {
+          "13": 173527
+        }
+      },
+      "ownership_reports_stations.dat": {
+        "bytes": 113658217,
+        "rows": 1031882,
+        "header_cols": 9,
+        "non_utf8": 0,
+        "col_hist": {
+          "9": 1031882
+        }
+      },
+      "pleading.dat": {
+        "bytes": 6495994,
+        "rows": 35780,
+        "header_cols": 17,
+        "non_utf8": 0,
+        "col_hist": {
+          "17": 35780
+        }
+      },
+      "pleading_contact_information.dat": {
+        "bytes": 3014387,
+        "rows": 29374,
+        "header_cols": 13,
+        "non_utf8": 0,
+        "col_hist": {
+          "13": 29374
+        }
+      },
+      "pleading_party.dat": {
+        "bytes": 6858707,
+        "rows": 29404,
+        "header_cols": 20,
+        "non_utf8": 0,
+        "col_hist": {
+          "20": 29404
+        }
+      },
+      "pleading_postal_address.dat": {
+        "bytes": 3648525,
+        "rows": 29404,
+        "header_cols": 17,
+        "non_utf8": 0,
+        "col_hist": {
+          "17": 29404
+        }
+      },
+      "shared_channel.dat": {
+        "bytes": 329100,
+        "rows": 1969,
+        "header_cols": 16,
+        "non_utf8": 0,
+        "col_hist": {
+          "16": 1969
+        }
+      },
+      "station_not_providing_service.dat": {
+        "bytes": 1510768,
+        "rows": 8811,
+        "header_cols": 11,
+        "non_utf8": 0,
+        "col_hist": {
+          "11": 8811
+        }
+      },
+      "techinical_certification.dat": {
+        "bytes": 24586163,
+        "rows": 387843,
+        "header_cols": 26,
+        "non_utf8": 0,
+        "col_hist": {
+          "26": 387843
+        }
+      },
+      "xref_cdbs_lm_app_id_transfer.dat": {
+        "bytes": 249380538,
+        "rows": 1021156,
+        "header_cols": 18,
+        "non_utf8": 0,
+        "col_hist": {
+          "18": 1021156
+        }
+      }
+    }
+  },
+  "us_fss_and_ibfs": {
+    "protected_fss": {
+      "rows": 469,
+      "unique_registrations": 469,
+      "missing_reg": 0,
+      "dup_reg": 0,
+      "freq_status": {
+        "block": 469
+      },
+      "precision_decimals_mhz": {
+        "0": 150,
+        "2": 315,
+        "1": 4
+      },
+      "discrete_frequencies": {
+        "unique_keys": 0,
+        "total_records": 0,
+        "quantiles": {},
+        "histogram": {}
+      },
+      "continuous_blocks": {
+        "unique_keys": 18,
+        "total_records": 469,
+        "quantiles": {
+          "min": 1,
+          "p50": 2,
+          "p90": 54,
+          "p95": 128,
+          "p99": 128,
+          "p99_9": 128,
+          "max": 237
+        },
+        "histogram": {
+          "1": 8,
+          "2_5": 5,
+          "6_20": 2,
+          "21_100": 1,
+          "101_1000": 2,
+          "1001_10000": 0,
+          "gt_10000": 0
+        }
+      }
+    },
+    "legacy_ibfs": {
+      "note": "Historical IBFS archive on transition.fcc.gov; NOT current ServiceNow ICFS.",
+      "member_dat_count": 71,
+      "max_year_seen": 2025,
+      "min_year_seen": 1901,
+      "freq_status": {
+        "block": 378597,
+        "point": 10183,
+        "lo_zero_or_neg": 121,
+        "hi_invalid_or_rev": 327,
+        "lo_blank": 48
+      },
+      "discrete_frequencies": {
+        "unique_keys": 390,
+        "total_records": 10183,
+        "quantiles": {
+          "min": 1,
+          "p50": 4,
+          "p90": 35,
+          "p95": 66,
+          "p99": 655,
+          "p99_9": 976,
+          "max": 984
+        },
+        "histogram": {
+          "1": 94,
+          "2_5": 126,
+          "6_20": 97,
+          "21_100": 60,
+          "101_1000": 13,
+          "1001_10000": 0,
+          "gt_10000": 0
+        }
+      },
+      "continuous_blocks": {
+        "unique_keys": 3566,
+        "total_records": 378597,
+        "quantiles": {
+          "min": 1,
+          "p50": 3,
+          "p90": 33,
+          "p95": 104,
+          "p99": 911,
+          "p99_9": 6948,
+          "max": 84648
+        },
+        "histogram": {
+          "1": 768,
+          "2_5": 1429,
+          "6_20": 843,
+          "21_100": 342,
+          "101_1000": 149,
+          "1001_10000": 31,
+          "gt_10000": 4
+        }
+      },
+      "tables": {
+        "accnt.dat": {
+          "rows": 1637,
+          "bytes": 94511,
+          "col_hist": {
+            "5": 1637
+          }
+        },
+        "acct_rt.dat": {
+          "rows": 3579,
+          "bytes": 349038,
+          "col_hist": {
+            "11": 3579
+          }
+        },
+        "act_code.dat": {
+          "rows": 27,
+          "bytes": 2205,
+          "col_hist": {
+            "5": 27
+          }
+        },
+        "address.dat": {
+          "rows": 141072,
+          "bytes": 17219649,
+          "col_hist": {
+            "15": 141070,
+            "16": 2
+          }
+        },
+        "ant_cond.dat": {
+          "rows": 2322,
+          "bytes": 53280,
+          "col_hist": {
+            "4": 2322
+          }
+        },
+        "ant_fx.dat": {
+          "rows": 779,
+          "bytes": 112255,
+          "col_hist": {
+            "29": 779
+          }
+        },
+        "ant_gain.dat": {
+          "rows": 145877,
+          "bytes": 7859021,
+          "col_hist": {
+            "6": 145877
+          }
+        },
+        "ant_type_code.dat": {
+          "rows": 77,
+          "bytes": 3523,
+          "col_hist": {
+            "4": 77
+          }
+        },
+        "anten.dat": {
+          "rows": 101786,
+          "bytes": 12633945,
+          "col_hist": {
+            "18": 101786
+          }
+        },
+        "app_typ_code.dat": {
+          "rows": 105,
+          "bytes": 10551,
+          "col_hist": {
+            "9": 105
+          }
+        },
+        "assign.dat": {
+          "rows": 16953,
+          "bytes": 4562826,
+          "col_hist": {
+            "32": 16953
+          }
+        },
+        "assign_lst.dat": {
+          "rows": 43794,
+          "bytes": 1615574,
+          "col_hist": {
+            "4": 43794
+          }
+        },
+        "azimuth.dat": {
+          "rows": 800,
+          "bytes": 18853,
+          "col_hist": {
+            "4": 800
+          }
+        },
+        "blk_hist.dat": {
+          "rows": 7399,
+          "bytes": 2775577,
+          "col_hist": {
+            "9": 7399
+          }
+        },
+        "blk_reas_code.dat": {
+          "rows": 7,
+          "bytes": 447,
+          "col_hist": {
+            "4": 7
+          }
+        },
+        "class.dat": {
+          "rows": 18,
+          "bytes": 1104,
+          "col_hist": {
+            "4": 18
+          }
+        },
+        "cond.dat": {
+          "rows": 3818,
+          "bytes": 1362688,
+          "col_hist": {
+            "5": 3818
+          }
+        },
+        "constr.dat": {
+          "rows": 0,
+          "bytes": 0,
+          "col_hist": {}
+        },
+        "contact.dat": {
+          "rows": 112282,
+          "bytes": 12213427,
+          "col_hist": {
+            "13": 112282
+          }
+        },
+        "country_code.dat": {
+          "rows": 248,
+          "bytes": 12850,
+          "col_hist": {
+            "10": 248
+          }
+        },
+        "county.dat": {
+          "rows": 3071,
+          "bytes": 59071,
+          "col_hist": {
+            "5": 3071
+          }
+        },
+        "destina.dat": {
+          "rows": 25586,
+          "bytes": 576030,
+          "col_hist": {
+            "4": 25586
+          }
+        },
+        "dnic.dat": {
+          "rows": 27,
+          "bytes": 2294,
+          "col_hist": {
+            "15": 27
+          }
+        },
+        "earth_sta.dat": {
+          "rows": 17547,
+          "bytes": 1168398,
+          "col_hist": {
+            "14": 17547
+          }
+        },
+        "fee_type.dat": {
+          "rows": 61125,
+          "bytes": 964881,
+          "col_hist": {
+            "3": 61125
+          }
+        },
+        "fil_hist.dat": {
+          "rows": 140333,
+          "bytes": 4548950,
+          "col_hist": {
+            "4": 140333
+          }
+        },
+        "filenum_xref.dat": {
+          "rows": 54427,
+          "bytes": 1732030,
+          "col_hist": {
+            "3": 54427
+          }
+        },
+        "form_312.dat": {
+          "rows": 113458,
+          "bytes": 8374217,
+          "col_hist": {
+            "41": 113458
+          }
+        },
+        "form_325c.dat": {
+          "rows": 151,
+          "bytes": 14280,
+          "col_hist": {
+            "25": 151
+          }
+        },
+        "form_325c_sta.dat": {
+          "rows": 17,
+          "bytes": 330,
+          "col_hist": {
+            "4": 17
+          }
+        },
+        "form_405.dat": {
+          "rows": 11456,
+          "bytes": 532698,
+          "col_hist": {
+            "10": 11456
+          }
+        },
+        "freq.dat": {
+          "rows": 389276,
+          "bytes": 41267408,
+          "col_hist": {
+            "14": 389276
+          }
+        },
+        "freq_cond.dat": {
+          "rows": 200915,
+          "bytes": 6295218,
+          "col_hist": {
+            "4": 200915
+          }
+        },
+        "freq_coord.dat": {
+          "rows": 151426,
+          "bytes": 19565671,
+          "col_hist": {
+            "16": 151426
+          }
+        },
+        "freq_fx.dat": {
+          "rows": 8,
+          "bytes": 578,
+          "col_hist": {
+            "9": 8
+          }
+        },
+        "frequency_band.dat": {
+          "rows": 42,
+          "bytes": 2060,
+          "col_hist": {
+            "10": 42
+          }
+        },
+        "frequency_sat.dat": {
+          "rows": 8552,
+          "bytes": 491390,
+          "col_hist": {
+            "6": 8552
+          }
+        },
+        "fx.dat": {
+          "rows": 155,
+          "bytes": 8921,
+          "col_hist": {
+            "30": 155
+          }
+        },
+        "intl_aloc_frequency.dat": {
+          "rows": 52,
+          "bytes": 2227,
+          "col_hist": {
+            "4": 52
+          }
+        },
+        "ispc.dat": {
+          "rows": 732,
+          "bytes": 57987,
+          "col_hist": {
+            "13": 732
+          }
+        },
+        "keyword.dat": {
+          "rows": 244,
+          "bytes": 5368,
+          "col_hist": {
+            "4": 244
+          }
+        },
+        "lic_cond.dat": {
+          "rows": 548977,
+          "bytes": 15810813,
+          "col_hist": {
+            "4": 548977
+          }
+        },
+        "licensee_history.dat": {
+          "rows": 63143,
+          "bytes": 4536644,
+          "col_hist": {
+            "8": 63143
+          }
+        },
+        "main.dat": {
+          "rows": 141086,
+          "bytes": 86044572,
+          "col_hist": {
+            "72": 141070,
+            "74": 16
+          }
+        },
+        "nat_serv.dat": {
+          "rows": 98694,
+          "bytes": 1853141,
+          "col_hist": {
+            "3": 98694
+          }
+        },
+        "nat_serv_code.dat": {
+          "rows": 38,
+          "bytes": 2700,
+          "col_hist": {
+            "4": 38
+          }
+        },
+        "note_type_code.dat": {
+          "rows": 10,
+          "bytes": 622,
+          "col_hist": {
+            "5": 10
+          }
+        },
+        "petit_deny.dat": {
+          "rows": 24,
+          "bytes": 3755,
+          "col_hist": {
+            "6": 24
+          }
+        },
+        "pls.dat": {
+          "rows": 127,
+          "bytes": 4191,
+          "col_hist": {
+            "4": 127
+          }
+        },
+        "polar.dat": {
+          "rows": 8,
+          "bytes": 413,
+          "col_hist": {
+            "4": 8
+          }
+        },
+        "ptcomm.dat": {
+          "rows": 145856,
+          "bytes": 4457204,
+          "col_hist": {
+            "4": 145856
+          }
+        },
+        "ptcomm_fx.dat": {
+          "rows": 2,
+          "bytes": 59,
+          "col_hist": {
+            "5": 2
+          }
+        },
+        "purpose.dat": {
+          "rows": 14669,
+          "bytes": 458595,
+          "col_hist": {
+            "3": 14669
+          }
+        },
+        "purpose_code.dat": {
+          "rows": 15,
+          "bytes": 419,
+          "col_hist": {
+            "2": 15
+          }
+        },
+        "rem_contrl.dat": {
+          "rows": 66011,
+          "bytes": 3704569,
+          "col_hist": {
+            "12": 66011
+          }
+        },
+        "roa.dat": {
+          "rows": 37,
+          "bytes": 1345,
+          "col_hist": {
+            "13": 37
+          }
+        },
+        "sect_214.dat": {
+          "rows": 24039,
+          "bytes": 1912614,
+          "col_hist": {
+            "28": 24039
+          }
+        },
+        "sect_214_code.dat": {
+          "rows": 30,
+          "bytes": 2333,
+          "col_hist": {
+            "4": 30
+          }
+        },
+        "sect_214_sta.dat": {
+          "rows": 769,
+          "bytes": 28886,
+          "col_hist": {
+            "4": 769
+          }
+        },
+        "site.dat": {
+          "rows": 96221,
+          "bytes": 13054342,
+          "col_hist": {
+            "34": 96220,
+            "36": 1
+          }
+        },
+        "site_cond.dat": {
+          "rows": 111,
+          "bytes": 2577,
+          "col_hist": {
+            "4": 111
+          }
+        },
+        "space_sta.dat": {
+          "rows": 144004,
+          "bytes": 13748010,
+          "col_hist": {
+            "8": 144004
+          }
+        },
+        "space_sta_sta.dat": {
+          "rows": 2593,
+          "bytes": 88317,
+          "col_hist": {
+            "5": 2593
+          }
+        },
+        "stat_track.dat": {
+          "rows": 401050,
+          "bytes": 19015118,
+          "col_hist": {
+            "5": 401050
+          }
+        },
+        "state.dat": {
+          "rows": 56,
+          "bytes": 1232,
+          "col_hist": {
+            "3": 56
+          }
+        },
+        "station.dat": {
+          "rows": 158,
+          "bytes": 8147,
+          "col_hist": {
+            "9": 158
+          }
+        },
+        "status_code.dat": {
+          "rows": 82,
+          "bytes": 5160,
+          "col_hist": {
+            "5": 82
+          }
+        },
+        "subsys_code.dat": {
+          "rows": 18,
+          "bytes": 1066,
+          "col_hist": {
+            "5": 18
+          }
+        },
+        "subsys_rpt.dat": {
+          "rows": 217,
+          "bytes": 4557,
+          "col_hist": {
+            "3": 217
+          }
+        },
+        "transmitter.dat": {
+          "rows": 204,
+          "bytes": 13632,
+          "col_hist": {
+            "11": 204
+          }
+        },
+        "type_appl_code.dat": {
+          "rows": 10,
+          "bytes": 475,
+          "col_hist": {
+            "4": 10
+          }
+        }
+      }
+    }
+  },
+  "ca_ised": {
+    "tafl_all": {
+      "rows": 899822,
+      "non_utf8": 0,
+      "col_hist": {
+        "61": 899821,
+        "60": 1
+      },
+      "direction_counts": {
+        "TX": 453689,
+        "RX": 446133
+      },
+      "service_counts": {
+        "3": 16481,
+        "(blank)": 315258,
+        "6": 302,
+        "1": 401177,
+        "7": 3261,
+        "15": 100,
+        "5": 5865,
+        "14": 35188,
+        "2": 112240,
+        "20": 355,
+        "4": 7907,
+        "16": 49,
+        "18": 290,
+        "24": 51,
+        "19": 242,
+        "21": 260,
+        "10": 547,
+        "23": 100,
+        "9": 29,
+        "8": 4,
+        "25": 17,
+        "27": 9,
+        "28": 68,
+        "26": 8,
+        "22": 10,
+        "17": 4
+      },
+      "unique_authorization_ids": 145306,
+      "missing_authorization_id": 0,
+      "dup_authorization_id": 754516,
+      "missing_frequency_id": 0,
+      "rows_with_lat_lon": 831749,
+      "freq_status": {
+        "ok": 898973,
+        "fractional_hz": 9,
+        "zero_or_neg": 128,
+        "invalid": 712
+      },
+      "precision_decimals_mhz": {
+        "0": 160877,
+        "1": 70867,
+        "3": 184357,
+        "4": 220485,
+        "2": 248998,
+        "5": 13396,
+        "6": 121,
+        "7": 6,
+        "none": 712,
+        "8+": 3
+      },
+      "discrete_frequencies": {
+        "unique_keys": 16519,
+        "total_records": 898973,
+        "quantiles": {
+          "min": 1,
+          "p50": 8,
+          "p90": 157,
+          "p95": 246,
+          "p99": 586,
+          "p99_9": 1296,
+          "max": 4140
+        },
+        "histogram": {
+          "1": 1383,
+          "2_5": 5348,
+          "6_20": 3681,
+          "21_100": 3517,
+          "101_1000": 2537,
+          "1001_10000": 53,
+          "gt_10000": 0
+        }
+      }
+    },
+    "per_service_zip_row_counts": {
+      "aero": 40623,
+      "fixed": 109754,
+      "maritime": 9496,
+      "satellite": 4786,
+      "broadcast": 4943,
+      "landmobile": 665740
+    },
+    "per_service_sum": 835342,
+    "tafl_all_minus_per_service_sum": 64480,
+    "overlap_policy": "TAFL_LTAF.zip is the master all-services extract; individual TAFL service ZIPs are strict subsets (delta=64480 rows) and must NOT be double-imported.",
+    "supplemental_and_site_extracts": {
+      "ised-antenna": {
+        "Antenna_extract.csv": {
+          "rows": 648571,
+          "bytes": 55771076
+        }
+      },
+      "ised-fixed-service-radio": {
+        "FIXED_SERVICE_RADIO_EXTRACT.csv": {
+          "rows": 2561,
+          "bytes": 494448
+        }
+      },
+      "ised-passive-reflectors-afc-csv": {
+        "rows": 14,
+        "bytes": 1692
+      },
+      "ised-passive-repeater-afc-csv": {
+        "rows": 18,
+        "bytes": 2009
+      },
+      "ised-passive-repeater-ta": {
+        "Passive_repeater_TA.csv": {
+          "rows": 36,
+          "bytes": 4945
+        }
+      },
+      "ised-reflectors-ta": {
+        "Reflectors_data_extract_TA.csv": {
+          "rows": 78,
+          "bytes": 9646
+        }
+      },
+      "ised-site-es": {
+        "Site_Data_Extract_ES.csv": {
+          "rows": 3064,
+          "bytes": 1497055
+        }
+      },
+      "ised-site-fx": {
+        "Site_Data_Extract_FX.csv": {
+          "rows": 2110290,
+          "bytes": 1235215123
+        }
+      },
+      "ised-stations-afc-csv": {
+        "rows": 8037,
+        "bytes": 2020181
+      }
+    }
+  },
+  "au_acma": {
+    "members": {
+      "DOC/RRLDataDownloads_ERD.jpg": {
+        "bytes": 101108,
+        "kind": "doc_or_meta"
+      },
+      "DOC/Summary_of_Spectra_RRL_Format.xlsx": {
+        "bytes": 24231,
+        "kind": "doc_or_meta"
+      },
+      "DOC/cr_tables_oracle.sql": {
+        "bytes": 8610,
+        "kind": "doc_or_meta"
+      },
+      "DOC/offline_rrl_link.htm": {
+        "bytes": 1704,
+        "kind": "doc_or_meta"
+      },
+      "LICENCE.PDF": {
+        "bytes": 49587,
+        "kind": "doc_or_meta"
+      },
+      "LICENCE.TXT": {
+        "bytes": 4004,
+        "kind": "doc_or_meta"
+      },
+      "README.TXT": {
+        "bytes": 295,
+        "kind": "doc_or_meta"
+      },
+      "access_area.csv": {
+        "bytes": 836,
+        "rows": 28,
+        "header_cols": 4,
+        "col_hist": {
+          "4": 28
+        }
+      },
+      "antenna.csv": {
+        "bytes": 626847,
+        "rows": 8735,
+        "header_cols": 13,
+        "col_hist": {
+          "13": 8735
+        }
+      },
+      "antenna_pattern.csv": {
+        "bytes": 2308539,
+        "rows": 110270,
+        "header_cols": 5,
+        "col_hist": {
+          "5": 110270
+        }
+      },
+      "antenna_polarity.csv": {
+        "bytes": 293,
+        "rows": 12,
+        "header_cols": 2,
+        "col_hist": {
+          "2": 12
+        }
+      },
+      "applic_text_block.csv": {
+        "bytes": 175811850,
+        "rows": 455593,
+        "header_cols": 8,
+        "col_hist": {
+          "8": 455593
+        }
+      },
+      "auth_spectrum_area.csv": {
+        "bytes": 1596801,
+        "rows": 3475,
+        "header_cols": 4,
+        "col_hist": {
+          "4": 3475
+        }
+      },
+      "auth_spectrum_freq.csv": {
+        "bytes": 212558,
+        "rows": 3511,
+        "header_cols": 7,
+        "col_hist": {
+          "7": 3511
+        }
+      },
+      "bsl.csv": {
+        "bytes": 208512,
+        "rows": 3656,
+        "header_cols": 11,
+        "col_hist": {
+          "11": 3656
+        }
+      },
+      "bsl_area.csv": {
+        "bytes": 11056,
+        "rows": 561,
+        "header_cols": 2,
+        "col_hist": {
+          "2": 561
+        }
+      },
+      "class_of_station.csv": {
+        "bytes": 447,
+        "rows": 13,
+        "header_cols": 2,
+        "col_hist": {
+          "2": 13
+        }
+      },
+      "client.csv": {
+        "bytes": 1683711,
+        "rows": 14228,
+        "header_cols": 12,
+        "col_hist": {
+          "12": 14228
+        }
+      },
+      "client_type.csv": {
+        "bytes": 161,
+        "rows": 7,
+        "header_cols": 2,
+        "col_hist": {
+          "2": 7
+        }
+      },
+      "device_details.csv": {
+        "bytes": 389902604,
+        "rows": 2188048,
+        "header_cols": 54,
+        "col_hist": {
+          "54": 2188048
+        }
+      },
+      "fee_status.csv": {
+        "bytes": 63,
+        "rows": 3,
+        "header_cols": 2,
+        "col_hist": {
+          "2": 3
+        }
+      },
+      "industry_cat.csv": {
+        "bytes": 650,
+        "rows": 15,
+        "header_cols": 3,
+        "col_hist": {
+          "3": 15
+        }
+      },
+      "licence.csv": {
+        "bytes": 20756349,
+        "rows": 164553,
+        "header_cols": 16,
+        "col_hist": {
+          "16": 164553
+        }
+      },
+      "licence_service.csv": {
+        "bytes": 492,
+        "rows": 28,
+        "header_cols": 2,
+        "col_hist": {
+          "2": 28
+        }
+      },
+      "licence_status.csv": {
+        "bytes": 330,
+        "rows": 19,
+        "header_cols": 2,
+        "col_hist": {
+          "2": 19
+        }
+      },
+      "licence_subservice.csv": {
+        "bytes": 3851,
+        "rows": 124,
+        "header_cols": 3,
+        "col_hist": {
+          "3": 124
+        }
+      },
+      "licensing_area.csv": {
+        "bytes": 129,
+        "rows": 5,
+        "header_cols": 2,
+        "col_hist": {
+          "2": 5
+        }
+      },
+      "nature_of_service.csv": {
+        "bytes": 901,
+        "rows": 16,
+        "header_cols": 2,
+        "col_hist": {
+          "2": 16
+        }
+      },
+      "reports_text_block.csv": {
+        "bytes": 177635,
+        "rows": 532,
+        "header_cols": 6,
+        "col_hist": {
+          "6": 532
+        }
+      },
+      "satellite.csv": {
+        "bytes": 4088,
+        "rows": 149,
+        "header_cols": 6,
+        "col_hist": {
+          "6": 149
+        }
+      },
+      "site.csv": {
+        "bytes": 13685996,
+        "rows": 130307,
+        "header_cols": 10,
+        "col_hist": {
+          "10": 130307
+        }
+      }
+    },
+    "licence_count": 164553,
+    "licence_unique_nos": 164553,
+    "licence_dup_nos": 0,
+    "licence_status_counts": {
+      "Granted": 162843,
+      "Expired": 1511,
+      "Not Granted": 146,
+      "Surrendered": 53
+    },
+    "device_details_rows": 2188048,
+    "device_type_counts": {
+      "T": 1099486,
+      "R": 1083104,
+      "(blank)": 5458
+    },
+    "device_freq_status": {
+      "ok": 2182590,
+      "blank": 5458
+    },
+    "device_discrete_frequencies": {
+      "unique_keys": 20056,
+      "total_records": 2182590,
+      "quantiles": {
+        "min": 1,
+        "p50": 6,
+        "p90": 33,
+        "p95": 100,
+        "p99": 1209,
+        "p99_9": 22076,
+        "max": 74572
+      },
+      "histogram": {
+        "1": 3173,
+        "2_5": 6526,
+        "6_20": 6463,
+        "21_100": 2904,
+        "101_1000": 774,
+        "1001_10000": 157,
+        "gt_10000": 59
+      }
+    },
+    "auth_spectrum_freq_rows": 3511,
+    "auth_spectrum_blocks": {
+      "unique_keys": 381,
+      "total_records": 3665,
+      "quantiles": {
+        "min": 1,
+        "p50": 2,
+        "p90": 13,
+        "p95": 30,
+        "p99": 121,
+        "p99_9": 207,
+        "max": 858
+      },
+      "histogram": {
+        "1": 144,
+        "2_5": 150,
+        "6_20": 59,
+        "21_100": 23,
+        "101_1000": 5,
+        "1001_10000": 0,
+        "gt_10000": 0
+      }
+    },
+    "site_count": 130307,
+    "site_with_coords": 130307,
+    "antenna_count": 8735,
+    "clause8_pii_audit": {
+      "client_rows": 14228,
+      "client_by_type": {
+        "Community or Volunteer Group": 2541,
+        "State Government": 573,
+        "Company": 7617,
+        "Person": 2875,
+        "Local Government": 556,
+        "Other Commonwealth Agency": 60,
+        "Commonwealth Department": 6
+      },
+      "pii_columns_to_strip": [
+        "client.csv:LICENCEE",
+        "client.csv:TRADING_NAME",
+        "client.csv:ACN",
+        "client.csv:ABN",
+        "client.csv:POSTAL_STREET",
+        "client.csv:POSTAL_SUBURB",
+        "client.csv:POSTAL_POSTCODE"
+      ],
+      "attribution_required": "Based on Australian Communications and Media Authority information"
+    }
+  }
+}
