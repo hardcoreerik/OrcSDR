@@ -11,7 +11,6 @@
 #include "cb_dashboard.hpp"
 #include "fm_dashboard.hpp"
 #include "lora_dashboard.hpp"
-#include "p25_dashboard.hpp"
 #include "pocsag_dashboard.hpp"
 #include "rf24_dashboard.hpp"
 #include "ft8_dashboard.hpp"
@@ -40,7 +39,6 @@ void show_home(bool demo) {
   am::leave();
   cb::leave();
   airband::leave();
-  p25::leave();
   pocsag::leave();
   adsb::leave();
   lora::leave();

@@ -133,7 +133,6 @@
 #include "rtl_autostart.hpp"
 #include "wifi_supervisor.hpp"
 #include "c6_tx_policy.hpp"
-#include "p25_actions.hpp"
 #include "hex_codec.hpp"
 #include "session_identity.hpp"
 #include "session_journal.hpp"
@@ -204,7 +203,6 @@
 #include "map_serial.hpp"
 #include "location_store.hpp"
 #include "nvs_store.hpp"
-#include "p25_dashboard.hpp"
 #include "p25_config.hpp"
 #include "p25_decoder.hpp"
 #include "p25_voice.hpp"
@@ -2557,7 +2555,6 @@ void draw_adsb_dashboard(bool static_panel);
 void draw_lora_dashboard(bool static_panel);
 void draw_pocsag_dashboard(bool static_panel);
 void draw_fm_dashboard(bool static_panel);
-void draw_p25_dashboard(bool static_panel);
 bool handle_lora_touch(int32_t x, int32_t y);
 void draw_rf_band_guide(uint32_t frequency_hz);
 int spectrum_draw_width();
@@ -2659,8 +2656,6 @@ void handle_fm_dashboard_action(const orcsdr::fm::Action& action);
 orcsdr::am::Snapshot am_dashboard_snapshot();
 void handle_am_dashboard_action(const orcsdr::am::Action& action);
 esp_err_t rtl_gain_set_rtl_agc(const char* source, bool enabled);
-orcsdr::p25::Snapshot p25_dashboard_snapshot();
-void handle_p25_dashboard_action(const orcsdr::p25::Action& action);
 void service_keyboard();
 using UiTouchDetail = m5::Touch_Class::touch_detail_t;
 UiTouchDetail ui_touch_detail(int index);
@@ -2923,7 +2918,7 @@ orcsdr::map_download_notice::TuneWarning rtl_dashboard_tune_warning() {
   const auto& screen = orcsdr::screens::status();
   switch (screen.active) {
     case Id::home: case Id::fm: case Id::am: case Id::shortwave:
-    case Id::airband: case Id::cb: case Id::p25: case Id::adsb:
+    case Id::airband: case Id::cb: case Id::adsb:
     case Id::pocsag: case Id::lora: case Id::radio: case Id::ft8:
     case Id::sstv: case Id::acars: case Id::dead_air: case Id::ais: break;
     default: return {};
@@ -6262,15 +6257,6 @@ void draw_shortwave_dashboard(bool static_panel) {
   if (static_panel) draw_global_header_controls();
 }
 
-void draw_p25_dashboard(bool static_panel) {
-  if (!static_panel && !orcsdr::screens::may_draw(orcsdr::screens::Id::p25)) return;
-  if (!static_panel) orcsdr::screens::note_visible_update(orcsdr::screens::Id::p25);
-  const auto snapshot = p25_dashboard_snapshot();
-  if (static_panel) orcsdr::p25::enter(snapshot);
-  else if (orcsdr::p25::active()) orcsdr::p25::update(snapshot);
-  if (static_panel) draw_global_header_controls();
-}
-
 orcsdr::screens::Id screen_for_band(RtlBand band) {
   switch (band) {
     case RtlBand::fm: return orcsdr::screens::Id::fm;
@@ -6278,7 +6264,6 @@ orcsdr::screens::Id screen_for_band(RtlBand band) {
     case RtlBand::shortwave: return orcsdr::screens::Id::shortwave;
     case RtlBand::airband: return orcsdr::screens::Id::airband;
     case RtlBand::cb: return orcsdr::screens::Id::cb;
-    case RtlBand::p25: return orcsdr::screens::Id::p25;
     case RtlBand::adsb: return orcsdr::screens::Id::adsb;
     case RtlBand::pocsag: return orcsdr::screens::Id::pocsag;
     case RtlBand::lora: return orcsdr::screens::Id::lora;
@@ -6296,7 +6281,6 @@ void refresh_active_screen() {
     case Id::shortwave: draw_shortwave_dashboard(false); break;
     case Id::airband: orcsdr::airband::update(airband_live_state()); break;
     case Id::cb: draw_cb_dashboard(false); break;
-    case Id::p25: draw_p25_dashboard(false); break;
     case Id::adsb: draw_adsb_dashboard(false); break;
     case Id::pocsag: draw_pocsag_dashboard(false); break;
     case Id::lora: draw_lora_dashboard(false); break;
@@ -6316,7 +6300,6 @@ uint8_t active_dashboard_tab(orcsdr::screens::Id screen) {
     case orcsdr::screens::Id::fm: return static_cast<uint8_t>(orcsdr::fm::view());
     case orcsdr::screens::Id::am: return static_cast<uint8_t>(orcsdr::am::view());
     case orcsdr::screens::Id::airband: return static_cast<uint8_t>(orcsdr::airband::tab());
-    case orcsdr::screens::Id::p25: return static_cast<uint8_t>(orcsdr::p25::view());
     case orcsdr::screens::Id::adsb: return orcsdr::adsb::view();
     case orcsdr::screens::Id::pocsag: return orcsdr::pocsag::view();
     case orcsdr::screens::Id::sstv: return static_cast<uint8_t>(orcsdr::sstv::ui_page());
@@ -6384,7 +6367,6 @@ void close_visualizer() {
     case orcsdr::screens::Id::digital_voice: orcsdr::digital_voice_app::draw(true); break;
     case orcsdr::screens::Id::airband: orcsdr::airband::redraw(); break;
     case orcsdr::screens::Id::cb: orcsdr::cb::draw(); break;
-    case orcsdr::screens::Id::p25: orcsdr::p25::draw(); break;
     case orcsdr::screens::Id::adsb: orcsdr::adsb::draw(); break;
     case orcsdr::screens::Id::lora: orcsdr::lora::draw(); break;
     case orcsdr::screens::Id::wifi_analysis: draw_rf24_dashboard(true); break;
@@ -6548,7 +6530,6 @@ void close_rf_lab() {
     case orcsdr::screens::Id::am: orcsdr::am::draw(); break;
     case orcsdr::screens::Id::shortwave: orcsdr::shortwave::draw(); break;
     case orcsdr::screens::Id::cb: orcsdr::cb::draw(); break;
-    case orcsdr::screens::Id::p25: orcsdr::p25::draw(); break;
     case orcsdr::screens::Id::adsb: orcsdr::adsb::draw(); break;
     case orcsdr::screens::Id::lora: orcsdr::lora::draw(); break;
     case orcsdr::screens::Id::ais:   // RF Lab opened from AIS: return to AIS if it is still open, else Home
@@ -6737,7 +6718,6 @@ void draw_sdr_screen(RtlBand band, uint32_t frequency_hz, uint8_t volume) {
     orcsdr::cb::leave();
     cb_scanner.stop();
   }
-  if (band != RtlBand::p25) orcsdr::p25::leave();
   if (band != RtlBand::adsb) orcsdr::adsb::leave();
   if (band != RtlBand::pocsag) orcsdr::pocsag::leave();
   if (band != RtlBand::lora) orcsdr::lora::leave();
@@ -6789,13 +6769,6 @@ void draw_sdr_screen(RtlBand band, uint32_t frequency_hz, uint8_t volume) {
     if (cb_scan_resume && !cb_scanner.running())
       cb_scanner.start(millis(), orcsdr::cb::nearest_channel(frequency_hz));
     draw_cb_dashboard(true);
-    orcsdr::screens::finish_transition();
-    return;
-  }
-  if (band == RtlBand::p25) {
-    reset_spectrum_renderer();
-    resume_rtl_speaker();
-    draw_p25_dashboard(true);
     orcsdr::screens::finish_transition();
     return;
   }
@@ -6932,8 +6905,6 @@ void draw_spectrum(const uint8_t* iq, size_t bytes) {
       !orcsdr::fm::spectrum_active()) return;
   if (!web_scope && !orcsdr::home::active() && rtl_ui_band == RtlBand::shortwave &&
       !orcsdr::shortwave::spectrum_active()) return;
-  if (!web_scope && !orcsdr::home::active() && rtl_ui_band == RtlBand::p25 &&
-      !orcsdr::p25::spectrum_active()) return;
   if (!rtl_spectrum_window_ready) {
     orcsdr::spectrum_compute::init_window(rtl_spectrum_window);
     rtl_spectrum_window_ready = true;
@@ -6962,8 +6933,7 @@ void draw_spectrum(const uint8_t* iq, size_t bytes) {
               (rtl_ui_band == RtlBand::fm && orcsdr::fm::spectrum_active()) ||
               (rtl_ui_band == RtlBand::shortwave && orcsdr::shortwave::spectrum_active()) ||
               (rtl_ui_band == RtlBand::am && orcsdr::am::spectrum_active()) ||
-              (rtl_ui_band == RtlBand::cb && orcsdr::cb::spectrum_active()) ||
-              (rtl_ui_band == RtlBand::p25 && orcsdr::p25::spectrum_active())
+              (rtl_ui_band == RtlBand::cb && orcsdr::cb::spectrum_active())
           ? kRtlLoraSpectrumIntervalMs
           : kRtlSpectrumIntervalMs;
   if (rtl_spectrum_last_ms != 0 &&
@@ -7099,12 +7069,6 @@ void draw_spectrum(const uint8_t* iq, size_t bytes) {
   if (rtl_ui_band == RtlBand::shortwave &&
       orcsdr::screens::owns(orcsdr::screens::Id::shortwave)) {
     orcsdr::shortwave::draw_spectrum(rtl_spectrum_levels, first_bin, visible_bins, floor);
-    rtl_spectrum_trace_last_ms = now;
-    rtl_spectrum_trace_valid = true;
-    return;
-  }
-  if (rtl_ui_band == RtlBand::p25 && orcsdr::screens::owns(orcsdr::screens::Id::p25)) {
-    orcsdr::p25::draw_spectrum(rtl_spectrum_levels, first_bin, visible_bins, floor);
     rtl_spectrum_trace_last_ms = now;
     rtl_spectrum_trace_valid = true;
     return;
@@ -9144,8 +9108,7 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
                   (g_stream_band == RtlBand::fm && orcsdr::fm::spectrum_active()) ||
                   (g_stream_band == RtlBand::shortwave && orcsdr::shortwave::spectrum_active()) ||
         (g_stream_band == RtlBand::am && orcsdr::am::spectrum_active()) ||
-        (g_stream_band == RtlBand::cb && orcsdr::cb::spectrum_active()) ||
-        (g_stream_band == RtlBand::p25 && orcsdr::p25::spectrum_active())
+        (g_stream_band == RtlBand::cb && orcsdr::cb::spectrum_active())
               ? kRtlLoraSpectrumIntervalMs
               : kRtlSpectrumIntervalMs;
       // A browser watching the web console limits the trace to 250 ms, but not when the Airband
@@ -9155,8 +9118,7 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
           (g_stream_band == RtlBand::fm && orcsdr::fm::spectrum_active()) ||
           (g_stream_band == RtlBand::shortwave && orcsdr::shortwave::spectrum_active()) ||
         (g_stream_band == RtlBand::am && orcsdr::am::spectrum_active()) ||
-        (g_stream_band == RtlBand::cb && orcsdr::cb::spectrum_active()) ||
-        (g_stream_band == RtlBand::p25 && orcsdr::p25::spectrum_active());
+        (g_stream_band == RtlBand::cb && orcsdr::cb::spectrum_active());
       const uint32_t visual_interval = (web_scope && !local_scope_wins) ? 250u : audio_stressed
                                            ? kRtlSpectrumStressedIntervalMs
                                            : normal_visual_interval;
@@ -10691,70 +10653,6 @@ orcsdr::lora::Snapshot lora_dashboard_snapshot() {
   return snapshot;
 }
 
-orcsdr::p25::Snapshot p25_dashboard_snapshot() {
-  orcsdr::p25::Snapshot snapshot;
-  snapshot.frequency_hz = rtl_ui_frequency_hz;
-  snapshot.span_hz = rtl_scope_span_hz.load(std::memory_order_relaxed);
-  snapshot.relative_dbfs = rtl_signal_dbfs.load(std::memory_order_relaxed);
-  snapshot.running =
-      rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running;
-  snapshot.driver_ready = rtl_device_ready();
-  snapshot.wifi_connected = wifi_connected;
-  snapshot.sound_enabled = rtl_audio_user_enabled.load(std::memory_order_relaxed);
-  snapshot.volume = rtl_ui_volume;
-  snapshot.survey_active = p25_survey_active.load(std::memory_order_relaxed);
-  snapshot.hold = p25_hold.load(std::memory_order_relaxed);
-  snapshot.hold_talkgroup = p25_hold_talkgroup;
-  snapshot.auto_follow = p25_auto_follow.load(std::memory_order_relaxed);
-  snapshot.encryption_skip = p25_encryption_skip.load(std::memory_order_relaxed);
-  snapshot.following_voice =
-      p25_follow_state.load(std::memory_order_acquire) == P25FollowState::voice;
-  snapshot.probing_phase2 =
-      p25_follow_state.load(std::memory_order_acquire) == P25FollowState::phase2_probe;
-  snapshot.imbe_frames = p25_imbe_frames.load(std::memory_order_relaxed);
-  snapshot.imbe_errors = p25_imbe_errors.load(std::memory_order_relaxed);
-  const uint32_t encryption = p25_last_encryption.load(std::memory_order_acquire);
-  snapshot.voice_encrypted = p25_encrypted_voice_seen.load(std::memory_order_acquire);
-  snapshot.voice_algorithm_id = static_cast<uint8_t>(encryption >> 16);
-  snapshot.voice_key_id = static_cast<uint16_t>(encryption);
-  snapshot.candidate_index = p25_candidate_index;
-  snapshot.candidate_count = p25_config.control_channel_count;
-  std::copy_n(std::begin(p25_candidate_levels), p25_config.control_channel_count,
-              std::begin(snapshot.candidate_levels));
-  snapshot.config = p25_config;
-  snapshot.profiles = p25_profiles;
-  snapshot.config_revision = p25_config_revision;
-  strlcpy(snapshot.config_status, p25_config_status, sizeof(snapshot.config_status));
-  snapshot.decoded = orcsdr::p25decoder::snapshot();
-  const auto follow_state = p25_follow_state.load(std::memory_order_acquire);
-  if (follow_state == P25FollowState::voice ||
-      follow_state == P25FollowState::phase2_probe) {
-    snapshot.decoded.current_grant = p25_follow_grant;
-    snapshot.decoded.recent_grants[0] = p25_follow_grant;
-  }
-  snapshot.battery_percent = battery_percent_cached();
-  esp_rtl_sdr_metrics_t metrics{};
-  if (g_rtl != nullptr) {
-    (void)esp_rtl_sdr_get_metrics(g_rtl, &metrics);
-    snapshot.effective_sps = metrics.effective_sps;
-    snapshot.target_sps = metrics.sample_rate_sps ? metrics.sample_rate_sps : kRtlSampleRateSps;
-    snapshot.usb_overruns = metrics.overruns;
-    snapshot.consumer_drops = metrics.consumer_drops;
-    const esp_err_t last_error = esp_rtl_sdr_get_last_error(g_rtl);
-    if (last_error != ESP_OK)
-      strlcpy(snapshot.last_error, esp_rtl_sdr_err_to_name(last_error),
-              sizeof(snapshot.last_error));
-  }
-  snapshot.audio_underruns = rtl_audio.dropped_chunks +
-      rtl_audio_ring_overruns.load(std::memory_order_relaxed) +
-      rtl_audio_submit_failures.load(std::memory_order_relaxed);
-  constexpr uint32_t kIqBlockPeriodUs =
-      static_cast<uint32_t>((32768ull / 2ull) * 1000000ull / kRtlSampleRateSps);
-  snapshot.dsp_percent = std::min<uint32_t>(999,
-      rtl_dsp_block_us_max.load(std::memory_order_relaxed) * 100u / kIqBlockPeriodUs);
-  return snapshot;
-}
-
 void tune_p25_control(uint32_t frequency_hz) {
   frequency_hz = rtl_clamp_frequency(RtlBand::p25, frequency_hz);
   p25_follow_state.store(P25FollowState::control, std::memory_order_release);
@@ -10786,94 +10684,11 @@ void start_p25_survey() {
                 static_cast<unsigned>(p25_config.control_channel_count));
 }
 
-// The P25 dashboard's actions live in p25_actions; these are the device operations they ask for.
-__attribute__((noinline)) static uint16_t p25_current_talkgroup_hook() {
-  const auto decoded = orcsdr::p25decoder::snapshot();
-  return p25_follow_state.load(std::memory_order_acquire) == P25FollowState::voice
-             ? p25_follow_grant.talkgroup : decoded.current_grant.talkgroup;
-}
-
-__attribute__((noinline)) static uint16_t p25_grant_talkgroup_to_hold_hook() {
-  const auto decoded = orcsdr::p25decoder::snapshot();
-  const auto& grant = p25_follow_state.load(std::memory_order_acquire) ==
-                              P25FollowState::voice
-                          ? p25_follow_grant
-                          : decoded.current_grant;
-  return grant.valid ? grant.talkgroup : 0;
-}
-
 static bool p25_select_profile_hook(const char* id, char* error, size_t capacity) {
   orcsdr::p25config::Config config{};
   if (!orcsdr::p25config::select(*g_sd_fs, id, &config, &p25_profiles, error, capacity)) return false;
   apply_p25_config(config, "P25 system selected");
   return true;
-}
-
-static constexpr orcsdr::p25_actions::Hooks kP25ActionHooks{
-    kActionIo,
-    &p25_survey_active,
-    &p25_survey_cancel_requested,
-    &p25_hold,
-    &p25_auto_follow,
-    &p25_encryption_skip,
-    &p25_hold_talkgroup,
-    &p25_skipped_talkgroup,
-    &p25_skip_until_ms,
-    &p25_voice_frequency_hz,
-    &p25_control_frequency_hz,
-    &p25_voice_session,
-    &p25_candidate_index,
-    &p25_config,
-    &p25_profiles,
-    p25_config_status,
-    sizeof(p25_config_status),
-    &rtl_scope_span_hz,
-    kRtlScopeSpanMinHz,
-    static_cast<int>(kRtlVolumeStep),
-    []() { cancel_p25_survey(); },
-    []() { start_p25_survey(); },
-    [](uint32_t hz) { tune_p25_control(hz); },
-    [](uint32_t hz) { request_hot_retune(hz); },
-    []() { request_p25_config_save(); },
-    []() { load_p25_config(); },
-    []() { return rtl_ui_band == RtlBand::p25; },
-    []() { return static_cast<uint32_t>(millis()); },
-    []() { return p25_follow_state.load(std::memory_order_acquire) == P25FollowState::voice; },
-    []() { p25_follow_state.store(P25FollowState::control, std::memory_order_release); },
-    []() { orcsdr::p25decoder::suspend_voice(); },
-    p25_current_talkgroup_hook,
-    p25_grant_talkgroup_to_hold_hook,
-    []() { return g_sd_fs != nullptr; },
-    []() { return ensure_tab5_sd() && g_sd_fs != nullptr; },
-    p25_select_profile_hook,
-    [](const char* id, char* error, size_t capacity) {
-      return orcsdr::p25config::import_profile(*g_sd_fs, "/orcsdr/p25-import.cfg", id,
-                                               &p25_profiles, error, capacity);
-    },
-    [](const char* id, char* error, size_t capacity) {
-      return orcsdr::p25config::export_profile(*g_sd_fs, id, "/orcsdr/exports/p25-profile.cfg",
-                                               error, capacity);
-    },
-    [](char* name, size_t capacity) { return orcsdr::p25::take_profile_name(name, capacity); },
-    [](const char* id, const char* name, char* error, size_t capacity) {
-      return orcsdr::p25config::rename_profile(*g_sd_fs, id, name, &p25_profiles, error, capacity);
-    },
-    [](const char* id, char* error, size_t capacity) {
-      return orcsdr::p25config::delete_profile(*g_sd_fs, id, &p25_profiles, error, capacity);
-    },
-    []() { return rtl_span_cap_hz(); },
-    []() { reset_spectrum_renderer(); },
-    []() { return rtl_audio_user_enabled.load(std::memory_order_acquire); },
-    [](bool enabled) { set_rtl_audio_user_enabled(enabled); },
-    [](int delta) { adjust_rtl_volume(delta); },
-    []() { open_global_settings(orcsdr::settings::Section::radio_defaults); },
-    []() { orcsdr::p25::leave(); },
-    []() { show_home(); },
-    []() { refresh_active_screen(); },
-};
-
-void handle_p25_dashboard_action(const orcsdr::p25::Action& action) {
-  orcsdr::p25_actions::handle(action, kP25ActionHooks);
 }
 
 void service_lora_survey(uint32_t now) {
@@ -12056,10 +11871,6 @@ void navigation_restore_screen(orcsdr::screens::Id restore) {
     resume_rtl_speaker();
     orcsdr::airband::redraw();
     bump_rtl_ui();
-  } else if (restore == orcsdr::screens::Id::p25) {
-    resume_rtl_speaker();
-    orcsdr::p25::draw();
-    bump_rtl_ui();
   } else if (restore == orcsdr::screens::Id::lora) {
     orcsdr::lora::draw();
   } else if (restore == orcsdr::screens::Id::pocsag) {
@@ -12216,7 +12027,7 @@ orcsdr::dashboards::Id dashboard_for_band(RtlBand band, uint32_t frequency_hz) {
   using Id = orcsdr::dashboards::Id;
   switch (band) {
     case RtlBand::fm: return Id::fm;
-    case RtlBand::p25: return Id::p25;
+    case RtlBand::p25: return Id::digital_voice;
     case RtlBand::adsb: return Id::adsb;
     case RtlBand::pocsag: return Id::pocsag;
     case RtlBand::wx: return Id::weather;
@@ -13706,6 +13517,7 @@ const orcsdr::sstv_diag::Hooks kSstvDiagHooks = {
     [](char* out, size_t size) { orcsdr::sstv_app::tune_summary(out, size); }};
 void open_dashboard(orcsdr::dashboards::Id id) {
   using Id = orcsdr::dashboards::Id;
+  if (id == Id::p25) id = Id::digital_voice;   // P25 lives in Digital Voice (the old standalone screen is gone): the Home tile and a saved last dashboard land there
   if (id != Id::settings && orcsdr::settings::active()) close_global_settings();
   // Settings opened from AIS keeps AIS (and its receiver) alive, as the header Settings button does, so closing
   // Settings can return to it. Everything else below closes AIS.
@@ -13767,7 +13579,6 @@ void open_dashboard(orcsdr::dashboards::Id id) {
                       ? rtl_ui_frequency_hz
                       : orcsdr::am::saved_frequency();
       break;
-    case Id::p25: band = RtlBand::p25; frequency = p25_control_frequency_hz; break;
     case Id::adsb: band = RtlBand::adsb; frequency = kAdsbDefaultHz; break;
     case Id::pocsag: band = RtlBand::pocsag; frequency = pocsag_config_frequency_hz; break;
     case Id::shortwave:
@@ -13919,10 +13730,7 @@ void print_rtl_gain_status() {
 void handle_home_action(const orcsdr::home::Action& action) {
   using orcsdr::home::ActionKind;
   switch (action.kind) {
-    // P25 now lives in Digital Voice: the Home P25 tile opens it. The classic P25 screen stays reachable with `RTL_UI OPEN P25` while profile management moves over.
-    case ActionKind::open_dashboard:
-      open_dashboard(action.dashboard == orcsdr::dashboards::Id::p25 ? orcsdr::dashboards::Id::digital_voice : action.dashboard);
-      return;
+    case ActionKind::open_dashboard: open_dashboard(action.dashboard); return;
     case ActionKind::open_device_settings:
       open_global_settings(orcsdr::settings::Section::connectivity);
       return;
@@ -15085,8 +14893,7 @@ bool point_in_scope(int32_t x, int32_t y) {
   // Dashboard modules own their complete touch surfaces, including spectrum views.
   if (rtl_ui_band == RtlBand::fm || rtl_ui_band == RtlBand::am ||
       rtl_ui_band == RtlBand::shortwave || rtl_ui_band == RtlBand::airband ||
-      rtl_ui_band == RtlBand::cb ||
-      (rtl_ui_band == RtlBand::p25 && orcsdr::p25::active())) return false;
+      rtl_ui_band == RtlBand::cb) return false;
   // Spectrum + waterfall hit target for pan/flick (not the control rows).
   return x >= kSpectrumX && x < kSpectrumX + spectrum_draw_width() && y >= kSpectrumY &&
          y < kWaterfallY + kWaterfallHeight;
@@ -15723,13 +15530,6 @@ bool orcdial_apply(const orc::Packet& p) {
                                 (current + p.value % count + count) % count});
     return true;
   }
-  if (kind == Kind::p25_candidate && active == Dash::p25 &&
-      p.value >= -8 && p.value <= 8 && p25_config.control_channel_count) {
-    for (int i = 0; i < abs(p.value); ++i)
-      handle_p25_dashboard_action({p.value < 0 ? orcsdr::p25::ActionKind::previous_candidate
-                                                 : orcsdr::p25::ActionKind::next_candidate, 0});
-    return true;
-  }
   if (kind == Kind::lora_slot && active == Dash::lora && p.value >= -8 && p.value <= 8) {
     for (int i = 0; i < abs(p.value); ++i)
       handle_lora_dashboard_action({p.value < 0 ? orcsdr::lora::ActionKind::channel_previous
@@ -15993,8 +15793,6 @@ void inject_editor_touch(int x, int y) {
     orcsdr::visualizer::handle_touch(x, y, false, 0, 0, 0, now + 1);
   } else if (orcsdr::settings::active()) {
     handle_global_settings_touch(x, y);
-  } else if (rtl_ui_band == RtlBand::p25 && orcsdr::p25::active()) {
-    handle_p25_dashboard_action(orcsdr::p25::handle_touch(x, y));
   }
 }
 
@@ -16859,10 +16657,6 @@ void handle_sdr_touch(int32_t x, int32_t y) {
     handle_cb_dashboard_action(orcsdr::cb::handle_touch(x, y));
     return;
   }
-  if (rtl_ui_band == RtlBand::p25 && orcsdr::p25::active()) {
-    handle_p25_dashboard_action(orcsdr::p25::handle_touch(x, y));
-    return;
-  }
   if (rtl_ui_band == RtlBand::lora && orcsdr::lora::active()) {
     (void)handle_lora_touch(x, y);
     return;
@@ -17105,11 +16899,6 @@ constexpr UiDocScreen kUiDocScreens[] = {
     {"fm.station-rds", "live,demo"},
     {"fm.rf-health", "live,demo"},
     {"fm.settings", "demo"},
-    {"p25.monitor", "live,demo"},
-    {"p25.spectrum", "live,demo"},
-    {"p25.talkgroups", "live,demo"},
-    {"p25.program", "live,demo"},
-    {"p25.rf-health", "live,demo"},
     {"adsb.radar", "live"},
     {"adsb.list", "live"},
     {"adsb.target", "live"},
@@ -17148,7 +16937,6 @@ struct UiDocState {
   uint32_t frequency_hz = kRtlFmDefaultHz;
   OrcTool tool = OrcTool::Radio;
   orcsdr::fm::View fm_view = orcsdr::fm::View::listen;
-  orcsdr::p25::View p25_view = orcsdr::p25::View::monitor;
   uint8_t adsb_view = 0;
   orcsdr::settings::Section settings_section = orcsdr::settings::Section::connectivity;
   orcsdr::lora::View lora_view = orcsdr::lora::View::overview;
@@ -17186,10 +16974,8 @@ size_t ui_doc_prefix_count(const char* prefix) {
 
 bool ui_doc_self_check() {
   if (static_cast<uint8_t>(orcsdr::fm::View::count) != 5 ||
-      static_cast<uint8_t>(orcsdr::p25::View::count) != 5 ||
       static_cast<uint8_t>(orcsdr::settings::Section::count) != 10 ||
       ui_doc_prefix_count("fm.") != static_cast<uint8_t>(orcsdr::fm::View::count) ||
-      ui_doc_prefix_count("p25.") != static_cast<uint8_t>(orcsdr::p25::View::count) ||
       ui_doc_prefix_count("settings.") !=
           static_cast<uint8_t>(orcsdr::settings::Section::count) ||
       ui_doc_prefix_count("adsb.") != orcsdr::adsb::kDocumentationViewCount ||
@@ -17207,7 +16993,6 @@ bool ui_doc_self_check() {
   }
   return ui_doc_screen_exists("settings.system") &&
          ui_doc_screen_exists("fm.settings") &&
-         ui_doc_screen_exists("p25.rf-health") &&
          ui_doc_screen_exists("adsb.stats") &&
          !ui_doc_screen_exists("adsb.settings") &&
          ui_doc_screen_exists("lora.map") &&
@@ -17219,7 +17004,6 @@ void ui_doc_leave_surfaces() {
   orcsdr::settings::leave();
   orcsdr::fm::leave();
   orcsdr::am::leave();
-  orcsdr::p25::leave();
   orcsdr::lora::leave();
   orcsdr::adsb::leave();
   orcsdr::digital_voice_app::close();
@@ -17261,47 +17045,6 @@ orcsdr::fm::Snapshot ui_doc_fm_snapshot(bool demo) {
   strlcpy(snapshot.radio_text, "Where the Music Matters", sizeof(snapshot.radio_text));
   strlcpy(snapshot.pi_code, "259F", sizeof(snapshot.pi_code));
   strlcpy(snapshot.program_type, "Music", sizeof(snapshot.program_type));
-  return snapshot;
-}
-
-orcsdr::p25::Snapshot ui_doc_p25_snapshot(bool demo) {
-  if (!demo) return p25_dashboard_snapshot();
-  orcsdr::p25::Snapshot snapshot{};
-  snapshot.frequency_hz = 453487500;
-  snapshot.span_hz = snapshot.target_sps = 960000;
-  snapshot.effective_sps = 959700;
-  snapshot.dsp_percent = 44;
-  snapshot.audio_ring_pressure_percent = 35;
-  snapshot.battery_percent = 76;
-  snapshot.relative_dbfs = -37.0f;
-  snapshot.running = snapshot.driver_ready = snapshot.wifi_connected = true;
-  snapshot.sound_enabled = snapshot.survey_active = snapshot.auto_follow = true;
-  snapshot.encryption_skip = snapshot.following_voice = true;
-  snapshot.candidate_count = 4;
-  snapshot.candidate_index = 1;
-  snapshot.volume = 128;
-  snapshot.candidate_levels[0] = -53.0f;
-  snapshot.candidate_levels[1] = -37.0f;
-  snapshot.candidate_levels[2] = -61.0f;
-  snapshot.candidate_levels[3] = -58.0f;
-  snapshot.decoded.frame_sync = snapshot.decoded.identity_valid = true;
-  snapshot.decoded.nac = 0x3A5;
-  snapshot.decoded.wacn = 0xBEE00;
-  snapshot.decoded.system_id = 0x2A7;
-  snapshot.decoded.rfss = 1;
-  snapshot.decoded.site = 1;
-  snapshot.decoded.sync_words = 1842;
-  snapshot.decoded.nid_good = 1801;
-  snapshot.decoded.tsbk_good = 932;
-  snapshot.decoded.estimated_ber_percent = 1.2f;
-  snapshot.decoded.current_grant.valid = true;
-  snapshot.decoded.current_grant.talkgroup = 38130;
-  snapshot.decoded.current_grant.source_id = 1204521;
-  snapshot.decoded.current_grant.frequency_hz = 453487500;
-  snapshot.decoded.current_grant.seen_ms = millis();
-  snapshot.decoded.recent_grants[0] = snapshot.decoded.current_grant;
-  snapshot.imbe_frames = 428;
-  snapshot.imbe_errors = 2;
   return snapshot;
 }
 
@@ -17359,17 +17102,6 @@ bool ui_doc_view_for_suffix(const char* suffix, orcsdr::fm::View* view) {
   return false;
 }
 
-bool ui_doc_view_for_suffix(const char* suffix, orcsdr::p25::View* view) {
-  static constexpr const char* names[] = {"monitor", "spectrum", "talkgroups",
-                                           "program", "rf-health"};
-  for (uint8_t i = 0; i < std::size(names); ++i)
-    if (strcmp(suffix, names[i]) == 0) {
-      *view = static_cast<orcsdr::p25::View>(i);
-      return true;
-    }
-  return false;
-}
-
 // Keep the Settings capture path out of the multi-dashboard renderer's large
 // stack frame. It uses the same production Settings drawing and touch layout.
 [[gnu::noinline]] bool ui_doc_render_settings(const char* screen_id, bool demo) {
@@ -17412,9 +17144,6 @@ bool ui_doc_view_for_suffix(const char* suffix, orcsdr::p25::View* view) {
  * screen. Measured on COM17, 2026-11-15: UI_DOC_SHOW home demo left the main task 3,900 bytes free before. */
 __attribute__((noinline)) void ui_doc_show_fm(orcsdr::fm::View view, bool demo, bool volume_overlay) {
   orcsdr::fm::show_documentation_view(view, ui_doc_fm_snapshot(demo), volume_overlay);
-}
-__attribute__((noinline)) void ui_doc_show_p25(orcsdr::p25::View view, bool demo) {
-  orcsdr::p25::show_documentation_view(view, ui_doc_p25_snapshot(demo));
 }
 __attribute__((noinline)) void ui_doc_show_lora(orcsdr::lora::View view) {
   orcsdr::lora::show_documentation_view(view, lora_dashboard_snapshot());
@@ -17469,10 +17198,6 @@ __attribute__((noinline)) bool ui_doc_render(const char* screen_id, bool demo) {
     if (strncmp(screen_id, "fm.", 3) == 0 &&
         !ui_doc_view_for_suffix(screen_id + 3, &view)) return false;
     ui_doc_show_fm(view, demo, strcmp(screen_id, "overlay.volume") == 0);
-  } else if (strncmp(screen_id, "p25.", 4) == 0) {
-    orcsdr::p25::View view;
-    if (!ui_doc_view_for_suffix(screen_id + 4, &view)) return false;
-    ui_doc_show_p25(view, demo);
   } else if (strncmp(screen_id, "adsb.", 5) == 0) {
     static constexpr const char* names[] = {"radar", "list", "target", "stats"};
     uint8_t view = 0;
@@ -17564,9 +17289,6 @@ bool ui_doc_live_band(const char* screen_id, RtlBand* band, uint32_t* frequency_
   if (strncmp(screen_id, "fm.", 3) == 0) {
     *band = RtlBand::fm; *frequency_hz = rtl_saved_fm_hz; return true;
   }
-  if (strncmp(screen_id, "p25.", 4) == 0) {
-    *band = RtlBand::p25; *frequency_hz = p25_control_frequency_hz; return true;
-  }
   if (strncmp(screen_id, "adsb.", 5) == 0) {
     *band = RtlBand::adsb; *frequency_hz = kAdsbDefaultHz; return true;
   }
@@ -17602,7 +17324,6 @@ __attribute__((noinline)) void ui_doc_enter() {
   ui_doc.frequency_hz = rtl_ui_frequency_hz;
   ui_doc.tool = orc_tool_current();
   if (orcsdr::fm::active()) ui_doc.fm_view = orcsdr::fm::view();
-  if (orcsdr::p25::active()) ui_doc.p25_view = orcsdr::p25::view();
   if (orcsdr::adsb::active()) ui_doc.adsb_view = orcsdr::adsb::view();
   if (orcsdr::settings::active()) ui_doc.settings_section = orcsdr::settings::section();
   if (orcsdr::lora::active()) ui_doc.lora_view = orcsdr::lora::view();
@@ -17697,10 +17418,6 @@ bool ui_doc_pause_reception() {
       orcsdr::screens::begin_transition(orcsdr::screens::Id::fm, millis());
       orcsdr::fm::show_documentation_view(ui_doc.fm_view, fm_dashboard_snapshot());
       orcsdr::screens::finish_transition();
-    } else if (ui_doc.band == RtlBand::p25) {
-      orcsdr::screens::begin_transition(orcsdr::screens::Id::p25, millis());
-      orcsdr::p25::show_documentation_view(ui_doc.p25_view, p25_dashboard_snapshot());
-      orcsdr::screens::finish_transition();
     } else if (ui_doc.band == RtlBand::adsb) {
       orcsdr::screens::begin_transition(orcsdr::screens::Id::adsb, millis());
       orcsdr::adsb::show_documentation_view(ui_doc.adsb_view, adsb_settings);
@@ -17763,7 +17480,6 @@ bool ui_regression_restore_screen(const UiRegressionSnapshot& before) {
     case orcsdr::screens::Id::am:
     case orcsdr::screens::Id::shortwave:
     case orcsdr::screens::Id::cb:
-    case orcsdr::screens::Id::p25:
     case orcsdr::screens::Id::adsb:
     case orcsdr::screens::Id::lora:
     case orcsdr::screens::Id::pocsag:
@@ -17791,7 +17507,6 @@ void run_ui_regression(bool workflow) {
                                   before.screen == orcsdr::screens::Id::shortwave ||
                                   before.screen == orcsdr::screens::Id::airband ||
                                   before.screen == orcsdr::screens::Id::cb ||
-                                  before.screen == orcsdr::screens::Id::p25 ||
                                   before.screen == orcsdr::screens::Id::adsb ||
                                   before.screen == orcsdr::screens::Id::lora ||
                                   before.screen == orcsdr::screens::Id::pocsag;
@@ -18033,13 +17748,12 @@ const char* ui_touch_route() {
   const bool radio_ui = rtl_ui_active.load(std::memory_order_acquire);
   const bool fm_ui = rtl_ui_band == RtlBand::fm && orcsdr::fm::active();
   const bool am_ui = rtl_ui_band == RtlBand::am && orcsdr::am::active();
-  const bool p25_ui = rtl_ui_band == RtlBand::p25 && orcsdr::p25::active();
   if (orcsdr::visualizer::active()) return "visualizer";
   if (orcsdr::settings::active()) return "settings";
   if (orcsdr::home::active()) return "home";
   if (adsb_ui && orcsdr::screens::owns(orcsdr::screens::Id::adsb)) return "adsb";
   if (pocsag_ui && orcsdr::screens::owns(orcsdr::screens::Id::pocsag)) return "pocsag";
-  if (fm_ui || am_ui || p25_ui || radio_ui || orcsdr::rf24::active() || orcsdr::ft8::active()) return "sdr";
+  if (fm_ui || am_ui || radio_ui || orcsdr::rf24::active() || orcsdr::ft8::active()) return "sdr";
   return "fallback";
 }
 
@@ -19417,7 +19131,7 @@ static constexpr orcsdr::serial_ui_status::Hooks kSerialUiStatusHooks{
       s.settings = orcsdr::settings::active() ? 1 : 0;
       s.fm = orcsdr::fm::active() ? 1 : 0;
       s.am = orcsdr::am::active() ? 1 : 0;
-      s.p25 = orcsdr::p25::active() ? 1 : 0;
+      s.p25 = 0;                                      // the standalone P25 screen no longer exists
       s.adsb = orcsdr::adsb::active() ? 1 : 0;
       s.lora = orcsdr::lora::active() ? 1 : 0;
       s.rf24 = orcsdr::rf24::active() ? 1 : 0;
@@ -19449,7 +19163,6 @@ static constexpr orcsdr::serial_ui_nav::Hooks kSerialUiNavHooks{
         case Target::airband: open_dashboard(Id::airband); break;
         case Target::cb: open_dashboard(Id::cb); break;
         case Target::p25: open_dashboard(Id::digital_voice); break;     // P25 lives in Digital Voice now
-        case Target::p25_classic: open_dashboard(Id::p25); break;       // the retired standalone screen, development only
         case Target::adsb: open_dashboard(Id::adsb); break;
         case Target::lora: open_dashboard(Id::lora); break;
         case Target::rf_lab: open_dashboard(Id::rf_lab); break;
@@ -19680,15 +19393,12 @@ static constexpr orcsdr::serial_p25::Hooks kSerialP25Hooks{
       cancel_p25_survey();
       load_p25_config();
       serial_p25_retune_if_shown();
-      if (orcsdr::p25::active() && orcsdr::screens::owns(orcsdr::screens::Id::p25))
-        orcsdr::p25::draw();
       return p25_config_status;
     },
     [] {
       if (rtl_ui_band != RtlBand::p25)
         queue_local_rtl_listen(RtlBand::p25, p25_control_frequency_hz);
-      if (!p25_survey_active.load(std::memory_order_relaxed))
-        handle_p25_dashboard_action({orcsdr::p25::ActionKind::survey_toggle});
+      if (!p25_survey_active.load(std::memory_order_relaxed)) start_p25_survey();
     },
 };
 
@@ -20253,7 +19963,6 @@ static constexpr orcsdr::serial_ui_action::Hooks kSerialUiActionHooks{
     [](const orcsdr::am::Action& action) { handle_am_dashboard_action(action); },
     [] { return rtl_ui_band == RtlBand::cb; },
     [](const orcsdr::cb::Action& action) { handle_cb_dashboard_action(action); },
-    [](const orcsdr::p25::Action& action) { handle_p25_dashboard_action(action); },
     []() -> size_t { return orcsdr::lora_channel::region_count(); },
     []() -> uint16_t {
       return orcsdr::lora_channel::slot_count(orcsdr::lora_channel::selection().region_index);
@@ -20771,10 +20480,6 @@ __attribute__((noinline)) static bool setup_self_checks() {
     Serial.println("RTL_FM_CONFIG_SELF_CHECK_FAIL");
   }
   Serial.println("RTL_FM_CONFIG_SELF_CHECK_OK");
-  if (!orcsdr::p25::self_check()) {
-    Serial.println("RTL_P25_DASHBOARD_SELF_CHECK_FAIL");
-  }
-  Serial.println("RTL_P25_DASHBOARD_SELF_CHECK_OK");
   if (!orcsdr::p25decoder::self_check()) {
     Serial.println("RTL_P25_DECODER_SELF_CHECK_FAIL");
   }
@@ -21113,7 +20818,7 @@ static void service_rtl_tcp_header_tag(uint32_t now) {
     using I = orcsdr::screens::Id;
     // Some documentation screens run under their own screen id, others under "documentation".
     if (tag_screen == I::documentation || tag_screen == I::none)
-      tag_screen = strncmp(doc, "fm.", 3) == 0 ? I::fm : strncmp(doc, "p25.", 4) == 0 ? I::p25
+      tag_screen = strncmp(doc, "fm.", 3) == 0 ? I::fm
                  : strncmp(doc, "adsb.", 5) == 0 ? I::adsb : strncmp(doc, "lora.", 5) == 0 ? I::lora
                  : strncmp(doc, "am.", 3) == 0 ? I::am : strncmp(doc, "cb.", 3) == 0 ? I::cb
                  : strncmp(doc, "pocsag.", 7) == 0 ? I::pocsag : I::documentation;
@@ -21191,7 +20896,6 @@ void loop() {
   const bool shortwave_ui =
       rtl_ui_band == RtlBand::shortwave && orcsdr::shortwave::active();
   const bool cb_ui = rtl_ui_band == RtlBand::cb && orcsdr::cb::active();
-  const bool p25_ui = rtl_ui_band == RtlBand::p25 && orcsdr::p25::active();
   const bool visualizer_ui = orcsdr::visualizer::active();
   const bool rf_lab_ui = orcsdr::rf_lab::active();
   orcsdr::sstv_app::tick();
@@ -21241,7 +20945,6 @@ void loop() {
        orcsdr::dead_air_app::wants_spectrum() || fm_ui || am_ui || shortwave_ui || cb_ui ||
        (rtl_ui_band == RtlBand::cb &&
         rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running) ||
-       p25_ui ||
        (rtl_ui_band == RtlBand::airband && orcsdr::airband::spectrum_active()) ||
        (rtl_ui_band == RtlBand::lora && orcsdr::lora::active()))) {
     draw_spectrum(nullptr, 0);
@@ -21616,7 +21319,7 @@ void loop() {
       publish_pocsag_snapshot(millis());
       refresh_active_screen();
     }
-  } else if (fm_ui || am_ui || p25_ui || radio_ui || orcsdr::rf24::active() || orcsdr::ft8::active()) {
+  } else if (fm_ui || am_ui || radio_ui || orcsdr::rf24::active() || orcsdr::ft8::active()) {
     if (orcsdr::ft8::active()) {
       // The slot dial counts in tenths of a second; update() repaints only what changed.
       static uint32_t last_ft8_tick_ms = 0;

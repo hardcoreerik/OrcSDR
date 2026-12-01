@@ -72,7 +72,7 @@ receiver routing and do not imply dedicated digital decoders.
 
 - `radio_session` serializes receiver ownership and generation changes.
 - `scan_engine` supplies bounded scan behavior shared by supported modes.
-- `fm_dashboard`, `am_dashboard`, `p25_dashboard`, `adsb_dashboard`,
+- `fm_dashboard`, `am_dashboard`, `adsb_dashboard`,
   `lora_dashboard`, and `pocsag_dashboard` own presentation for their modes.
 - `sstv_app` owns the SSTV dashboard lifecycle, settings and hand-off to the background SD archive
   (`sstv_archive`); `sstv_receiver` is the host-testable decoder. `main.cpp` supplies only tuning, SD,

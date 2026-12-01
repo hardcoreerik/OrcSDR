@@ -28,7 +28,6 @@ uint8_t g_profiles = 3;
 fm::Action g_fm;
 am::Action g_am;
 cb::Action g_cbact;
-p25::Action g_p25;
 lora::Action g_lora;
 settings::Action g_settings;
 
@@ -46,7 +45,6 @@ const Hooks kHooks = [] {
   h.am_action = [](const am::Action& a) { g_am = a; g_calls.emplace_back("am"); };
   h.cb_active = [] { return g_cb; };
   h.cb_action = [](const cb::Action& a) { g_cbact = a; g_calls.emplace_back("cb"); };
-  h.p25_action = [](const p25::Action& a) { g_p25 = a; g_calls.emplace_back("p25"); };
   h.lora_region_count = []() -> size_t { return 4; };
   h.lora_slot_count = []() -> uint16_t { return 8; };
   h.lora_action = [](const lora::Action& a) { g_lora = a; g_calls.emplace_back("lora"); };
@@ -65,7 +63,6 @@ void reset() {
   g_fm = {};
   g_am = {};
   g_cbact = {};
-  g_p25 = {};
   g_lora = {};
   g_settings = {};
 }
@@ -88,9 +85,9 @@ int main() {
   CHECK(handle_command("RTL_UI ACTION FM UP", false, kHooks));
   CHECK(g_calls.empty() && g_lines.size() == 1 && g_lines[0] == "RTL_UI_ACTION_ERROR auth_required");
   CHECK(send("RTL_UI ACTION FM") ==
-        "RTL_UI_ACTION_INVALID usage: RTL_UI ACTION <FM|AM|AIRBAND|CB|P25|LORA|SETTINGS> <action> [value]");
+        "RTL_UI_ACTION_INVALID usage: RTL_UI ACTION <FM|AM|AIRBAND|CB|LORA|SETTINGS> <action> [value]");
   CHECK(send("RTL_UI ACTION ") ==
-        "RTL_UI_ACTION_INVALID usage: RTL_UI ACTION <FM|AM|AIRBAND|CB|P25|LORA|SETTINGS> <action> [value]");
+        "RTL_UI_ACTION_INVALID usage: RTL_UI ACTION <FM|AM|AIRBAND|CB|LORA|SETTINGS> <action> [value]");
   CHECK(send("RTL_UI ACTION WX UP") == "RTL_UI_ACTION_INVALID unknown_action");
 
   // AIRBAND passes through
@@ -170,21 +167,6 @@ int main() {
   CHECK(handle_command("RTL_UI ACTION CB NEXT", true, kHooks));
   CHECK(g_calls.empty() && g_lines.size() == 1 && g_lines[0] == "RTL_UI_ACTION_INVALID cb_dashboard_inactive");
   CHECK(send("RTL_UI ACTION CB BOGUS") == "RTL_UI_ACTION_INVALID unknown_action");
-
-  // P25
-  using PK = p25::ActionKind;
-  const std::pair<const char*, PK> p25_names[] = {
-      {"TUNE", PK::tune_hz}, {"PREV", PK::previous_candidate}, {"NEXT", PK::next_candidate},
-      {"SURVEY", PK::survey_toggle}, {"HOLD", PK::hold_toggle}, {"HOLD_TG", PK::hold_talkgroup},
-      {"SKIP", PK::skip_talkgroup}, {"FOLLOW", PK::auto_follow_toggle}, {"ENCRYPT_SKIP", PK::encryption_skip_toggle},
-      {"RELOAD", PK::reload_config}, {"SPAN_DOWN", PK::span_down}, {"SPAN_UP", PK::span_up},
-      {"SOUND", PK::sound_toggle}, {"VOL_DOWN", PK::volume_down}, {"VOL_UP", PK::volume_up},
-      {"SETTINGS", PK::open_device_settings}, {"HOME", PK::exit_to_home}};
-  for (const auto& [name, kind] : p25_names) {
-    CHECK(send(std::string("RTL_UI ACTION P25 ") + name + " 851012500") == kOk);
-    CHECK(g_p25.kind == kind && g_p25.value == 851012500u);
-  }
-  CHECK(send("RTL_UI ACTION P25 BOGUS") == "RTL_UI_ACTION_INVALID unknown_action");
 
   // LORA
   using LK = lora::ActionKind;
