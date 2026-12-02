@@ -256,6 +256,7 @@ class Decoder {
   uint8_t recent_unclean_ = 0;
   uint8_t message_lost_run_ = 0;   // consecutive unreadable message words
   uint8_t sync_miss_run_ = 0;
+  uint8_t valid_since_miss_ = 0;   // clean codewords since the last missed batch sync
   // After a lost lock the channel that held it may re-lock on a sync word
   // without a fresh preamble for a while (a transmission keeps going with no
   // preamble between its batches).

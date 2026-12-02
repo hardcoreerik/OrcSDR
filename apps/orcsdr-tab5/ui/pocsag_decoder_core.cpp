@@ -229,6 +229,7 @@ void Decoder::reset() {
   recent_unclean_ = 0;
   message_lost_run_ = 0;
   sync_miss_run_ = 0;
+  valid_since_miss_ = 0;
   reacquire_channel_ = -1;
   reacquire_samples_left_ = 0;
   cic_stage1_ = CicStage{};
@@ -509,6 +510,12 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
   uint32_t corrected31 = 0;
   int error_bits = 0;
   int status = decode_bch31(bch31, &corrected31, &error_bits);
+  // A dead carrier or silence slices to a constant bit stream: 32 zeros is a valid address codeword (capcode 0) and
+  // would be reported as a page. No real transmission sends a word with no transitions at all.
+  if (codeword32 == 0u || codeword32 == 0xFFFFFFFFu) {
+    status = 2;
+    ++stats_.parity_failures;
+  }
 
   if (status != 2) {
     const int expected_parity = bit_count(corrected31) & 1;
@@ -526,6 +533,7 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
   if (status == 0) {
     ++stats_.codewords_valid;
     if (lock_valid_words_ < 0xFFFFu) ++lock_valid_words_;
+    if (valid_since_miss_ < 0xFFu) ++valid_since_miss_;
     record_fec_outcome(0);
   } else if (status == 1) {
     ++stats_.codewords_corrected;
@@ -577,7 +585,9 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
     // previous eight was not clean. BCH(31,21) with a 10-bit syndrome
     // "corrects" about a quarter of all random words (parity included), so on
     // a noisy stretch a corrected address is more likely noise than a page.
-    if (status != 0 && (lock_valid_words_ < 2 || recent_unclean > 1)) {
+    // After a missed batch sync the stream is unproven again: a new page needs two clean words first.
+    const bool on_probation = sync_miss_run_ > 0 && valid_since_miss_ < 2;
+    if ((status != 0 && (lock_valid_words_ < 2 || recent_unclean > 1)) || on_probation) {
       ++stats_.addresses_dropped;
       return;
     }
@@ -725,6 +735,7 @@ void Decoder::process_dual_discriminator(float wide, float narrow, MessageCallba
       recent_unclean_ = 0;
       message_lost_run_ = 0;
       sync_miss_run_ = 0;
+      valid_since_miss_ = 0;
       reacquire_channel_ = -1;
       reacquire_samples_left_ = 0;
       stats_.lock = LockState::locked;
@@ -752,6 +763,7 @@ void Decoder::process_dual_discriminator(float wide, float narrow, MessageCallba
       codeword_index_in_batch_ = 0;
       sync_miss_run_ = 0;
     } else if (++sync_miss_run_ < 2) {
+      valid_since_miss_ = 0;
       // One damaged sync word does not end a transmission: the symbol clock
       // is still good, so read the next batch on the same timing. Lock is
       // dropped only after two in a row.

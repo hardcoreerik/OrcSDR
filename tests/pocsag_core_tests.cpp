@@ -263,6 +263,13 @@ void test_golden_loss_handling() {
     CHECK(std::strstr(c.messages[0].text, "OPQRSTUVWXYZABCDEFGHIJ") != nullptr);
   }
   {
+    // The carrier dies after the page: zeros must not become a capcode-0 page.
+    Decoder d;
+    auto c = run_golden("dead_carrier_tail", 32, true, &d);
+    CHECK(c.messages.size() == 1);
+    EXPECT_TEXT(c.messages[0], 1234563, 3, MessageType::alpha, "LAST PAGE");
+  }
+  {
     Decoder d;
     auto c = run_golden("numeric_word_lost", 32, true, &d);
     CHECK(c.messages.size() == 1);

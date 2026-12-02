@@ -131,6 +131,16 @@ static const uint32_t kVec_numeric_word_lost[] = {
     0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u,
     0x7A89C197u, 0x7A89C197u,
 };
+// a page, then 34 all-zero words (carrier gone): no phantom page
+static const uint32_t kVec_dead_carrier_tail[] = {
+    0x7CD215D8u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x4B5A1A25u,
+    0x99839759u, 0xCA8208C4u, 0xB078D655u, 0x920003A8u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u,
+    0x7A89C197u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+    0x00000000u, 0x00000000u, 0x00000000u,
+};
 struct GoldenVector { const char* name; const uint32_t* words; size_t count; };
 static const GoldenVector kGoldenVectors[] = {
     {"numeric_every_symbol", kVec_numeric_every_symbol, sizeof(kVec_numeric_every_symbol) / sizeof(kVec_numeric_every_symbol[0])},
@@ -146,4 +156,5 @@ static const GoldenVector kGoldenVectors[] = {
     {"address_one_bit_error", kVec_address_one_bit_error, sizeof(kVec_address_one_bit_error) / sizeof(kVec_address_one_bit_error[0])},
     {"alpha_word_lost", kVec_alpha_word_lost, sizeof(kVec_alpha_word_lost) / sizeof(kVec_alpha_word_lost[0])},
     {"numeric_word_lost", kVec_numeric_word_lost, sizeof(kVec_numeric_word_lost) / sizeof(kVec_numeric_word_lost[0])},
+    {"dead_carrier_tail", kVec_dead_carrier_tail, sizeof(kVec_dead_carrier_tail) / sizeof(kVec_dead_carrier_tail[0])},
 };
