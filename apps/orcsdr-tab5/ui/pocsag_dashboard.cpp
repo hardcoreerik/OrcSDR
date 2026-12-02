@@ -626,110 +626,322 @@ void update_live() {
   g_live_keys = now;
 }
 
+// ---- SIGNAL: how well the receiver is reading the channel ---------------------------------------------------------
+// Left: the session's pages and the selected page's details. Middle: the soft-decision trace, the FEC strip and the
+// decoder's counters. Right: decoder health, the symbol lattice and the baud/polarity selectors. Every region repaints
+// only when its own key changes (update_signal); there is no spectrum here because the decoder does not see one.
+constexpr int kSgLX = 20, kSgLW = 400;
+constexpr int kSgMX = 432, kSgMW = 470;
+constexpr int kSgRX = 914, kSgRW = 346;
+constexpr int kSgMsgH = 270, kSgDetY = kBodyY + kSgMsgH + 12, kSgDetH = kBodyY + kContentH - kSgDetY;
+constexpr int kSgTraceH = 190, kSgFecY = kBodyY + kSgTraceH + 12, kSgFecH = 120;
+constexpr int kSgStatY = kSgFecY + kSgFecH + 12, kSgStatH = kBodyY + kContentH - kSgStatY;
+constexpr int kSgHealthH = 176, kSgLatY = kBodyY + kSgHealthH + 12, kSgLatH = 144;
+constexpr int kSgCtlY = kSgLatY + kSgLatH + 12, kSgCtlH = kBodyY + kContentH - kSgCtlY;
+constexpr int kSgRowH = 44, kSgRows = 5, kSgRowY0 = kBodyY + 44;
+constexpr int kSgSegH = 34, kSgBaudY = kSgCtlY + 28, kSgPolY = kSgCtlY + 90;
+constexpr uint16_t kBaudChoices[4] = {0, 512, 1200, 2400};
+constexpr int kSgBaudSegW = (kSgRW - 32 - 3 * 6) / 4, kSgPolSegW = (kSgRW - 32 - 2 * 6) / 3;
+
+size_t g_sig_selected = 0;
+
+struct SigKeys {
+  uint32_t msgs = 0, detail = 0, trace = 0, fec = 0, status = 0, health = 0, ctl = 0;
+  bool valid = false;
+};
+SigKeys g_sig_keys;
+
+size_t sig_selected(const Snapshot& snapshot) {
+  return snapshot.message_count ? std::min(g_sig_selected, snapshot.message_count - 1) : 0;
+}
+
+void draw_segment(int x, int y, int w, const char* label, bool selected) {
+  M5.Display.fillRoundRect(x, y, w, kSgSegH, 7, selected ? 0x0928 : kBg);
+  M5.Display.drawRoundRect(x, y, w, kSgSegH, 7, selected ? kCyan : kBorder);
+  text(label, x + w / 2, y + kSgSegH / 2, selected ? kCyan : TFT_LIGHTGREY, 1);
+}
+
+void draw_bar(int x, int y, int w, float fraction, uint16_t color) {
+  M5.Display.fillRoundRect(x, y, w, 10, 4, kBg);
+  M5.Display.drawRoundRect(x, y, w, 10, 4, kBorder);
+  const int fill = static_cast<int>(std::clamp(fraction, 0.0f, 1.0f) * (w - 4));
+  if (fill > 0) M5.Display.fillRoundRect(x + 2, y + 2, fill, 6, 2, color);
+}
+
+void draw_sig_messages(const Snapshot& snapshot) {
+  card(kSgLX, kBodyY, kSgLW, kSgMsgH);
+  text("SESSION MESSAGES", kSgLX + 20, kBodyY + 22, kCyan, 1, middle_left);
+  char count[24];
+  snprintf(count, sizeof(count), "%lu", static_cast<unsigned long>(snapshot.decoder_stats.messages_decoded));
+  text(count, kSgLX + kSgLW - 20, kBodyY + 22, kMuted, 1, middle_right);
+  if (snapshot.message_count == 0) {
+    text("No pages decoded yet", kSgLX + kSgLW / 2, kBodyY + kSgMsgH / 2 + 14, kMuted, 1);
+    return;
+  }
+  const size_t selected = sig_selected(snapshot);
+  for (int row = 0; row < kSgRows && static_cast<size_t>(row) < snapshot.message_count; ++row) {
+    const DisplayMessage& m = snapshot.messages[row];
+    const int y = kSgRowY0 + row * kSgRowH;
+    if (static_cast<size_t>(row) == selected) {
+      M5.Display.fillRoundRect(kSgLX + 8, y + 2, kSgLW - 16, kSgRowH - 4, 6, 0x08a4);
+      M5.Display.drawRoundRect(kSgLX + 8, y + 2, kSgLW - 16, kSgRowH - 4, 6, kCyan);
+    }
+    char code[16];
+    snprintf(code, sizeof(code), "%lu", static_cast<unsigned long>(m.capcode));
+    text(code, kSgLX + 20, y + kSgRowH / 2, kCyan, 1, middle_left);
+    preview(m.text_length ? m.text : (m.type == MessageType::tone_only ? "tone only" : "(no text)"), kSgLX + 130,
+            y + kSgRowH / 2, kSgLW - 130 - 20, TFT_WHITE);
+  }
+}
+
+void draw_sig_details(const Snapshot& snapshot) {
+  card(kSgLX, kSgDetY, kSgLW, kSgDetH);
+  text("MESSAGE DETAILS", kSgLX + 20, kSgDetY + 22, kCyan, 1, middle_left);
+  if (snapshot.message_count == 0) {
+    text("Waiting for a page", kSgLX + kSgLW / 2, kSgDetY + kSgDetH / 2 + 10, kMuted, 1);
+    return;
+  }
+  const DisplayMessage& m = snapshot.messages[sig_selected(snapshot)];
+  char value[64];
+  snprintf(value, sizeof(value), "CAPCODE %lu", static_cast<unsigned long>(m.capcode));
+  text(value, kSgLX + 20, kSgDetY + 50, TFT_WHITE, 1, middle_left);
+  snprintf(value, sizeof(value), "%u bps / %s / FUNC %u", m.baud, message_type_label(m.type), m.function);
+  text(value, kSgLX + 20, kSgDetY + 76, kMuted, 1, middle_left);
+  uint16_t quality_color = kGreen;
+  const char* quality = message_quality(m, &quality_color);
+  snprintf(value, sizeof(value), "%s / fixed %u / bad %u", quality, m.corrected_bits, m.uncorrectable_words);
+  text(value, kSgLX + 20, kSgDetY + 102, quality_color, 1, middle_left);
+  M5.Display.setFont(&fonts::DejaVu18);
+  char lines[2][kMaxMessageChars];
+  const size_t line_count = m.text_length ? wrap_text(m.text, kSgLW - 40, 2, lines) : 0;
+  for (size_t i = 0; i < line_count; ++i)
+    text(lines[i], kSgLX + 20, kSgDetY + 136 + static_cast<int>(i) * 26, TFT_WHITE, 1, middle_left);
+}
+
+// The recent discriminator output, one dot per symbol: an actual measurement, not a decorative waveform.
+void draw_sig_trace(const Stats& stats) {
+  card(kSgMX, kBodyY, kSgMW, kSgTraceH);
+  text("2-FSK SOFT DECISIONS", kSgMX + 20, kBodyY + 22, kCyan, 1, middle_left);
+  const int x0 = kSgMX + 20, y0 = kBodyY + 44, w = kSgMW - 40, h = kSgTraceH - 62;
+  const int mid = y0 + h / 2;
+  if (stats.soft_symbol_count > 0) M5.Display.drawFastHLine(x0, mid, w, kBorder);
+  if (stats.soft_symbol_count == 0) {
+    text("NO SAMPLES YET", x0 + w / 2, mid, kMuted, 1);
+    return;
+  }
+  const size_t count = std::min(stats.soft_symbol_count, Stats::kSoftSymbolCapacity);
+  for (size_t i = 0; i < count; ++i) {
+    const size_t index = (stats.soft_symbol_write + Stats::kSoftSymbolCapacity - count + i) %
+                         Stats::kSoftSymbolCapacity;
+    const float sample = std::clamp(stats.soft_symbols[index], -1.0f, 1.0f);
+    M5.Display.fillCircle(x0 + static_cast<int>(i * w / Stats::kSoftSymbolCapacity),
+                          mid - static_cast<int>(sample * (h / 2 - 4)), 2, sample >= 0.0f ? kGreen : kCyan);
+  }
+}
+
+void draw_sig_fec(const Stats& stats) {
+  card(kSgMX, kSgFecY, kSgMW, kSgFecH);
+  text("FEC QUALITY (RECENT CODEWORDS)", kSgMX + 20, kSgFecY + 22, kCyan, 1, middle_left);
+  const int x0 = kSgMX + 20, y0 = kSgFecY + 44, w = kSgMW - 40, h = kSgFecH - 62;
+  if (stats.fec_history_count == 0) {
+    text("NO CODEWORDS YET", x0 + w / 2, y0 + h / 2, kMuted, 1);
+    return;
+  }
+  const size_t count = std::min(stats.fec_history_count, Stats::kFecHistoryCapacity);
+  const int bar_w = std::max(1, w / static_cast<int>(Stats::kFecHistoryCapacity));
+  for (size_t i = 0; i < count; ++i) {
+    const size_t index = (stats.fec_history_write + Stats::kFecHistoryCapacity - count + i) %
+                         Stats::kFecHistoryCapacity;
+    const uint8_t outcome = stats.fec_history[index];
+    M5.Display.fillRect(x0 + static_cast<int>(i) * bar_w, y0, bar_w - 1, h,
+                        outcome == 0 ? kGreen : outcome == 1 ? kYellow : kRed);
+  }
+}
+
+void draw_sig_status(const Stats& stats) {
+  card(kSgMX, kSgStatY, kSgMW, kSgStatH);
+  text("DECODER STATUS", kSgMX + 20, kSgStatY + 22, kCyan, 1, middle_left);
+  struct Cell { const char* label; char value[24]; uint16_t color; };
+  Cell cells[8] = {{"SYNC", "", TFT_WHITE}, {"BAUD", "", TFT_WHITE}, {"POLARITY", "", TFT_WHITE},
+                   {"DEVIATION", "", TFT_WHITE}, {"BATCHES", "", TFT_WHITE}, {"SYNC LOSS", "", TFT_WHITE},
+                   {"CODEWORDS", "", TFT_WHITE}, {"PARITY BAD", "", kRed}};
+  snprintf(cells[0].value, sizeof(cells[0].value), "%s", lock_state_label(stats.lock));
+  cells[0].color = lock_state_color(stats.lock);
+  if (stats.detected_baud) snprintf(cells[1].value, sizeof(cells[1].value), "%u bps", stats.detected_baud);
+  else snprintf(cells[1].value, sizeof(cells[1].value), "--");
+  snprintf(cells[2].value, sizeof(cells[2].value), "%s", stats.detected_baud ? (stats.inverted ? "INVERTED" : "NORMAL") : "--");
+  snprintf(cells[3].value, sizeof(cells[3].value), "%+.0f Hz", static_cast<double>(stats.fsk_deviation_hz));
+  snprintf(cells[4].value, sizeof(cells[4].value), "%lu", static_cast<unsigned long>(stats.batches_synced));
+  snprintf(cells[5].value, sizeof(cells[5].value), "%lu", static_cast<unsigned long>(stats.sync_losses));
+  snprintf(cells[6].value, sizeof(cells[6].value), "%lu", static_cast<unsigned long>(stats.codewords_total));
+  snprintf(cells[7].value, sizeof(cells[7].value), "%lu", static_cast<unsigned long>(stats.parity_failures));
+  const int col_w = (kSgMW - 40) / 2;
+  for (int i = 0; i < 8; ++i) {
+    const int col = i / 4, row = i % 4;
+    const int x = kSgMX + 20 + col * (col_w + 12);
+    const int y = kSgStatY + 48 + row * 24;
+    text(cells[i].label, x, y, kMuted, 1, middle_left);
+    text(cells[i].value, x + col_w - 16, y, cells[i].color, 1, middle_right);
+  }
+}
+
+void draw_sig_health(const Stats& stats) {
+  card(kSgRX, kBodyY, kSgRW, kSgHealthH);
+  text("DECODER HEALTH", kSgRX + 20, kBodyY + 22, kCyan, 1, middle_left);
+  const uint32_t scored = stats.codewords_valid + stats.codewords_corrected + stats.codewords_uncorrectable;
+  const float ratio = std::clamp(stats.in_channel_ratio, 0.0f, 1.0f);
+  const float corrected_share = scored ? static_cast<float>(stats.codewords_valid + stats.codewords_corrected) / scored : 0.0f;
+  const float clean_share = scored ? static_cast<float>(stats.codewords_valid) / scored : 0.0f;
+  struct Row { const char* label; float fraction; bool known; uint16_t color; };
+  const Row rows[3] = {
+      {"CHANNEL ENERGY", ratio, true, ratio < 0.08f ? kRed : ratio < 0.22f ? kMuted : ratio < 0.45f ? kCyan : kGreen},
+      {"ERROR CORRECTION", corrected_share, scored > 0, corrected_share >= 0.9f ? kGreen : kYellow},
+      {"CLEAN CODEWORDS", clean_share, scored > 0, clean_share >= 0.9f ? kGreen : kYellow}};
+  for (int i = 0; i < 3; ++i) {
+    const int y = kBodyY + 46 + i * 36;
+    text(rows[i].label, kSgRX + 20, y, kMuted, 1, middle_left);
+    char value[16];
+    if (rows[i].known) snprintf(value, sizeof(value), "%.0f%%", static_cast<double>(rows[i].fraction * 100.0f));
+    else snprintf(value, sizeof(value), "--");
+    text(value, kSgRX + kSgRW - 20, y, TFT_WHITE, 1, middle_right);
+    draw_bar(kSgRX + 20, y + 12, kSgRW - 40, rows[i].known ? rows[i].fraction : 0.0f, rows[i].color);
+  }
+  char value[40];
+  snprintf(value, sizeof(value), "FIXED %lu bits", static_cast<unsigned long>(stats.corrected_bit_count));
+  text(value, kSgRX + 20, kBodyY + kSgHealthH - 18, kYellow, 1, middle_left);
+  snprintf(value, sizeof(value), "BAD %lu words", static_cast<unsigned long>(stats.codewords_uncorrectable));
+  text(value, kSgRX + kSgRW - 20, kBodyY + kSgHealthH - 18, kRed, 1, middle_right);
+}
+
+// Each soft decision against the one before it: a clean 2-FSK signal makes two tight clusters (one per tone).
+void draw_sig_lattice(const Stats& stats) {
+  card(kSgRX, kSgLatY, kSgRW, kSgLatH);
+  text("SYMBOL LATTICE (2-FSK)", kSgRX + 20, kSgLatY + 22, kCyan, 1, middle_left);
+  constexpr int kSide = 100;
+  const int px0 = kSgRX + (kSgRW - kSide) / 2, py0 = kSgLatY + 36;
+  const int cx = px0 + kSide / 2, cy = py0 + kSide / 2;
+  M5.Display.fillRect(px0, py0, kSide, kSide, kBg);
+  M5.Display.drawRect(px0, py0, kSide, kSide, kBorder);
+  const size_t count = std::min(stats.soft_symbol_count, Stats::kSoftSymbolCapacity);
+  if (count < 2) {
+    text("NO SAMPLES", cx, cy, kMuted, 1);
+    return;
+  }
+  M5.Display.drawFastHLine(px0, cy, kSide, kBorder);
+  M5.Display.drawFastVLine(cx, py0, kSide, kBorder);
+  float previous = 0.0f;
+  for (size_t i = 0; i < count; ++i) {
+    const size_t index = (stats.soft_symbol_write + Stats::kSoftSymbolCapacity - count + i) %
+                         Stats::kSoftSymbolCapacity;
+    const float sample = std::clamp(stats.soft_symbols[index], -1.0f, 1.0f);
+    if (i > 0)
+      M5.Display.fillCircle(cx + static_cast<int>(previous * (kSide / 2 - 4)),
+                            cy - static_cast<int>(sample * (kSide / 2 - 4)), 2, kCyan);
+    previous = sample;
+  }
+}
+
+void draw_sig_controls() {
+  card(kSgRX, kSgCtlY, kSgRW, kSgCtlH);
+  text("BAUD RATE", kSgRX + 20, kSgCtlY + 16, kMuted, 1, middle_left);
+  static constexpr const char* baud_labels[4] = {"AUTO", "512", "1200", "2400"};
+  for (int i = 0; i < 4; ++i)
+    draw_segment(kSgRX + 16 + i * (kSgBaudSegW + 6), kSgBaudY, kSgBaudSegW, baud_labels[i],
+                 g_settings.baud_bps == kBaudChoices[i]);
+  text("POLARITY", kSgRX + 20, kSgCtlY + 78, kMuted, 1, middle_left);
+  static constexpr const char* pol_labels[3] = {"AUTO", "NORMAL", "INVERT"};
+  for (int i = 0; i < 3; ++i)
+    draw_segment(kSgRX + 16 + i * (kSgPolSegW + 6), kSgPolY, kSgPolSegW, pol_labels[i],
+                 g_settings.polarity_mode == i);
+}
+
+SigKeys compute_sig_keys(const Snapshot& snapshot) {
+  const Stats& s = snapshot.decoder_stats;
+  SigKeys k;
+  uint32_t h = mix(2166136261u, static_cast<uint32_t>(snapshot.message_count));
+  h = mix(h, static_cast<uint32_t>(sig_selected(snapshot)));
+  h = mix(h, s.messages_decoded);
+  for (size_t i = 0; i < static_cast<size_t>(kSgRows) && i < snapshot.message_count; ++i)
+    h = mix(h, message_key(snapshot.messages[i]));
+  k.msgs = h;
+  k.detail = snapshot.message_count ? mix(message_key(snapshot.messages[sig_selected(snapshot)]), 7u) : 1u;
+  k.trace = mix(mix(2166136261u, static_cast<uint32_t>(s.soft_symbol_write)), static_cast<uint32_t>(s.soft_symbol_count));
+  k.fec = mix(mix(2166136261u, static_cast<uint32_t>(s.fec_history_write)), static_cast<uint32_t>(s.fec_history_count));
+  h = mix(2166136261u, static_cast<uint32_t>(s.lock));
+  h = mix(h, s.detected_baud); h = mix(h, s.inverted ? 1u : 0u);
+  h = mix(h, static_cast<uint32_t>(static_cast<int32_t>(s.fsk_deviation_hz)));
+  h = mix(h, s.batches_synced); h = mix(h, s.sync_losses); h = mix(h, s.codewords_total); h = mix(h, s.parity_failures);
+  k.status = h;
+  h = mix(2166136261u, s.codewords_valid);
+  h = mix(h, s.codewords_corrected); h = mix(h, s.codewords_uncorrectable); h = mix(h, s.corrected_bit_count);
+  h = mix(h, static_cast<uint32_t>(std::clamp(s.in_channel_ratio, 0.0f, 1.0f) * 50.0f));
+  k.health = h;
+  k.ctl = mix(mix(2166136261u, g_settings.baud_bps), static_cast<uint32_t>(g_settings.polarity_mode));
+  k.valid = true;
+  return k;
+}
+
 void draw_signal() {
-  const Stats& stats = live_snapshot().decoder_stats;
+  const Snapshot& snapshot = live_snapshot();
+  const Stats& stats = snapshot.decoder_stats;
+  draw_sig_messages(snapshot);
+  draw_sig_details(snapshot);
+  draw_sig_trace(stats);
+  draw_sig_fec(stats);
+  draw_sig_status(stats);
+  draw_sig_health(stats);
+  draw_sig_lattice(stats);
+  draw_sig_controls();
+  g_sig_keys = compute_sig_keys(snapshot);
+}
 
-  // Left: decode status readout.
-  card(20, kBodyY, 500, kContentH);
-  text("DECODE STATUS", 44, kBodyY + 22, kCyan, 1, middle_left);
-  int y = kBodyY + 62;
-  char line[64];
-  text("SYNC STATE", 44, y, kMuted, 1, middle_left);
-  text(lock_state_label(stats.lock), 400, y, lock_state_color(stats.lock), 1, middle_right);
-  y += 36;
-  text("BAUD", 44, y, kMuted, 1, middle_left);
-  snprintf(line, sizeof(line), "%u bps", stats.detected_baud);
-  text(line, 400, y, TFT_WHITE, 1, middle_right);
-  y += 36;
-  text("POLARITY", 44, y, kMuted, 1, middle_left);
-  text(stats.inverted ? "INVERTED" : "NORMAL", 400, y, TFT_WHITE, 1, middle_right);
-  y += 36;
-  text("FSK DEVIATION", 44, y, kMuted, 1, middle_left);
-  snprintf(line, sizeof(line), "%+.1f Hz", static_cast<double>(stats.fsk_deviation_hz));
-  text(line, 400, y, TFT_WHITE, 1, middle_right);
-  y += 48;
-  text("BATCHES SYNCED", 44, y, kMuted, 1, middle_left);
-  snprintf(line, sizeof(line), "%lu", static_cast<unsigned long>(stats.batches_synced));
-  text(line, 400, y, TFT_WHITE, 1, middle_right);
-  y += 36;
-  text("SYNC LOSSES", 44, y, kMuted, 1, middle_left);
-  snprintf(line, sizeof(line), "%lu", static_cast<unsigned long>(stats.sync_losses));
-  text(line, 400, y, TFT_WHITE, 1, middle_right);
-  y += 48;
-  text("CODEWORDS", 44, y, kMuted, 1, middle_left);
-  snprintf(line, sizeof(line), "%lu", static_cast<unsigned long>(stats.codewords_total));
-  text(line, 400, y, TFT_WHITE, 1, middle_right);
-  y += 36;
-  text("VALID", 44, y, kMuted, 1, middle_left);
-  snprintf(line, sizeof(line), "%lu", static_cast<unsigned long>(stats.codewords_valid));
-  text(line, 400, y, kGreen, 1, middle_right);
-  y += 36;
-  text("CORRECTED", 44, y, kMuted, 1, middle_left);
-  snprintf(line, sizeof(line), "%lu bits=%lu", static_cast<unsigned long>(stats.codewords_corrected),
-           static_cast<unsigned long>(stats.corrected_bit_count));
-  text(line, 400, y, kYellow, 1, middle_right);
-  y += 36;
-  text("UNCORRECTABLE", 44, y, kMuted, 1, middle_left);
-  snprintf(line, sizeof(line), "%lu", static_cast<unsigned long>(stats.codewords_uncorrectable));
-  text(line, 400, y, kRed, 1, middle_right);
-  y += 36;
-  text("PARITY FAILURES", 44, y, kMuted, 1, middle_left);
-  snprintf(line, sizeof(line), "%lu", static_cast<unsigned long>(stats.parity_failures));
-  text(line, 400, y, kRed, 1, middle_right);
+// Live tick: repaint only the regions whose inputs changed.
+void update_signal() {
+  const Snapshot& snapshot = live_snapshot();
+  if (!g_sig_keys.valid) { draw_signal(); return; }
+  const Stats& stats = snapshot.decoder_stats;
+  const SigKeys now = compute_sig_keys(snapshot);
+  if (now.msgs != g_sig_keys.msgs) draw_sig_messages(snapshot);
+  if (now.detail != g_sig_keys.detail) draw_sig_details(snapshot);
+  if (now.trace != g_sig_keys.trace) { draw_sig_trace(stats); draw_sig_lattice(stats); }
+  if (now.fec != g_sig_keys.fec) draw_sig_fec(stats);
+  if (now.status != g_sig_keys.status) draw_sig_status(stats);
+  if (now.health != g_sig_keys.health) draw_sig_health(stats);
+  if (now.ctl != g_sig_keys.ctl) draw_sig_controls();
+  g_sig_keys = now;
+}
 
-  // Right, top: 2-FSK soft-decision symbol plot -- an actual measured
-  // instrument (recent discriminator samples), not a decorative waveform.
-  constexpr int kPlotX = 540, kPlotY = kBodyY, kPlotW = 720, kPlotH = 240;
-  card(kPlotX, kPlotY, kPlotW, kPlotH);
-  text("2-FSK SYMBOL PLOT (SOFT DECISIONS)", kPlotX + 20, kPlotY + 24, kCyan, 1, middle_left);
-  const int plot_x0 = kPlotX + 20, plot_y0 = kPlotY + 50;
-  const int plot_w = kPlotW - 40, plot_h = kPlotH - 70;
-  const int mid_y = plot_y0 + plot_h / 2;
-  M5.Display.drawFastHLine(plot_x0, mid_y, plot_w, kBorder);
-  if (stats.soft_symbol_count > 0) {
-    const size_t count = std::min(stats.soft_symbol_count, Stats::kSoftSymbolCapacity);
-    for (size_t i = 0; i < count; ++i) {
-      const size_t index = (stats.soft_symbol_write + Stats::kSoftSymbolCapacity - count + i) %
-                            Stats::kSoftSymbolCapacity;
-      const float sample = std::clamp(stats.soft_symbols[index], -1.0f, 1.0f);
-      const int px = plot_x0 + static_cast<int>(i * plot_w / Stats::kSoftSymbolCapacity);
-      const int py = mid_y - static_cast<int>(sample * (plot_h / 2 - 4));
-      M5.Display.fillCircle(px, py, 2, sample >= 0.0f ? kGreen : kCyan);
+// Touch on the Signal tab: a page row selects it, a segment sets the baud rate or polarity. True when it handled the tap.
+bool signal_touch(int32_t x, int32_t y, Action* action) {
+  const Snapshot& snapshot = live_snapshot();
+  if (hit(x, y, kSgLX, kSgRowY0, kSgLW, kSgRows * kSgRowH)) {
+    const size_t row = static_cast<size_t>((y - kSgRowY0) / kSgRowH);
+    if (row < snapshot.message_count) {
+      g_sig_selected = row;
+      draw_sig_messages(snapshot);
+      draw_sig_details(snapshot);
+      g_sig_keys = compute_sig_keys(snapshot);
     }
-  } else {
-    text("NO SAMPLES YET", plot_x0 + plot_w / 2, mid_y, kMuted, 1);
+    *action = Action::none;
+    return true;
   }
-
-  // Right, bottom: FEC-quality strip over the most recent codewords.
-  const int strip_x = kPlotX, strip_y = kPlotY + kPlotH + 20;
-  const int strip_w = kPlotW, strip_h = kContentH - kPlotH - 20;
-  card(strip_x, strip_y, strip_w, strip_h);
-  text("FEC QUALITY (RECENT CODEWORDS)", strip_x + 20, strip_y + 24, kCyan, 1, middle_left);
-  const int bars_x0 = strip_x + 20, bars_y0 = strip_y + 50;
-  const int bars_w = strip_w - 40, bars_h = strip_h - 130;
-  if (stats.fec_history_count > 0) {
-    const size_t count = std::min(stats.fec_history_count, Stats::kFecHistoryCapacity);
-    const int bar_w = std::max(1, bars_w / static_cast<int>(Stats::kFecHistoryCapacity));
-    for (size_t i = 0; i < count; ++i) {
-      const size_t index = (stats.fec_history_write + Stats::kFecHistoryCapacity - count + i) %
-                            Stats::kFecHistoryCapacity;
-      const uint8_t outcome = stats.fec_history[index];
-      const uint16_t color = outcome == 0 ? kGreen : outcome == 1 ? kYellow : kRed;
-      M5.Display.fillRect(bars_x0 + static_cast<int>(i) * bar_w, bars_y0, bar_w - 1, bars_h, color);
+  for (int i = 0; i < 4; ++i)
+    if (hit(x, y, kSgRX + 16 + i * (kSgBaudSegW + 6), kSgBaudY, kSgBaudSegW, kSgSegH)) {
+      g_settings.baud_bps = kBaudChoices[i];
+      draw_sig_controls();
+      g_sig_keys = compute_sig_keys(snapshot);
+      *action = Action::settings_changed;
+      return true;
     }
-  } else {
-    text("NO CODEWORDS YET", bars_x0 + bars_w / 2, bars_y0 + bars_h / 2, kMuted, 1);
-  }
-  M5.Display.fillRoundRect(560, 578, 325, 42, 7, 0x0928);
-  M5.Display.drawRoundRect(560, 578, 325, 42, 7, kCyan);
-  snprintf(line, sizeof(line), "BAUD: %s", g_settings.baud_bps == 0 ? "AUTO" :
-           g_settings.baud_bps == 512 ? "512" : g_settings.baud_bps == 1200 ? "1200" : "2400");
-  text(line, 722, 599, kCyan, 1);
-  M5.Display.fillRoundRect(905, 578, 335, 42, 7, 0x0928);
-  M5.Display.drawRoundRect(905, 578, 335, 42, 7, kCyan);
-  text(g_settings.polarity_mode == 0 ? "POLARITY: AUTO" :
-       g_settings.polarity_mode == 1 ? "POLARITY: NORMAL" : "POLARITY: INVERTED",
-       1072, 599, kCyan, 1);
+  for (int i = 0; i < 3; ++i)
+    if (hit(x, y, kSgRX + 16 + i * (kSgPolSegW + 6), kSgPolY, kSgPolSegW, kSgSegH)) {
+      g_settings.polarity_mode = static_cast<decltype(g_settings.polarity_mode)>(i);
+      draw_sig_controls();
+      g_sig_keys = compute_sig_keys(snapshot);
+      *action = Action::settings_changed;
+      return true;
+    }
+  return false;
 }
 
 void kpi_card(int x, int y, int w, int h, const char* label, const char* value,
@@ -1029,7 +1241,7 @@ void update() {
   } else if (g_view == View::ids) {
     draw_ids();
   } else if (g_view == View::signal) {
-    draw_signal();
+    update_signal();
   } else if (g_view == View::activity) {
     draw_activity();
   } else if (g_view == View::archive) {
@@ -1079,16 +1291,9 @@ Action handle_touch(int32_t x, int32_t y) {
   if (g_view == View::live &&
       hit(x, y, kScanButtonX, kScanButtonY, kScanButtonW, kScanButtonH))
     return live_snapshot().scanning ? Action::scan_cancelled : Action::scan_requested;
-  if (g_view == View::signal && hit(x, y, 560, 578, 325, 42)) {
-    g_settings.baud_bps = g_settings.baud_bps == 0 ? 512 :
-        g_settings.baud_bps == 512 ? 1200 : g_settings.baud_bps == 1200 ? 2400 : 0;
-    draw_signal();
-    return Action::settings_changed;
-  }
-  if (g_view == View::signal && hit(x, y, 905, 578, 335, 42)) {
-    g_settings.polarity_mode = (g_settings.polarity_mode + 1) % 3;
-    draw_signal();
-    return Action::settings_changed;
+  if (g_view == View::signal) {
+    Action signal_action = Action::none;
+    if (signal_touch(x, y, &signal_action)) return signal_action;
   }
   if (g_view == View::ids && x >= 30 && x < 580 && y >= 238 && y < 238 + 36 * kListRows) {
     const size_t index = (y - 238) / 36;

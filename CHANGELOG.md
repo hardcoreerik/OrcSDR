@@ -5,6 +5,7 @@ This is the **project-level release and current-source index**. It links the aut
 ## Unreleased
 
 ### POCSAG
+- POCSAG Signal tab redesigned: session messages and the selected page, soft-decision trace, FEC strip, decoder status, decoder health bars (channel energy, error correction, clean codewords), a symbol lattice, and direct baud and polarity selectors. Each region repaints only when its own values change (the old tab repainted everything every second). No spectrum or dBm: the decoder does not see a spectrum and the receive level is uncalibrated. Flashed to COM39 and checked by screenshot with no signal; not yet seen with live pages.
 
 - POCSAG receiver correctness pass, from an independent review against ITU-R M.584-2 Annex 1 (golden vectors from a separate encoder in `tools/pocsag_golden_vectors.py`, `tests/pocsag_golden_vectors.inc`):
   - Numeric character set fixed: codes 12-15 were permuted, so space-fill showed as hyphens (`5551234---`), a real hyphen as `)`, and the brackets as `(` and a space. Codes now follow Table 3 and trailing space fill is dropped.
