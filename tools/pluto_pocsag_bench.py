@@ -45,6 +45,7 @@ MAX_DONGLE_DBM = -45.0
 DEV_HZ = 4500.0
 FS = 2_400_000
 FULL_SCALE = 0.6        # of the +-32767 DAC range
+BACKOFF_DB = 0.0        # extra digital level reduction (--backoff-db): lowers the level below what the Pluto's attenuator reaches
 LO_OFFSET_HZ = 100_000  # the signal sits this far above the Pluto LO
 PLUTO_MIN_HZ = 72e6     # the AD9361 tunes from about 70 MHz
 
@@ -84,7 +85,7 @@ def build_case(case):
         nb = [bool(v) for v in rng.integers(0, 2, len(bits))]
         x = x + fsk(nb, case["baud"], not case["one_is_up"], LO_OFFSET_HZ + case.get("neighbour_hz", 25000.0),
                     10 ** (case["neighbour_db"] / 20.0))
-    x = x / np.abs(x).max() * FULL_SCALE * 32767.0
+    x = x / np.abs(x).max() * FULL_SCALE * 10 ** (-BACKOFF_DB / 20.0) * 32767.0
     lead, tail = int(0.2 * FS), int(0.3 * FS)
     iq = np.zeros(lead + len(x) + tail, dtype=complex)
     iq[lead:lead + len(x)] = x
@@ -175,6 +176,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--pad-db", type=float, required=True, help="attenuation physically between TX1 and the receiver")
     ap.add_argument("--atten-db", type=float, default=50.0, help="Pluto TX attenuation to program (positive dB)")
+    ap.add_argument("--backoff-db", type=float, default=0.0,
+                    help="extra digital level reduction, 0 to 40 dB (12-bit DAC: beyond 40 dB the waveform is quantised too coarsely)")
     ap.add_argument("--regions", default=",".join(prof.DEFAULT_REGIONS),
                     help="profiles from pocsag_bench_profiles.py: " + ",".join(prof.PROFILES))
     ap.add_argument("--include-unverified", action="store_true", help="also run profiles without a primary source")
@@ -204,7 +207,12 @@ def main():
     if not cases:
         print("no cases selected")
         return 2
-    level = PA_DBM - a.atten_db - a.pad_db
+    if not 0.0 <= a.backoff_db <= 40.0:
+        print("refusing: --backoff-db must be between 0 and 40")
+        return 2
+    BACKOFF_DB = a.backoff_db
+    globals()["BACKOFF_DB"] = BACKOFF_DB
+    level = PA_DBM - a.atten_db - a.pad_db - a.backoff_db
     seconds_for = lambda c: a.sweep_seconds if c["tier"] == "sweep" else a.seconds   # noqa: E731
     est = sum(seconds_for(c) + 14.0 for c in cases)
     print(f"chain: PA {PA_DBM:+.0f} dBm - programmed {a.atten_db:g} dB - pad {a.pad_db:g} dB = about {level:+.0f} dBm at the dongle")
