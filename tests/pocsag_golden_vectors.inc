@@ -141,6 +141,22 @@ static const uint32_t kVec_dead_carrier_tail[] = {
     0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
     0x00000000u, 0x00000000u, 0x00000000u,
 };
+// one bit error in every codeword
+static const uint32_t kVec_every_word_1bit_error[] = {
+    0x7CD215D8u, 0x7A81C197u, 0x7A89C19Fu, 0x7E89C197u, 0x7A89C117u, 0x7A81C197u, 0x7A89C19Fu, 0x4F5A1A25u,
+    0xA5A2C7A4u, 0xC10D84ABu, 0xBC689782u, 0x84000769u, 0x7A89C117u, 0x7A81C197u, 0x7A89C19Fu, 0x7E89C197u,
+    0x7A89C117u, 0x7CD215D8u, 0x7A89C19Fu, 0x7E89C197u, 0x7A89C117u, 0x7A81C197u, 0x7A89C19Fu, 0x7E89C197u,
+    0x7A89C117u, 0x7A81C197u, 0x7A89C19Fu, 0x7E89C197u, 0x7A89C117u, 0x7A81C197u, 0x7A89C19Fu, 0x7E89C197u,
+    0x7A89C117u, 0x7A81C197u,
+};
+// two bit errors in every codeword
+static const uint32_t kVec_every_word_2bit_error[] = {
+    0x7CD215D8u, 0x7A898195u, 0x5A89C397u, 0x7AC9C1B7u, 0x7A898195u, 0x5A89C397u, 0x7AC9C1B7u, 0x4B5A5A27u,
+    0x85A2C524u, 0xC145848Bu, 0xBC68D788u, 0xA0000569u, 0x7AC9C1B7u, 0x7A898195u, 0x5A89C397u, 0x7AC9C1B7u,
+    0x7A898195u, 0x7CD215D8u, 0x7AC9C1B7u, 0x7A898195u, 0x5A89C397u, 0x7AC9C1B7u, 0x7A898195u, 0x5A89C397u,
+    0x7AC9C1B7u, 0x7A898195u, 0x5A89C397u, 0x7AC9C1B7u, 0x7A898195u, 0x5A89C397u, 0x7AC9C1B7u, 0x7A898195u,
+    0x5A89C397u, 0x7AC9C1B7u,
+};
 struct GoldenVector { const char* name; const uint32_t* words; size_t count; };
 static const GoldenVector kGoldenVectors[] = {
     {"numeric_every_symbol", kVec_numeric_every_symbol, sizeof(kVec_numeric_every_symbol) / sizeof(kVec_numeric_every_symbol[0])},
@@ -157,4 +173,6 @@ static const GoldenVector kGoldenVectors[] = {
     {"alpha_word_lost", kVec_alpha_word_lost, sizeof(kVec_alpha_word_lost) / sizeof(kVec_alpha_word_lost[0])},
     {"numeric_word_lost", kVec_numeric_word_lost, sizeof(kVec_numeric_word_lost) / sizeof(kVec_numeric_word_lost[0])},
     {"dead_carrier_tail", kVec_dead_carrier_tail, sizeof(kVec_dead_carrier_tail) / sizeof(kVec_dead_carrier_tail[0])},
+    {"every_word_1bit_error", kVec_every_word_1bit_error, sizeof(kVec_every_word_1bit_error) / sizeof(kVec_every_word_1bit_error[0])},
+    {"every_word_2bit_error", kVec_every_word_2bit_error, sizeof(kVec_every_word_2bit_error) / sizeof(kVec_every_word_2bit_error[0])},
 };

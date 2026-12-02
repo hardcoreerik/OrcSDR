@@ -526,9 +526,18 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
     }
   }
 
+  // A word that FEC repaired into exactly the idle codeword is as good as a clean word for judging the link: the
+  // chance that noise lands on that one value is negligible. (On a link where every word needs a repair, as in the
+  // multimon-ng BCH reference recordings, this is what proves the signal real.)
+  const bool confirmed_idle = status == 1 && corrected31 == (kIdleWord >> 1);
+
   // Quality of the words just before this one (before this word is counted).
   const int recent_unclean = bit_count(recent_unclean_);
-  recent_unclean_ = static_cast<uint8_t>((recent_unclean_ << 1) | (status != 0 ? 1u : 0u));
+  recent_unclean_ = static_cast<uint8_t>((recent_unclean_ << 1) | ((status != 0 && !confirmed_idle) ? 1u : 0u));
+  if (confirmed_idle) {
+    if (lock_valid_words_ < 0xFFFFu) ++lock_valid_words_;
+    if (valid_since_miss_ < 0xFFu) ++valid_since_miss_;
+  }
 
   if (status == 0) {
     ++stats_.codewords_valid;

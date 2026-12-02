@@ -263,6 +263,16 @@ void test_golden_loss_handling() {
     CHECK(std::strstr(c.messages[0].text, "OPQRSTUVWXYZABCDEFGHIJ") != nullptr);
   }
   {
+    // Bit errors in every word, within what the code corrects: the page still comes out.
+    for (const char* name : {"every_word_1bit_error", "every_word_2bit_error"}) {
+      Decoder d;
+      auto c = run_golden(name, 32, true, &d);
+      CHECK(c.messages.size() == 1);
+      EXPECT_TEXT(c.messages[0], 1234563, 3, MessageType::alpha, "REF PAGE");
+      CHECK(c.messages[0].corrected_bits > 0 && c.messages[0].uncorrectable_words == 0);
+    }
+  }
+  {
     // The carrier dies after the page: zeros must not become a capcode-0 page.
     Decoder d;
     auto c = run_golden("dead_carrier_tail", 32, true, &d);
