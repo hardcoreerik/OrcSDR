@@ -208,6 +208,7 @@
 #include "p25_voice.hpp"
 #include "pocsag_dashboard.hpp"
 #include "pocsag_decoder_core.hpp"
+#include "pocsag_scan_list.hpp"
 #include "pocsag_store.hpp"
 #include "radio_session.hpp"
 #include "receiver_source_policy.hpp"
@@ -795,8 +796,10 @@ constexpr uint32_t kPocsagDiscoveryDefaultChannelsHz[] = {
     152007500, 152240000, 152480000, 152840000,
     157450000, 157740000, 158100000, 158460000, 158700000,
 };
-constexpr size_t kPocsagDiscoveryMaxChannels = 32;
-static uint32_t pocsag_discovery_channels_hz[kPocsagDiscoveryMaxChannels]{};
+// 256 covers a whole paging band (the 931 MHz band alone is 40 channels) with room for several; the arrays live in PSRAM.
+constexpr size_t kPocsagDiscoveryMaxChannels = 256;
+EXT_RAM_BSS_ATTR static uint32_t pocsag_discovery_channels_hz[kPocsagDiscoveryMaxChannels];
+static uint32_t pocsag_discovery_dwell_ms = orcsdr::pocsag_scan_list::kDefaultDwellMs;
 static size_t pocsag_discovery_channel_count = 0;
 constexpr uint32_t kP25MinHz = ESP_RTL_SDR_FREQ_MIN_HZ;
 constexpr uint32_t kP25MaxHz = ESP_RTL_SDR_FREQ_MAX_HZ;
@@ -1444,10 +1447,10 @@ static bool pocsag_config_loaded = false;
 static std::atomic<bool> pocsag_scan_requested{false};
 static std::atomic<bool> pocsag_scan_cancel_requested{false};
 static std::atomic<bool> pocsag_scan_active{false};
-static float pocsag_candidate_dbfs[kPocsagDiscoveryMaxChannels]{};
-static uint32_t pocsag_candidate_valid[kPocsagDiscoveryMaxChannels]{};
-static uint32_t pocsag_candidate_corrected[kPocsagDiscoveryMaxChannels]{};
-static uint32_t pocsag_candidate_messages[kPocsagDiscoveryMaxChannels]{};
+EXT_RAM_BSS_ATTR static float pocsag_candidate_dbfs[kPocsagDiscoveryMaxChannels];
+EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_valid[kPocsagDiscoveryMaxChannels];
+EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_corrected[kPocsagDiscoveryMaxChannels];
+EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_messages[kPocsagDiscoveryMaxChannels];
 
 // Loads /orcsdr/pocsag_scan.cfg (one frequency in Hz per non-comment line,
 // '#' for comments) into pocsag_discovery_channels_hz, bounded at
@@ -1456,28 +1459,25 @@ static uint32_t pocsag_candidate_messages[kPocsagDiscoveryMaxChannels]{};
 // every line fails to parse -- never leaves the scan list empty.
 __attribute__((noinline)) void load_pocsag_scan_list() {  // kept out of setup_boot_to_home(): main-task stack
   pocsag_discovery_channel_count = 0;
+  pocsag_discovery_dwell_ms = orcsdr::pocsag_scan_list::kDefaultDwellMs;
   if (orcsdr::storage::mounted()) {
     File file = orcsdr::storage::filesystem().open("/orcsdr/pocsag_scan.cfg", FILE_READ);
     if (file) {
-      char line[32];
-      size_t read_len;
-      while (pocsag_discovery_channel_count < kPocsagDiscoveryMaxChannels && file.available()) {
-        read_len = file.readBytesUntil('\n', line, sizeof(line) - 1);
-        // readBytesUntil() does not null-terminate; do it at the returned
-        // length, which is the only reliable end-of-content marker (a line
-        // shorter than the previous one would otherwise leave stale bytes
-        // past the real content).
-        line[read_len] = '\0';
-        char* cr = strchr(line, '\r');
-        if (cr) *cr = '\0';
-        char* trimmed = line;
-        while (*trimmed == ' ' || *trimmed == '\t') ++trimmed;
-        if (*trimmed == '\0' || *trimmed == '#') continue;
-        char* end = nullptr;
-        const unsigned long hz = strtoul(trimmed, &end, 10);
-        if (end == trimmed || hz == 0) continue;
-        pocsag_discovery_channels_hz[pocsag_discovery_channel_count++] =
-            static_cast<uint32_t>(hz);
+      constexpr size_t kMaxFileBytes = 16384;
+      const size_t size = file.size() < kMaxFileBytes ? static_cast<size_t>(file.size()) : kMaxFileBytes;
+      char* text = static_cast<char*>(heap_caps_malloc(size + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+      if (text) {
+        const size_t got = file.read(reinterpret_cast<uint8_t*>(text), size);
+        const auto parsed = orcsdr::pocsag_scan_list::parse(text, got, pocsag_discovery_channels_hz,
+                                                            kPocsagDiscoveryMaxChannels,
+                                                            kRtlBrowseMinHz, kRtlBrowseMaxHz);
+        pocsag_discovery_channel_count = parsed.count;
+        pocsag_discovery_dwell_ms = parsed.dwell_ms;
+        Serial.printf("RTL_POCSAG_SCAN_LIST count=%u rejected=%u duplicates=%u full=%u dwell_ms=%lu\n",
+                      static_cast<unsigned>(parsed.count), static_cast<unsigned>(parsed.lines_rejected),
+                      static_cast<unsigned>(parsed.duplicates), parsed.full ? 1u : 0u,
+                      static_cast<unsigned long>(parsed.dwell_ms));
+        heap_caps_free(text);
       }
       file.close();
     }
@@ -11232,7 +11232,7 @@ void service_shared_scan(uint32_t now) {
     // with the parallel baud/polarity AUTO search this decoder already runs.
     const orcsdr::scan::Plan plan{orcsdr::scan::Mode::channel_list,
                                   pocsag_discovery_channels_hz,
-                                  pocsag_discovery_channel_count, 0, 0, 4000, true};
+                                  pocsag_discovery_channel_count, 0, 0, pocsag_discovery_dwell_ms, true};
     if (scan_engine.start(plan, pocsag_config_frequency_hz, now)) {
       active_scan = ActiveScan::pocsag_discovery;
       std::fill(std::begin(pocsag_candidate_dbfs), std::end(pocsag_candidate_dbfs), -120.0f);
@@ -11241,8 +11241,9 @@ void service_shared_scan(uint32_t now) {
       std::fill(std::begin(pocsag_candidate_messages), std::end(pocsag_candidate_messages), 0u);
       pocsag_scan_active.store(true, std::memory_order_release);
       rtl_stream_ui_refresh_pending.store(true, std::memory_order_release);
-      Serial.printf("RTL_POCSAG_DISCOVERY start candidates=%u dwell_ms=4000\n",
-                    static_cast<unsigned>(pocsag_discovery_channel_count));
+      Serial.printf("RTL_POCSAG_DISCOVERY start candidates=%u dwell_ms=%lu\n",
+                    static_cast<unsigned>(pocsag_discovery_channel_count),
+                    static_cast<unsigned long>(pocsag_discovery_dwell_ms));
     }
   }
   const auto progress = scan_engine.progress();
