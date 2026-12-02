@@ -113,10 +113,10 @@ def is_public_entity(entity_type, applicant_type_code, applicant_type_other,
 
 def _scan_string(val, path_ctx, allow_hex_and_urls=False):
     findings = []
+    if re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:\+00:00|Z)', val):
+        return findings
     if allow_hex_and_urls:
         if re.fullmatch(r'[0-9a-f]{64}', val):
-            return findings
-        if re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:\+00:00|Z)', val):
             return findings
         if val.startswith(('http://', 'https://', 'F:\\', 'F:/')):
             return findings

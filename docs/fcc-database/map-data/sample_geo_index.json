@@ -1,0 +1,36 @@
+{
+  "v": 1,
+  "generated_utc": "2026-12-02T06:00:26.793526+00:00",
+  "world_file": "world.json",
+  "world_bytes": 67955,
+  "world_gzip_bytes": 22316,
+  "world_source": {
+    "url": "https://naciscdn.org/naturalearth/110m/cultural/ne_110m_admin_0_countries.zip",
+    "licence": "Public Domain (Natural Earth)",
+    "acquired_utc": "2026-12-02T05:58:52.980232+00:00",
+    "sha256": "0f243aeac8ac6cf26f0417285b0bd33ac47f1b5bdb719fd3e0df37d03ea37110"
+  },
+  "countries": [
+    {
+      "code": "US",
+      "name_en": "United States",
+      "name_native": "United States",
+      "levels": [
+        "State",
+        "County"
+      ],
+      "viewBox": "0 0 1000 620",
+      "bounds": {
+        "w": 1000,
+        "h": 620
+      },
+      "regions_file": "us/regions.json",
+      "counts_file": "us/counts.json",
+      "attribution_file": "us/ATTRIBUTION.txt",
+      "regions_bytes": 503972,
+      "regions_gzip_bytes": 134100,
+      "counts_bytes": 134699,
+      "counts_gzip_bytes": 21817
+    }
+  ]
+}
