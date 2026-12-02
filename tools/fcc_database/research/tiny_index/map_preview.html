@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5">
+<title>OrcSDR Area Map</title>
+<style>
+  :root{--bg:#0f1419;--fg:#e6edf3;--card:#182028;--bd:#2d3748;--acc:#38bdf8}
+  body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--fg);padding:12px}
+  .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+  .bar label{font-size:13px;display:flex;gap:4px;align-items:center}
+  select,button{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:6px;padding:6px 10px;font-size:14px}
+  .wrap{display:grid;grid-template-columns:1fr 280px;gap:12px}
+  @media(max-width:760px){.wrap{grid-template-columns:1fr}}
+  .map-box{position:relative;background:var(--card);border:1px solid var(--bd);border-radius:8px;overflow:hidden;touch-action:none}
+  svg{width:100%;height:auto;max-height:70vh;display:block}
+  path{stroke:#0f1419;stroke-width:.4;cursor:pointer;vector-effect:non-scaling-stroke}
+  path:hover,path.sel{stroke:var(--acc);stroke-width:1.6}
+  .zoom{position:absolute;top:8px;right:8px;display:flex;gap:4px}
+  .panel{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:12px;font-size:14px}
+  .panel h2{margin:0 0 8px;font-size:16px}
+  .kv{margin:4px 0}
+  .muted{color:#94a3b8;font-size:13px}
+</style>
+</head>
+<body>
+<h1 id="t_title" style="font-size:18px;margin:0 0 10px"></h1>
+<div class="bar">
+  <label><span id="t_lang"></span><select id="langSel"><option value="en">EN</option><option value="fr">FR</option></select></label>
+  <label><span id="t_country"></span><select id="countrySel"></select></label>
+  <label id="lvlWrap"><span id="t_level"></span><select id="levelSel"></select></label>
+  <label><span id="t_drop"></span><select id="areaSel"></select></label>
+</div>
+<div class="wrap">
+  <div class="map-box" id="mapBox">
+    <div class="zoom">
+      <button type="button" id="zIn">+</button>
+      <button type="button" id="zOut">-</button>
+      <button type="button" id="zReset">Reset</button>
+    </div>
+    <svg id="svg" viewBox="0 0 1000 620"></svg>
+  </div>
+  <div class="panel">
+    <h2 id="t_sel"></h2>
+    <div id="info" class="muted"></div>
+  </div>
+</div>
+<script>
+const Q=new URLSearchParams(location.search),BASE=(Q.get('geo')||'./geo').replace(/\/$/,'');
+const $=id=>document.getElementById(id);
+let S={},IDX=null,WORLD=null,REG=null,CNT=null,LANG='en',MODE='WORLD',LEVEL=1,SEL_ID=null;
+let VB=[0,0,1000,500],BASE_VB=[0,0,1000,500],PTRS=new Map(),PINCH0=null,PAN0=null;
+
+const T=k=>(S[LANG]&&S[LANG][k])||k;
+function applyStrings(){
+  $('t_title').textContent=T('title');$('t_lang').textContent=T('lang_label');
+  $('t_country').textContent=T('country_label');$('t_level').textContent=T('level_label');
+  $('t_drop').textContent=T('dropdown_label');$('t_sel').textContent=T('selected_title');
+  $('zIn').textContent=T('zoom_in');$('zOut').textContent=T('zoom_out');$('zReset').textContent=T('zoom_reset');
+  renderInfo();
+}
+function setVB(vb){VB=vb;$('svg').setAttribute('viewBox',vb.map(v=>v.toFixed(1)).join(' '));}
+function shade(rec,maxRec){
+  if(!rec)return'#24303c';
+  const t=Math.min(1,Math.log1p(rec)/Math.log1p(Math.max(1,maxRec)));
+  const l=Math.round(24+t*38);
+  return`hsl(199,72%,${l}%)`;
+}
+function renderInfo(){
+  const el=$('info');
+  if(!SEL_ID){el.className='muted';el.textContent=T('none_selected');return;}
+  el.className='';
+  let name=SEL_ID,rec='-',frq='-';
+  if(MODE==='WORLD'&&WORLD){
+    const c=WORLD.countries.find(x=>x.id===SEL_ID);if(c)name=c.name;
+    const hit=IDX&&IDX.countries.find(x=>x.code===SEL_ID);rec=hit?1:0;frq=hit?'-':'0';
+  }else if(REG){
+    const list=LEVEL===1?REG.regions:REG.subregions;
+    const item=list.find(x=>x.id===SEL_ID);if(item)name=item.name;
+    const map=LEVEL===1?(CNT&&CNT.regions):(CNT&&CNT.subregions);
+    const cobj=map&&map[SEL_ID];rec=cobj?cobj.records:0;frq=cobj?cobj.frequencies:0;
+  }
+  el.innerHTML=`<div class="kv"><b>${T('id_label')}:</b> ${SEL_ID}</div><div class="kv"><b>${T('name_label')}:</b> ${name}</div><div class="kv"><b>${T('records_label')}:</b> ${rec}</div><div class="kv"><b>${T('freqs_label')}:</b> ${frq}</div>`;
+}
+function draw(){
+  const svg=$('svg');svg.innerHTML='';
+  const sel=$('areaSel');sel.innerHTML=`<option value="">${T('dropdown_placeholder')}</option>`;
+  let items=[],getRec=()=>0,maxRec=1;
+  if(MODE==='WORLD'&&WORLD){
+    items=WORLD.countries.map(c=>({id:c.id,name:c.name,d:c.d}));
+    const codes=new Set((IDX?IDX.countries:[]).map(c=>c.code));
+    getRec=id=>codes.has(id)?1:0;
+  }else if(REG){
+    items=LEVEL===1?REG.regions:REG.subregions;
+    const map=LEVEL===1?(CNT&&CNT.regions):(CNT&&CNT.subregions);
+    getRec=id=>(map&&map[id]?map[id].records:0);
+    for(const it of items){const r=getRec(it.id);if(r>maxRec)maxRec=r;}
+  }
+  const frag=document.createDocumentFragment();
+  for(const it of items){
+    const p=document.createElementNS('http://www.w3.org/2000/svg','path');
+    p.setAttribute('d',it.d);p.setAttribute('fill',shade(getRec(it.id),maxRec));
+    p.dataset.id=it.id;if(it.id===SEL_ID)p.classList.add('sel');
+    p.addEventListener('click',()=>selectArea(it.id));
+    frag.appendChild(p);
+    const o=document.createElement('option');o.value=it.id;o.textContent=`${it.name} (${it.id})`;sel.appendChild(o);
+  }
+  svg.appendChild(frag);
+  sel.value=SEL_ID||'';
+}
+function selectArea(id){
+  SEL_ID=id||null;
+  if(MODE==='WORLD'&&IDX&&IDX.countries.some(c=>c.code===id)){
+    $('countrySel').value=id;loadCountry(id);return;
+  }
+  for(const p of $('svg').querySelectorAll('path'))p.classList.toggle('sel',p.dataset.id===SEL_ID);
+  $('areaSel').value=SEL_ID||'';renderInfo();
+}
+async function loadCountry(code){
+  SEL_ID=null;
+  if(code==='WORLD'){
+    MODE='WORLD';$('lvlWrap').style.display='none';
+    if(!WORLD)WORLD=await(await fetch(`${BASE}/${IDX.world_file}`)).json();
+    BASE_VB=WORLD.viewBox.split(' ').map(Number);setVB([...BASE_VB]);draw();renderInfo();return;
+  }
+  MODE=code;const entry=IDX.countries.find(c=>c.code===code);$('lvlWrap').style.display='flex';
+  const [r,c]=await Promise.all([fetch(`${BASE}/${entry.regions_file}`).then(x=>x.json()),fetch(`${BASE}/${entry.counts_file}`).then(x=>x.json())]);
+  REG=r;CNT=c;LEVEL=1;
+  $('levelSel').innerHTML=`<option value="1">${entry.levels[0]||T('level_region')}</option><option value="2">${entry.levels[1]||T('level_subregion')}</option>`;
+  BASE_VB=r.viewBox.split(' ').map(Number);setVB([...BASE_VB]);draw();renderInfo();
+}
+function zoomBy(f){const[x,y,w,h]=VB,nw=w*f,nh=h*f;setVB([x+(w-nw)/2,y+(h-nh)/2,nw,nh]);}
+$('zIn').onclick=()=>zoomBy(.7);$('zOut').onclick=()=>zoomBy(1.4);$('zReset').onclick=()=>setVB([...BASE_VB]);
+$('langSel').onchange=e=>{LANG=e.target.value;applyStrings();draw();};
+$('countrySel').onchange=e=>loadCountry(e.target.value);
+$('levelSel').onchange=e=>{LEVEL=Number(e.target.value);SEL_ID=null;draw();renderInfo();};
+$('areaSel').onchange=e=>selectArea(e.target.value);
+
+const box=$('mapBox');
+box.addEventListener('pointerdown',e=>{
+  if(e.target.closest('.zoom'))return;
+  box.setPointerCapture(e.pointerId);PTRS.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(PTRS.size===1)PAN0={x:e.clientX,y:e.clientY,vb:[...VB]};
+  else if(PTRS.size===2){const a=[...PTRS.values()];PINCH0={d:Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y),vb:[...VB]};}
+});
+box.addEventListener('pointermove',e=>{
+  if(!PTRS.has(e.pointerId))return;
+  PTRS.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  const rect=box.getBoundingClientRect();
+  if(PTRS.size===1&&PAN0){
+    const dx=(e.clientX-PAN0.x)*PAN0.vb[2]/rect.width,dy=(e.clientY-PAN0.y)*PAN0.vb[3]/rect.height;
+    setVB([PAN0.vb[0]-dx,PAN0.vb[1]-dy,PAN0.vb[2],PAN0.vb[3]]);
+  }else if(PTRS.size===2&&PINCH0){
+    const a=[...PTRS.values()],d=Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y);
+    if(d>5){const f=PINCH0.d/d,nw=PINCH0.vb[2]*f,nh=PINCH0.vb[3]*f;setVB([PINCH0.vb[0]+(PINCH0.vb[2]-nw)/2,PINCH0.vb[1]+(PINCH0.vb[3]-nh)/2,nw,nh]);}
+  }
+});
+const dropPtr=e=>{PTRS.delete(e.pointerId);if(PTRS.size<2)PINCH0=null;if(PTRS.size===0)PAN0=null;};
+box.addEventListener('pointerup',dropPtr);box.addEventListener('pointercancel',dropPtr);
+
+(async()=>{
+  try{
+    [S,IDX]=await Promise.all([fetch('./strings.json').then(x=>x.json()),fetch(`${BASE}/index.json`).then(x=>x.json())]);
+    const cs=$('countrySel');cs.innerHTML=`<option value="WORLD">${T('world_option')}</option>`;
+    for(const c of IDX.countries){const o=document.createElement('option');o.value=c.code;o.textContent=`${c.name_en} (${c.code})`;cs.appendChild(o);}
+    applyStrings();
+    const def=IDX.countries.length?IDX.countries[0].code:'WORLD';
+    cs.value=def;await loadCountry(def);
+  }catch(err){$('info').textContent=T('error');console.error(err);}
+})();
+</script>
+</body>
+</html>

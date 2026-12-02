@@ -1,0 +1,12 @@
+United States Cartographic Boundaries (States & Counties)
+Source: U.S. Census Bureau, 2020 Cartographic Boundary Files (1:5,000,000)
+Licence: U.S. Government Public Domain (17 U.S.C. 105)
+Attribution: Based on U.S. Census Bureau 2020 Cartographic Boundary Files.
+State URL: https://www2.census.gov/geo/tiger/GENZ2020/shp/cb_2020_us_state_5m.zip
+State Last-Modified: Fri, 19 May 2023 00:17:52 GMT
+State Acquired UTC: 2026-12-02T05:58:52.692209+00:00
+State SHA-256: aedc60e0d1924a9030ee6d39ff0ed27ad7d1b0bc86807ea809391a6b9008ffb3
+County URL: https://www2.census.gov/geo/tiger/GENZ2020/shp/cb_2020_us_county_5m.zip
+County Last-Modified: Fri, 19 May 2023 00:19:28 GMT
+County Acquired UTC: 2026-12-02T05:58:52.419670+00:00
+County SHA-256: 187e7118304428e5450083beb375e67c2c516c58a01ce52db95aaf24f18df3ba
