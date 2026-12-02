@@ -870,7 +870,10 @@ void Decoder::process_cu8(const uint8_t* iq, size_t bytes, MessageCallback callb
     // offset greater than the deviation puts both FSK tones on one side of
     // zero and the slicer cannot see any preamble transitions. Track slowly
     // compared with 512 baud so message runs are not mistaken for tuning.
-    discriminator_center_ += 0.001f * (sample - discriminator_center_);
+    // Once locked, a run of identical bits (the zero padding that ends most alpha pages is 13 bits at 512 bit/s, 25 ms)
+    // must not drag the centre: at the acquisition rate it moved the slicer threshold across the tone and cost the word.
+    const float centre_rate = stats_.lock == LockState::locked ? 0.0001f : 0.001f;
+    discriminator_center_ += centre_rate * (sample - discriminator_center_);
     stats_.frequency_offset_hz = discriminator_center_ * (kInternalSampleRateHz * 0.5f);
     // The channel-filtered path: one FIR output per 38.4 kS/s instant, then the
     // discriminator on consecutive outputs (a tone within +/-19.2 kHz cannot wrap).
@@ -888,7 +891,7 @@ void Decoder::process_cu8(const uint8_t* iq, size_t bytes, MessageCallback callb
     narrow_prev_i_ = filtered_i;
     narrow_prev_q_ = filtered_q;
     narrow_primed_ = true;
-    narrow_center_ += 0.001f * (narrow - narrow_center_);
+    narrow_center_ += centre_rate * (narrow - narrow_center_);
     {
       constexpr float kAlpha = 1.0f / 2048.0f;   // about 53 ms
       power_total_ += kAlpha * (s2_i * s2_i + s2_q * s2_q - power_total_);

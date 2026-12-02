@@ -157,6 +157,16 @@ static const uint32_t kVec_every_word_2bit_error[] = {
     0x7AC9C1B7u, 0x7A898195u, 0x5A89C397u, 0x7AC9C1B7u, 0x7A898195u, 0x5A89C397u, 0x7AC9C1B7u, 0x7A898195u,
     0x5A89C397u, 0x7AC9C1B7u,
 };
+// 26-character page whose last word starts with 13 zero bits straight after the second batch sync
+static const uint32_t kVec_alpha_zero_run_after_sync[] = {
+    0x7CD215D8u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x4B5A1A25u,
+    0x860C1E9Du, 0xB3028031u, 0xA6428D90u, 0x982084D4u, 0xAC1E3595u, 0xC4106EFEu, 0x8C9B3437u, 0x96ACDA51u,
+    0xBB0E9FCBu, 0x7CD215D8u, 0xC4000255u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u,
+    0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u,
+    0x7A89C197u, 0x7A89C197u, 0x7CD215D8u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u,
+    0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u, 0x7A89C197u,
+    0x7A89C197u, 0x7A89C197u, 0x7A89C197u,
+};
 struct GoldenVector { const char* name; const uint32_t* words; size_t count; };
 static const GoldenVector kGoldenVectors[] = {
     {"numeric_every_symbol", kVec_numeric_every_symbol, sizeof(kVec_numeric_every_symbol) / sizeof(kVec_numeric_every_symbol[0])},
@@ -175,4 +185,5 @@ static const GoldenVector kGoldenVectors[] = {
     {"dead_carrier_tail", kVec_dead_carrier_tail, sizeof(kVec_dead_carrier_tail) / sizeof(kVec_dead_carrier_tail[0])},
     {"every_word_1bit_error", kVec_every_word_1bit_error, sizeof(kVec_every_word_1bit_error) / sizeof(kVec_every_word_1bit_error[0])},
     {"every_word_2bit_error", kVec_every_word_2bit_error, sizeof(kVec_every_word_2bit_error) / sizeof(kVec_every_word_2bit_error[0])},
+    {"alpha_zero_run_after_sync", kVec_alpha_zero_run_after_sync, sizeof(kVec_alpha_zero_run_after_sync) / sizeof(kVec_alpha_zero_run_after_sync[0])},
 };
