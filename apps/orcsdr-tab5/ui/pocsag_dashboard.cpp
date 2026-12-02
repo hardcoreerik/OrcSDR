@@ -127,8 +127,22 @@ const char* message_type_label(MessageType type) {
     case MessageType::alpha: return "ALPHA";
     case MessageType::numeric: return "NUMERIC";
     case MessageType::tone_only: return "TONE";
+    case MessageType::raw: return "RAW WORDS";
     default: return "UNKNOWN";
   }
+}
+
+// One honest quality line for a page: anything that makes the text less than
+// the full, certain message the transmitter sent is named, worst first.
+const char* message_quality(const DisplayMessage& m, uint16_t* color) {
+  if (m.uncorrectable_words) { *color = kRed; return "UNCORRECTABLE"; }
+  if (m.incomplete) { *color = kRed; return "INCOMPLETE"; }
+  if (m.truncated) { *color = kYellow; return "TRUNCATED"; }
+  if (m.type == MessageType::raw) { *color = kYellow; return "FORMAT UNKNOWN"; }
+  if (m.format_inferred) { *color = kYellow; return "FORMAT GUESSED"; }
+  if (m.corrected_bits) { *color = kYellow; return "FEC CORRECTED"; }
+  *color = kGreen;
+  return "CLEAN DECODE";
 }
 
 void tab_icon(int index, int x, int y, uint16_t color) {
@@ -282,11 +296,8 @@ void draw_hero(const Snapshot& snapshot) {
     snprintf(age, sizeof(age), "%u bps  /  FUNCTION %u  /  %lu s AGO", m.baud, m.function,
              static_cast<unsigned long>((millis() - static_cast<uint32_t>(m.timestamp_ms)) / 1000));
     text(age, kHeroX + 30, kHeroY + 151, kMuted, 1, middle_left);
-    const char* quality = m.uncorrectable_words ? "UNCORRECTABLE"
-                           : m.corrected_bits    ? "FEC CORRECTED"
-                                                  : "CLEAN DECODE";
-    const uint16_t quality_color =
-        m.uncorrectable_words ? kRed : m.corrected_bits ? kYellow : kGreen;
+    uint16_t quality_color = kGreen;
+    const char* quality = message_quality(m, &quality_color);
     text(quality, kHeroX + kHeroW - 24, kHeroY + 24, quality_color, 1, middle_right);
     return;
   }
@@ -384,9 +395,9 @@ void draw_live() {
          1, middle_left);
     preview(m.text_length ? m.text : "(no text)", kInboxX + 310, y, kInboxW - 360, TFT_LIGHTGREY);
     const int dot_x = kInboxX + kInboxW - 20;
-    if (m.uncorrectable_words) M5.Display.fillCircle(dot_x, y, 6, kRed);
-    else if (m.corrected_bits) M5.Display.fillCircle(dot_x, y, 6, kYellow);
-    else M5.Display.fillCircle(dot_x, y, 6, kGreen);
+    uint16_t dot_color = kGreen;
+    (void)message_quality(m, &dot_color);
+    M5.Display.fillCircle(dot_x, y, 6, dot_color);
   }
 }
 
@@ -670,8 +681,12 @@ void draw_archive() {
   text(value, 800, 166, TFT_WHITE, 1, middle_left);
   snprintf(value, sizeof(value), "%u bps / %s / FUNC %u", m.baud, message_type_label(m.type), m.function);
   text(value, 800, 204, kMuted, 1, middle_left);
-  snprintf(value, sizeof(value), "Corrected bits %u / bad words %u", m.corrected_bits, m.uncorrectable_words);
-  text(value, 800, 242, m.uncorrectable_words ? kRed : kGreen, 1, middle_left);
+  {
+    uint16_t quality_color = kGreen;
+    const char* quality = message_quality(m, &quality_color);
+    snprintf(value, sizeof(value), "%s / fixed %u / bad %u", quality, m.corrected_bits, m.uncorrectable_words);
+    text(value, 800, 242, quality_color, 1, middle_left);
+  }
   text("MESSAGE TEXT", 800, 292, kCyan, 1, middle_left);
   // Fixed-width chunks fit the bounded detail card; all stored text is short.
   M5.Display.setFont(&fonts::DejaVu18);

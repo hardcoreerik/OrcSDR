@@ -4,6 +4,16 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### POCSAG
+
+- POCSAG receiver correctness pass, from an independent review against ITU-R M.584-2 Annex 1 (golden vectors from a separate encoder in `tools/pocsag_golden_vectors.py`, `tests/pocsag_golden_vectors.inc`):
+  - Numeric character set fixed: codes 12-15 were permuted, so space-fill showed as hyphens (`5551234---`), a real hyphen as `)`, and the brackets as `(` and a space. Codes now follow Table 3 and trailing space fill is dropped.
+  - Function bits no longer decide the payload type alone: function 0 is numeric and 3 is alphanumeric as the standard says, functions 1 and 2 are read both ways and the plausible reading is kept (marked FORMAT GUESSED), or the raw words are shown when neither is plausible. `Decoder::set_function_format()` lets a network profile fix any function. Raw message words are kept in `Message::raw_words`.
+  - A correctable address word is accepted once the lock has produced clean words (it was dropped, losing the page). An unreadable address-position word ends the message in progress instead of letting the next page's payload join it. A lost message word leaves `?` and the text after it stays aligned.
+  - One damaged batch sync word no longer ends the lock; two in a row do, the partial message is marked INCOMPLETE, and the receiver may re-lock without a new preamble for 3 s. Embedded NUL and trailing EOT/NUL fill no longer reach the display text.
+  - The dashboard now names TRUNCATED, INCOMPLETE, FORMAT GUESSED and FORMAT UNKNOWN pages; `RTL_POCSAG STATUS` adds `incomplete`, `sync_misses` and `addresses_dropped`.
+  - Not changed yet: scan list coverage and size, adjacent-channel selectivity, the 95-character text cap, national character sets, live 512/2400 baud evidence.
+
 ### Digital Voice
 
 - SD_PUT creates missing parent folders below /orcsdr/ (for example /orcsdr/systems/<id>/), so a version 3 system folder can be copied to the card remotely. Checked on COM17: a test system folder was listed, selected, named from its talkgroups.csv and its sites.csv control channels were added.

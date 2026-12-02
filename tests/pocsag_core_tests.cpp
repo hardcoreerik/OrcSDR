@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "pocsag_decoder_core.hpp"
+#include "pocsag_golden_vectors.inc"
 
 namespace {
 
@@ -101,6 +102,175 @@ void test_iq(float offset_hz, int phase_samples, bool inverted, int samples_per_
   CHECK(std::strncmp(capture.message.text, "TEST", 4) == 0);
 }
 
+
+// ---- Independent golden vectors (tests/pocsag_golden_vectors.inc) ----------
+// The words come from tools/pocsag_golden_vectors.py, an encoder written from
+// ITU-R M.584-2 that shares nothing with the decoder, so these cases check
+// the decoder against the standard rather than against itself.
+using namespace orcsdr::pocsag;
+
+struct Captured {
+  std::vector<Message> messages;
+  Decoder* decoder = nullptr;
+};
+
+const GoldenVector& vector_named(const char* name) {
+  for (const auto& v : kGoldenVectors)
+    if (std::strcmp(v.name, name) == 0) return v;
+  fail(name, __LINE__);
+}
+
+Captured run_golden(const char* name, uint16_t samples_per_symbol, bool one_is_high,
+                    Decoder* decoder) {
+  const GoldenVector& v = vector_named(name);
+  std::vector<float> samples;
+  auto push_bit = [&](bool bit) {
+    const float level = (bit == one_is_high ? 1.0f : -1.0f) * 0.8f;
+    for (uint16_t i = 0; i < samples_per_symbol; ++i) samples.push_back(level);
+  };
+  for (int i = 0; i < 576; ++i) push_bit((i & 1) == 0);   // preamble: 1010...
+  for (size_t w = 0; w < v.count; ++w)
+    for (int b = 31; b >= 0; --b) push_bit(((v.words[w] >> b) & 1u) != 0);
+  Captured captured;
+  captured.decoder = decoder;
+  for (float sample : samples)
+    decoder->process_discriminator_sample(
+        sample,
+        [](const Message& m, void* ctx) { static_cast<Captured*>(ctx)->messages.push_back(m); },
+        &captured);
+  return captured;
+}
+
+void expect_text(const Message& m, uint32_t capcode, uint8_t function, MessageType type,
+                 const char* text, int line) {
+  if (m.capcode != capcode || m.function != function || m.type != type ||
+      std::strcmp(m.text, text) != 0) {
+    std::fprintf(stderr, "FAIL line=%d got cap=%u fn=%u type=%d text='%s' want cap=%u fn=%u type=%d text='%s'\n",
+                 line, m.capcode, m.function, static_cast<int>(m.type), m.text, capcode, function,
+                 static_cast<int>(type), text);
+    std::exit(1);
+  }
+}
+#define EXPECT_TEXT(m, cap, fn, type, text) expect_text((m), (cap), (fn), (type), (text), __LINE__)
+
+void test_golden_numeric_and_functions() {
+  using namespace orcsdr::pocsag;
+  const uint16_t rates[] = {75, 32, 16};   // 512, 1200, 2400 bit/s
+  for (uint16_t sps : rates) {
+    for (bool high : {false, true}) {
+      Decoder d;
+      auto c = run_golden("numeric_every_symbol", sps, high, &d);
+      CHECK(c.messages.size() == 1);
+      EXPECT_TEXT(c.messages[0], 1234563, 0, MessageType::numeric, "0123456789 U-()");
+      CHECK(c.messages[0].baud == 38400u / sps);
+
+      Decoder e;
+      c = run_golden("numeric_space_filled", sps, high, &e);
+      CHECK(c.messages.size() == 1);
+      EXPECT_TEXT(c.messages[0], 1234563, 0, MessageType::numeric, "5551234");   // fill is not text
+    }
+  }
+  {
+    Decoder d;
+    auto c = run_golden("function1_alpha", 32, true, &d);
+    CHECK(c.messages.size() == 1);
+    EXPECT_TEXT(c.messages[0], 1234563, 1, MessageType::alpha, "PAGE ME NOW");
+    CHECK(c.messages[0].format_inferred);
+    CHECK(c.messages[0].raw_word_count == 5);
+  }
+  {
+    Decoder d;
+    auto c = run_golden("function2_numeric", 32, true, &d);
+    CHECK(c.messages.size() == 1);
+    EXPECT_TEXT(c.messages[0], 1234563, 2, MessageType::numeric, "123456");
+    CHECK(c.messages[0].format_inferred);
+  }
+  {
+    Decoder d;   // function 0 is numeric by the standard, so an alpha payload there is not guessed
+    auto c = run_golden("function0_alpha_payload", 32, true, &d);
+    CHECK(c.messages.size() == 1 && c.messages[0].type == MessageType::numeric);
+    Decoder e;   // ...unless the network profile says function 0 carries text
+    e.set_function_format(0, Format::alpha);
+    c = run_golden("function0_alpha_payload", 32, true, &e);
+    CHECK(c.messages.size() == 1);
+    EXPECT_TEXT(c.messages[0], 1234563, 0, MessageType::alpha, "PAGE ME NOW");
+    CHECK(!c.messages[0].format_inferred);
+  }
+}
+
+void test_golden_loss_handling() {
+  using namespace orcsdr::pocsag;
+  const char* kLong = "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQR";
+  {
+    Decoder d;
+    auto c = run_golden("three_pages_clean", 32, true, &d);
+    CHECK(c.messages.size() == 3);
+    EXPECT_TEXT(c.messages[0], 8001, 3, MessageType::alpha, kLong);
+    EXPECT_TEXT(c.messages[1], 16001, 3, MessageType::alpha, "SECOND PAGE");
+    EXPECT_TEXT(c.messages[2], 24002, 3, MessageType::alpha, "THIRD PAGE");
+  }
+  {
+    // One damaged sync word (3 bit errors) must not cost the message or the pages after it.
+    Decoder d;
+    auto c = run_golden("three_pages_sync_3bit_error", 32, true, &d);
+    CHECK(c.messages.size() == 3);
+    EXPECT_TEXT(c.messages[0], 8001, 3, MessageType::alpha, kLong);
+    CHECK(!c.messages[0].incomplete);
+    EXPECT_TEXT(c.messages[1], 16001, 3, MessageType::alpha, "SECOND PAGE");
+    EXPECT_TEXT(c.messages[2], 24002, 3, MessageType::alpha, "THIRD PAGE");
+    CHECK(d.stats().sync_misses == 1 && d.stats().sync_losses == 0);
+  }
+  {
+    // Two in a row end the lock: the message is delivered but marked incomplete, and the receiver
+    // finds the next batch without waiting for a new preamble.
+    Decoder d;
+    auto c = run_golden("dense_two_syncs_lost", 32, true, &d);
+    CHECK(!c.messages.empty());
+    CHECK(c.messages[0].capcode == 8001 && c.messages[0].incomplete);
+    CHECK(d.stats().sync_losses == 1 && d.stats().messages_incomplete == 1);
+  }
+  {
+    Decoder d;
+    auto c = run_golden("adjacent_pages_clean", 32, true, &d);
+    CHECK(c.messages.size() == 2);
+    EXPECT_TEXT(c.messages[0], 9, 3, MessageType::alpha, "FIRST PAGE");
+    EXPECT_TEXT(c.messages[1], 19, 3, MessageType::alpha, "SECOND PAGE");
+  }
+  {
+    // The lost address must not let page 2's words join page 1.
+    Decoder d;
+    auto c = run_golden("adjacent_address_lost", 32, true, &d);
+    CHECK(c.messages.size() == 1);
+    EXPECT_TEXT(c.messages[0], 9, 3, MessageType::alpha, "FIRST PAGE");
+    CHECK(c.messages[0].uncorrectable_words == 0);
+    CHECK(d.stats().addresses_dropped >= 1);
+  }
+  {
+    // A correctable address is believed once the lock has produced clean words.
+    Decoder d;
+    auto c = run_golden("address_one_bit_error", 32, true, &d);
+    CHECK(c.messages.size() == 3);
+    EXPECT_TEXT(c.messages[1], 16001, 3, MessageType::alpha, "SECOND PAGE");
+    CHECK(c.messages[1].corrected_bits == 1);
+  }
+  {
+    // A lost alpha word leaves '?' and the text after it is still aligned.
+    Decoder d;
+    auto c = run_golden("alpha_word_lost", 32, true, &d);
+    CHECK(c.messages.size() == 1);
+    CHECK(c.messages[0].uncorrectable_words == 1);
+    CHECK(std::strncmp(c.messages[0].text, "ABCDE?", 6) == 0);
+    CHECK(std::strstr(c.messages[0].text, "OPQRSTUVWXYZABCDEFGHIJ") != nullptr);
+  }
+  {
+    Decoder d;
+    auto c = run_golden("numeric_word_lost", 32, true, &d);
+    CHECK(c.messages.size() == 1);
+    EXPECT_TEXT(c.messages[0], 8001, 0, MessageType::numeric, "?????678901111122222");
+    CHECK(c.messages[0].uncorrectable_words == 1);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -115,6 +285,8 @@ int main() {
   test_iq(13500, 451, true);
   test_iq(6000, 123, false, 792);
   test_iq(-6000, 451, true, 808);
+  test_golden_numeric_and_functions();
+  test_golden_loss_handling();
   std::puts("pocsag_core_tests: all checks passed");
   return 0;
 }

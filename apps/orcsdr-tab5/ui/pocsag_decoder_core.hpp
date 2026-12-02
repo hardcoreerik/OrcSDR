@@ -27,7 +27,15 @@ constexpr uint16_t kBatchCodewords = 16;  // 8 frames x 2 codewords/frame
 
 enum class Baud : uint8_t { auto_detect, b512, b1200, b2400 };
 enum class Polarity : uint8_t { auto_detect, normal, inverted };
-enum class MessageType : uint8_t { alpha, numeric, tone_only, unknown };
+enum class MessageType : uint8_t { alpha, numeric, tone_only, unknown, raw };
+
+// How the payload of a message introduced by a given function value is read.
+// ITU-R M.584-2 assigns function 00 to the numeric format and 11 to the
+// alphanumeric format and leaves 01 and 10 to the network, so those two
+// default to auto_detect: the receiver reads the payload both ways and keeps
+// the reading that is plausible (see Message::format_inferred), or shows the
+// raw words when neither is.
+enum class Format : uint8_t { auto_detect, numeric, alpha };
 
 // Coarse acquisition state of the currently-winning (baud, polarity)
 // candidate, if any. Reported for the SIGNAL dashboard.
@@ -43,6 +51,10 @@ enum class LockState : uint8_t {
 // to grow this buffer further. Kept modest because this struct is embedded
 // (by value) in bounded arrays elsewhere -- see Snapshot::messages.
 constexpr size_t kMaxMessageChars = 96;
+// Message codewords kept verbatim per message (40 x 20 bits is more than the
+// 95 characters the text buffer can hold in either format).
+constexpr size_t kMaxRawWords = 40;
+constexpr uint32_t kRawLost = 0xFFFFFFFFu;
 
 struct Message {
   uint32_t capcode = 0;
@@ -51,10 +63,20 @@ struct Message {
   uint16_t baud = 0;
   bool inverted = false;
   bool truncated = false;
+  // The transmission ended (lost batch sync) before the message ended, so the
+  // text is only the part that was received.
+  bool incomplete = false;
+  // The format was chosen by looking at the payload because the function
+  // value does not define one.
+  bool format_inferred = false;
   uint16_t corrected_bits = 0;
   uint16_t uncorrectable_words = 0;
   char text[kMaxMessageChars] = {};
   uint16_t text_length = 0;
+  // The message codewords' 20-bit payloads exactly as received (a word that
+  // could not be corrected is kRawLost), so an interpretation can be redone.
+  uint8_t raw_word_count = 0;
+  uint32_t raw_words[kMaxRawWords] = {};
 };
 
 struct Stats {
@@ -71,6 +93,13 @@ struct Stats {
   uint32_t messages_numeric = 0;
   uint32_t messages_tone_only = 0;
   uint32_t messages_truncated = 0;
+  uint32_t messages_incomplete = 0;
+  // Batch sync words that did not match (a single miss is tolerated; lock is
+  // dropped after two in a row, counted in sync_losses).
+  uint32_t sync_misses = 0;
+  // Address-position codewords that could not be trusted, so the page they
+  // introduced (if any) was not reported.
+  uint32_t addresses_dropped = 0;
 
   LockState lock = LockState::no_signal;
   uint16_t detected_baud = 0;
@@ -108,6 +137,10 @@ class Decoder {
   // report whichever locks; a specific value restricts the search to that
   // one candidate only.
   void configure(Baud baud, Polarity polarity);
+  // Chooses how the payload of messages with this function value (0-3) is
+  // read. Survives reset() and configure(); defaults: 0 numeric, 3 alpha,
+  // 1 and 2 auto_detect.
+  void set_function_format(uint8_t function, Format format);
 
   // Primary entry point: raw CU8 IQ at kInputSampleRateHz. Runs the full
   // DSP chain (DC reject, two-stage CIC decimation, FM/FSK discriminator)
@@ -168,9 +201,12 @@ class Decoder {
   void finalize_message(MessageCallback callback, void* ctx);
   void record_soft_sample(float sample);
   void record_fec_outcome(uint8_t outcome);
-  void append_alpha_payload(uint32_t data20);
-  void append_numeric_payload(uint32_t data20);
-  void append_char(char c);
+  // Text from the raw message words (see Message::raw_words).
+  static uint16_t render_numeric(const uint32_t* words, size_t count, char* out, uint16_t capacity,
+                                 bool* truncated);
+  static uint16_t render_alpha(const uint32_t* words, size_t count, char* out, uint16_t capacity,
+                               bool* truncated);
+  void append_raw_word(uint32_t data20);
 
   Baud configured_baud_ = Baud::auto_detect;
   Polarity configured_polarity_ = Polarity::auto_detect;
@@ -193,10 +229,24 @@ class Decoder {
   uint16_t message_corrected_bits_ = 0;
   uint16_t message_uncorrectable_words_ = 0;
   bool message_truncated_ = false;
-  char message_text_[kMaxMessageChars]{};
-  uint16_t message_text_length_ = 0;
-  uint32_t alpha_bit_accum_ = 0;
-  uint8_t alpha_bit_count_ = 0;
+  bool message_incomplete_ = false;
+  uint32_t message_raw_[kMaxRawWords]{};
+  uint16_t message_raw_count_ = 0;
+  Format function_format_[4] = {Format::numeric, Format::auto_detect, Format::auto_detect,
+                                Format::alpha};
+
+  // Codewords with a clean syndrome since the current lock began: a real
+  // signal produces them constantly (idle words), noise almost never does.
+  uint16_t lock_valid_words_ = 0;
+  // Last 8 codewords of this lock, newest in bit 0: 1 = not clean (corrected or unreadable).
+  uint8_t recent_unclean_ = 0;
+  uint8_t message_lost_run_ = 0;   // consecutive unreadable message words
+  uint8_t sync_miss_run_ = 0;
+  // After a lost lock the channel that held it may re-lock on a sync word
+  // without a fresh preamble for a while (a transmission keeps going with no
+  // preamble between its batches).
+  int reacquire_channel_ = -1;
+  uint32_t reacquire_samples_left_ = 0;
 
   // Bounded boxcar sums: I/Q before discrimination, then soft samples.
   // Decimate-by-5 each == decimate-by-25 total: 960000/25 == 38400.

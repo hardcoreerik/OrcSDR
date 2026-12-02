@@ -2211,6 +2211,8 @@ struct PocsagStoredMessage {
   uint16_t baud = 0;
   bool inverted = false;
   bool truncated = false;
+  bool incomplete = false;
+  bool format_inferred = false;
   uint16_t corrected_bits = 0;
   uint16_t uncorrectable_words = 0;
   char text[orcsdr::pocsag::kMaxMessageChars]{};
@@ -2266,6 +2268,8 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   slot.baud = msg.baud;
   slot.inverted = msg.inverted;
   slot.truncated = msg.truncated;
+  slot.incomplete = msg.incomplete;
+  slot.format_inferred = msg.format_inferred;
   slot.corrected_bits = msg.corrected_bits;
   slot.uncorrectable_words = msg.uncorrectable_words;
   slot.text_length = msg.text_length;
@@ -2289,7 +2293,8 @@ void print_pocsag_status() {
   Serial.printf(
       "RTL_POCSAG_STATUS lock=%u baud=%u inverted=%u frequency_hz=%lu scanning=%u "
       "batches=%lu sync_losses=%lu codewords=%lu valid=%lu corrected=%lu corrected_bits=%lu "
-      "uncorrectable=%lu parity_failures=%lu messages=%lu truncated=%lu\n",
+      "uncorrectable=%lu parity_failures=%lu messages=%lu truncated=%lu incomplete=%lu "
+      "sync_misses=%lu addresses_dropped=%lu\n",
       static_cast<unsigned>(stats.lock), static_cast<unsigned>(stats.detected_baud),
       stats.inverted ? 1u : 0u, static_cast<unsigned long>(pocsag_config_frequency_hz),
       active_scan == ActiveScan::pocsag_discovery ? 1u : 0u,
@@ -2302,7 +2307,10 @@ void print_pocsag_status() {
       static_cast<unsigned long>(stats.codewords_uncorrectable),
       static_cast<unsigned long>(stats.parity_failures),
       static_cast<unsigned long>(stats.messages_decoded),
-      static_cast<unsigned long>(stats.messages_truncated));
+      static_cast<unsigned long>(stats.messages_truncated),
+      static_cast<unsigned long>(stats.messages_incomplete),
+      static_cast<unsigned long>(stats.sync_misses),
+      static_cast<unsigned long>(stats.addresses_dropped));
 }
 
 void publish_pocsag_snapshot(uint32_t now) {
@@ -2341,6 +2349,8 @@ void publish_pocsag_snapshot(uint32_t now) {
     out.baud = stored.baud;
     out.inverted = stored.inverted;
     out.truncated = stored.truncated;
+    out.incomplete = stored.incomplete;
+    out.format_inferred = stored.format_inferred;
     out.corrected_bits = stored.corrected_bits;
     out.uncorrectable_words = stored.uncorrectable_words;
     memcpy(out.text, stored.text, sizeof(out.text));

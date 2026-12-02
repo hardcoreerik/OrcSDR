@@ -72,3 +72,12 @@ Reviewed the user-provided [Flipper POCSAG_Pager implementation](https://github.
 and the local OrcPager RadioLib transmitter to compare polarity, symbol timing,
 and framing. These changes independently implement the receiver DSP; no code
 from that Flipper implementation was copied or redistributed.
+
+## Independent review and golden vectors (2026-12-01)
+
+An independent review against ITU-R M.584-2 Annex 1 found that the original round-trip tests shared their numeric table and bit helpers with the decoder, so a wrong table passed. `tools/pocsag_golden_vectors.py` is now a separate encoder written only from the recommendation (codeword layout, BCH(31,21) plus parity, Table 3, section 2.2). It writes `tests/pocsag_golden_vectors.inc`, which `tests/pocsag_core_tests.cpp` replays at 512, 1200 and 2400 bit/s in both polarities for the numeric cases and at 1200 bit/s for the rest.
+
+Covered by those vectors: every numeric symbol, space-filled numeric pages, function 0/1/2/3 payload reading (including a network profile that puts text on function 0), a message crossing batches, one damaged sync word, two in a row, a lost address with and without an idle word before it, a correctable address, and a lost alpha or numeric message word.
+
+Still not covered: live 512 and 2400 bit/s reception, a recording from an independent transmitter, adjacent-channel selectivity (a second paging channel 12.5-50 kHz away at -6 dB relative level defeated decode in lab simulation), national character sets, and text longer than 95 characters (flagged TRUNCATED, not stored).
+

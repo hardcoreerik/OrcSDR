@@ -149,11 +149,18 @@ uint32_t pocsag_encode_codeword(uint32_t info21) {
   return (bch31 << 1) | static_cast<uint32_t>(parity);
 }
 
-// Standard public POCSAG numeric 4-bit character set. Each transmitted
-// nibble is bit-reversed relative to natural MSB-first order; callers pass
-// the already-reversed nibble.
+// POCSAG numeric 4-bit character set, ITU-R M.584-2 Annex 1 Table 3 (indexed
+// by the code as numbered there, bit 4..bit 1). Bits go on air starting with
+// bit 1, so each nibble read MSB-first from a codeword is bit-reversed
+// relative to this index; callers pass the already-reversed nibble.
+//   0-9 digits, 10 spare, 11 urgency "U", 12 space, 13 hyphen,
+//   14 closing bracket, 15 opening bracket.
+// The recommendation fixes the meaning of the two bracket codes but not their
+// glyphs; they are shown as ')' and '(' here (some decoders print ']' and '[').
+// The spare code is shown as '*' so it is visible rather than silently lost.
+// Unused trailing positions of the last codeword are filled with spaces (12).
 constexpr char kNumericTable[16] = {'0', '1', '2', '3', '4', '5', '6', '7',
-                                     '8', '9', '*', 'U', '-', ')', '(', ' '};
+                                     '8', '9', '*', 'U', ' ', '-', ')', '('};
 
 uint8_t numeric_char_to_nibble(char c) {
   for (uint8_t i = 0; i < 16; ++i)
@@ -179,9 +186,14 @@ void Decoder::reset() {
   message_corrected_bits_ = 0;
   message_uncorrectable_words_ = 0;
   message_truncated_ = false;
-  message_text_length_ = 0;
-  alpha_bit_accum_ = 0;
-  alpha_bit_count_ = 0;
+  message_incomplete_ = false;
+  message_raw_count_ = 0;
+  lock_valid_words_ = 0;
+  recent_unclean_ = 0;
+  message_lost_run_ = 0;
+  sync_miss_run_ = 0;
+  reacquire_channel_ = -1;
+  reacquire_samples_left_ = 0;
   cic_stage1_ = CicStage{};
   cic_stage2_ = CicStage{};
   dc_prev_i_ = dc_prev_q_ = dc_prev_y_i_ = dc_prev_y_q_ = 0.0f;
@@ -235,54 +247,202 @@ void Decoder::record_fec_outcome(uint8_t outcome) {
   if (stats_.fec_history_count < Stats::kFecHistoryCapacity) ++stats_.fec_history_count;
 }
 
-void Decoder::append_char(char c) {
-  if (message_text_length_ + 1u >= kMaxMessageChars) {
+void Decoder::set_function_format(uint8_t function, Format format) {
+  if (function < 4) function_format_[function] = format;
+}
+
+void Decoder::append_raw_word(uint32_t data20) {
+  if (message_raw_count_ >= kMaxRawWords) {
     message_truncated_ = true;
     return;
   }
-  message_text_[message_text_length_++] = c;
+  message_raw_[message_raw_count_++] = data20;
 }
 
-void Decoder::append_numeric_payload(uint32_t data20) {
-  for (int i = 0; i < 5; ++i) {
-    const uint8_t nibble = static_cast<uint8_t>((data20 >> (16 - 4 * i)) & 0xFu);
-    const uint8_t reversed = reverse_bits(nibble, 4);
-    append_char(kNumericTable[reversed]);
+// Numeric format: five 4-bit characters per codeword, first character in the
+// most significant nibble, each nibble's bits reversed (bit 1 is sent first).
+// A lost codeword leaves five '?' so digits are never silently dropped.
+uint16_t Decoder::render_numeric(const uint32_t* words, size_t count, char* out, uint16_t capacity,
+                                 bool* truncated) {
+  uint16_t length = 0;
+  for (size_t w = 0; w < count; ++w) {
+    for (int i = 0; i < 5; ++i) {
+      char c = '?';
+      if (words[w] != kRawLost) {
+        const uint8_t nibble = static_cast<uint8_t>((words[w] >> (16 - 4 * i)) & 0xFu);
+        c = kNumericTable[reverse_bits(nibble, 4)];
+      }
+      if (length + 1u >= capacity) {
+        *truncated = true;
+        return length;
+      }
+      out[length++] = c;
+    }
   }
+  return length;
 }
 
-void Decoder::append_alpha_payload(uint32_t data20) {
-  uint32_t combined = (alpha_bit_accum_ << 20) | (data20 & 0xFFFFFu);
-  int total_bits = static_cast<int>(alpha_bit_count_) + 20;
-  while (total_bits >= 7) {
-    total_bits -= 7;
-    const uint8_t chunk = static_cast<uint8_t>((combined >> total_bits) & 0x7Fu);
-    const uint8_t ascii = reverse_bits(chunk, 7);
-    append_char(static_cast<char>(ascii));
+// Alphanumeric format: 7-bit characters (bit 1 first) packed into the
+// consecutive 20-bit blocks, so a character may straddle two codewords. A lost
+// codeword costs the characters it carried: one '?' stands for them, and the
+// character grid is re-found from the number of bits that went missing, so the
+// text after the gap is still right instead of shifted.
+uint16_t Decoder::render_alpha(const uint32_t* words, size_t count, char* out, uint16_t capacity,
+                               bool* truncated) {
+  uint16_t length = 0;
+  uint32_t pending = 0;     // bits of a character begun in an earlier word
+  int pending_bits = 0;
+  bool in_gap = false;      // the previous word was lost
+  int gap_phase = 0;        // bits into a character at the end of the lost span
+  const auto put = [&](char c) -> bool {
+    if (length + 1u >= capacity) {
+      *truncated = true;
+      return false;
+    }
+    out[length++] = c;
+    return true;
+  };
+  for (size_t w = 0; w < count; ++w) {
+    if (words[w] == kRawLost) {
+      if (!in_gap) {
+        gap_phase = pending_bits;
+        if (!put('?')) return length;
+      }
+      in_gap = true;
+      gap_phase = (gap_phase + 20) % 7;
+      pending = 0;
+      pending_bits = 0;
+      continue;
+    }
+    uint32_t data = words[w] & 0xFFFFFu;
+    int bits = 20;
+    if (in_gap) {
+      const int skip = (7 - gap_phase) % 7;   // the rest of a character that began in the gap
+      bits -= skip;
+      data &= (1u << bits) - 1u;
+      in_gap = false;
+    }
+    uint32_t combined = (pending << bits) | data;
+    int total = pending_bits + bits;
+    while (total >= 7) {
+      total -= 7;
+      const uint8_t chunk = static_cast<uint8_t>((combined >> total) & 0x7Fu);
+      if (!put(static_cast<char>(reverse_bits(chunk, 7)))) return length;
+    }
+    pending = combined & ((1u << total) - 1u);
+    pending_bits = total;
   }
-  alpha_bit_accum_ = combined & ((1u << total_bits) - 1u);
-  alpha_bit_count_ = static_cast<uint8_t>(total_bits);
+  return length;
 }
+
+namespace {
+
+bool alpha_plausible(const char* text, uint16_t length) {
+  // Trailing EOT/NUL fill is padding, not text.
+  while (length > 0 && (text[length - 1] == 0x04 || text[length - 1] == 0x00)) --length;
+  if (length == 0) return false;
+  unsigned printable = 0;
+  for (uint16_t i = 0; i < length; ++i) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    if ((c >= 0x20 && c < 0x7F) || c == 0x0A || c == 0x0D || c == 0x09) ++printable;
+  }
+  return printable * 10u >= static_cast<unsigned>(length) * 9u;
+}
+
+// Only digits, spaces and hyphens: what an ordinary numeric page contains.
+bool numeric_plausible(const char* text, uint16_t length) {
+  while (length > 0 && text[length - 1] == ' ') --length;
+  if (length == 0) return false;
+  for (uint16_t i = 0; i < length; ++i) {
+    const char c = text[i];
+    if (!((c >= '0' && c <= '9') || c == ' ' || c == '-')) return false;
+  }
+  return true;
+}
+
+}  // namespace
 
 void Decoder::finalize_message(MessageCallback callback, void* ctx) {
   Message msg{};
   msg.capcode = message_capcode_;
   msg.function = message_function_;
-  msg.type = message_codeword_count_ == 0 ? MessageType::tone_only : message_type_;
   msg.baud = active_channel_ >= 0
                  ? static_cast<uint16_t>(kInternalSampleRateHz /
                                           channels_[active_channel_].samples_per_symbol)
                  : 0;
   msg.inverted = active_channel_ >= 0 && channels_[active_channel_].inverted;
   msg.truncated = message_truncated_;
+  msg.incomplete = message_incomplete_;
   msg.corrected_bits = message_corrected_bits_;
   msg.uncorrectable_words = message_uncorrectable_words_;
-  msg.text_length = message_text_length_;
-  std::memcpy(msg.text, message_text_, message_text_length_);
-  msg.text[message_text_length_] = '\0';
+  msg.raw_word_count = static_cast<uint8_t>(message_raw_count_);
+  for (uint16_t i = 0; i < message_raw_count_; ++i) msg.raw_words[i] = message_raw_[i];
+
+  char numeric[kMaxMessageChars];
+  char alpha[kMaxMessageChars];
+  const Format format = function_format_[message_function_ & 3u];
+  bool numeric_cut = false, alpha_cut = false;
+  uint16_t numeric_length = 0, alpha_length = 0;
+  if (format != Format::alpha)
+    numeric_length = render_numeric(message_raw_, message_raw_count_, numeric, sizeof(numeric), &numeric_cut);
+  if (format != Format::numeric)
+    alpha_length = render_alpha(message_raw_, message_raw_count_, alpha, sizeof(alpha), &alpha_cut);
+
+  MessageType type = MessageType::numeric;
+  const char* text = numeric;
+  uint16_t length = numeric_length;
+  bool cut = numeric_cut;
+  if (message_raw_count_ == 0) {
+    type = MessageType::tone_only;
+    length = 0;
+  } else if (format == Format::alpha) {
+    type = MessageType::alpha; text = alpha; length = alpha_length; cut = alpha_cut;
+  } else if (format == Format::auto_detect) {
+    msg.format_inferred = true;
+    const bool is_alpha = alpha_plausible(alpha, alpha_length);
+    const bool is_numeric = numeric_plausible(numeric, numeric_length);
+    if (is_alpha && !is_numeric) {
+      type = MessageType::alpha; text = alpha; length = alpha_length; cut = alpha_cut;
+    } else if (is_numeric && !is_alpha) {
+      type = MessageType::numeric;
+    } else if (is_alpha && is_numeric) {
+      // Digits-only text reads the same either way up to coding: keep the
+      // numeric reading, which is what a numeric pager would show.
+      type = MessageType::numeric;
+    } else {
+      // Neither reading is plausible: show the words themselves rather than
+      // text that only looks like a message.
+      type = MessageType::raw;
+      static const char kHex[] = "0123456789ABCDEF";
+      length = 0;
+      for (uint16_t i = 0; i < message_raw_count_; ++i) {
+        const uint32_t w = message_raw_[i];
+        if (length + 7u >= sizeof(numeric)) { cut = true; break; }
+        if (i) numeric[length++] = ' ';
+        for (int sh = 16; sh >= 0; sh -= 4) numeric[length++] = w == kRawLost ? '?' : kHex[(w >> sh) & 0xFu];
+      }
+    }
+  }
+  msg.type = type;
+  if (type == MessageType::numeric)
+    while (length > 0 && text[length - 1] == ' ') --length;   // fill, not information (M.584-2 s2.1)
+  if (type == MessageType::alpha) {
+    // The last codeword is filled out with End of Message / End of Text /
+    // End of Transmission / Null characters (M.584-2 s2.2): padding, not text.
+    while (length > 0 && (text[length - 1] == 0x00 || text[length - 1] == 0x03 ||
+                          text[length - 1] == 0x04 || text[length - 1] == 0x19))
+      --length;
+  }
+  if (cut) msg.truncated = true;
+  msg.text_length = length;
+  if (length) std::memcpy(msg.text, text, length);
+  for (uint16_t i = 0; i < length; ++i)
+    if (msg.text[i] == 0) msg.text[i] = ' ';   // the text is a C string; the raw words keep the original
+  msg.text[length] = 0;
 
   ++stats_.messages_decoded;
   if (msg.truncated) ++stats_.messages_truncated;
+  if (msg.incomplete) ++stats_.messages_incomplete;
   switch (msg.type) {
     case MessageType::alpha: ++stats_.messages_alpha; break;
     case MessageType::numeric: ++stats_.messages_numeric; break;
@@ -292,9 +452,7 @@ void Decoder::finalize_message(MessageCallback callback, void* ctx) {
   if (callback) callback(msg, ctx);
 
   message_active_ = false;
-  message_text_length_ = 0;
-  alpha_bit_accum_ = 0;
-  alpha_bit_count_ = 0;
+  message_raw_count_ = 0;
 }
 
 void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* ctx) {
@@ -313,8 +471,13 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
     }
   }
 
+  // Quality of the words just before this one (before this word is counted).
+  const int recent_unclean = bit_count(recent_unclean_);
+  recent_unclean_ = static_cast<uint8_t>((recent_unclean_ << 1) | (status != 0 ? 1u : 0u));
+
   if (status == 0) {
     ++stats_.codewords_valid;
+    if (lock_valid_words_ < 0xFFFFu) ++lock_valid_words_;
     record_fec_outcome(0);
   } else if (status == 1) {
     ++stats_.codewords_corrected;
@@ -326,10 +489,29 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
   }
 
   if (status == 2) {
+    // The word cannot be read. Its flag bit (the first bit received) still
+    // says what kind of word it was most of the time: a message word that is
+    // lost leaves a visible gap in its message; an address-position word that
+    // is lost ends the message in progress (it was either idle fill or the
+    // next page's address, which cannot be reported) and must not let the next
+    // page's payload be appended to this one.
+    const bool flag = ((bch31 >> 30) & 1u) != 0;
     if (message_active_) {
-      ++message_uncorrectable_words_;
-      ++message_codeword_count_;
+      if (flag) {
+        ++message_uncorrectable_words_;
+        append_raw_word(kRawLost);
+        // ITU-R M.584-2 s2.5.1: stop decoding a message when two successive
+        // information codewords are indecipherable. What follows is noise or
+        // another page, not more of this one.
+        if (++message_lost_run_ >= 2) {
+          message_incomplete_ = true;
+          finalize_message(callback, ctx);
+        }
+      } else {
+        finalize_message(callback, ctx);
+      }
     }
+    if (!flag) ++stats_.addresses_dropped;
     return;
   }
 
@@ -342,15 +524,15 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
       return;
     }
     if (message_active_) finalize_message(callback, ctx);
-    // Only a genuinely valid (syndrome-zero) address codeword is trusted to
-    // start a message. BCH(31,21) has a 10-bit syndrome space, so roughly
-    // half of pure-noise codewords will superficially pass as "corrected"
-    // (status 1) by chance -- accepting those here is exactly the mechanism
-    // that turns a spurious sync-word lock on noise into a fabricated
-    // capcode and message text. A merely-corrected codeword in address
-    // position is treated the same as uncorrectable for message-formation
-    // purposes; it still counts toward the general codeword/FEC stats above.
-    if (status != 0) return;
+    // A corrected address word is only believed on a link that is otherwise
+    // healthy: this lock has produced clean codewords and at most one of the
+    // previous eight was not clean. BCH(31,21) with a 10-bit syndrome
+    // "corrects" about a quarter of all random words (parity included), so on
+    // a noisy stretch a corrected address is more likely noise than a page.
+    if (status != 0 && (lock_valid_words_ < 2 || recent_unclean > 1)) {
+      ++stats_.addresses_dropped;
+      return;
+    }
     const uint32_t address18 = (data20 >> 2) & 0x3FFFFu;
     const uint8_t function = static_cast<uint8_t>(data20 & 0x3u);
     const uint8_t frame_number = static_cast<uint8_t>((codeword_index_in_batch_ / 2) & 0x7u);
@@ -362,20 +544,17 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
     message_corrected_bits_ = static_cast<uint16_t>(status == 1 ? error_bits : 0);
     message_uncorrectable_words_ = 0;
     message_truncated_ = false;
-    message_text_length_ = 0;
-    alpha_bit_accum_ = 0;
-    alpha_bit_count_ = 0;
+    message_incomplete_ = false;
+    message_raw_count_ = 0;
+    message_lost_run_ = 0;
   } else {
     if (!message_active_) return;
+    message_lost_run_ = 0;
     ++message_codeword_count_;
     if (status == 1)
       message_corrected_bits_ =
           static_cast<uint16_t>(message_corrected_bits_ + error_bits);
-    if (message_type_ == MessageType::alpha)
-      append_alpha_payload(data20);
-    else
-      append_numeric_payload(data20);
-    if (message_text_length_ >= kMaxMessageChars - 1) message_truncated_ = true;
+    append_raw_word(data20);
   }
 }
 
@@ -397,6 +576,7 @@ void Decoder::nudge_symbol_phase(Channel& ch, float signed_sample) {
 }
 
 bool Decoder::search_channels(float sample, size_t* winner) {
+  if (reacquire_samples_left_ > 0 && --reacquire_samples_left_ == 0) reacquire_channel_ = -1;
   for (size_t i = 0; i < kChannelCount; ++i) {
     Channel& ch = channels_[i];
     if (ch.samples_per_symbol == 0) continue;
@@ -430,7 +610,9 @@ bool Decoder::search_channels(float sample, size_t* winner) {
     // Require some preamble alternation before trusting a sync-word
     // correlation, to keep random noise from producing a spurious lock
     // (this repo's own false-positive-control discipline, see phasing.md).
-    if (ch.transition_run >= 6) {
+    const bool gate_open = ch.transition_run >= 6 ||
+                           (static_cast<int>(i) == reacquire_channel_ && reacquire_samples_left_ > 0);
+    if (gate_open) {
       const uint32_t diff = ch.bit_shift ^ kSyncWord;
       if (bit_count(diff) <= 2) {
         *winner = i;
@@ -483,6 +665,12 @@ void Decoder::process_discriminator_sample(float sample, MessageCallback callbac
       codeword_index_in_batch_ = 0;
       codeword_accum_ = 0;
       codeword_bit_count_ = 0;
+      lock_valid_words_ = 0;
+      recent_unclean_ = 0;
+      message_lost_run_ = 0;
+      sync_miss_run_ = 0;
+      reacquire_channel_ = -1;
+      reacquire_samples_left_ = 0;
       stats_.lock = LockState::locked;
       stats_.detected_baud = static_cast<uint16_t>(kInternalSampleRateHz / ch.samples_per_symbol);
       stats_.inverted = ch.inverted;
@@ -505,10 +693,23 @@ void Decoder::process_discriminator_sample(float sample, MessageCallback callbac
     if (bit_count(codeword ^ kSyncWord) <= 2) {
       ++stats_.batches_synced;
       codeword_index_in_batch_ = 0;
+      sync_miss_run_ = 0;
+    } else if (++sync_miss_run_ < 2) {
+      // One damaged sync word does not end a transmission: the symbol clock
+      // is still good, so read the next batch on the same timing. Lock is
+      // dropped only after two in a row.
+      ++stats_.sync_misses;
+      codeword_index_in_batch_ = 0;
     } else {
+      ++stats_.sync_misses;
       ++stats_.sync_losses;
       stats_.lock = LockState::lost;
-      if (message_active_) finalize_message(callback, context);
+      if (message_active_) {
+        message_incomplete_ = true;   // the rest of the message was never received
+        finalize_message(callback, context);
+      }
+      reacquire_channel_ = active_channel_;
+      reacquire_samples_left_ = 3u * kInternalSampleRateHz;
       active_channel_ = -1;
     }
     return;
