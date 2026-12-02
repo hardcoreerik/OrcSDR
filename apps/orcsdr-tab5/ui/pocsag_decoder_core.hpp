@@ -213,6 +213,8 @@ class Decoder {
 
   void on_codeword(uint32_t codeword32, MessageCallback callback, void* ctx);
   void finalize_message(MessageCallback callback, void* ctx);
+  // The carrier is gone (or the stream is unreadable): end the message, give up the lock and look for the next preamble.
+  void drop_lock(MessageCallback callback, void* ctx);
   void record_soft_sample(float sample);
   void record_fec_outcome(uint8_t outcome);
   // Text from the raw message words (see Message::raw_words).

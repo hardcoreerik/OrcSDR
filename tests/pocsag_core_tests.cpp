@@ -346,6 +346,49 @@ void test_neighbour_channel(float neighbour_offset_hz, int neighbour_amplitude) 
   CHECK(std::strncmp(capture.message.text, "TEST", 4) == 0);
 }
 
+
+// Transmissions that follow each other after a short gap of noise: the receiver must give up the old lock fast enough
+// to catch every preamble. (A bench repeating a page every 1.2 to 3.8 s lost half of them at 512 and 1200 bit/s and
+// seven in eight at 2400 bit/s while it waited out two missed batch syncs.)
+void test_repeated_transmissions() {
+  using namespace orcsdr::pocsag;
+  const uint16_t rates[] = {75, 32, 16};   // 512, 1200, 2400 bit/s
+  for (uint16_t sps : rates) {
+    for (float gap_seconds : {0.5f, 0.2f}) {
+      Decoder d;
+      const GoldenVector& v = vector_named("function1_alpha");
+      std::vector<float> samples;
+      uint32_t lfsr = 0x2468ACEu;
+      auto noise = [&](size_t n) {
+        for (size_t i = 0; i < n; ++i) {
+          lfsr = lfsr * 1664525u + 1013904223u;
+          samples.push_back((static_cast<float>(lfsr >> 8) / 8388608.0f - 1.0f) * 0.3f);
+        }
+      };
+      auto push_bit = [&](bool bit) { for (uint16_t i = 0; i < sps; ++i) samples.push_back(bit ? 0.8f : -0.8f); };
+      for (int repeat = 0; repeat < 4; ++repeat) {
+        noise(static_cast<size_t>(0.2f * 38400));
+        for (int i = 0; i < 576; ++i) push_bit((i & 1) == 0);
+        for (size_t w = 0; w < v.count; ++w)
+          for (int b = 31; b >= 0; --b) push_bit(((v.words[w] >> b) & 1u) != 0);
+        noise(static_cast<size_t>(gap_seconds * 38400));
+      }
+      Captured captured;
+      for (float sample : samples)
+        d.process_discriminator_sample(
+            sample, [](const Message& m, void* ctx) { static_cast<Captured*>(ctx)->messages.push_back(m); }, &captured);
+      int good = 0;
+      for (const auto& m : captured.messages)
+        if (m.capcode == 1234563 && std::strcmp(m.text, "PAGE ME NOW") == 0) ++good;
+      if (good != 4 || captured.messages.size() != 4)
+        std::fprintf(stderr, "sps=%u gap=%.1f: %d good of 4, %zu messages in all\n", sps,
+                     static_cast<double>(gap_seconds), good, captured.messages.size());
+      CHECK(good == 4);
+      CHECK(captured.messages.size() == 4);
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -364,6 +407,7 @@ int main() {
   test_neighbour_channel(-25000.0f, 60);
   test_neighbour_channel(50000.0f, 100);
   test_golden_numeric_and_functions();
+  test_repeated_transmissions();
   test_golden_loss_handling();
   std::puts("pocsag_core_tests: all checks passed");
   return 0;

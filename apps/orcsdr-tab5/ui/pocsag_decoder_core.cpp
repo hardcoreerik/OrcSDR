@@ -504,6 +504,18 @@ void Decoder::finalize_message(MessageCallback callback, void* ctx) {
   message_raw_count_ = 0;
 }
 
+void Decoder::drop_lock(MessageCallback callback, void* ctx) {
+  if (message_active_) {
+    message_incomplete_ = message_raw_count_ > 0 && message_lost_run_ > 0;   // lost words ended it, not a clean idle
+    finalize_message(callback, ctx);
+  }
+  ++stats_.sync_losses;
+  stats_.lock = LockState::lost;
+  reacquire_channel_ = active_channel_;
+  reacquire_samples_left_ = 3u * kInternalSampleRateHz;
+  active_channel_ = -1;
+}
+
 void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* ctx) {
   ++stats_.codewords_total;
   const uint32_t bch31 = codeword32 >> 1;
@@ -537,6 +549,14 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
   if (confirmed_idle) {
     if (lock_valid_words_ < 0xFFFFu) ++lock_valid_words_;
     if (valid_since_miss_ < 0xFFu) ++valid_since_miss_;
+  }
+  // Six unreadable codewords in a row is not a fade, it is the end of the transmission: waiting for two missed batch
+  // syncs (up to two batches of noise) let the lock sit through the next transmission's preamble, so a page that
+  // followed another by less than a second or so was missed. A bench with repeated transmissions lost about
+  // half of them at 512 and 1200 bit/s and seven in eight at 2400.
+  if (status != 0 && !confirmed_idle && (recent_unclean_ & 0x3Fu) == 0x3Fu) {
+    drop_lock(callback, ctx);
+    return;
   }
 
   if (status == 0) {
