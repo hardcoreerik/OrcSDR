@@ -2314,6 +2314,45 @@ void print_pocsag_status() {
       static_cast<double>(stats.in_channel_ratio));
 }
 
+// One line per retained page (newest first) so a bench can score what was actually decoded. Authenticated: it carries
+// message text. Non-printable characters are shown as <hex>; quotes and backslashes too, so a line parses unambiguously.
+void print_pocsag_messages() {
+  if (!pocsag_messages) {
+    Serial.println("RTL_POCSAG_MESSAGES_ERROR not_initialized");
+    return;
+  }
+  size_t count = 0;
+  portENTER_CRITICAL(&pocsag_messages_mux);
+  count = pocsag_message_count;
+  portEXIT_CRITICAL(&pocsag_messages_mux);
+  Serial.printf("RTL_POCSAG_MESSAGES count=%u\n", static_cast<unsigned>(count));
+  for (size_t i = 0; i < count; ++i) {
+    PocsagStoredMessage m;
+    portENTER_CRITICAL(&pocsag_messages_mux);
+    m = pocsag_messages[(pocsag_message_write + kPocsagMessageCount - 1 - i) % kPocsagMessageCount];
+    portEXIT_CRITICAL(&pocsag_messages_mux);
+    const char* type = m.type == orcsdr::pocsag::MessageType::alpha ? "alpha"
+                       : m.type == orcsdr::pocsag::MessageType::numeric ? "numeric"
+                       : m.type == orcsdr::pocsag::MessageType::tone_only ? "tone"
+                       : m.type == orcsdr::pocsag::MessageType::raw ? "raw" : "unknown";
+    char text[orcsdr::pocsag::kMaxMessageChars * 4 + 1];
+    size_t n = 0;
+    for (uint16_t k = 0; k < m.text_length && n + 5 < sizeof(text); ++k) {
+      const unsigned char ch = static_cast<unsigned char>(m.text[k]);
+      if (ch >= 32 && ch < 127 && ch != '"' && ch != 92) text[n++] = static_cast<char>(ch);
+      else n += snprintf(text + n, sizeof(text) - n, "<%02x>", ch);
+    }
+    text[n] = 0;
+    Serial.printf("RTL_POCSAG_MESSAGE index=%u age_ms=%lu capcode=%lu function=%u type=%s baud=%u inverted=%u "
+                  "corrected_bits=%u bad_words=%u truncated=%u incomplete=%u inferred=%u text=\"%s\"\n",
+                  static_cast<unsigned>(i), static_cast<unsigned long>(millis() - m.timestamp_ms),
+                  static_cast<unsigned long>(m.capcode), static_cast<unsigned>(m.function), type,
+                  static_cast<unsigned>(m.baud), m.inverted ? 1u : 0u, static_cast<unsigned>(m.corrected_bits),
+                  static_cast<unsigned>(m.uncorrectable_words), m.truncated ? 1u : 0u, m.incomplete ? 1u : 0u,
+                  m.format_inferred ? 1u : 0u, text);
+  }
+}
+
 void publish_pocsag_snapshot(uint32_t now) {
   if (!pocsag_decoder_instance || !pocsag_identity_table || !pocsag_messages) return;
   static uint32_t last_sample_ms = 0;
@@ -18904,6 +18943,7 @@ static constexpr orcsdr::serial_pocsag::Hooks kSerialPocsagHooks{
       queue_local_rtl_listen(RtlBand::pocsag, clamped);
       return clamped;
     },
+    print_pocsag_messages,
 };
 
 // The RTL_ACARS STATUS/SELFTEST/ARCHIVETEST, RTL_AIS STATUS/BENCH/TEST and RTL_DROPLOG commands live in

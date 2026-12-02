@@ -29,6 +29,10 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
     hooks.print_status();
     return true;
   }
+  if (strcmp(command, "RTL_POCSAG MESSAGES") == 0 && authenticated) {
+    hooks.print_messages();
+    return true;
+  }
   if (strcmp(command, "RTL_POCSAG_SCAN") == 0 && authenticated) {
     if (!hooks.on_pocsag_band()) {
       hooks.write_line("RTL_POCSAG_SCAN_INVALID POCSAG band only");

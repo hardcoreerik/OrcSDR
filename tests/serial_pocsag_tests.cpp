@@ -33,6 +33,7 @@ Hooks make_hooks() {
   hooks.request_scan_stop = [] { g_log.push_back("C:scan_stop"); };
   hooks.set_baud = [](uint16_t baud) { g_log.push_back("C:baud " + std::to_string(baud)); };
   hooks.set_polarity = [](uint8_t mode) { g_log.push_back("C:polarity " + std::to_string(mode)); };
+  hooks.print_messages = [] { g_log.push_back("C:messages"); };
   hooks.tune = [](uint32_t hz) -> uint32_t {
     g_log.push_back("C:tune " + std::to_string(hz));
     return g_clamp_to != 0 ? g_clamp_to : hz;
@@ -66,13 +67,17 @@ int main() {
 
   // Every other route has `authenticated` in its condition: without it the line is not this family's, nothing is
   // printed and nothing is done, so the rest of the dispatcher still sees the line.
-  for (const char* line : {"RTL_POCSAG_SCAN", "RTL_POCSAG_SCAN_STOP", "RTL_POCSAG_SET_BAUD 1200", "RTL_POCSAG_SET_BAUD x",
+  for (const char* line : {"RTL_POCSAG MESSAGES", "RTL_POCSAG_SCAN", "RTL_POCSAG_SCAN_STOP", "RTL_POCSAG_SET_BAUD 1200", "RTL_POCSAG_SET_BAUD x",
                            "RTL_POCSAG_SET_POLARITY AUTO", "RTL_POCSAG_SET_POLARITY x", "RTL_POCSAG_TUNE 152240000",
                            "RTL_POCSAG_TUNE x"}) {
     CHECK(!handle_command(line, false, hooks));
     CHECK(g_log.empty());
     g_log.clear();
   }
+
+  // MESSAGES carries page content, so it needs authentication.
+  CHECK(handle_command("RTL_POCSAG MESSAGES", true, hooks));
+  EXPECT({"C:messages"});
 
   // SCAN: only on the POCSAG band.
   g_on_band = false;
