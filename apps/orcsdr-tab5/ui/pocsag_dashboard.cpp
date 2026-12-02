@@ -762,8 +762,8 @@ void draw_sig_status(const Stats& stats) {
   card(kSgMX, kSgStatY, kSgMW, kSgStatH);
   text("DECODER STATUS", kSgMX + 20, kSgStatY + 22, kCyan, 1, middle_left);
   struct Cell { const char* label; char value[24]; uint16_t color; };
-  Cell cells[8] = {{"SYNC", "", TFT_WHITE}, {"BAUD", "", TFT_WHITE}, {"POLARITY", "", TFT_WHITE},
-                   {"DEVIATION", "", TFT_WHITE}, {"BATCHES", "", TFT_WHITE}, {"SYNC LOSS", "", TFT_WHITE},
+  Cell cells[8] = {{"SYNC", "", TFT_WHITE}, {"BAUD", "", TFT_WHITE}, {"POLAR", "", TFT_WHITE},
+                   {"DEV", "", TFT_WHITE}, {"BATCHES", "", TFT_WHITE}, {"SYNC LOSS", "", TFT_WHITE},
                    {"CODEWORDS", "", TFT_WHITE}, {"PARITY BAD", "", kRed}};
   snprintf(cells[0].value, sizeof(cells[0].value), "%s", lock_state_label(stats.lock));
   cells[0].color = lock_state_color(stats.lock);
