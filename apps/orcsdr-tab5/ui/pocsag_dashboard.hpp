@@ -17,6 +17,9 @@ struct Settings {
   uint16_t baud_bps = 0;
   // 0 = AUTO, 1 = NORMAL, 2 = INVERTED.
   uint8_t polarity_mode = 0;
+  // Range the frequency editor accepts (the receiver's tuning range); 0 = not set.
+  uint32_t min_frequency_hz = 0;
+  uint32_t max_frequency_hz = 0;
 };
 
 // Matches the LIVE view's visible row count (draw_live() shows at most 12);
@@ -103,6 +106,10 @@ Action handle_touch(int32_t x, int32_t y);
 const Settings& settings();
 uint8_t view();
 bool active();
+bool keypad_open();   // the frequency editor (shared numpad) is showing
+// Fills the live snapshot with illustrative pages and counters for documentation screenshots (the UI
+// documentation "demo" mode). Never called in normal operation; nothing in it was received.
+void load_demo_snapshot(uint32_t frequency_hz);
 bool self_check();
 bool interaction_check();  // Explicit UI regression only; never called at boot.
 

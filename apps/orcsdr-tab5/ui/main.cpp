@@ -6176,6 +6176,8 @@ void draw_pocsag_dashboard(bool static_panel) {
   if (!static_panel && !orcsdr::screens::may_draw(orcsdr::screens::Id::pocsag)) return;
   if (!static_panel) orcsdr::screens::note_visible_update(orcsdr::screens::Id::pocsag);
   pocsag_dashboard_settings.frequency_hz = pocsag_config_frequency_hz;
+  pocsag_dashboard_settings.min_frequency_hz = kRtlBrowseMinHz;
+  pocsag_dashboard_settings.max_frequency_hz = kRtlBrowseMaxHz;
   pocsag_dashboard_settings.baud_bps = pocsag_baud_bps.load(std::memory_order_relaxed);
   pocsag_dashboard_settings.polarity_mode = pocsag_polarity_mode.load(std::memory_order_relaxed);
   publish_pocsag_snapshot(millis());
@@ -15983,6 +15985,7 @@ bool shared_keypad_open() {
     case RtlBand::fm: return orcsdr::fm::keypad_open();
     case RtlBand::am: return orcsdr::am::keypad_open();
     case RtlBand::shortwave: return orcsdr::shortwave::keypad_open();
+    case RtlBand::pocsag: return orcsdr::pocsag::keypad_open();
     default: return false;
   }
 }
@@ -16645,6 +16648,12 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       pocsag_baud_bps.store(settings.baud_bps, std::memory_order_relaxed);
       pocsag_polarity_mode.store(settings.polarity_mode, std::memory_order_relaxed);
       pocsag_config_apply_pending.store(true, std::memory_order_release);
+      // The frequency editor reports through the same action: retune when it changed.
+      const uint32_t clamped = rtl_clamp_frequency(RtlBand::pocsag, settings.frequency_hz);
+      if (clamped != pocsag_config_frequency_hz) {
+        pocsag_config_frequency_hz = clamped;
+        queue_local_rtl_listen(RtlBand::pocsag, clamped);
+      }
     }
     return;
   }
@@ -16890,11 +16899,11 @@ constexpr UiDocScreen kUiDocScreens[] = {
     {"digital_voice.systems", "live"},
     {"digital_voice.signal", "live"},
     {"digital_voice.setup", "live"},
-    {"pocsag.live", "live"},
-    {"pocsag.ids", "live"},
-    {"pocsag.signal", "live"},
-    {"pocsag.activity", "live"},
-    {"pocsag.session", "live"},
+    {"pocsag.live", "live,demo"},
+    {"pocsag.ids", "live,demo"},
+    {"pocsag.signal", "live,demo"},
+    {"pocsag.activity", "live,demo"},
+    {"pocsag.session", "live,demo"},
     {"home", "live,demo"},
     {"settings.connectivity", "demo"},
     {"settings.firmware-updates", "demo"},
@@ -17171,9 +17180,12 @@ __attribute__((noinline)) bool ui_doc_render(const char* screen_id, bool demo) {
     rtl_ui_active.store(true, std::memory_order_release);
     rtl_ui_band = RtlBand::pocsag;
     pocsag_dashboard_settings.frequency_hz = pocsag_config_frequency_hz;
+    pocsag_dashboard_settings.min_frequency_hz = kRtlBrowseMinHz;
+    pocsag_dashboard_settings.max_frequency_hz = kRtlBrowseMaxHz;
     pocsag_dashboard_settings.baud_bps = pocsag_baud_bps.load(std::memory_order_relaxed);
     pocsag_dashboard_settings.polarity_mode = pocsag_polarity_mode.load(std::memory_order_relaxed);
     publish_pocsag_snapshot(millis());
+    if (demo) orcsdr::pocsag::load_demo_snapshot(pocsag_config_frequency_hz);   // illustrative, badged by ui_doc_badge()
     orcsdr::pocsag::enter(pocsag_dashboard_settings);
     static constexpr const char* names[] = {"live", "ids", "signal", "activity", "session"};
     for (size_t i = 0; i < std::size(names); ++i)
