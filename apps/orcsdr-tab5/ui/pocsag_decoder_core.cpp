@@ -229,6 +229,18 @@ void Decoder::record_soft_sample(float sample) {
   if (stats_.soft_symbol_count < Stats::kSoftSymbolCapacity) ++stats_.soft_symbol_count;
 }
 
+void Decoder::record_eye_sample(float sample, uint16_t phase, uint16_t samples_per_symbol) {
+  if (samples_per_symbol == 0) return;
+  const size_t index = stats_.eye_sample_write;
+  const float bounded = std::clamp(sample, -1.0f, 1.0f);
+  stats_.eye_samples[index] = static_cast<int16_t>(bounded * 32767.0f);
+  stats_.eye_sample_phases[index] = static_cast<uint8_t>(
+      std::min<uint16_t>(phase, static_cast<uint16_t>(samples_per_symbol - 1)));
+  stats_.eye_samples_per_symbol = samples_per_symbol;
+  stats_.eye_sample_write = (index + 1) % Stats::kEyeSampleCapacity;
+  if (stats_.eye_sample_count < Stats::kEyeSampleCapacity) ++stats_.eye_sample_count;
+}
+
 void Decoder::record_fec_outcome(uint8_t outcome) {
   stats_.fec_history[stats_.fec_history_write] = outcome;
   stats_.fec_history_write = (stats_.fec_history_write + 1) % Stats::kFecHistoryCapacity;
@@ -445,6 +457,11 @@ bool Decoder::slice_active_channel(float sample, bool* bit) {
   Channel& ch = channels_[static_cast<size_t>(active_channel_)];
   const float signed_sample = ch.inverted ? -sample : sample;
   nudge_symbol_phase(ch, signed_sample);
+  // Capture the actual oversampled discriminator value and the same
+  // phase counter used by the slicer. The dashboard folds these samples
+  // into two-symbol persistence traces; it never fabricates an eye from
+  // already-decided bits.
+  record_eye_sample(signed_sample, ch.sample_counter, ch.samples_per_symbol);
   ch.symbol_accum += signed_sample;
   ++ch.symbol_accum_count;
   if (++ch.sample_counter < ch.samples_per_symbol) return false;

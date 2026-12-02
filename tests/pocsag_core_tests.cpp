@@ -99,6 +99,12 @@ void test_iq(float offset_hz, int phase_samples, bool inverted, int samples_per_
   CHECK(capture.count == 1);
   CHECK(capture.message.capcode == 1234560);
   CHECK(std::strncmp(capture.message.text, "TEST", 4) == 0);
+  const Stats& stats = decoder.stats();
+  CHECK(stats.eye_sample_count > 0);
+  CHECK(stats.eye_sample_count <= Stats::kEyeSampleCapacity);
+  CHECK(stats.eye_samples_per_symbol == 32);  // 38.4 kS/s / 1200 baud
+  for (size_t i = 0; i < stats.eye_sample_count; ++i)
+    CHECK(stats.eye_sample_phases[i] < stats.eye_samples_per_symbol);
 }
 
 }  // namespace

@@ -19,6 +19,9 @@ param(
 # things that indicate the device/serial link itself is broken (crash,
 # command rejected, timeout).
 
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    throw "Run this validator with PowerShell 7 or newer. Windows PowerShell 5.1 lacks the .NET hex/crypto APIs used by this script."
+}
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $script:serial = $null

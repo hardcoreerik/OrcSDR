@@ -1432,6 +1432,8 @@ void fm_preset_offer(uint32_t freq_hz, float level_dbfs) {
   }
 }
 static uint32_t pocsag_config_frequency_hz = kPocsagFallbackHz;
+static uint32_t pocsag_vfo_frequency_hz = 0;  // Home VFO immediately before entering POCSAG
+static std::atomic<bool> pocsag_signal_spectrum_demanded{false};
 static std::atomic<uint16_t> pocsag_baud_bps{0};  // 0 = AUTO
 static std::atomic<uint8_t> pocsag_polarity_mode{0};  // 0=AUTO,1=NORMAL,2=INVERTED
 // Set whenever RTL_POCSAG_SET_BAUD/_SET_POLARITY changes either atomic above;
@@ -1439,7 +1441,6 @@ static std::atomic<uint8_t> pocsag_polarity_mode{0};  // 0=AUTO,1=NORMAL,2=INVER
 // actual Decoder::configure() call -- and the reset() it performs -- only
 // ever happens from the one task that also calls process_cu8() on it.
 static std::atomic<bool> pocsag_config_apply_pending{false};
-static bool pocsag_config_loaded = false;
 
 // "FIND PAGERS" discovery scan (Streaming task only, same ownership
 // discipline as the FM preset/P25 survey scan state above).
@@ -5531,10 +5532,16 @@ bool rds_replay(const char* path) {
 void spectrum_offer_iq_snapshot(const uint8_t* iq, size_t bytes) {
   if (iq == nullptr || bytes < kRtlSpectrumBins * 2) return;
   orcsdr::visualizer::offer_iq(iq, bytes);
-  // The CB scanner measures channels from this spectrum, so CB keeps it with
-  // graphics off; draw_spectrum() then skips only the drawing.
+  // This is called on the RTL/DSP task. The UI publishes its screen demand
+  // through an atomic rather than exposing the dashboard's non-atomic view state.
+  const bool pocsag_signal_view =
+      g_stream_band == RtlBand::pocsag &&
+      pocsag_signal_spectrum_demanded.load(std::memory_order_acquire);
+  // The CB scanner and POCSAG SIGNAL analyzer keep the shared spectrum feed
+  // alive even when general radio graphics are disabled.
   if (!rtl_graphics_enabled.load(std::memory_order_relaxed) &&
-      !orcsdr::web_console::spectrum_demanded() && !sstv_tune_spectrum_wanted() && g_stream_band != RtlBand::cb) return;
+      !orcsdr::web_console::spectrum_demanded() && !sstv_tune_spectrum_wanted() &&
+      !pocsag_signal_view && g_stream_band != RtlBand::cb) return;
   const size_t need = sizeof(rtl_spectrum_iq_snap);
   const size_t n = bytes < need ? bytes : need;
   portENTER_CRITICAL(&rtl_spectrum_snap_mux);
@@ -6169,7 +6176,14 @@ void draw_adsb_dashboard(bool static_panel) {
 void draw_pocsag_dashboard(bool static_panel) {
   if (!static_panel && !orcsdr::screens::may_draw(orcsdr::screens::Id::pocsag)) return;
   if (!static_panel) orcsdr::screens::note_visible_update(orcsdr::screens::Id::pocsag);
+  pocsag_signal_spectrum_demanded.store(
+      orcsdr::pocsag::active() &&
+          orcsdr::pocsag::view() == static_cast<uint8_t>(orcsdr::pocsag::View::signal),
+      std::memory_order_release);
   pocsag_dashboard_settings.frequency_hz = pocsag_config_frequency_hz;
+  pocsag_dashboard_settings.min_frequency_hz = kRtlBrowseMinHz;
+  pocsag_dashboard_settings.max_frequency_hz = kRtlBrowseMaxHz;
+  pocsag_dashboard_settings.vfo_frequency_hz = pocsag_vfo_frequency_hz;
   pocsag_dashboard_settings.baud_bps = pocsag_baud_bps.load(std::memory_order_relaxed);
   pocsag_dashboard_settings.polarity_mode = pocsag_polarity_mode.load(std::memory_order_relaxed);
   publish_pocsag_snapshot(millis());
@@ -6739,7 +6753,10 @@ void draw_sdr_screen(RtlBand band, uint32_t frequency_hz, uint8_t volume) {
   }
   if (band != RtlBand::p25) orcsdr::p25::leave();
   if (band != RtlBand::adsb) orcsdr::adsb::leave();
-  if (band != RtlBand::pocsag) orcsdr::pocsag::leave();
+  if (band != RtlBand::pocsag) {
+    pocsag_signal_spectrum_demanded.store(false, std::memory_order_release);
+    orcsdr::pocsag::leave();
+  }
   if (band != RtlBand::lora) orcsdr::lora::leave();
   if (band == RtlBand::adsb) {
     draw_adsb_dashboard(true);
@@ -6981,10 +6998,19 @@ void draw_spectrum(const uint8_t* iq, size_t bytes) {
 
   orcsdr::spectrum_compute::welch_power(rtl_spectrum_iq_work, windows, kSpectrumBuffers);
 
+  const uint32_t spectrum_sample_rate =
+      std::max<uint32_t>(1, rtl_active_sample_rate_sps.load(std::memory_order_relaxed));
   size_t visible_bins = static_cast<size_t>(
       (static_cast<uint64_t>(rtl_scope_span_hz.load(std::memory_order_relaxed)) *
-       kRtlSpectrumBins) /
-      std::max<uint32_t>(1, rtl_active_sample_rate_sps.load(std::memory_order_relaxed)));
+       kRtlSpectrumBins) / spectrum_sample_rate);
+  if (rtl_ui_band == RtlBand::pocsag &&
+      pocsag_signal_spectrum_demanded.load(std::memory_order_acquire)) {
+    // Keep the complete 240 kHz POCSAG analysis window fresh even if Home's
+    // generic scope span was previously narrowed by another dashboard.
+    const size_t pocsag_bins = static_cast<size_t>(
+        (static_cast<uint64_t>(240000u) * kRtlSpectrumBins) / spectrum_sample_rate);
+    visible_bins = std::max(visible_bins, pocsag_bins);
+  }
   visible_bins = constrain(visible_bins, static_cast<size_t>(32), kRtlSpectrumBins);
   const size_t first_bin = (kRtlSpectrumBins - visible_bins) / 2;
   const size_t last_bin = first_bin + visible_bins;
@@ -6992,6 +7018,14 @@ void draw_spectrum(const uint8_t* iq, size_t bytes) {
   const bool home_active = orcsdr::home::active();
   const auto spectrum_levels = orcsdr::spectrum_compute::update_levels(
       kSpectrumBuffers, windows, rtl_spectrum_trace_valid, home_active, first_bin, last_bin);
+  if (rtl_ui_band == RtlBand::pocsag && orcsdr::pocsag::active() &&
+      orcsdr::pocsag::view() == static_cast<uint8_t>(orcsdr::pocsag::View::signal)) {
+    // Reuse the one shared Welch/FFT computation. POCSAG receives the actual
+    // 960 kS/s RTL spectrum, centred on the currently tuned pager frequency.
+    orcsdr::pocsag::set_spectrum_snapshot(
+        rtl_spectrum_levels, kRtlSpectrumBins, rtl_ui_frequency_hz,
+        rtl_active_sample_rate_sps.load(std::memory_order_relaxed), now);
+  }
   const float maximum = spectrum_levels.maximum;
   const float strongest = spectrum_levels.strongest;
   const size_t strongest_bin = spectrum_levels.strongest_bin;
@@ -9138,8 +9172,11 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
       const bool audio_stressed =
           sound_on && rtl_audio.dropped_chunks > 0 &&
           rtl_audio.dropped_chunks * 2u > rtl_audio.queued_chunks + 2u;
+      const bool pocsag_signal_scope =
+          g_stream_band == RtlBand::pocsag &&
+          pocsag_signal_spectrum_demanded.load(std::memory_order_acquire);
       const uint32_t normal_visual_interval =
-          g_stream_band == RtlBand::lora || sstv_tune_spectrum_wanted() ||
+          g_stream_band == RtlBand::lora || sstv_tune_spectrum_wanted() || pocsag_signal_scope ||
                   (g_stream_band == RtlBand::airband && orcsdr::airband::spectrum_active()) ||
                   (g_stream_band == RtlBand::fm && orcsdr::fm::spectrum_active()) ||
                   (g_stream_band == RtlBand::shortwave && orcsdr::shortwave::spectrum_active()) ||
@@ -9156,7 +9193,8 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
           (g_stream_band == RtlBand::shortwave && orcsdr::shortwave::spectrum_active()) ||
         (g_stream_band == RtlBand::am && orcsdr::am::spectrum_active()) ||
         (g_stream_band == RtlBand::cb && orcsdr::cb::spectrum_active()) ||
-        (g_stream_band == RtlBand::p25 && orcsdr::p25::spectrum_active());
+        (g_stream_band == RtlBand::p25 && orcsdr::p25::spectrum_active()) ||
+        pocsag_signal_scope;
       const uint32_t visual_interval = (web_scope && !local_scope_wins) ? 250u : audio_stressed
                                            ? kRtlSpectrumStressedIntervalMs
                                            : normal_visual_interval;
@@ -11161,6 +11199,8 @@ void scan_finished(orcsdr::scan::Finish reason, void*) {
     const bool found = any_valid || pocsag_candidate_corrected[best] > 0;
     if (found) {
       pocsag_config_frequency_hz = pocsag_discovery_channels_hz[best];
+      if (!preferences.putUInt("pg_freq", pocsag_config_frequency_hz))
+        Serial.println("RTL_POCSAG_CONFIG_SAVE_FAILED key=pg_freq source=discovery");
       (void)request_hot_retune_for(scan_radio_token, pocsag_config_frequency_hz);
     }
     Serial.printf(
@@ -14582,6 +14622,33 @@ static constexpr orcsdr::session_journal::Hooks kSessionJournalHooks{
 
 __attribute__((noinline)) void load_state() {  // 576-byte frame; kept out of setup_boot_to_home(): main-task stack
   preferences.begin("orclink", false);
+
+  // POCSAG's monitor channel and decoder preferences are independent of
+  // Home's VFO and of the SD-backed FIND PAGERS candidate profile.
+  const uint32_t saved_pocsag_hz = preferences.getUInt("pg_freq", kPocsagFallbackHz);
+  pocsag_config_frequency_hz = rtl_clamp_frequency(RtlBand::pocsag, saved_pocsag_hz);
+  const uint16_t saved_pocsag_baud = preferences.getUShort("pg_baud", 0);
+  pocsag_baud_bps.store(saved_pocsag_baud == 512 || saved_pocsag_baud == 1200 ||
+                                saved_pocsag_baud == 2400 ? saved_pocsag_baud : 0,
+                        std::memory_order_relaxed);
+  const uint8_t saved_pocsag_polarity = preferences.getUChar("pg_pol", 0);
+  pocsag_polarity_mode.store(saved_pocsag_polarity <= 2 ? saved_pocsag_polarity : 0,
+                             std::memory_order_relaxed);
+  // The DSP task owns the decoder instance; apply the loaded settings on its
+  // next POCSAG block rather than configuring it from the UI/setup task.
+  pocsag_config_apply_pending.store(true, std::memory_order_release);
+  const uint32_t saved_pocsag_vfo = preferences.getUInt("pg_vfo", 0);
+  pocsag_vfo_frequency_hz =
+      saved_pocsag_vfo >= kRtlBrowseMinHz && saved_pocsag_vfo <= kRtlBrowseMaxHz
+          ? saved_pocsag_vfo : 0;
+  if (!preferences.isKey("pg_freq") || saved_pocsag_hz != pocsag_config_frequency_hz)
+    (void)preferences.putUInt("pg_freq", pocsag_config_frequency_hz);
+  Serial.printf("RTL_POCSAG_CONFIG_LOAD frequency_hz=%lu baud=%u polarity=%u vfo_hz=%lu\n",
+                static_cast<unsigned long>(pocsag_config_frequency_hz),
+                static_cast<unsigned>(pocsag_baud_bps.load(std::memory_order_relaxed)),
+                static_cast<unsigned>(pocsag_polarity_mode.load(std::memory_order_relaxed)),
+                static_cast<unsigned long>(pocsag_vfo_frequency_hz));
+
   orcsdr::map_screen::load(preferences);
   orcsdr::time_service::initialize(preferences.getBool("rtc_est", false));
   orcsdr::time_service::load_config(preferences);
@@ -14832,6 +14899,15 @@ bool queue_local_rtl_listen(RtlBand band, uint32_t frequency_hz,
     if (frequency_hz == kLoraDefaultHz) frequency_hz = lora_config_frequency_hz;
   }
   frequency_hz = rtl_clamp_frequency(band, frequency_hz);
+  // Capture Home's current full-range VFO before this navigation changes
+  // rtl_ui_band/rtl_ui_frequency_hz. rtl_session_reset runs later, after
+  // those UI fields already describe POCSAG.
+  if (band == RtlBand::pocsag && home_full_range()) {
+    pocsag_vfo_frequency_hz = rtl_clamp_frequency(RtlBand::pocsag, rtl_ui_frequency_hz);
+    (void)preferences.putUInt("pg_vfo", pocsag_vfo_frequency_hz);
+  }
+  if (band != RtlBand::pocsag)
+    pocsag_signal_spectrum_demanded.store(false, std::memory_order_release);
   const bool receiver_ready = rtl_device_ready();
   if (!receiver_ready) {
     // No receiver attached, but the caller still shows this band's screen.
@@ -16772,6 +16848,7 @@ void handle_sdr_touch(int32_t x, int32_t y) {
   if (rtl_ui_band == RtlBand::pocsag && orcsdr::pocsag::active()) {
     const orcsdr::pocsag::Action action = orcsdr::pocsag::handle_touch(x, y);
     if (action == orcsdr::pocsag::Action::exit) {
+      pocsag_signal_spectrum_demanded.store(false, std::memory_order_release);
       show_home();
     } else if (action == orcsdr::pocsag::Action::scan_requested) {
       pocsag_scan_requested.store(true, std::memory_order_release);
@@ -16779,9 +16856,28 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       pocsag_scan_cancel_requested.store(true, std::memory_order_release);
     } else if (action == orcsdr::pocsag::Action::settings_changed) {
       const auto& settings = orcsdr::pocsag::settings();
+      const uint16_t previous_baud = pocsag_baud_bps.load(std::memory_order_relaxed);
+      const uint8_t previous_polarity = pocsag_polarity_mode.load(std::memory_order_relaxed);
+      const bool decoder_settings_changed =
+          previous_baud != settings.baud_bps || previous_polarity != settings.polarity_mode;
       pocsag_baud_bps.store(settings.baud_bps, std::memory_order_relaxed);
       pocsag_polarity_mode.store(settings.polarity_mode, std::memory_order_relaxed);
-      pocsag_config_apply_pending.store(true, std::memory_order_release);
+      if (decoder_settings_changed) {
+        (void)preferences.putUShort("pg_baud", settings.baud_bps);
+        (void)preferences.putUChar("pg_pol", settings.polarity_mode);
+        pocsag_config_apply_pending.store(true, std::memory_order_release);
+      }
+      if (settings.frequency_hz != 0 &&
+          settings.frequency_hz != pocsag_config_frequency_hz) {
+        const uint32_t clamped = rtl_clamp_frequency(RtlBand::pocsag, settings.frequency_hz);
+        pocsag_config_frequency_hz = clamped;
+        if (!preferences.putUInt("pg_freq", clamped))
+          Serial.printf("RTL_POCSAG_CONFIG_SAVE_FAILED key=pg_freq frequency_hz=%lu\n",
+                        static_cast<unsigned long>(clamped));
+        Serial.printf("RTL_POCSAG_TUNE_UI frequency_hz=%lu\n",
+                      static_cast<unsigned long>(clamped));
+        queue_local_rtl_listen(RtlBand::pocsag, clamped);
+      }
     }
     return;
   }
@@ -17162,6 +17258,7 @@ bool ui_doc_self_check() {
 }
 
 void ui_doc_leave_surfaces() {
+  pocsag_signal_spectrum_demanded.store(false, std::memory_order_release);
   orcsdr::home::leave();
   orcsdr::settings::leave();
   orcsdr::fm::leave();
@@ -17377,6 +17474,9 @@ __attribute__((noinline)) bool ui_doc_render(const char* screen_id, bool demo) {
     rtl_ui_active.store(true, std::memory_order_release);
     rtl_ui_band = RtlBand::pocsag;
     pocsag_dashboard_settings.frequency_hz = pocsag_config_frequency_hz;
+    pocsag_dashboard_settings.min_frequency_hz = kRtlBrowseMinHz;
+    pocsag_dashboard_settings.max_frequency_hz = kRtlBrowseMaxHz;
+    pocsag_dashboard_settings.vfo_frequency_hz = pocsag_vfo_frequency_hz;
     pocsag_dashboard_settings.baud_bps = pocsag_baud_bps.load(std::memory_order_relaxed);
     pocsag_dashboard_settings.polarity_mode = pocsag_polarity_mode.load(std::memory_order_relaxed);
     publish_pocsag_snapshot(millis());
@@ -17385,6 +17485,9 @@ __attribute__((noinline)) bool ui_doc_render(const char* screen_id, bool demo) {
     for (size_t i = 0; i < std::size(names); ++i)
       if (strcmp(screen_id + 7, names[i]) == 0)
         (void)orcsdr::pocsag::handle_touch(i * 256 + 128, 680);
+    pocsag_signal_spectrum_demanded.store(
+        orcsdr::pocsag::view() == static_cast<uint8_t>(orcsdr::pocsag::View::signal),
+        std::memory_order_release);
   } else if (strncmp(screen_id, "digital_voice.", 14) == 0) {
     // Real renderer and real receiver state (no injected data); tabs are chosen by tapping the same hit areas.
     static constexpr const char* names[] = {"scan", "live", "heard", "systems", "signal", "setup"};
@@ -19095,15 +19198,21 @@ static constexpr orcsdr::serial_pocsag::Hooks kSerialPocsagHooks{
     [] { pocsag_scan_cancel_requested.store(true, std::memory_order_release); },
     [](uint16_t baud_bps) {
       pocsag_baud_bps.store(baud_bps, std::memory_order_relaxed);
+      if (!preferences.putUShort("pg_baud", baud_bps))
+        Serial.println("RTL_POCSAG_CONFIG_SAVE_FAILED key=pg_baud");
       pocsag_config_apply_pending.store(true, std::memory_order_release);
     },
     [](uint8_t mode) {
       pocsag_polarity_mode.store(mode, std::memory_order_relaxed);
+      if (!preferences.putUChar("pg_pol", mode))
+        Serial.println("RTL_POCSAG_CONFIG_SAVE_FAILED key=pg_pol");
       pocsag_config_apply_pending.store(true, std::memory_order_release);
     },
     [](uint32_t frequency_hz) -> uint32_t {
       const uint32_t clamped = rtl_clamp_frequency(RtlBand::pocsag, frequency_hz);
       pocsag_config_frequency_hz = clamped;
+      if (!preferences.putUInt("pg_freq", clamped))
+        Serial.println("RTL_POCSAG_CONFIG_SAVE_FAILED key=pg_freq");
       // Reuses the same band-switch path RTL_TUNE uses for every other band --
       // this also handles entering POCSAG fresh if it wasn't already active --
       // but queue_local_rtl_listen() never touches pocsag_config_frequency_hz
@@ -21189,7 +21298,9 @@ void loop() {
         rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running) ||
        p25_ui ||
        (rtl_ui_band == RtlBand::airband && orcsdr::airband::spectrum_active()) ||
-       (rtl_ui_band == RtlBand::lora && orcsdr::lora::active()))) {
+       (rtl_ui_band == RtlBand::lora && orcsdr::lora::active()) ||
+       (pocsag_ui && orcsdr::pocsag::view() ==
+                         static_cast<uint8_t>(orcsdr::pocsag::View::signal)))) {
     draw_spectrum(nullptr, 0);
   }
   {

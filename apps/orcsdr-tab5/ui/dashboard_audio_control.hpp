@@ -44,6 +44,7 @@ bool slider_hit(int32_t x, int32_t y);   // the draggable slider zone: the only 
 
 void reset(Control& control);
 void draw_badge();
+void invalidate_brand_overlays();
 void draw_brand(const char* subtitle);
 void draw_battery(int32_t battery_percent);
 void draw(const Control& control, uint8_t volume, bool sound_enabled,

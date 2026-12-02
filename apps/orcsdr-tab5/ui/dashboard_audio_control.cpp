@@ -190,11 +190,15 @@ void draw_badge() {
   }
 }
 
+void invalidate_brand_overlays() {
+  map_download_notice::invalidate();
+  rtl_tcp_header_tag::invalidate();   // the header repaint wiped the RTL-TCP tag
+}
+
 void draw_brand(const char* subtitle) {
   M5.Display.fillRect(20, 12, 298, 54, kBg);
   M5.Display.fillRect(20, 66, 350, 38, kBg);
-  map_download_notice::invalidate();
-  rtl_tcp_header_tag::invalidate();   // the header repaint wiped the RTL-TCP tag
+  invalidate_brand_overlays();
   draw_badge();
   M5.Display.setTextDatum(middle_left);
   M5.Display.setTextColor(TFT_WHITE, kBg);
@@ -204,6 +208,7 @@ void draw_brand(const char* subtitle) {
   M5.Display.setTextSize(subtitle && std::strlen(subtitle) <= 10 ? 3 : 2);
   M5.Display.drawString(subtitle ? subtitle : "", 128, 82);
 }
+
 
 void draw_battery(int32_t battery_percent) {
   M5.Display.fillRect(kRegionX, kRegionY, kRegionW, kRegionH, kBg);

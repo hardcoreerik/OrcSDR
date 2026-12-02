@@ -82,11 +82,24 @@ struct Stats {
   float frequency_offset_hz = 0.0f;
 
   // Bounded ring of recent normalized discriminator soft samples for the
-  // SIGNAL dashboard's 2-FSK symbol-cluster plot. Fixed capacity.
+  // SIGNAL dashboard's symbol-cluster plot. Fixed capacity.
   static constexpr size_t kSoftSymbolCapacity = 64;
   float soft_symbols[kSoftSymbolCapacity] = {};
   size_t soft_symbol_write = 0;
   size_t soft_symbol_count = 0;
+
+  // Oversampled (38.4 kS/s) discriminator samples captured only after a
+  // POCSAG baud/polarity candidate has locked. Each sample carries the
+  // decoder's actual symbol-phase index so the SIGNAL view can fold
+  // consecutive symbol intervals into a real persistence/eye-style trace.
+  // This is not reconstructed from decoded bits or the symbol-integrated
+  // soft decisions above.
+  static constexpr size_t kEyeSampleCapacity = 512;
+  int16_t eye_samples[kEyeSampleCapacity] = {};
+  uint8_t eye_sample_phases[kEyeSampleCapacity] = {};
+  uint16_t eye_samples_per_symbol = 0;
+  size_t eye_sample_write = 0;
+  size_t eye_sample_count = 0;
 
   // Bounded ring of recent codeword outcomes (0=valid, 1=corrected,
   // 2=uncorrectable) for the SIGNAL dashboard's FEC-quality strip.
@@ -167,6 +180,7 @@ class Decoder {
   void on_codeword(uint32_t codeword32, MessageCallback callback, void* ctx);
   void finalize_message(MessageCallback callback, void* ctx);
   void record_soft_sample(float sample);
+  void record_eye_sample(float sample, uint16_t phase, uint16_t samples_per_symbol);
   void record_fec_outcome(uint8_t outcome);
   void append_alpha_payload(uint32_t data20);
   void append_numeric_payload(uint32_t data20);

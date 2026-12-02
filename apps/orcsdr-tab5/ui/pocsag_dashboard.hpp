@@ -13,6 +13,11 @@ namespace orcsdr::pocsag {
 
 struct Settings {
   uint32_t frequency_hz = 0;
+  uint32_t min_frequency_hz = 0;
+  uint32_t max_frequency_hz = 0;
+  // The last full-range Home/VFO frequency before entering POCSAG. Zero
+  // means no trustworthy return frequency is available.
+  uint32_t vfo_frequency_hz = 0;
   // 0 = AUTO; otherwise a manual override matching Baud's b512/b1200/b2400.
   uint16_t baud_bps = 0;
   // 0 = AUTO, 1 = NORMAL, 2 = INVERTED.
@@ -97,6 +102,11 @@ void leave();
 void draw();
 void update();
 void set_live_snapshot(const Snapshot& snapshot);
+// Receives the shared RTL spectrum computation while the POCSAG SIGNAL view is active.
+// The dashboard downsamples shared-FFT relative-power bins and maintains a bounded
+// waterfall history. The UI labels this relative power, not calibrated dBFS.
+void set_spectrum_snapshot(const float* levels, size_t count, uint32_t center_hz,
+                           uint32_t sample_rate_hz, uint32_t timestamp_ms);
 Action handle_touch(int32_t x, int32_t y);
 const Settings& settings();
 uint8_t view();
