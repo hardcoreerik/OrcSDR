@@ -12,7 +12,8 @@ This is the **project-level release and current-source index**. It links the aut
   - A correctable address word is accepted once the lock has produced clean words (it was dropped, losing the page). An unreadable address-position word ends the message in progress instead of letting the next page's payload join it. A lost message word leaves `?` and the text after it stays aligned.
   - One damaged batch sync word no longer ends the lock; two in a row do, the partial message is marked INCOMPLETE, and the receiver may re-lock without a new preamble for 3 s. Embedded NUL and trailing EOT/NUL fill no longer reach the display text.
   - The dashboard now names TRUNCATED, INCOMPLETE, FORMAT GUESSED and FORMAT UNKNOWN pages; `RTL_POCSAG STATUS` adds `incomplete`, `sync_misses` and `addresses_dropped`.
-  - Not changed yet: scan list coverage and size, adjacent-channel selectivity, the 95-character text cap, national character sets, live 512/2400 baud evidence.
+  - Adjacent-channel selectivity: an 85-tap channel filter (about 10 kHz passband, 60 dB beyond 18 kHz) now runs before a second FM discriminator, and the receiver searches through it and through the old wide path. In lab simulation a paging channel 25 kHz away, which defeated decode at -6 dB, is now tolerated up to +19 dB (the limit of the 8-bit test signal), and the same filter gives about 6 dB more sensitivity (6 of 6 pages at noise sigma 80 against 0 of 6). The wide path is held off while out-of-channel energy dominates, so it cannot lock the neighbour; it still handles carrier offsets up to about 13.5 kHz. A channel only 12.5 kHz away still overlaps the passband and is not rejected. Host cost of the front end is about 17% higher; not measured on the Tab5.
+  - Not changed yet: scan list coverage and size, 12.5 kHz channel spacing, the 95-character text cap, national character sets, live 512/2400 baud evidence.
 
 ### Digital Voice
 

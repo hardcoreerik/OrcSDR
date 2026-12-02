@@ -271,6 +271,64 @@ void test_golden_loss_handling() {
   }
 }
 
+
+// A paging channel 25 kHz away must not capture the receiver: the wanted page
+// is 15 counts, the neighbour (random FSK, same deviation) is 60 counts, 12 dB
+// stronger. Before the channel filter this lost the page.
+void test_neighbour_channel(float neighbour_offset_hz, int neighbour_amplitude) {
+  using namespace orcsdr::pocsag;
+  std::vector<bool> bits;
+  auto word = [&](uint32_t w) { for (int b = 31; b >= 0; --b) bits.push_back((w >> b) & 1); };
+  for (int i = 0; i < 576; ++i) bits.push_back(i & 1);
+  word(kSyncWord);
+  word(encode_word((1234560u >> 3) << 2 | 3));
+  std::vector<bool> text_bits;
+  for (char c : "TEST") if (c) for (int i = 0; i < 7; ++i) text_bits.push_back((c >> i) & 1);
+  while (text_bits.size() % 20) text_bits.push_back(false);
+  for (size_t i = 0; i < text_bits.size(); i += 20) {
+    uint32_t payload = 0;
+    for (size_t j = 0; j < 20; ++j) payload = (payload << 1) | text_bits[i + j];
+    word(encode_word(0x100000u | payload));
+  }
+  for (int i = 3; i < 16; ++i) word(kIdleWord);
+  word(kSyncWord);
+  Decoder decoder;
+  struct Capture { unsigned count = 0; Message message{}; } capture;
+  std::array<uint8_t, 4096> iq{};
+  size_t used = 0;
+  double phase = 0, other_phase = 0;
+  uint32_t lfsr = 0x1234567u;
+  bool other_bit = false;
+  const int samples_per_bit = 800;
+  size_t total = bits.size() * samples_per_bit;
+  for (size_t n = 0; n < total + 8192; ++n) {
+    const bool bit = n < total ? bits[n / samples_per_bit] : false;
+    if (n % samples_per_bit == 0) {
+      lfsr = (lfsr >> 1) ^ ((lfsr & 1u) ? 0xD0000001u : 0u);
+      other_bit = (lfsr & 1u) != 0;
+    }
+    phase += 6.283185307179586 * (bit ? -4500.0 : 4500.0) / kInputSampleRateHz;
+    other_phase += 6.283185307179586 * (neighbour_offset_hz + (other_bit ? -4500.0 : 4500.0)) /
+                   kInputSampleRateHz;
+    const double i_value = 15.0 * std::cos(phase) + neighbour_amplitude * std::cos(other_phase);
+    const double q_value = 15.0 * std::sin(phase) + neighbour_amplitude * std::sin(other_phase);
+    iq[used++] = static_cast<uint8_t>(127 + i_value);
+    iq[used++] = static_cast<uint8_t>(127 + q_value);
+    if (used == iq.size()) {
+      decoder.process_cu8(iq.data(), used, [](const Message& m, void* ctx) {
+        auto& c = *static_cast<Capture*>(ctx); ++c.count; c.message = m;
+      }, &capture);
+      used = 0;
+    }
+  }
+  std::printf("neighbour offset=%.0f amp=%d messages=%u text=%s narrow=%d ratio=%.3f\n",
+              neighbour_offset_hz, neighbour_amplitude, capture.count, capture.message.text,
+              decoder.stats().narrow_filter, decoder.stats().in_channel_ratio);
+  CHECK(capture.count == 1);
+  CHECK(capture.message.capcode == 1234560);
+  CHECK(std::strncmp(capture.message.text, "TEST", 4) == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -285,6 +343,9 @@ int main() {
   test_iq(13500, 451, true);
   test_iq(6000, 123, false, 792);
   test_iq(-6000, 451, true, 808);
+  test_neighbour_channel(25000.0f, 60);
+  test_neighbour_channel(-25000.0f, 60);
+  test_neighbour_channel(50000.0f, 100);
   test_golden_numeric_and_functions();
   test_golden_loss_handling();
   std::puts("pocsag_core_tests: all checks passed");

@@ -170,7 +170,44 @@ uint8_t numeric_char_to_nibble(char c) {
 
 }  // namespace
 
-Decoder::Decoder() { reset(); }
+Decoder::Decoder() {
+  design_channel_filter();
+  reset();
+}
+
+namespace {
+
+double bessel_i0(double x) {
+  double sum = 1.0, term = 1.0;
+  for (int k = 1; k < 40; ++k) {
+    term *= (x / (2.0 * k)) * (x / (2.0 * k));
+    sum += term;
+  }
+  return sum;
+}
+
+}  // namespace
+
+// Windowed-sinc low-pass at 192 kS/s: cutoff midway between the 10 kHz edge
+// of the signal (4.5 kHz deviation, data sidebands and some tuning error) and
+// the 18 kHz where a channel 25 kHz away begins (its nearer tone is at
+// 20.5 kHz), Kaiser beta 5.65 for about 60 dB of stop band. Unity gain at DC.
+void Decoder::design_channel_filter() {
+  constexpr double kRate = 192000.0;
+  constexpr double kCutoff = 14100.0 / kRate;
+  constexpr double kBeta = 5.65;
+  const double mid = (static_cast<double>(kFirTaps) - 1.0) / 2.0;
+  double sum = 0.0;
+  for (size_t n = 0; n < kFirTaps; ++n) {
+    const double x = static_cast<double>(n) - mid;
+    const double sinc = x == 0.0 ? 2.0 * kCutoff : std::sin(2.0 * kPi * kCutoff * x) / (kPi * x);
+    const double r = x / mid;
+    const double window = bessel_i0(kBeta * std::sqrt(std::max(0.0, 1.0 - r * r))) / bessel_i0(kBeta);
+    fir_taps_[n] = static_cast<float>(sinc * window);
+    sum += fir_taps_[n];
+  }
+  for (size_t n = 0; n < kFirTaps; ++n) fir_taps_[n] = static_cast<float>(fir_taps_[n] / sum);
+}
 
 void Decoder::reset() {
   stats_ = Stats{};
@@ -201,6 +238,15 @@ void Decoder::reset() {
   discriminator_prev_q_ = 0.0f;
   discriminator_primed_ = false;
   discriminator_center_ = 0.0f;
+  for (size_t i = 0; i < 2 * kFirTaps; ++i) fir_hist_i_[i] = fir_hist_q_[i] = 0.0f;
+  fir_pos_ = 0;
+  narrow_prev_i_ = 1.0f;
+  narrow_prev_q_ = 0.0f;
+  narrow_primed_ = false;
+  narrow_center_ = 0.0f;
+  power_total_ = power_in_channel_ = 0.0f;
+  power_samples_ = 0;
+  wide_blocked_ = false;
   mark_mean_ = 0.5f;
   space_mean_ = -0.5f;
 
@@ -210,7 +256,7 @@ void Decoder::reset() {
     Baud baud;
     Polarity polarity;
   };
-  static constexpr Spec kSpecs[Decoder::kChannelCount] = {
+  static constexpr Spec kSpecs[6] = {
       {75, false, Baud::b512, Polarity::normal},
       {75, true, Baud::b512, Polarity::inverted},
       {32, false, Baud::b1200, Polarity::normal},
@@ -220,12 +266,14 @@ void Decoder::reset() {
   };
   for (size_t i = 0; i < kChannelCount; ++i) {
     channels_[i] = Channel{};
+    const Spec& spec = kSpecs[i % 6];
     const bool baud_ok =
-        configured_baud_ == Baud::auto_detect || configured_baud_ == kSpecs[i].baud;
+        configured_baud_ == Baud::auto_detect || configured_baud_ == spec.baud;
     const bool polarity_ok = configured_polarity_ == Polarity::auto_detect ||
-                              configured_polarity_ == kSpecs[i].polarity;
-    channels_[i].samples_per_symbol = (baud_ok && polarity_ok) ? kSpecs[i].sps : 0;
-    channels_[i].inverted = kSpecs[i].inverted;
+                              configured_polarity_ == spec.polarity;
+    channels_[i].samples_per_symbol = (baud_ok && polarity_ok) ? spec.sps : 0;
+    channels_[i].inverted = spec.inverted;
+    channels_[i].path = i < 6 ? 1 : 0;
   }
 }
 
@@ -575,11 +623,13 @@ void Decoder::nudge_symbol_phase(Channel& ch, float signed_sample) {
   ch.has_raw_bit = true;
 }
 
-bool Decoder::search_channels(float sample, size_t* winner) {
+bool Decoder::search_channels(float wide, float narrow, size_t* winner) {
   if (reacquire_samples_left_ > 0 && --reacquire_samples_left_ == 0) reacquire_channel_ = -1;
   for (size_t i = 0; i < kChannelCount; ++i) {
     Channel& ch = channels_[i];
     if (ch.samples_per_symbol == 0) continue;
+    if (ch.path == 0 && wide_blocked_) continue;
+    const float sample = ch.path ? narrow : wide;
     const float signed_sample = ch.inverted ? -sample : sample;
     nudge_symbol_phase(ch, signed_sample);
 
@@ -623,8 +673,9 @@ bool Decoder::search_channels(float sample, size_t* winner) {
   return false;
 }
 
-bool Decoder::slice_active_channel(float sample, bool* bit) {
+bool Decoder::slice_active_channel(float wide, float narrow, bool* bit) {
   Channel& ch = channels_[static_cast<size_t>(active_channel_)];
+  const float sample = ch.path ? narrow : wide;
   const float signed_sample = ch.inverted ? -sample : sample;
   nudge_symbol_phase(ch, signed_sample);
   ch.symbol_accum += signed_sample;
@@ -651,9 +702,14 @@ bool Decoder::slice_active_channel(float sample, bool* bit) {
 
 void Decoder::process_discriminator_sample(float sample, MessageCallback callback,
                                             void* context) {
+  process_dual_discriminator(sample, sample, callback, context);
+}
+
+void Decoder::process_dual_discriminator(float wide, float narrow, MessageCallback callback,
+                                         void* context) {
   if (active_channel_ < 0) {
     size_t winner = 0;
-    if (search_channels(sample, &winner)) {
+    if (search_channels(wide, narrow, &winner)) {
       active_channel_ = static_cast<int>(winner);
       Channel& ch = channels_[winner];
       ch.bit_shift = 0;
@@ -674,6 +730,7 @@ void Decoder::process_discriminator_sample(float sample, MessageCallback callbac
       stats_.lock = LockState::locked;
       stats_.detected_baud = static_cast<uint16_t>(kInternalSampleRateHz / ch.samples_per_symbol);
       stats_.inverted = ch.inverted;
+      stats_.narrow_filter = ch.path == 1;
       ++stats_.batches_synced;
     } else {
       stats_.lock = LockState::searching;
@@ -682,7 +739,7 @@ void Decoder::process_discriminator_sample(float sample, MessageCallback callbac
   }
 
   bool bit = false;
-  if (!slice_active_channel(sample, &bit)) return;
+  if (!slice_active_channel(wide, narrow, &bit)) return;
   codeword_accum_ = (codeword_accum_ << 1) | (bit ? 1u : 0u);
   if (++codeword_bit_count_ < 32) return;
   codeword_bit_count_ = 0;
@@ -746,6 +803,11 @@ void Decoder::process_cu8(const uint8_t* iq, size_t bytes, MessageCallback callb
     const float s2_q = cic_stage1_.integrator_q * 0.2f;
     cic_stage1_.integrator_i = 0.0f;
     cic_stage1_.integrator_q = 0.0f;
+    // Channel filter history at 192 kS/s (doubled buffer: no wrap in the dot product).
+    fir_hist_i_[fir_pos_] = fir_hist_i_[fir_pos_ + kFirTaps] = s2_i;
+    fir_hist_q_[fir_pos_] = fir_hist_q_[fir_pos_ + kFirTaps] = s2_q;
+    const size_t newest = fir_pos_;
+    fir_pos_ = fir_pos_ + 1 == kFirTaps ? 0 : fir_pos_ + 1;
     if (!discriminator_primed_) {
       discriminator_prev_i_ = s2_i;
       discriminator_prev_q_ = s2_q;
@@ -769,7 +831,36 @@ void Decoder::process_cu8(const uint8_t* iq, size_t bytes, MessageCallback callb
     // compared with 512 baud so message runs are not mistaken for tuning.
     discriminator_center_ += 0.001f * (sample - discriminator_center_);
     stats_.frequency_offset_hz = discriminator_center_ * (kInternalSampleRateHz * 0.5f);
-    process_discriminator_sample(sample - discriminator_center_, callback, context);
+    // The channel-filtered path: one FIR output per 38.4 kS/s instant, then the
+    // discriminator on consecutive outputs (a tone within +/-19.2 kHz cannot wrap).
+    float filtered_i = 0.0f, filtered_q = 0.0f;
+    for (size_t k = 0; k < kFirTaps; ++k) {
+      filtered_i += fir_taps_[k] * fir_hist_i_[newest + kFirTaps - k];
+      filtered_q += fir_taps_[k] * fir_hist_q_[newest + kFirTaps - k];
+    }
+    float narrow = 0.0f;
+    if (narrow_primed_) {
+      const float ncross = narrow_prev_i_ * filtered_q - narrow_prev_q_ * filtered_i;
+      const float ndot = narrow_prev_i_ * filtered_i + narrow_prev_q_ * filtered_q;
+      narrow = atan2f(ncross, ndot) * (1.0f / kPi);
+    }
+    narrow_prev_i_ = filtered_i;
+    narrow_prev_q_ = filtered_q;
+    narrow_primed_ = true;
+    narrow_center_ += 0.001f * (narrow - narrow_center_);
+    {
+      constexpr float kAlpha = 1.0f / 2048.0f;   // about 53 ms
+      power_total_ += kAlpha * (s2_i * s2_i + s2_q * s2_q - power_total_);
+      power_in_channel_ += kAlpha * (filtered_i * filtered_i + filtered_q * filtered_q - power_in_channel_);
+      if (power_samples_ < 100000u) ++power_samples_;
+      if (power_total_ > 2e-5f) stats_.in_channel_ratio = power_in_channel_ / power_total_;
+      // Noise alone gives about 0.15 and a signal on the channel more; below 0.08
+      // a stronger signal outside the channel is dominating the wide path.
+      wide_blocked_ = power_samples_ > 4096u && power_total_ > 2e-5f &&
+                      power_in_channel_ < 0.08f * power_total_;
+    }
+    process_dual_discriminator(sample - discriminator_center_, narrow - narrow_center_, callback,
+                               context);
   }
 }
 

@@ -102,6 +102,13 @@ struct Stats {
   uint32_t addresses_dropped = 0;
 
   LockState lock = LockState::no_signal;
+  // The locked candidate listens through the narrow channel filter (about
+  // +/-10 kHz about the tuned frequency) rather than the wide front end.
+  bool narrow_filter = false;
+  // Share of the received power that falls inside the channel filter. Near
+  // 0.15 for noise alone, high for a signal on the channel, and low when a
+  // strong signal on a neighbouring channel dominates.
+  float in_channel_ratio = 0.0f;
   uint16_t detected_baud = 0;
   bool inverted = false;
 
@@ -156,6 +163,10 @@ class Decoder {
   // demod tap rather than adding a parallel front end).
   void process_discriminator_sample(float sample, MessageCallback callback,
                                      void* context);
+  // Same, with separate wide and channel-filtered discriminator samples
+  // (what process_cu8 produces); the single-sample form feeds both alike.
+  void process_dual_discriminator(float wide, float narrow, MessageCallback callback,
+                                  void* context);
 
   const Stats& stats() const { return stats_; }
   static bool self_check();
@@ -169,6 +180,7 @@ class Decoder {
   struct Channel {
     uint16_t samples_per_symbol = 0;
     bool inverted = false;
+    uint8_t path = 0;  // 0 = wide front end, 1 = channel-filtered
     uint16_t sample_counter = 0;
     float symbol_accum = 0.0f;
     uint16_t symbol_accum_count = 0;
@@ -181,14 +193,16 @@ class Decoder {
     bool last_raw_bit = false;
     bool has_raw_bit = false;
   };
-  static constexpr size_t kChannelCount = 6;  // 3 bauds x 2 polarities
+  // 3 bauds x 2 polarities, each listening through the channel filter (the
+  // first six, preferred on a tie) and through the wide front end.
+  static constexpr size_t kChannelCount = 12;
 
   // Feeds one discriminator sample to every enabled search channel; returns
   // true and sets *winner if one achieves sync-word correlation this call.
-  bool search_channels(float sample, size_t* winner);
+  bool search_channels(float wide, float narrow, size_t* winner);
   // Feeds one discriminator sample to the active (locked) channel's bit
   // slicer; returns true and sets *bit when a new symbol decision lands.
-  bool slice_active_channel(float sample, bool* bit);
+  bool slice_active_channel(float wide, float narrow, bool* bit);
   // Gardner-style early/late symbol-timing correction, applied on every
   // detected raw sign transition (same technique multimon-ng's POCSAG
   // demodulators use on raw discriminator samples): a small proportional
@@ -265,6 +279,29 @@ class Decoder {
   float discriminator_prev_q_ = 0.0f;
   bool discriminator_primed_ = false;
   float discriminator_center_ = 0.0f;
+
+  // Channel filter: a 85-tap Kaiser low-pass (about 10 kHz passband, 18 kHz
+  // stop band, 60 dB) run at 192 kS/s and evaluated at the 38.4 kS/s output
+  // instants, so a paging channel 25 kHz away is rejected before the FM
+  // discriminator instead of capturing it. The wide path stays for carrier
+  // offsets the narrow passband cannot hold.
+  static constexpr size_t kFirTaps = 85;
+  float fir_taps_[kFirTaps]{};
+  float fir_hist_i_[2 * kFirTaps]{};
+  float fir_hist_q_[2 * kFirTaps]{};
+  size_t fir_pos_ = 0;
+  float narrow_prev_i_ = 1.0f;
+  float narrow_prev_q_ = 0.0f;
+  bool narrow_primed_ = false;
+  float narrow_center_ = 0.0f;
+  void design_channel_filter();
+  // Smoothed power before and after the channel filter. The wide front end is
+  // not allowed to lock while out-of-channel energy dominates: it would be
+  // following the neighbour, not the tuned channel.
+  float power_total_ = 0.0f;
+  float power_in_channel_ = 0.0f;
+  uint32_t power_samples_ = 0;
+  bool wide_blocked_ = false;
 
   // Running mark/space cluster means for FSK deviation estimation, updated
   // once a channel is locked.
