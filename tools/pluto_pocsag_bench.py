@@ -19,7 +19,7 @@ the dongle is no higher than -45 dBm.
     python tools/pluto_pocsag_bench.py --pad-db 30 --atten-db 50                       # dry run
     python tools/pluto_pocsag_bench.py --pad-db 30 --atten-db 50 --regions us-vhf --go
 
-The Pluto's PA is about +19 dBm: level at the dongle = 19 - atten - pad. Re-check what is between TX1 and the receiver
+The Pluto's PA is about +23.8 dBm (measured at 145.5 MHz): level at the dongle = 23.8 - atten - pad - backoff. Re-check what is between TX1 and the receiver
 before every --go; never put an antenna on a TX port. The signal is placed 100 kHz above the Pluto's LO so the LO leakage
 is not on the channel.
 """
@@ -40,7 +40,7 @@ sys.path.insert(0, str(HERE))
 import pocsag_bench_profiles as prof  # noqa: E402
 import pocsag_golden_vectors as enc  # noqa: E402
 
-PA_DBM = 19.0           # Pluto devkit onboard PA, flat (see the Pluto workspace rules)
+PA_DBM = 23.8           # tinySA-measured at 145.5 MHz on 2026-10-13 (the old +19 label read 4.8 dB low); not yet measured at 433.92 MHz
 MAX_DONGLE_DBM = -45.0
 DEV_HZ = 4500.0
 FS = 2_400_000
