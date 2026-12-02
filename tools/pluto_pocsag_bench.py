@@ -144,9 +144,12 @@ def score(case, messages, repeats):
     rows = []
     for capcode, function, kind, text in case["pages"]:
         hits = [m for m in messages if m["text"] == text and m["capcode"] == capcode and m["function"] == function]
-        near = [m for m in messages if m["text"].startswith(case["id"]) and m not in hits]
+        # a page of this case that is not exactly right (not another page of the same case, which is a hit for its own row)
+        sent_texts = {(c, f, t) for c, f, _, t in case["pages"]}
+        near = [m for m in messages if m["text"].startswith(case["id"])
+                and (m["capcode"], m["function"], m["text"]) not in sent_texts]
         rows.append(dict(capcode=capcode, function=function, text=text, sent=repeats, received=len(hits),
-                         wrong=len(near)))
+                         wrong=len(near), wrong_texts=[m["text"] for m in near][:4]))
     other = [m for m in messages if not m["text"].startswith(case["id"])]
     return rows, other
 
