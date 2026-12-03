@@ -1,4 +1,5 @@
 #include "pocsag_dashboard.hpp"
+#include "pocsag_signal_anim.hpp"
 #include "freq_keypad.hpp"
 
 #include "dashboard_audio_control.hpp"
@@ -646,7 +647,7 @@ constexpr int kSgBaudSegW = (kSgRW - 32 - 3 * 6) / 4, kSgPolSegW = (kSgRW - 32 -
 size_t g_sig_selected = 0;
 
 struct SigKeys {
-  uint32_t msgs = 0, detail = 0, trace = 0, fec = 0, status = 0, health = 0, ctl = 0;
+  uint32_t msgs = 0, detail = 0, status = 0, health = 0, ctl = 0;
   bool valid = false;
 };
 SigKeys g_sig_keys;
@@ -718,44 +719,150 @@ void draw_sig_details(const Snapshot& snapshot) {
     text(lines[i], kSgLX + 20, kSgDetY + 136 + static_cast<int>(i) * 26, TFT_WHITE, 1, middle_left);
 }
 
-// The recent discriminator output, one dot per symbol: an actual measurement, not a decorative waveform.
-void draw_sig_trace(const Stats& stats) {
-  card(kSgMX, kBodyY, kSgMW, kSgTraceH);
-  text("2-FSK SOFT DECISIONS", kSgMX + 20, kBodyY + 22, kCyan, 1, middle_left);
-  const int x0 = kSgMX + 20, y0 = kBodyY + 44, w = kSgMW - 40, h = kSgTraceH - 62;
-  const int mid = y0 + h / 2;
-  if (stats.soft_symbol_count > 0) M5.Display.drawFastHLine(x0, mid, w, kBorder);
-  if (stats.soft_symbol_count == 0) {
-    text("NO SAMPLES YET", x0 + w / 2, mid, kMuted, 1);
-    return;
+// The moving part of the tab: the trace, the lattice and the codeword strip repaint every kSignalAnimationMs, only the
+// marks that changed, over cards drawn once. With no lock they show the live noise, dimmed (pocsag_signal_anim.hpp).
+constexpr uint16_t kIdleUpper = 0x3C05, kIdleLower = 0x1B34, kNoiseBar = 0x6A95;
+constexpr size_t kDots = Stats::kSoftSymbolCapacity;
+constexpr int kTraceX = kSgMX + 20, kTraceY = kBodyY + 44, kTraceW = kSgMW - 40, kTraceH = kSgTraceH - 62;
+constexpr int kLatSide = 100, kLatX = kSgRX + (kSgRW - kLatSide) / 2, kLatY = kSgLatY + 36;
+constexpr int kStripX = kSgMX + 20, kStripY = kSgFecY + 44, kStripH = kSgFecH - 62;
+constexpr int kStripBarW = (kSgMW - 40) / static_cast<int>(CodewordStrip::kBars);
+
+struct SignalAnim {
+  CodewordStrip strip;
+  // What is on the screen now. A y of -1 or a bar of 0xff: nothing drawn there.
+  int16_t trace_y[kDots];
+  uint16_t trace_color[kDots];
+  int16_t lat_x[kDots], lat_y[kDots];
+  uint8_t bar[CodewordStrip::kBars];
+  int8_t tag;
+};
+SignalAnim* g_anim = nullptr;
+
+bool ensure_anim() {
+  if (!g_anim) {   // PSRAM, like the snapshot: nothing here may grow internal RAM
+    void* memory = heap_caps_malloc(sizeof(SignalAnim), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!memory) memory = heap_caps_malloc(sizeof(SignalAnim), MALLOC_CAP_8BIT);
+    if (memory) g_anim = new (memory) SignalAnim();
   }
-  const size_t count = std::min(stats.soft_symbol_count, Stats::kSoftSymbolCapacity);
-  for (size_t i = 0; i < count; ++i) {
-    const size_t index = (stats.soft_symbol_write + Stats::kSoftSymbolCapacity - count + i) %
-                         Stats::kSoftSymbolCapacity;
-    const float sample = std::clamp(stats.soft_symbols[index], -1.0f, 1.0f);
-    M5.Display.fillCircle(x0 + static_cast<int>(i * w / Stats::kSoftSymbolCapacity),
-                          mid - static_cast<int>(sample * (h / 2 - 4)), 2, sample >= 0.0f ? kGreen : kCyan);
-  }
+  return g_anim != nullptr;
 }
 
-void draw_sig_fec(const Stats& stats) {
+void paint_trace(const Stats& stats) {
+  const int mid = kTraceY + kTraceH / 2;
+  const size_t count = std::min(stats.soft_symbol_count, kDots);
+  M5.Display.startWrite();
+  for (size_t i = 0; i < kDots; ++i) {
+    int16_t y = -1;
+    uint16_t color = 0;
+    if (i < count) {
+      const size_t index = (stats.soft_symbol_write + kDots - count + i) % kDots;
+      const float sample = std::clamp(stats.soft_symbols[index], -1.0f, 1.0f);
+      const bool idle = (stats.soft_idle_mask >> index) & 1u;
+      y = static_cast<int16_t>(mid - static_cast<int>(sample * (kTraceH / 2 - 4)));
+      color = sample >= 0.0f ? (idle ? kIdleUpper : kGreen) : (idle ? kIdleLower : kCyan);
+    }
+    if (y == g_anim->trace_y[i] && color == g_anim->trace_color[i]) continue;
+    const int x = kTraceX + static_cast<int>(i * kTraceW / kDots);
+    if (g_anim->trace_y[i] >= 0) M5.Display.fillCircle(x, g_anim->trace_y[i], 2, kPanel);
+    M5.Display.drawFastHLine(x - 2, mid, kTraceW / static_cast<int>(kDots), kBorder);
+    if (y >= 0) M5.Display.fillCircle(x, y, 2, color);
+    g_anim->trace_y[i] = y;
+    g_anim->trace_color[i] = color;
+  }
+  M5.Display.endWrite();
+}
+
+// Each soft sample against the one before it: noise is a loose cloud, a clean 2-FSK signal makes tight clusters.
+void paint_lattice(const Stats& stats) {
+  const int cx = kLatX + kLatSide / 2, cy = kLatY + kLatSide / 2;
+  const size_t count = std::min(stats.soft_symbol_count, kDots);
+  M5.Display.startWrite();
+  for (size_t i = 0; i < kDots; ++i)
+    if (g_anim->lat_x[i] >= 0) M5.Display.fillCircle(g_anim->lat_x[i], g_anim->lat_y[i], 2, kBg);
+  M5.Display.drawFastHLine(kLatX + 1, cy, kLatSide - 2, kBorder);
+  M5.Display.drawFastVLine(cx, kLatY + 1, kLatSide - 2, kBorder);
+  float previous = 0.0f;
+  for (size_t i = 0; i < kDots; ++i) {
+    g_anim->lat_x[i] = -1;
+    if (i >= count) continue;
+    const size_t index = (stats.soft_symbol_write + kDots - count + i) % kDots;
+    const float sample = std::clamp(stats.soft_symbols[index], -1.0f, 1.0f);
+    if (i > 0) {
+      const bool idle = (stats.soft_idle_mask >> index) & 1u;
+      g_anim->lat_x[i] = static_cast<int16_t>(cx + static_cast<int>(previous * (kLatSide / 2 - 4)));
+      g_anim->lat_y[i] = static_cast<int16_t>(cy - static_cast<int>(sample * (kLatSide / 2 - 4)));
+      M5.Display.fillCircle(g_anim->lat_x[i], g_anim->lat_y[i], 2,
+                            idle ? (sample >= 0.0f ? kIdleUpper : kIdleLower) : (sample >= 0.0f ? kGreen : kCyan));
+    }
+    previous = sample;
+  }
+  M5.Display.endWrite();
+}
+
+void paint_strip() {
+  const CodewordStrip& strip = g_anim->strip;
+  M5.Display.startWrite();
+  for (size_t i = 0; i < CodewordStrip::kBars; ++i) {
+    const uint8_t value = i < strip.count ? strip.bar[i] : 0xFF;
+    if (value == g_anim->bar[i]) continue;
+    const int x = kStripX + static_cast<int>(i) * kStripBarW;
+    int h = 0;
+    uint16_t color = kPanel;
+    if (value != 0xFF) {
+      const bool noise = value & CodewordStrip::kNoise;
+      h = noise ? std::max(2, (value & 0x7F) * kStripH / 127) : kStripH;
+      color = noise ? kNoiseBar : value == 0 ? kGreen : value == 1 ? kYellow : kRed;
+    }
+    if (h < kStripH) M5.Display.fillRect(x, kStripY, kStripBarW - 1, kStripH - h, kPanel);
+    if (h > 0) M5.Display.fillRect(x, kStripY + kStripH - h, kStripBarW - 1, h, color);
+    g_anim->bar[i] = value;
+  }
+  M5.Display.endWrite();
+}
+
+// "NOISE" beside the trace's title while what it plots was taken without a lock.
+void paint_trace_tag(const Stats& stats) {
+  const size_t last = (stats.soft_symbol_write + kDots - 1) % kDots;
+  const int8_t tag = !stats.soft_symbol_count ? 0 : ((stats.soft_idle_mask >> last) & 1u) ? 1 : 2;
+  if (tag == g_anim->tag) return;
+  g_anim->tag = tag;
+  M5.Display.fillRect(kSgMX + kSgMW - 150, kBodyY + 10, 134, 24, kPanel);
+  if (tag)
+    text(tag == 1 ? "NOISE" : "SYMBOLS", kSgMX + kSgMW - 20, kBodyY + 22, tag == 1 ? kMuted : kGreen, 1, middle_right);
+}
+
+void animate_signal() {
+  if (!g_anim) return;
+  const Stats& stats = live_snapshot().decoder_stats;
+  g_anim->strip.advance(stats);
+  paint_trace(stats);
+  paint_lattice(stats);
+  paint_strip();
+  paint_trace_tag(stats);
+}
+
+// The three cards' fixed parts; whatever animate_signal() draws is forgotten first, so it all repaints.
+void draw_sig_animated() {
+  card(kSgMX, kBodyY, kSgMW, kSgTraceH);
+  text("2-FSK SOFT DECISIONS", kSgMX + 20, kBodyY + 22, kCyan, 1, middle_left);
   card(kSgMX, kSgFecY, kSgMW, kSgFecH);
-  text("FEC QUALITY (RECENT CODEWORDS)", kSgMX + 20, kSgFecY + 22, kCyan, 1, middle_left);
-  const int x0 = kSgMX + 20, y0 = kSgFecY + 44, w = kSgMW - 40, h = kSgFecH - 62;
-  if (stats.fec_history_count == 0) {
-    text("NO CODEWORDS YET", x0 + w / 2, y0 + h / 2, kMuted, 1);
-    return;
+  text("RECENT CODEWORDS", kSgMX + 20, kSgFecY + 22, kCyan, 1, middle_left);
+  text("PURPLE = NOISE", kSgMX + kSgMW - 20, kSgFecY + 22, kNoiseBar, 1, middle_right);
+  card(kSgRX, kSgLatY, kSgRW, kSgLatH);
+  text("SYMBOL LATTICE (2-FSK)", kSgRX + 20, kSgLatY + 22, kCyan, 1, middle_left);
+  M5.Display.fillRect(kLatX, kLatY, kLatSide, kLatSide, kBg);
+  M5.Display.drawRect(kLatX, kLatY, kLatSide, kLatSide, kBorder);
+  if (!ensure_anim()) return;
+  M5.Display.drawFastHLine(kTraceX, kTraceY + kTraceH / 2, kTraceW, kBorder);
+  for (size_t i = 0; i < kDots; ++i) {
+    g_anim->trace_y[i] = -1;
+    g_anim->trace_color[i] = 0;
+    g_anim->lat_x[i] = -1;
   }
-  const size_t count = std::min(stats.fec_history_count, Stats::kFecHistoryCapacity);
-  const int bar_w = std::max(1, w / static_cast<int>(Stats::kFecHistoryCapacity));
-  for (size_t i = 0; i < count; ++i) {
-    const size_t index = (stats.fec_history_write + Stats::kFecHistoryCapacity - count + i) %
-                         Stats::kFecHistoryCapacity;
-    const uint8_t outcome = stats.fec_history[index];
-    M5.Display.fillRect(x0 + static_cast<int>(i) * bar_w, y0, bar_w - 1, h,
-                        outcome == 0 ? kGreen : outcome == 1 ? kYellow : kRed);
-  }
+  for (size_t i = 0; i < CodewordStrip::kBars; ++i) g_anim->bar[i] = 0xFF;
+  g_anim->tag = -1;
+  animate_signal();
 }
 
 void draw_sig_status(const Stats& stats) {
@@ -813,34 +920,6 @@ void draw_sig_health(const Stats& stats) {
   text(value, kSgRX + kSgRW - 20, kBodyY + kSgHealthH - 18, kRed, 1, middle_right);
 }
 
-// Each soft decision against the one before it: a clean 2-FSK signal makes two tight clusters (one per tone).
-void draw_sig_lattice(const Stats& stats) {
-  card(kSgRX, kSgLatY, kSgRW, kSgLatH);
-  text("SYMBOL LATTICE (2-FSK)", kSgRX + 20, kSgLatY + 22, kCyan, 1, middle_left);
-  constexpr int kSide = 100;
-  const int px0 = kSgRX + (kSgRW - kSide) / 2, py0 = kSgLatY + 36;
-  const int cx = px0 + kSide / 2, cy = py0 + kSide / 2;
-  M5.Display.fillRect(px0, py0, kSide, kSide, kBg);
-  M5.Display.drawRect(px0, py0, kSide, kSide, kBorder);
-  const size_t count = std::min(stats.soft_symbol_count, Stats::kSoftSymbolCapacity);
-  if (count < 2) {
-    text("NO SAMPLES", cx, cy, kMuted, 1);
-    return;
-  }
-  M5.Display.drawFastHLine(px0, cy, kSide, kBorder);
-  M5.Display.drawFastVLine(cx, py0, kSide, kBorder);
-  float previous = 0.0f;
-  for (size_t i = 0; i < count; ++i) {
-    const size_t index = (stats.soft_symbol_write + Stats::kSoftSymbolCapacity - count + i) %
-                         Stats::kSoftSymbolCapacity;
-    const float sample = std::clamp(stats.soft_symbols[index], -1.0f, 1.0f);
-    if (i > 0)
-      M5.Display.fillCircle(cx + static_cast<int>(previous * (kSide / 2 - 4)),
-                            cy - static_cast<int>(sample * (kSide / 2 - 4)), 2, kCyan);
-    previous = sample;
-  }
-}
-
 void draw_sig_controls() {
   card(kSgRX, kSgCtlY, kSgRW, kSgCtlH);
   text("BAUD RATE", kSgRX + 20, kSgCtlY + 16, kMuted, 1, middle_left);
@@ -865,8 +944,6 @@ SigKeys compute_sig_keys(const Snapshot& snapshot) {
     h = mix(h, message_key(snapshot.messages[i]));
   k.msgs = h;
   k.detail = snapshot.message_count ? mix(message_key(snapshot.messages[sig_selected(snapshot)]), 7u) : 1u;
-  k.trace = mix(mix(2166136261u, static_cast<uint32_t>(s.soft_symbol_write)), static_cast<uint32_t>(s.soft_symbol_count));
-  k.fec = mix(mix(2166136261u, static_cast<uint32_t>(s.fec_history_write)), static_cast<uint32_t>(s.fec_history_count));
   h = mix(2166136261u, static_cast<uint32_t>(s.lock));
   h = mix(h, s.detected_baud); h = mix(h, s.inverted ? 1u : 0u);
   h = mix(h, static_cast<uint32_t>(static_cast<int32_t>(s.fsk_deviation_hz)));
@@ -886,11 +963,9 @@ void draw_signal() {
   const Stats& stats = snapshot.decoder_stats;
   draw_sig_messages(snapshot);
   draw_sig_details(snapshot);
-  draw_sig_trace(stats);
-  draw_sig_fec(stats);
+  draw_sig_animated();
   draw_sig_status(stats);
   draw_sig_health(stats);
-  draw_sig_lattice(stats);
   draw_sig_controls();
   g_sig_keys = compute_sig_keys(snapshot);
 }
@@ -903,8 +978,6 @@ void update_signal() {
   const SigKeys now = compute_sig_keys(snapshot);
   if (now.msgs != g_sig_keys.msgs) draw_sig_messages(snapshot);
   if (now.detail != g_sig_keys.detail) draw_sig_details(snapshot);
-  if (now.trace != g_sig_keys.trace) { draw_sig_trace(stats); draw_sig_lattice(stats); }
-  if (now.fec != g_sig_keys.fec) draw_sig_fec(stats);
   if (now.status != g_sig_keys.status) draw_sig_status(stats);
   if (now.health != g_sig_keys.health) draw_sig_health(stats);
   if (now.ctl != g_sig_keys.ctl) draw_sig_controls();
@@ -1219,8 +1292,18 @@ void draw() {
   if (g_active) redraw();
 }
 
+uint32_t publish_interval_ms() { return g_active && g_view == View::signal ? kSignalAnimationMs : 500u; }
+
 void update() {
-  if (!g_active || !g_live || g_keypad || g_drawn_revision == live_snapshot().revision) return;
+  if (!g_active || !g_live || g_keypad) return;
+  if (g_view == View::signal) {
+    static uint32_t last_animation_ms = 0;
+    if (millis() - last_animation_ms >= kSignalAnimationMs) {
+      last_animation_ms = millis();
+      animate_signal();
+    }
+  }
+  if (g_drawn_revision == live_snapshot().revision) return;
   static uint32_t last_draw_ms = 0;
   if (millis() - last_draw_ms < 1000) return;
   last_draw_ms = millis();

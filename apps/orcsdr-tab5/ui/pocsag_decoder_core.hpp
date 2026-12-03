@@ -123,6 +123,9 @@ struct Stats {
   float soft_symbols[kSoftSymbolCapacity] = {};
   size_t soft_symbol_write = 0;
   size_t soft_symbol_count = 0;
+  // Bit n set: soft_symbols[n] was taken with no lock (a sample of whatever the receiver hears, not a decided symbol).
+  uint64_t soft_idle_mask = 0;
+  uint32_t soft_samples_total = 0;   // ever recorded; tells new samples apart even after a whole turn of the ring
 
   // Bounded ring of recent codeword outcomes (0=valid, 1=corrected,
   // 2=uncorrectable) for the SIGNAL dashboard's FEC-quality strip.
@@ -222,7 +225,13 @@ class Decoder {
   void finalize_message(MessageCallback callback, void* ctx);
   // The carrier is gone (or the stream is unreadable): end the message, give up the lock and look for the next preamble.
   void drop_lock(MessageCallback callback, void* ctx);
-  void record_soft_sample(float sample);
+  void record_soft_sample(float sample, bool idle);
+  // With no lock, keeps the Signal tab's plots fed: 64 samples a second, each the mean of the last 8 narrow-path values.
+  static constexpr uint16_t kIdleSamplePeriod = 600;
+  static constexpr uint16_t kIdleSampleSpan = 8;
+  float idle_accum_ = 0.0f;
+  uint16_t idle_count_ = 0;
+  void sample_idle(float narrow);
   void record_fec_outcome(uint8_t outcome);
   // Text from the raw message words (see Message::raw_words).
   static uint16_t render_numeric(const uint32_t* words, size_t count, char* out, uint16_t capacity,

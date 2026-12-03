@@ -193,6 +193,7 @@ def main():
                     help="Tab5 POCSAG screens to photograph after every case (live,ids,signal,activity,session); "
                          "'' for none. PNGs go to <out>/screens/<case>/")
     ap.add_argument("--limit", type=int, default=0, help="run only the first N cases (testing the bench itself)")
+    ap.add_argument("--modes", default="", help="comma list of mode names to keep (for example A1200u,A512u,A2400u)")
     ap.add_argument("--go", action="store_true", help="actually transmit")
     a = ap.parse_args()
 
@@ -202,6 +203,8 @@ def main():
         print("unknown profile(s):", unknown, "- known:", list(prof.PROFILES))
         return 2
     cases, notes = make_plan(regions, set(a.tiers.split(",")), a.include_unverified)
+    if a.modes:
+        cases = [c for c in cases if c["mode"] in a.modes.split(",")]
     if a.limit:
         cases = cases[:a.limit]
     if not cases:

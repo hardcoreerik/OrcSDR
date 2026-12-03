@@ -215,6 +215,8 @@ void Decoder::reset() {
   held_channel_ = -1;
   held_samples_left_ = 0;
   take_held_ = false;
+  idle_accum_ = 0.0f;
+  idle_count_ = 0;
   codeword_index_in_batch_ = 0;
   codeword_accum_ = 0;
   codeword_bit_count_ = 0;
@@ -287,7 +289,19 @@ void Decoder::configure(Baud baud, Polarity polarity) {
   reset();
 }
 
-void Decoder::record_soft_sample(float sample) {
+void Decoder::sample_idle(float narrow) {
+  ++idle_count_;
+  if (idle_count_ > kIdleSamplePeriod - kIdleSampleSpan) idle_accum_ += narrow;
+  if (idle_count_ < kIdleSamplePeriod) return;
+  record_soft_sample(idle_accum_ / kIdleSampleSpan, true);
+  idle_accum_ = 0.0f;
+  idle_count_ = 0;
+}
+
+void Decoder::record_soft_sample(float sample, bool idle) {
+  ++stats_.soft_samples_total;
+  const uint64_t bit = uint64_t{1} << stats_.soft_symbol_write;
+  stats_.soft_idle_mask = idle ? stats_.soft_idle_mask | bit : stats_.soft_idle_mask & ~bit;
   stats_.soft_symbols[stats_.soft_symbol_write] = sample;
   stats_.soft_symbol_write = (stats_.soft_symbol_write + 1) % Stats::kSoftSymbolCapacity;
   if (stats_.soft_symbol_count < Stats::kSoftSymbolCapacity) ++stats_.soft_symbol_count;
@@ -772,7 +786,7 @@ bool Decoder::slice_active_channel(float wide, float narrow, bool* bit) {
     space_mean_ += kTrackGain * (soft - space_mean_);
   stats_.fsk_deviation_hz =
       (mark_mean_ - space_mean_) * (static_cast<float>(kInternalSampleRateHz) * 0.5f / kPi);
-  record_soft_sample(soft);
+  record_soft_sample(soft, false);
   return true;
 }
 
@@ -784,6 +798,7 @@ void Decoder::process_discriminator_sample(float sample, MessageCallback callbac
 void Decoder::process_dual_discriminator(float wide, float narrow, MessageCallback callback,
                                          void* context) {
   if (active_channel_ < 0) {
+    sample_idle(narrow);
     size_t winner = 0;
     if (search_channels(wide, narrow, &winner)) {
       active_channel_ = static_cast<int>(winner);

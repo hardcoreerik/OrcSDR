@@ -2358,7 +2358,7 @@ void publish_pocsag_snapshot(uint32_t now) {
   static uint32_t last_sample_ms = 0;
   static uint32_t last_revision = UINT32_MAX;
   static uint32_t ui_revision = 0;
-  if (now - last_sample_ms < 500u) return;
+  if (now - last_sample_ms < orcsdr::pocsag::publish_interval_ms()) return;
   last_sample_ms = now;
   const uint32_t revision = pocsag_message_revision.load(std::memory_order_acquire);
   const bool receiving = rtl_ui_band == RtlBand::pocsag &&

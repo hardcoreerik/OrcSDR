@@ -101,6 +101,8 @@ void enter(const Settings& settings);
 void leave();
 void draw();
 void update();
+// How often the caller should hand over a fresh snapshot: faster while the Signal tab is animating.
+uint32_t publish_interval_ms();
 void set_live_snapshot(const Snapshot& snapshot);
 Action handle_touch(int32_t x, int32_t y);
 const Settings& settings();

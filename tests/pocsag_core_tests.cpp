@@ -1,3 +1,4 @@
+#include <memory>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -6,6 +7,7 @@
 #include <vector>
 
 #include "pocsag_decoder_core.hpp"
+#include "pocsag_signal_anim.hpp"
 #include "pocsag_golden_vectors.inc"
 
 namespace {
@@ -453,6 +455,47 @@ void test_tone_on_dc(float offset_hz) {
   CHECK(decoded == 1);
 }
 
+// ---- The Signal tab's moving baseline ---------------------------------------
+void test_idle_samples_and_strip() {
+  using namespace orcsdr::pocsag;
+  std::unique_ptr<Decoder> decoder(new Decoder());
+  CodewordStrip strip;
+  CHECK(!strip.advance(decoder->stats()));   // nothing received: nothing moves
+  auto feed = [&](int samples) {
+    uint32_t state = 12345u + static_cast<uint32_t>(decoder->stats().soft_symbol_write);
+    for (int i = 0; i < samples; ++i) {
+      state ^= state << 13; state ^= state >> 17; state ^= state << 5;
+      decoder->process_discriminator_sample(static_cast<float>(state % 2001u) / 4000.0f - 0.25f,
+                                            [](const Message&, void*) {}, nullptr);
+    }
+  };
+  feed(38400);   // one second without a lock
+  const Stats& s = decoder->stats();
+  CHECK(s.soft_symbol_count == Stats::kSoftSymbolCapacity);
+  CHECK(s.soft_idle_mask == ~uint64_t{0});   // every dot is marked as taken without a lock
+  CHECK(s.codewords_total == 0);
+  CHECK(strip.advance(s));
+  CHECK(strip.count == 1 && (strip.bar[0] & CodewordStrip::kNoise));
+  CHECK(!strip.advance(s));   // no new samples: the strip holds still
+  for (int i = 0; i < 100; ++i) { feed(4800); CHECK(strip.advance(s)); }
+  CHECK(strip.count == CodewordStrip::kBars);
+
+  Stats words = s;   // three codewords arrive: full bars, in order, after the noise
+  words.fec_history[0] = 0; words.fec_history[1] = 1; words.fec_history[2] = 2;
+  words.fec_history_write = 3; words.fec_history_count = 3; words.codewords_total = 3;
+  CHECK(strip.advance(words));
+  CHECK(strip.bar[CodewordStrip::kBars - 3] == 0 && strip.bar[CodewordStrip::kBars - 2] == 1 &&
+        strip.bar[CodewordStrip::kBars - 1] == 2);
+  CHECK(strip.bar[CodewordStrip::kBars - 4] & CodewordStrip::kNoise);
+  words.lock = LockState::locked;   // locked with nothing new: no noise bars pushed between codewords
+  ++words.soft_samples_total;
+  CHECK(!strip.advance(words));
+  Stats restarted;   // a decoder restart empties the strip
+  restarted.soft_samples_total = 1; restarted.soft_symbol_write = 1; restarted.soft_symbol_count = 1;
+  CHECK(strip.advance(restarted));
+  CHECK(strip.count == 1);
+}
+
 int main() {
   test_self_check();
   test_bad_input_is_inert();
@@ -475,6 +518,7 @@ int main() {
   test_weak_signal(400, 9.0f);
   test_tone_on_dc(4500.0f);
   test_tone_on_dc(-4500.0f);
+  test_idle_samples_and_strip();
   test_golden_loss_handling();
   std::puts("pocsag_core_tests: all checks passed");
   return 0;
