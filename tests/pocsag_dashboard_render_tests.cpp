@@ -84,6 +84,16 @@ int content_pictures() {
   return count;
 }
 
+// Exactly this text in the picture whose top-left corner is given: the card that owns the value.
+bool picture_has(int x, int y, const std::string& value) {
+  for (const auto& p : host::pictures) {
+    if (p.x != x || p.y != y) continue;
+    for (const auto& t : p.texts)
+      if (t == value) return true;
+  }
+  return false;
+}
+
 // The codeword strip of the Signal tab.
 bool in_strip(const host::Call& c) { return !c.text && c.x >= 452 && c.x + c.w <= 882 && c.y >= 392 && c.y + c.h <= 464; }
 }
@@ -114,6 +124,7 @@ int main() {
       if (tab == 0 || tab == 4) std::snprintf(value, sizeof(value), "PAGE %u", static_cast<unsigned>(n));
       else std::snprintf(value, sizeof(value), "%u", static_cast<unsigned>(tab == 2 ? 10 * n : n));
       CHECK(content_shows(value));
+      if (tab == 3) CHECK(picture_has(20, 158, value));          // TOTAL MESSAGES itself, not another card with the same number
       for (const auto& c : host::direct) {
         if (tab == 2 && in_strip(c)) continue;
         std::printf("tab %s tick %u: drawn straight on the display: %s '%s' at %d,%d %dx%d\n", names[tab], tick,
@@ -141,6 +152,43 @@ int main() {
     }
   }
   CHECK(interaction_check());
+  // A tap on a row that is still blank on screen selects nothing, even though a newer snapshot has an entry for it.
+  for (int tab : {2, 4}) {
+    (void)handle_touch(tab * 256 + 100, 683);
+    host::now_ms += 1500;
+    set_live_snapshot(make(600 + static_cast<uint32_t>(tab)));
+    update();
+    Snapshot grown = make(700 + static_cast<uint32_t>(tab));
+    grown.message_count = 3;
+    grown.messages[2] = grown.messages[0];
+    grown.messages[2].capcode = 3333;
+    set_live_snapshot(grown);                                    // not painted yet
+    host::reset();
+    (void)handle_touch(100, tab == 2 ? 202 + 2 * 44 + 10 : 240 + 2 * 32 + 10);   // the third row of the list
+    CHECK(host::pushes == 0 && host::direct.empty());
+  }
+  // The fifth page of the Signal list, tapped after a newer page has pushed it below the rows, is still the one shown.
+  {
+    (void)handle_touch(2 * 256 + 100, 683);
+    Snapshot five = make(800);
+    five.message_count = 5;
+    for (size_t i = 0; i < five.message_count; ++i) {
+      five.messages[i] = five.messages[0];
+      five.messages[i].capcode = 4000 + static_cast<uint32_t>(i);
+    }
+    host::now_ms += 1500;
+    set_live_snapshot(five);
+    update();
+    Snapshot six = five;
+    ++six.revision;
+    six.message_count = 6;
+    for (size_t i = 5; i > 0; --i) six.messages[i] = five.messages[i - 1];
+    six.messages[0].capcode = 5000;
+    set_live_snapshot(six);
+    host::reset();
+    (void)handle_touch(100, 202 + 4 * 44 + 10);
+    CHECK(content_shows("CAPCODE 4004"));
+  }
   // The documentation demo must not stay behind as the live snapshot.
   set_live_snapshot(make(321));
   load_demo_snapshot(152007500);

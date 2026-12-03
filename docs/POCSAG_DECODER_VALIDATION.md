@@ -83,3 +83,8 @@ Still not covered: live 512 and 2400 bit/s reception, a recording from an indepe
 
 Neighbouring channels: the host suite decodes the wanted page through `process_cu8` beside a stronger random-FSK neighbour at +25 and -25 kHz (12 dB above the page) and at +50 kHz (about 16 dB above). An earlier lab simulation, before the channel filter, lost decode with a neighbour 12.5-50 kHz away.
 
+
+## Known limits of the codeword rules
+
+- A codeword of all zeros or all ones is treated as unreadable, because a dead carrier or silence slices to a constant stream. This also rejects the two real words with those bits: a function 0 address of capcode 0, and a numeric message word of five identical symbols whose bits are all ones.
+- When a codeword inside a message cannot be read, its flag bit decides whether it was a message word (the page continues with a visible gap) or an address word (the page ends). That bit can itself be wrong. If a lost address reads as a message word, the text that follows is shown on the previous page, which is marked UNCORRECTABLE because of the gap. ITU-R M.584-2 section 2.5.1 ends a message at two successive indecipherable words, which this decoder follows.

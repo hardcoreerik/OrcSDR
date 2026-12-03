@@ -81,7 +81,8 @@ bool ensure_live_snapshot() {
   return g_snapshot != nullptr;
 }
 
-// What each list row on the screen shows, so a tap picks that entry even if a newer snapshot has moved the list.
+// What each list row on the screen shows, so a tap picks that entry even if a newer snapshot has moved the list. Zero: the
+// row is blank. Without this record (no memory for it) rows cannot be told apart, so they are not selectable.
 struct PaintedRows {
   uint32_t ids[kListRows];
   uint32_t pages[kListRows];
@@ -100,7 +101,8 @@ bool ensure_painted() {
 }
 
 uint32_t page_id(const DisplayMessage& m) {
-  return (m.capcode * 16777619u) ^ static_cast<uint32_t>(m.timestamp_ms);
+  const uint32_t id = (m.capcode * 16777619u) ^ static_cast<uint32_t>(m.timestamp_ms);
+  return id ? id : 1u;   // zero marks a blank row
 }
 
 bool g_keypad = false;
@@ -725,6 +727,7 @@ void draw_bar(int x, int y, int w, float fraction, uint16_t color) {
 
 void draw_sig_messages(const Snapshot& snapshot) {
   compose(kSgLX, kBodyY, kSgLW, kSgMsgH, kBg, [&] {
+    if (g_painted) std::fill(std::begin(g_painted->signal), std::end(g_painted->signal), 0u);
     card(kSgLX, kBodyY, kSgLW, kSgMsgH);
     text("SESSION MESSAGES", kSgLX + 20, kBodyY + 22, kCyan, 1, middle_left);
     char count[24];
@@ -1038,9 +1041,9 @@ void update_signal() {
   g_sig_keys = now;
 }
 
-// Where the page that was painted in `row` is now; the row itself if nothing was recorded, SIZE_MAX if it has gone.
-size_t painted_page(const Snapshot& snapshot, uint32_t id, size_t row) {
-  if (!id) return row;
+// Where the page painted with this id is now; SIZE_MAX for a blank row or a page that has gone.
+size_t painted_page(const Snapshot& snapshot, uint32_t id) {
+  if (!id) return SIZE_MAX;
   for (size_t i = 0; i < snapshot.message_count; ++i)
     if (page_id(snapshot.messages[i]) == id) return i;
   return SIZE_MAX;
@@ -1051,9 +1054,10 @@ bool signal_touch(int32_t x, int32_t y, Action* action) {
   const Snapshot& snapshot = live_snapshot();
   if (hit(x, y, kSgLX, kSgRowY0, kSgLW, kSgRows * kSgRowH)) {
     const size_t row = static_cast<size_t>((y - kSgRowY0) / kSgRowH);
-    if (row < snapshot.message_count) {
-      const size_t index = painted_page(snapshot, g_painted ? g_painted->signal[row] : 0, row);
-      if (index < static_cast<size_t>(kSgRows)) g_sig_selected = index;   // else gone: just show the list as it is now
+    const uint32_t painted = g_painted ? g_painted->signal[row] : 0;
+    if (painted) {
+      const size_t index = painted_page(snapshot, painted);
+      if (index != SIZE_MAX) g_sig_selected = index;   // it may have moved below the rows: the details still show it
       draw_sig_messages(snapshot);
       draw_sig_details(snapshot);
       const SigKeys now = compute_sig_keys(snapshot);   // only the keys of what was painted
@@ -1201,6 +1205,7 @@ void draw_activity() {
 
 void draw_ids_list() {
   const auto& snapshot = live_snapshot();
+  if (g_painted) std::fill(std::begin(g_painted->ids), std::end(g_painted->ids), 0u);
   card(20, kBodyY, 570, kContentH);
   text("CAPCODE DIRECTORY", 40, 185, kCyan, 1, middle_left);
   const size_t count = std::min(snapshot.identity_count, static_cast<size_t>(kListRows));
@@ -1268,6 +1273,7 @@ void draw_ids() {
 
 void draw_archive_list() {
   const auto& snapshot = live_snapshot();
+  if (g_painted) std::fill(std::begin(g_painted->pages), std::end(g_painted->pages), 0u);
   card(20, kBodyY, 740, kContentH);
   text("SESSION MESSAGES", 42, 185, kCyan, 1, middle_left);
   text("Recent messages in RAM / cleared on restart", 42, 215, kMuted, 1, middle_left);
@@ -1591,13 +1597,11 @@ Action handle_touch(int32_t x, int32_t y) {
   }
   if (g_view == View::ids && x >= 30 && x < 580 && y >= 238 && y < 238 + kListPitch * kListRows) {
     const Snapshot& snapshot = live_snapshot();
-    size_t index = static_cast<size_t>((y - 238) / kListPitch);
-    if (index < snapshot.identity_count) {
-      const uint32_t painted = g_painted ? g_painted->ids[index] : 0;
-      if (painted)
-        for (size_t i = 0; i < snapshot.identity_count; ++i)
-          if (snapshot.identities[i].capcode == painted) { index = i; break; }
-      if (!painted || snapshot.identities[index].capcode == painted) g_selected_id = index;
+    const size_t row = static_cast<size_t>((y - 238) / kListPitch);
+    const uint32_t painted = g_painted ? g_painted->ids[row] : 0;
+    if (painted) {
+      for (size_t i = 0; i < std::min(snapshot.identity_count, static_cast<size_t>(kListRows)); ++i)
+        if (snapshot.identities[i].capcode == painted) { g_selected_id = i; break; }
       update_cards();
     }
     return Action::none;
@@ -1605,8 +1609,9 @@ Action handle_touch(int32_t x, int32_t y) {
   if (g_view == View::archive && x >= 30 && x < 750 && y >= 240 && y < 240 + kListPitch * kListRows) {
     const Snapshot& snapshot = live_snapshot();
     const size_t row = static_cast<size_t>((y - 240) / kListPitch);
-    if (row < snapshot.message_count) {
-      const size_t index = painted_page(snapshot, g_painted ? g_painted->pages[row] : 0, row);
+    const uint32_t painted = g_painted ? g_painted->pages[row] : 0;
+    if (painted) {
+      const size_t index = painted_page(snapshot, painted);
       if (index < static_cast<size_t>(kListRows)) g_selected_message = index;
       update_cards();
     }

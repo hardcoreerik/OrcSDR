@@ -1468,16 +1468,16 @@ __attribute__((noinline)) void load_pocsag_scan_list() {  // kept out of setup_b
       char* text = static_cast<char*>(heap_caps_malloc(size + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
       if (text) {
         const size_t got = file.read(reinterpret_cast<uint8_t*>(text), size);
-        const size_t length = size < file.size() ? orcsdr::pocsag_scan_list::complete_lines(text, got) : got;
+        const size_t length = got < file.size() ? orcsdr::pocsag_scan_list::complete_lines(text, got) : got;   // cut or short read
         const auto parsed = orcsdr::pocsag_scan_list::parse(text, length, pocsag_discovery_channels_hz,
                                                             kPocsagDiscoveryMaxChannels,
                                                             kRtlBrowseMinHz, kRtlBrowseMaxHz);
         pocsag_discovery_channel_count = parsed.count;
         pocsag_discovery_dwell_ms = parsed.dwell_ms;
-        Serial.printf("RTL_POCSAG_SCAN_LIST count=%u rejected=%u duplicates=%u full=%u dwell_ms=%lu\n",
+        Serial.printf("RTL_POCSAG_SCAN_LIST count=%u rejected=%u duplicates=%u full=%u dwell_ms=%lu truncated=%u using=%s\n",
                       static_cast<unsigned>(parsed.count), static_cast<unsigned>(parsed.lines_rejected),
                       static_cast<unsigned>(parsed.duplicates), parsed.full ? 1u : 0u,
-                      static_cast<unsigned long>(parsed.dwell_ms));
+                      static_cast<unsigned long>(parsed.dwell_ms), got < file.size() ? 1u : 0u, parsed.count ? "file" : "builtin");
         heap_caps_free(text);
       }
       file.close();
@@ -16689,9 +16689,9 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       pocsag_polarity_mode.store(settings.polarity_mode, std::memory_order_relaxed);
       pocsag_config_apply_pending.store(true, std::memory_order_release);
     } else if (action == orcsdr::pocsag::Action::tune_requested) {
-      // Compared with where the receiver is now, which discovery may have moved since the dashboard opened.
       const uint32_t clamped = rtl_clamp_frequency(RtlBand::pocsag, orcsdr::pocsag::settings().frequency_hz);
-      if (clamped != pocsag_config_frequency_hz) {
+      const RtlCaptureState state = rtl_capture_state.load(std::memory_order_acquire);   // retune unless the receiver is on it
+      if (clamped != pocsag_config_frequency_hz || clamped != rtl_ui_frequency_hz || (state != RtlCaptureState::running && state != RtlCaptureState::queued)) {
         pocsag_config_frequency_hz = clamped;
         queue_local_rtl_listen(RtlBand::pocsag, clamped);
       }

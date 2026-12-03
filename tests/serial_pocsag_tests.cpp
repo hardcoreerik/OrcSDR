@@ -152,7 +152,8 @@ int main() {
 
   {  // page text: the escape's own delimiter is escaped too, and a character is never cut in half
     char out[64];
-    CHECK(escape_text("a<22>\"\\\n", 8, out, sizeof(out)) == std::string(out).size());
+    const size_t written = escape_text("a<22>\"\\\n", 8, out, sizeof(out));
+    CHECK(written == std::string(out).size());
     CHECK(std::string(out) == "a<3c>22><22><5c><0a>");
     char tiny[6];
     CHECK(escape_text("ab\n", 3, tiny, sizeof(tiny)) == 2 && std::string(tiny) == "ab");

@@ -1,6 +1,7 @@
 #pragma once
 // TEST ONLY: records drawing operations; NEVER a pixel renderer or screenshot source.
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 #if defined(_MSC_VER)
@@ -18,6 +19,7 @@ inline int full_clear_count=0;
 inline bool out_of_bounds=false;
 inline int clipped_calls=0;
 inline int pushed_images=0;
+inline std::map<int,std::vector<uint16_t>> pixel_rows;   // the last one-pixel-high image pushed at each y (waterfall rows)
 inline int clip_x=0,clip_y=0,clip_w=1280,clip_h=720,text_size=1;
 struct R {int x,y,w,h;};
 // What a primitive actually touches: its bounds intersected with the clip rectangle it was drawn under.
@@ -46,7 +48,7 @@ class LovyanGFX {
   void drawLine(int x0,int y0,int x1,int y1,uint16_t){int x=x0<x1?x0:x1,y=y0<y1?y0:y1;host_stub::record(host_stub::Prim::line,x,y,(x1>x0?x1-x0:x0-x1)+1,(y1>y0?y1-y0:y0-y1)+1);}
   void drawPixel(int x,int y,uint16_t){host_stub::record(host_stub::Prim::line,x,y,1,1);}
   void drawRect(int x,int y,int w,int h,uint16_t){host_stub::record(host_stub::Prim::line,x,y,w,h);}
-  void pushImage(int x,int y,int w,int h,const uint16_t*){host_stub::record(host_stub::Prim::fill,x,y,w,h);++host_stub::pushed_images;}
+  void pushImage(int x,int y,int w,int h,const uint16_t* px){host_stub::record(host_stub::Prim::fill,x,y,w,h);++host_stub::pushed_images;if(h==1&&px)host_stub::pixel_rows[y].assign(px,px+w);}
   void setClipRect(int x,int y,int w,int h){host_stub::record(host_stub::Prim::line,x,y,w,h); ++host_stub::clipped_calls;host_stub::clip_x=x;host_stub::clip_y=y;host_stub::clip_w=w;host_stub::clip_h=h;}
   void clearClipRect(){host_stub::clip_x=0;host_stub::clip_y=0;host_stub::clip_w=1280;host_stub::clip_h=720;}
   void setFont(decltype(nullptr)){}

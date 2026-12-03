@@ -10,7 +10,8 @@
 //
 // No flicker: a graph is composed off screen (a PSRAM sprite) and pushed once; the waterfall rows are overwritten in place; nothing is
 // cleared and redrawn on screen. Graphs repaint at most ten times a second and only when their data moved. Through a retune the last
-// picture stays up, dimmed and marked RETUNING, and the waterfall carries on below a dashed line.
+// picture stays up, dimmed and marked RETUNING, and the waterfall carries on below a dashed line. Rows measured around another tuner centre
+// stay dimmed: the frequency labels do not belong to them.
 #include "digital_voice_dashboard_model.hpp"
 #include "digital_voice_dashboard_paint.hpp"
 #include "digital_voice_live_monitor.hpp"
@@ -207,6 +208,7 @@ inline uint16_t heat(int v) {                          // 0..255 -> dark blue, c
   return static_cast<uint16_t>((31 << 11) | ((255 - v) * 63 / 63 << 5));
 }
 inline uint16_t swap565(uint16_t c) { return static_cast<uint16_t>((c >> 8) | (c << 8)); }   // pushImage takes big-endian RGB565
+inline uint16_t tone_half(uint16_t c) { return static_cast<uint16_t>((c >> 1) & 0x7BEF); }
 inline int intensity(int tenths) { return std::clamp((tenths - kFloor) * 255 / (kCeil - kFloor), 0, 255); }
 inline int ty(int tenths) {                            // power -> y inside the trace
   const int h = std::clamp((tenths - kFloor) * (trace.h - 1) / (kCeil - kFloor), 0, trace.h - 1);
@@ -231,7 +233,8 @@ class Plots {
   uint8_t* history_ = nullptr;                         // kRows x hi_bins (34 KiB, PSRAM), newest row at head_-1
   int16_t smooth_[live_monitor::hi_bins] = {};         // the cyan line: the live spectrum smoothed over a few frames (display only; the waterfall shows the raw bins)
   int16_t avg_[live_monitor::hi_bins] = {}, peak_[live_monitor::hi_bins] = {};   // the last frame drawn, so a held picture can be composed again
-  uint8_t divider_[kRows] = {};                        // 1: this history row is the line of a channel change
+  uint8_t divider_[kRows] = {};                        // per history row: kLine = a channel change, kOldAxis = measured around another tuner centre
+  static constexpr uint8_t kLine = 1, kOldAxis = 2;
   unsigned count_ = 0, head_ = 0;
   uint32_t seq_ = 0, center_ = 0, span_ = 0, channel_ = 0, rbw_ = 0, drawn_seq_ = 0, last_ms_ = 0, last_ok_ms_ = 0, drawn_sym_seq_ = 0;
   bool initialized_ = false, scanning_ = false, small_due_ = false;
@@ -271,6 +274,17 @@ class Plots {
 #else
     (void)g; (void)slot; (void)r; (void)c;
 #endif
+  }
+  // The last picture composed in a sprite; where there is none to put back, the plot says why it is empty.
+  void restore(lgfx::LovyanGFX& g, unsigned slot, Rect r) {
+#if defined(ESP_PLATFORM)
+    if (spr_[slot]) { spr_[slot]->pushSprite(&g, r.x, r.y); return; }
+#else
+    (void)slot;
+#endif
+    Canvas c{&g, 0, 0};
+    c.fillRect(r.x, r.y, r.w, r.h, kBg);
+    c.text("RETUNING", r.x + 8, r.y + r.h / 2, kMuted);
   }
   static void text(lgfx::LovyanGFX& g, const char* t, int x, int y, uint16_t c, int size = 2) {
     g.setFont(nullptr); g.setTextSize(size); g.setTextDatum(middle_left); g.setTextColor(c); g.drawString(t, x, y);
@@ -341,6 +355,7 @@ class Plots {
     const bool stream_changed = ok && (count_ == 0 || center_ != d.center_hz || span_ != d.span_hz || channel_ != d.channel_hz);
     if (stream_changed) {
       if (count_ != 0 && span_ != d.span_hz) { ++g_restart[1]; wipe(); }      // another span: the old rows do not fit this axis
+      if (count_ != 0 && center_ != d.center_hz) { for (auto& f : divider_) f |= kOldAxis; rebuild_ = true; }   // the labels move, these rows do not
       if (count_ != 0) { ++g_restart[0]; push_row(nullptr); }                  // another channel: a dashed line divides old rows from new
       else ++g_restart[2];
       center_ = d.center_hz; span_ = d.span_hz; channel_ = d.channel_hz; rbw_ = d.rbw_hz;
@@ -364,6 +379,7 @@ class Plots {
     const bool new_row = ok && seq_ != drawn_seq_;
     const unsigned kind = locked_ok(s, d) ? 2 : raw_ok(d) ? 1 : 0;
     const bool sym_moved = mode != Mode::held && (kind != drawn_sym_kind_ || (kind != 0 && d.symbol_seq != drawn_sym_seq_));
+    if ((mode == Mode::held) != (mode_ == Mode::held)) rebuild_ = true;       // the waterfall is dimmed for a held picture, and restored after it
     mode_ = mode; scanning_ = hop; initialized_ = true;
     if (!(state_moved || small_due_ || (due && (new_row || sym_moved || (s.rf_trace_on && live_monitor::running(s)))))) return;
     const uint64_t t0 = prof_now();
@@ -375,11 +391,14 @@ class Plots {
     if (defer) small_due_ = true;
     else if (state_moved || small_due_ || sym_moved || static_cast<uint32_t>(d.now_ms - last_small_ms_) >= 200u) {   // diagnostics: five times a second is enough
       draw_level(g, s);
-      if (mode_ != Mode::held || force) {                              // while held, the symbols and the scope keep their last picture too
+      if (mode_ != Mode::held) {                                       // while held, the symbols and the scope keep their last picture too
         draw_symbols(g, d, kind);
         draw_iq(g, d, ok);
         drawn_sym_seq_ = d.symbol_seq;
         drawn_sym_kind_ = kind;
+      } else if (force) {                                              // the cards were repainted during the hold: put the pictures back
+        restore(g, 2, small_plot(1));
+        restore(g, 3, small_plot(2));
       }
       last_small_ms_ = d.now_ms;
       small_due_ = false;
@@ -396,7 +415,7 @@ class Plots {
   void push_row(const int16_t* live) {                     // nullptr: the dividing line of a channel change
     uint8_t* r = history_ + static_cast<size_t>(head_) * live_monitor::hi_bins;
     for (unsigned i = 0; i < live_monitor::hi_bins; ++i) r[i] = live ? static_cast<uint8_t>(intensity(live[i])) : 0u;
-    divider_[head_] = live ? 0u : 1u;
+    divider_[head_] = live ? 0u : kLine;
     head_ = (head_ + 1) % kRows;
     count_ = std::min(count_ + 1, kRows);
     ++pending_;
@@ -445,7 +464,7 @@ class Plots {
       if (statics) g.fillRect(waterfall.x, waterfall.y, waterfall.w, waterfall.h, kBg);
       return;
     }
-    auto tone = [&](uint16_t col) { return held ? static_cast<uint16_t>((col >> 1) & 0x7BEF) : col; };   // held picture: half brightness
+    auto tone = [&](uint16_t col) { return held ? tone_half(col) : col; };   // held picture: half brightness
     for (int t = -100; t <= -20; t += 20) c.drawFastHLine(trace.x, ty(t * 10), trace.w, kEdge);
     for (int i = 0; i <= 8; ++i) c.drawFastVLine(trace.x + i * (trace.w - 1) / 8, trace.y, trace.h, kEdge);
     int prev_y = -1;
@@ -478,14 +497,21 @@ class Plots {
     const int mx0 = xl >= 0 ? xl - waterfall.x : -1, mx1 = xr >= 0 ? xr - waterfall.x : -1;
     uint16_t line[live_monitor::hi_bins * kBinPx];
     auto make_line = [&](unsigned age) {
-      const uint8_t* src = history_ + static_cast<size_t>((head_ + kRows - 1 - age) % kRows) * live_monitor::hi_bins;
-      if (divider_[(head_ + kRows - 1 - age) % kRows]) {               // a channel change: a dashed line across the waterfall
+      const unsigned at = (head_ + kRows - 1 - age) % kRows;
+      const uint8_t* src = history_ + static_cast<size_t>(at) * live_monitor::hi_bins;
+      if (divider_[at] & kLine) {                                      // a channel change: a dashed line across the waterfall
         for (int x = 0; x < kPlotW; ++x) line[x] = swap565((x / 8) & 1 ? kBg : kMuted);
         return;
       }
-      for (unsigned i = 0; i < live_monitor::hi_bins; ++i) { const uint16_t col = swap565(heat(src[i])); for (int k = 0; k < kBinPx; ++k) line[i * kBinPx + k] = col; }
-      if (mx0 >= 0 && mx0 < kPlotW) line[mx0] = swap565(kAmber);               // the selected channel's edges ride along with every row
-      if (mx1 >= 0 && mx1 < kPlotW) line[mx1] = swap565(kAmber);
+      const bool old_axis = (divider_[at] & kOldAxis) != 0;
+      for (unsigned i = 0; i < live_monitor::hi_bins; ++i) {
+        const uint16_t col = swap565(held || old_axis ? tone_half(heat(src[i])) : heat(src[i]));
+        for (int k = 0; k < kBinPx; ++k) line[i * kBinPx + k] = col;
+      }
+      if (old_axis) return;                                                     // the channel's edges mark the new axis only
+      const uint16_t edge = swap565(held ? tone_half(kAmber) : kAmber);         // the selected channel's edges ride along with every row
+      if (mx0 >= 0 && mx0 < kPlotW) line[mx0] = edge;
+      if (mx1 >= 0 && mx1 < kPlotW) line[mx1] = edge;
     };
 #if defined(ESP_PLATFORM)
     if (auto* w = sprite(4, kPlotW, waterfall.h)) {
