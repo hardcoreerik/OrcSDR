@@ -2,9 +2,7 @@
 // the display (that is what shows as flicker). Cards are composed off screen and copied over; the one exception is the
 // codeword strip, whose two fills per bar never touch the same pixel twice.
 //
-// Build (from the repository root):
-//   g++ -std=c++17 -Wall -Wextra -Itests/pocsag_dashboard_render/mock -Iapps/orcsdr-tab5/ui \
-//     tests/pocsag_dashboard_render_tests.cpp apps/orcsdr-tab5/ui/pocsag_dashboard.cpp -o pocsag_render && ./pocsag_render
+// Build and run: bash tools/test-pocsag-dashboard-render.sh
 
 #include <cstdio>
 #include <cstdlib>
