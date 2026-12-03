@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 #if defined(ESP_PLATFORM)
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
@@ -239,6 +240,9 @@ class Plots {
   uint32_t seq_ = 0, center_ = 0, span_ = 0, channel_ = 0, rbw_ = 0, drawn_seq_ = 0, last_ms_ = 0, last_ok_ms_ = 0, drawn_sym_seq_ = 0;
   bool initialized_ = false, scanning_ = false, small_due_ = false;
   unsigned drawn_sym_kind_ = 99;
+  PlotData* kept_ = nullptr;                           // PSRAM copy of what the small plots last showed, for a repaint during a hold without sprites
+  bool kept_valid_ = false, kept_ok_ = false;
+  static_assert(std::is_trivially_copyable_v<PlotData>);
   enum class Mode : uint8_t { none, live, held };
   Mode mode_ = Mode::none;
   uint64_t t_trace_ = 0;                               // microseconds the last trace composition took (profiling)
@@ -275,16 +279,25 @@ class Plots {
     (void)g; (void)slot; (void)r; (void)c;
 #endif
   }
-  // The last picture composed in a sprite; where there is none to put back, the plot says why it is empty.
-  void restore(lgfx::LovyanGFX& g, unsigned slot, Rect r) {
+  // The symbol and I/Q plots as they last were: from their sprites, or drawn again from the kept data where there are none.
+  void restore_small(lgfx::LovyanGFX& g) {
 #if defined(ESP_PLATFORM)
-    if (spr_[slot]) { spr_[slot]->pushSprite(&g, r.x, r.y); return; }
-#else
-    (void)slot;
+    if (spr_[2] && spr_[3]) {
+      spr_[2]->pushSprite(&g, small_plot(1).x, small_plot(1).y);
+      spr_[3]->pushSprite(&g, small_plot(2).x, small_plot(2).y);
+      return;
+    }
 #endif
-    Canvas c{&g, 0, 0};
-    c.fillRect(r.x, r.y, r.w, r.h, kBg);
-    c.text("RETUNING", r.x + 8, r.y + r.h / 2, kMuted);
+    if (kept_valid_) {
+      draw_symbols(g, *kept_, drawn_sym_kind_);
+      draw_iq(g, *kept_, kept_ok_);
+      return;
+    }
+    for (unsigned i = 1; i < 3; ++i) {                       // no memory for a copy either: say why the plot is empty
+      const Rect r = small_plot(i);
+      g.fillRect(r.x, r.y, r.w, r.h, kBg);
+      text(g, "RETUNING", r.x + 8, r.y + r.h / 2, kMuted);
+    }
   }
   static void text(lgfx::LovyanGFX& g, const char* t, int x, int y, uint16_t c, int size = 2) {
     g.setFont(nullptr); g.setTextSize(size); g.setTextDatum(middle_left); g.setTextColor(c); g.drawString(t, x, y);
@@ -312,8 +325,10 @@ class Plots {
     if (history_) return true;
 #if defined(ESP_PLATFORM)
     history_ = static_cast<uint8_t*>(heap_caps_calloc(1, kRows * live_monitor::hi_bins, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    kept_ = static_cast<PlotData*>(heap_caps_calloc(1, sizeof(PlotData), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 #else
     history_ = static_cast<uint8_t*>(std::calloc(1, kRows * live_monitor::hi_bins));
+    kept_ = static_cast<PlotData*>(std::calloc(1, sizeof(PlotData)));
 #endif
     return history_ != nullptr;
   }
@@ -327,11 +342,17 @@ class Plots {
       history_ = nullptr;
     }
 #if defined(ESP_PLATFORM)
+    heap_caps_free(kept_);
+#else
+    std::free(kept_);
+#endif
+    kept_ = nullptr;
+#if defined(ESP_PLATFORM)
     for (auto*& s : spr_) { delete s; s = nullptr; }
 #endif
     reset();
   }
-  void reset() { wipe(); initialized_ = small_due_ = false; mode_ = Mode::none; drawn_seq_ = 0; last_ms_ = 0; last_ok_ms_ = 0; drawn_sym_kind_ = 99; }
+  void reset() { wipe(); initialized_ = small_due_ = kept_valid_ = false; mode_ = Mode::none; drawn_seq_ = 0; last_ms_ = 0; last_ok_ms_ = 0; drawn_sym_kind_ = 99; }
   unsigned rows_held() const { return count_; }
 
   // True when the next draw() starts a new stream (or resumes after a held picture): the caller leaves its own repaints for
@@ -396,9 +417,9 @@ class Plots {
         draw_iq(g, d, ok);
         drawn_sym_seq_ = d.symbol_seq;
         drawn_sym_kind_ = kind;
+        if (kept_) { *kept_ = d; kept_ok_ = ok; kept_valid_ = true; }
       } else if (force) {                                              // the cards were repainted during the hold: put the pictures back
-        restore(g, 2, small_plot(1));
-        restore(g, 3, small_plot(2));
+        restore_small(g);
       }
       last_small_ms_ = d.now_ms;
       small_due_ = false;

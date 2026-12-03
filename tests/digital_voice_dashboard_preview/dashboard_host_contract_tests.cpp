@@ -401,14 +401,17 @@ int main(){
       Snapshot ps=ss;ps.scan.phase=ScanPhase::scanning;ps.follow_active=false;
       PlotData a=pd;a.epoch=a.spectrum_epoch=21;a.spectrum_valid=true;a.center_hz=464302500;a.channel_hz=464362500;a.now_ms=a.spectrum_ms=20000;a.spectrum_seq=900;
       ps.follow_active=true;ps.scan.phase=ScanPhase::holding;
+      a.symbol_valid=true;a.symbol_epoch=21;a.symbol_ms=20000;a.symbol_protocol=Protocol::unknown;a.reference_count=0;a.symbol_count=40;a.extent_hz=3000;
       host_stub::pixel_rows.clear();plots.draw(sdisp,ps,a,true);
       const uint16_t live=host_stub::pixel_rows[newest][x];
       FCHK(half(live)!=live);
       PlotData gone=a;gone.spectrum_valid=false;gone.now_ms=20200;
       plots.draw(sdisp,ps,gone,false);
       FCHK(host_stub::pixel_rows[newest][x]==half(live));               // held: dimmed
-      host_stub::reset();plots.draw(sdisp,ps,gone,true);                  // an overlay closed during the hold
-      FCHK(host_stub::contains("RETUNING")&&!host_stub::contains("NO FRESH IQ")&&!host_stub::contains("NOT LOCKED"));
+      gone.symbol_valid=false;gone.iq_count=0;
+      host_stub::reset();plots.draw(sdisp,ps,gone,true);                  // an overlay closed during the hold, and no sprites here
+      FCHK(host_stub::contains("RETUNING")&&host_stub::contains("RAW DISC (NO LOCK)")&&!host_stub::contains("NO FRESH IQ")&&!host_stub::contains("NOT LOCKED"));
+      {bool q=false;for(const auto& c:host_stub::calls)q=q||(c.kind==host_stub::Prim::text&&c.str=="Q");FCHK(q&&host_stub::full_clear_count==0);}   // the I/Q traces came back
       PlotData back=a;back.now_ms=back.spectrum_ms=20400;++back.spectrum_seq;
       plots.draw(sdisp,ps,back,false);
       FCHK(host_stub::pixel_rows[newest][x]==live&&host_stub::pixel_rows[newest+1][x]==live);   // same centre again: full colour
