@@ -1467,7 +1467,7 @@ __attribute__((noinline)) void load_pocsag_scan_list() {  // kept out of setup_b
       const size_t size = file.size() < kMaxFileBytes ? static_cast<size_t>(file.size()) : kMaxFileBytes;
       char* text = static_cast<char*>(heap_caps_malloc(size + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
       if (text) {
-        const size_t got = file.read(reinterpret_cast<uint8_t*>(text), size);
+        const size_t got = orcsdr::pocsag_scan_list::read_window(text, size, [&](char* to, size_t n) { return file.read(reinterpret_cast<uint8_t*>(to), n); });
         const size_t length = got < file.size() ? orcsdr::pocsag_scan_list::complete_lines(text, got) : got;   // cut or short read
         const auto parsed = orcsdr::pocsag_scan_list::parse(text, length, pocsag_discovery_channels_hz,
                                                             kPocsagDiscoveryMaxChannels,

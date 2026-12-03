@@ -28,6 +28,19 @@ struct Result {
   uint32_t dwell_ms = kDefaultDwellMs;
 };
 
+// Fills `out` from `read(to, count)`, which may return less than asked, until `size` bytes are in or a read makes no
+// progress (zero, or an error value larger than what was asked for). Returns the bytes read.
+template <typename Read>
+size_t read_window(char* out, size_t size, Read&& read) {
+  size_t got = 0;
+  while (got < size) {
+    const size_t n = static_cast<size_t>(read(out + got, size - got));
+    if (n == 0 || n > size - got) break;
+    got += n;
+  }
+  return got;
+}
+
 // The length of a file cut short at a read limit, up to its last complete line: a cut line must not be parsed, since
 // "152.00" of "152.0075" is a different, valid frequency.
 size_t complete_lines(const char* text, size_t length);

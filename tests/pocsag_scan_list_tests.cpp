@@ -80,6 +80,23 @@ int main() {
     CHECK(complete_lines("152.00", 6) == 0);
     CHECK(complete_lines("152007500\n", 10) == 10);
   }
+  {  // short reads are continued; a read that stops making progress, or fails, ends the window
+    const char* text = "152007500\ndwell_ms=6000\n";
+    const size_t size = std::strlen(text);
+    char window[64];
+    size_t at = 0;
+    auto pieces = [&](char* to, size_t n) {
+      const size_t step = n < 4 ? n : 4;
+      std::memcpy(to, text + at, step);
+      at += step;
+      return step;
+    };
+    CHECK(read_window(window, size, pieces) == size && std::memcmp(window, text, size) == 0);
+    at = 0;
+    auto stalls = [&](char* to, size_t n) { return at >= 8 ? size_t{0} : pieces(to, n); };
+    CHECK(read_window(window, size, stalls) == 8);
+    CHECK(read_window(window, size, [](char*, size_t) { return -1; }) == 0);
+  }
   std::puts("pocsag_scan_list_tests: all checks passed");
   return 0;
 }
