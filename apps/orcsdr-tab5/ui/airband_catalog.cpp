@@ -19,9 +19,14 @@ constexpr size_t kLineCapacity = 320;
 constexpr size_t kUnsupportedProbeRows = 64;
 
 bool valid_entry(const CatalogEntry& entry) {
+  const bool spacing_valid = entry.channel_spacing_hz == 0 ||
+                             entry.channel_spacing_hz == 8333 ||
+                             entry.channel_spacing_hz == 25000;
   return entry.latitude_e7 >= -900000000 && entry.latitude_e7 <= 900000000 &&
          entry.longitude_e7 >= -1800000000 && entry.longitude_e7 <= 1800000000 &&
-         in_band(entry.frequency_hz) && entry.label[0] != '\0';
+         in_band(entry.frequency_hz) &&
+         in_band(entry.channel_frequency_hz ? entry.channel_frequency_hz : entry.frequency_hz) &&
+         spacing_valid && entry.label[0] != '\0';
 }
 
 void copy_text(char* output, size_t size, const char* value) {
@@ -68,18 +73,26 @@ Service parse_service(const char* value) {
     return Service::approach;
   if (std::strcmp(value, "DEPARTURE") == 0 || std::strcmp(value, "DEP") == 0)
     return Service::departure;
-  if (std::strcmp(value, "CENTER") == 0 || std::strcmp(value, "ACC") == 0)
+  if (std::strcmp(value, "CENTER") == 0 || std::strcmp(value, "ACC") == 0 ||
+      std::strcmp(value, "CNTR") == 0 || std::strcmp(value, "CTR") == 0)
     return Service::center;
-  if (std::strcmp(value, "ATIS") == 0) return Service::atis;
-  if (std::strcmp(value, "AWOS") == 0 || std::strcmp(value, "ASOS") == 0)
-    return Service::awos;
-  if (std::strcmp(value, "CTAF") == 0) return Service::ctaf;
-  if (std::strcmp(value, "UNICOM") == 0) return Service::unicom;
   if (std::strcmp(value, "CLEARANCE") == 0 || std::strcmp(value, "CLNC") == 0 ||
-      std::strcmp(value, "DEL") == 0)
+      std::strcmp(value, "DEL") == 0 || std::strcmp(value, "CLD") == 0)
     return Service::clearance;
+  if (std::strcmp(value, "ATIS") == 0) return Service::atis;
+  if (std::strcmp(value, "AWOS") == 0 || std::strcmp(value, "ASOS") == 0 ||
+      std::strcmp(value, "WEATHER") == 0)
+    return Service::awos;
+  if (std::strcmp(value, "CTAF") == 0 || std::strcmp(value, "ADVISORY") == 0)
+    return Service::ctaf;
+  if (std::strcmp(value, "UNICOM") == 0) return Service::unicom;
   if (std::strcmp(value, "EMERGENCY") == 0 || std::strcmp(value, "GUARD") == 0)
     return Service::emergency;
+  if (std::strcmp(value, "AFIS") == 0) return Service::afis;
+  if (std::strcmp(value, "FLIGHT_INFO") == 0) return Service::flight_information;
+  if (std::strcmp(value, "FLIGHT_SERVICE") == 0) return Service::flight_service;
+  if (std::strcmp(value, "RADIO") == 0) return Service::radio;
+  if (std::strcmp(value, "OTHER") == 0) return Service::other;
   return Service::unknown;
 }
 
@@ -139,6 +152,8 @@ Parse parse_v2(char* line, CatalogEntry* output, const Prefilter& prefilter) {
       !parse_i32(fields[2], &entry.longitude_e7) ||
       !parse_u32(fields[3], &entry.frequency_hz))
     return Parse::malformed;
+  entry.channel_frequency_hz = entry.frequency_hz;
+  entry.channel_spacing_hz = 0;  // Legacy formats do not identify channel spacing.
   if (prefilter.active) {
     const double dlat_nm = std::fabs(static_cast<double>(entry.latitude_e7) -
                                      static_cast<double>(prefilter.latitude_e7)) * 6.0e-6;
@@ -161,6 +176,79 @@ Parse parse_v2(char* line, CatalogEntry* output, const Prefilter& prefilter) {
     }
   }
   if (entry.service == Service::unknown) entry.service = classify_service(entry.label);
+  if (!valid_entry(entry)) return Parse::malformed;
+  *output = entry;
+  return Parse::ok;
+}
+
+Parse parse_v3(char* line, CatalogEntry* output, const Prefilter& prefilter) {
+  // ORCAIR3 row:
+  // COM <lat_e7> <lon_e7> <carrier_hz> <channel_hz> <spacing_hz> <service>
+  //     <country> <ident> <airport_name> <callsign> <source_class> <source_name> <label>
+  char* fields[14]{};
+  if (split_tabs(line, fields, std::size(fields)) != std::size(fields) ||
+      std::strcmp(fields[0], "COM") != 0)
+    return Parse::malformed;
+  CatalogEntry entry{};
+  if (!parse_i32(fields[1], &entry.latitude_e7) ||
+      !parse_i32(fields[2], &entry.longitude_e7) ||
+      !parse_u32(fields[3], &entry.frequency_hz) ||
+      !parse_u32(fields[4], &entry.channel_frequency_hz) ||
+      !parse_u32(fields[5], &entry.channel_spacing_hz))
+    return Parse::malformed;
+  if (entry.channel_spacing_hz == 8333) {
+    const uint32_t remainder = entry.channel_frequency_hz % 25000u;
+    const uint32_t base = entry.channel_frequency_hz - remainder;
+    const uint32_t expected_carrier = remainder == 0 ? base
+        : remainder == 5000 ? base
+        : remainder == 10000 ? base + 8333u
+        : remainder == 15000 ? base + 16667u : 0u;
+    if (expected_carrier == 0 || expected_carrier != entry.frequency_hz)
+      return Parse::malformed;
+  } else if ((entry.channel_spacing_hz == 0 || entry.channel_spacing_hz == 25000) &&
+             entry.frequency_hz != entry.channel_frequency_hz) {
+    return Parse::malformed;
+  } else if (entry.channel_spacing_hz != 0 && entry.channel_spacing_hz != 25000) {
+    return Parse::malformed;
+  }
+  if (prefilter.active) {
+    const double dlat_nm = std::fabs(static_cast<double>(entry.latitude_e7) -
+                                     static_cast<double>(prefilter.latitude_e7)) * 6.0e-6;
+    if (dlat_nm > prefilter.limit_nm) return Parse::far;
+  }
+  entry.service = parse_service(fields[6]);
+  copy_text(entry.country, sizeof(entry.country), fields[7]);
+  copy_text(entry.airport_ident, sizeof(entry.airport_ident), fields[8]);
+  copy_text(entry.airport_name, sizeof(entry.airport_name), fields[9]);
+  copy_text(entry.callsign, sizeof(entry.callsign), fields[10]);
+  entry.source_class = parse_source_class(fields[11]);
+  copy_text(entry.source, sizeof(entry.source), fields[12]);
+  copy_text(entry.label, sizeof(entry.label), fields[13]);
+  if (!entry.label[0]) {
+    if (entry.airport_ident[0]) {
+      std::snprintf(entry.label, sizeof(entry.label), "%s %s", entry.airport_ident,
+                    service_name(entry.service));
+    } else {
+      copy_text(entry.label, sizeof(entry.label), service_name(entry.service));
+    }
+  }
+  if (entry.service == Service::unknown) entry.service = classify_service(entry.label);
+  if (!valid_entry(entry)) return Parse::malformed;
+  *output = entry;
+  return Parse::ok;
+}
+
+Parse parse_legacy(char* line, CatalogEntry* output) {
+  CatalogEntry entry{};
+  if (std::sscanf(line, "ATC %" SCNd32 " %" SCNd32 " %" SCNu32 " %39[^\n]",
+                  &entry.latitude_e7, &entry.longitude_e7,
+                  &entry.frequency_hz, entry.label) != 4)
+    return Parse::malformed;
+  entry.channel_frequency_hz = entry.frequency_hz;
+  entry.channel_spacing_hz = 0;  // Legacy formats do not identify channel spacing.
+  entry.service = classify_service(entry.label);
+  entry.source_class = SourceClass::official;
+  copy_text(entry.source, sizeof(entry.source), "FAA");
   if (!valid_entry(entry)) return Parse::malformed;
   *output = entry;
   return Parse::ok;
@@ -203,40 +291,85 @@ const char* service_name(Service service) {
     case Service::approach: return "APPROACH";
     case Service::departure: return "DEPARTURE";
     case Service::center: return "CENTER";
+    case Service::clearance: return "CLEARANCE";
     case Service::atis: return "ATIS";
-    case Service::awos: return "AWOS";
+    case Service::awos: return "WEATHER";
     case Service::ctaf: return "CTAF";
     case Service::unicom: return "UNICOM";
-    case Service::clearance: return "CLEARANCE";
     case Service::emergency: return "EMERGENCY";
+    case Service::afis: return "AFIS";
+    case Service::flight_information: return "FLIGHT INFO";
+    case Service::flight_service: return "FLIGHT SERVICE";
+    case Service::radio: return "RADIO";
+    case Service::other: return "OTHER";
     case Service::unknown: break;
   }
-  return "AIRBAND";
+  return "UNKNOWN";
 }
 
 Service classify_service(const char* label) {
   if (contains_word(label, "TOWER") || contains_word(label, "TWR"))
     return Service::tower;
-  if (contains_word(label, "GROUND") || contains_word(label, "GND"))
+  if (contains_word(label, "GROUND") || contains_word(label, "GND") ||
+      contains_word(label, "GRD") || contains_word(label, "GMC") ||
+      contains_word(label, "SMC"))
     return Service::ground;
-  if (contains_word(label, "APPROACH") || contains_word(label, "APP"))
+  if (contains_word(label, "APPROACH") || contains_word(label, "APCH") ||
+      contains_word(label, "APPR") || contains_word(label, "APP") ||
+      contains_word(label, "TRACON") || contains_word(label, "TACC") ||
+      contains_word(label, "ARRIVAL") || contains_word(label, "ARR") ||
+      contains_word(label, "DIRECTOR") || contains_word(label, "TERMINAL") ||
+      contains_word(label, "TCA"))
     return Service::approach;
-  if (contains_word(label, "DEPARTURE") || contains_word(label, "DEP"))
+  if (contains_word(label, "DEPARTURE") || contains_word(label, "DEPT") ||
+      contains_word(label, "DEP"))
     return Service::departure;
-  if (contains_word(label, "CENTER") || contains_word(label, "ARTCC") ||
+  if (contains_word(label, "CENTER") || contains_word(label, "CENTRE") ||
+      contains_word(label, "CNTR") || contains_word(label, "CTR") ||
+      contains_word(label, "ARTCC") || contains_word(label, "ARTC") ||
       contains_word(label, "ACC"))
     return Service::center;
-  if (contains_word(label, "ATIS")) return Service::atis;
-  if (contains_word(label, "AWOS") || contains_word(label, "ASOS"))
-    return Service::awos;
-  if (contains_word(label, "CTAF")) return Service::ctaf;
-  if (contains_word(label, "UNICOM")) return Service::unicom;
   if (contains_word(label, "CLEARANCE") || contains_word(label, "CLNC") ||
-      contains_word(label, "DELIVERY"))
+      contains_word(label, "CLD") || contains_word(label, "DELIVERY"))
     return Service::clearance;
-  if (contains_word(label, "EMERGENCY") || contains_word(label, "GUARD"))
+  if (contains_word(label, "ATIS")) return Service::atis;
+  if (contains_word(label, "AWOS") || contains_word(label, "ASOS") ||
+      contains_word(label, "AWIB") || contains_word(label, "AWIS"))
+    return Service::awos;
+  if (contains_word(label, "CTAF") || contains_word(label, "ATF") ||
+      contains_word(label, "ADVISORY") || contains_word(label, "TRAFFIC"))
+    return Service::ctaf;
+  if (contains_word(label, "UNICOM") || contains_word(label, "UNIC") ||
+      contains_word(label, "MULTICOM"))
+    return Service::unicom;
+  if (contains_word(label, "EMERGENCY") || contains_word(label, "EMERG") ||
+      contains_word(label, "GUARD"))
     return Service::emergency;
+  if (contains_word(label, "AFIS")) return Service::afis;
+  if (contains_word(label, "FLIGHT INFO") || contains_word(label, "FIS") ||
+      contains_word(label, "FIC") || contains_word(label, "FIA") ||
+      contains_word(label, "INFORMATION") || contains_word(label, "INFO"))
+    return Service::flight_information;
+  if (contains_word(label, "FSS") || contains_word(label, "RCO") ||
+      contains_word(label, "RFSS"))
+    return Service::flight_service;
+  if (contains_word(label, "RADIO") || contains_word(label, "RDO"))
+    return Service::radio;
+  if (contains_word(label, "CLRN") || contains_word(label, "CLR"))
+    return Service::clearance;
   return Service::unknown;
+}
+
+bool is_controlled_service(Service service) {
+  return service == Service::tower || service == Service::ground ||
+         service == Service::approach || service == Service::departure ||
+         service == Service::center || service == Service::clearance;
+}
+
+bool is_advisory_service(Service service) {
+  return service == Service::ctaf || service == Service::unicom ||
+         service == Service::afis || service == Service::flight_information ||
+         service == Service::flight_service || service == Service::radio;
 }
 
 const char* source_class_name(SourceClass source_class) {
@@ -330,13 +463,14 @@ bool Catalog::load_from(LineSource& source, const Location& location) {
     return false;
   }
   if (header > 0 && line[header - 1] == '\r') line[header - 1] = '\0';
+  const bool v3 = std::strcmp(line, "ORCAIR3") == 0;
   const bool v2 = std::strcmp(line, "ORCAIR2") == 0;
   const bool legacy = std::strcmp(line, "ORCCAT1") == 0;
-  if (!v2 && !legacy) {
+  if (!v3 && !v2 && !legacy) {
     result_ = LoadResult::bad_header;
     return false;
   }
-  global_schema_ = v2;
+  global_schema_ = v3 || v2;
   size_t rows_seen = 0;
   size_t rows_readable = 0;
 
@@ -349,7 +483,7 @@ bool Catalog::load_from(LineSource& source, const Location& location) {
     CatalogEntry entry{};
     bool parsed = false;
     bool far = false;
-    if (v2) {
+    if (v3 || v2) {
       // Once the table is full a row can only matter if it beats the current worst entry.
       double limit = location.radius_nm != 0 ? static_cast<double>(location.radius_nm) : 1.0e9;
       if (count_ >= kCapacity && static_cast<double>(worst_nm_) < limit)
@@ -358,16 +492,12 @@ bool Catalog::load_from(LineSource& source, const Location& location) {
       prefilter.active = true;
       prefilter.latitude_e7 = location.latitude_e7;
       prefilter.limit_nm = limit;
-      const Parse result = parse_v2(line, &entry, prefilter);
+      const Parse result = v3 ? parse_v3(line, &entry, prefilter)
+                              : parse_v2(line, &entry, prefilter);
       parsed = result == Parse::ok;
       far = result == Parse::far;
-    } else if (std::sscanf(line, "ATC %" SCNd32 " %" SCNd32 " %" SCNu32 " %39[^\n]",
-                           &entry.latitude_e7, &entry.longitude_e7,
-                           &entry.frequency_hz, entry.label) == 4) {
-      entry.service = classify_service(entry.label);
-      entry.source_class = SourceClass::official;
-      copy_text(entry.source, sizeof(entry.source), "FAA");
-      parsed = valid_entry(entry);
+    } else {
+      parsed = parse_legacy(line, &entry) == Parse::ok;
     }
     ++rows_seen;
     if (far) {
@@ -382,6 +512,8 @@ bool Catalog::load_from(LineSource& source, const Location& location) {
       continue;
     }
     ++rows_readable;
+    if (location.controlled_only && !is_controlled_service(entry.service)) continue;
+    if (location.advisory_only && !is_advisory_service(entry.service)) continue;
     entry.distance_nm = location.configured
                             ? distance_nm(location.latitude_e7, location.longitude_e7,
                                           entry.latitude_e7, entry.longitude_e7)
@@ -399,6 +531,32 @@ bool Catalog::load_from(LineSource& source, const Location& location) {
   return loaded_;
 }
 
+LoadResult Catalog::validate_from(LineSource& source) {
+  char line[kLineCapacity]{};
+  const int header = source.read_line(line, sizeof(line));
+  if (header < 0) return LoadResult::bad_header;
+  if (header > 0 && line[header - 1] == '\r') line[header - 1] = '\0';
+  const bool v3 = std::strcmp(line, "ORCAIR3") == 0;
+  const bool v2 = std::strcmp(line, "ORCAIR2") == 0;
+  const bool legacy = std::strcmp(line, "ORCCAT1") == 0;
+  if (!v3 && !v2 && !legacy) return LoadResult::bad_header;
+
+  size_t rows_seen = 0;
+  while (rows_seen < kUnsupportedProbeRows) {
+    const int size = source.read_line(line, sizeof(line));
+    if (size < 0) break;
+    if (size == 0) continue;
+    if (line[size - 1] == '\r') line[size - 1] = '\0';
+    CatalogEntry entry{};
+    const Parse parsed = v3 ? parse_v3(line, &entry, Prefilter{})
+                       : v2 ? parse_v2(line, &entry, Prefilter{})
+                            : parse_legacy(line, &entry);
+    if (parsed == Parse::ok) return LoadResult::ok;
+    ++rows_seen;
+  }
+  return LoadResult::unsupported_rows;
+}
+
 size_t Catalog::make_bank(BankEntry* output, size_t capacity) const {
   if (!location_configured_ || !output || capacity == 0) return 0;
   size_t count = 0;
@@ -409,6 +567,8 @@ size_t Catalog::make_bank(BankEntry* output, size_t capacity) const {
       duplicate |= output[j].frequency_hz == source.frequency_hz;
     if (duplicate) continue;
     output[count].frequency_hz = source.frequency_hz;
+    output[count].channel_frequency_hz = source.channel_frequency_hz;
+    output[count].channel_spacing_hz = source.channel_spacing_hz;
     output[count].distance_nm = source.distance_nm;
     std::strncpy(output[count].label, source.label, sizeof(output[count].label) - 1);
     ++count;
@@ -436,7 +596,14 @@ bool Catalog::self_check() {
          classify_service("PORTLAND ATIS") == Service::atis &&
          classify_service("REGIONAL ASOS") == Service::awos &&
          classify_service("SINGAPORE DELIVERY") == Service::clearance &&
+         classify_service("MINNEAPOLIS CNTR") == Service::center &&
+         classify_service("AERODROME FLIGHT INFORMATION AFIS") == Service::afis &&
+         classify_service("NAURU RADIO") == Service::radio &&
          classify_service("SOMETHING") == Service::unknown &&
+         is_controlled_service(Service::tower) &&
+         is_controlled_service(Service::center) &&
+         !is_controlled_service(Service::ctaf) &&
+         is_advisory_service(Service::ctaf) &&
          parse_source_class("OFFICIAL") == SourceClass::official &&
          parse_source_class("COMMUNITY") == SourceClass::community &&
          std::strcmp(source_class_name(SourceClass::licensed), "LICENSED") == 0 &&

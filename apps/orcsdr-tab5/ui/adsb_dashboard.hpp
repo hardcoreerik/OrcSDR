@@ -24,7 +24,9 @@ struct Settings {
   int32_t latitude_e7 = 0;
   int32_t longitude_e7 = 0;
   uint16_t radar_range_nm = kDefaultRadarRangeNm;
-  uint32_t atc_frequency_hz = 0;
+  uint32_t atc_frequency_hz = 0;          // Actual RF carrier.
+  uint32_t atc_channel_frequency_hz = 0;  // Published channel designator.
+  uint32_t atc_channel_spacing_hz = 0;    // 25000, 8333, or 0 if unknown.
   int16_t gain_tenth_db = 0;
   bool gain_supported = false;
   bool gain_auto_supported = false;
@@ -66,7 +68,13 @@ struct Snapshot {
   uint32_t usb_overruns = 0;
   uint32_t consumer_drops = 0;
   bool faa_aircraft_installed = false;
-  bool faa_aviation_installed = false;
+  bool aviation_catalog_ready = false;
+  bool aviation_catalog_repair_required = false;
+  bool aviation_download_busy = false;
+  uint8_t aviation_download_progress_percent = 0;
+  char aviation_download_message[80]{};
+  bool wifi_connected = false;
+  bool sd_ready = false;
   bool sound_enabled = true;
   uint8_t visible_count = 0;
   uint8_t aircraft_count = 0;
@@ -78,6 +86,8 @@ enum class Action : uint8_t {
   gain_auto,
   gain_tenth_db,
   open_data_settings,
+  open_location_settings,
+  atc_data_download,
   atc_listen,
   atc_resume,
   exit

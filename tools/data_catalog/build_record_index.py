@@ -16,7 +16,8 @@ from pathlib import Path
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--pack", required=True,
-                        choices=("faa_aviation", "noaa_weather", "fcc_broadcast"))
+                        choices=("noaa_weather", "fcc_broadcast"),
+                        help="generic ORCCAT1 records only; aviation must use the ORCAIR3/FAA aviation builders")
     parser.add_argument("--input", type=Path, required=True, help="curated source CSV")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--field", action="append", required=True,

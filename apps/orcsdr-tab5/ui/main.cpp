@@ -2118,7 +2118,13 @@ void publish_adsb_snapshot(uint32_t now) {
   static uint32_t last_state_revision = UINT32_MAX;
   static float published_rate = -1;
   static bool last_faa_aircraft_installed = false;
-  static bool last_faa_aviation_installed = false;
+  static bool last_aviation_catalog_ready = false;
+  static bool last_aviation_catalog_repair_required = false;
+  static bool last_aviation_download_busy = false;
+  static bool last_wifi_connected = false;
+  static bool last_sd_ready = false;
+  static uint8_t last_aviation_download_progress = UINT8_MAX;
+  static char last_aviation_catalog_message[80]{};
   static uint32_t ui_revision = 0;
   if (now - last_sample_ms < 1000u) return;
 
@@ -2128,12 +2134,29 @@ void publish_adsb_snapshot(uint32_t now) {
                              static_cast<float>(now - last_sample_ms);
   const auto catalog_state = orcsdr::catalog::state();
   const bool faa_aircraft_installed = catalog_state.packs[0].installed;
-  const bool faa_aviation_installed = catalog_state.packs[1].installed;
+  const bool aviation_catalog_ready = catalog_state.packs[1].installed;
+  const bool aviation_catalog_repair_required =
+      strcmp(catalog_state.packs[1].status, "REPAIR REQUIRED") == 0;
+  const bool aviation_download_busy = catalog_state.busy && catalog_state.pack_index == 1 &&
+      (catalog_state.operation == orcsdr::catalog::Operation::install ||
+       catalog_state.operation == orcsdr::catalog::Operation::check_install);
+  const uint8_t aviation_download_progress = aviation_download_busy
+      ? catalog_state.progress_percent : 0;
+  const bool wifi_connected = orcsdr::wifi::connected();
+  const bool sd_ready = g_sd_ready;
   last_sample_messages = messages;
   last_sample_ms = now;
+  const bool catalog_message_changed =
+      strncmp(last_aviation_catalog_message, catalog_state.message,
+              sizeof(last_aviation_catalog_message)) != 0;
   if (state_revision == last_state_revision && fabsf(message_rate - published_rate) < 0.05f &&
       faa_aircraft_installed == last_faa_aircraft_installed &&
-      faa_aviation_installed == last_faa_aviation_installed)
+      aviation_catalog_ready == last_aviation_catalog_ready &&
+      aviation_catalog_repair_required == last_aviation_catalog_repair_required &&
+      aviation_download_busy == last_aviation_download_busy &&
+      aviation_download_progress == last_aviation_download_progress &&
+      wifi_connected == last_wifi_connected && sd_ready == last_sd_ready &&
+      !catalog_message_changed)
     return;
 
   orcsdr::adsb::Snapshot snapshot{};
@@ -2171,13 +2194,27 @@ void publish_adsb_snapshot(uint32_t now) {
   snapshot.usb_overruns = adsb_metrics.overruns;
   snapshot.consumer_drops = adsb_metrics.consumer_drops;
   snapshot.faa_aircraft_installed = faa_aircraft_installed;
-  snapshot.faa_aviation_installed = faa_aviation_installed;
+  snapshot.aviation_catalog_ready = aviation_catalog_ready;
+  snapshot.aviation_catalog_repair_required = aviation_catalog_repair_required;
+  snapshot.aviation_download_busy = aviation_download_busy;
+  snapshot.aviation_download_progress_percent = aviation_download_progress;
+  strlcpy(snapshot.aviation_download_message, catalog_state.message,
+          sizeof(snapshot.aviation_download_message));
+  snapshot.wifi_connected = wifi_connected;
+  snapshot.sd_ready = sd_ready;
   snapshot.sound_enabled = rtl_audio_user_enabled.load(std::memory_order_relaxed);
   snapshot.revision = ++ui_revision;
   last_state_revision = state_revision;
   published_rate = message_rate;
   last_faa_aircraft_installed = faa_aircraft_installed;
-  last_faa_aviation_installed = faa_aviation_installed;
+  last_aviation_catalog_ready = aviation_catalog_ready;
+  last_aviation_catalog_repair_required = aviation_catalog_repair_required;
+  last_aviation_download_busy = aviation_download_busy;
+  last_aviation_download_progress = aviation_download_progress;
+  last_wifi_connected = wifi_connected;
+  last_sd_ready = sd_ready;
+  strlcpy(last_aviation_catalog_message, catalog_state.message,
+          sizeof(last_aviation_catalog_message));
   orcsdr::adsb::set_live_snapshot(snapshot);
 }
 
@@ -2593,6 +2630,8 @@ bool airband_tune_hook(uint32_t frequency_hz);
 void airband_home_hook();
 void airband_settings_hook();
 void airband_location_settings_hook();
+void airband_download_data_hook();
+bool start_aviation_data_install();
 bool airband_gain_hook(const orcsdr::receiver_controls::Action& action);
 void airband_filter_hook(uint32_t bandwidth_hz);
 void airband_scope_span_hook(int direction);
@@ -4162,12 +4201,16 @@ void select_lora_channel(size_t region_index, uint16_t slot) {
 
 void refresh_adsb_atc_preset() {
   adsb_settings.atc_frequency_hz = 0;
+  adsb_settings.atc_channel_frequency_hz = 0;
+  adsb_settings.atc_channel_spacing_hz = 0;
   adsb_settings.atc_label[0] = '\0';
   orcsdr::atc::Preset preset{};
   if (!adsb_settings.location_configured || g_sd_fs == nullptr ||
       !orcsdr::atc::load(g_sd_fs) ||
       !orcsdr::atc::nearest(adsb_settings.latitude_e7, adsb_settings.longitude_e7, &preset)) return;
   adsb_settings.atc_frequency_hz = preset.frequency_hz;
+  adsb_settings.atc_channel_frequency_hz = preset.channel_frequency_hz;
+  adsb_settings.atc_channel_spacing_hz = preset.channel_spacing_hz;
   strlcpy(adsb_settings.atc_label, preset.label, sizeof(adsb_settings.atc_label));
 }
 
@@ -6071,6 +6114,24 @@ orcsdr::airband::LiveState airband_live_state() {
   orcsdr::airband::LiveState live{};
   live.now_ms = millis();
   live.frequency_hz = rtl_ui_frequency_hz;
+  if (adsb_atc_listening && rtl_ui_band == RtlBand::airband) {
+    live.channel_frequency_hz = adsb_settings.atc_channel_frequency_hz;
+    live.channel_spacing_hz = adsb_settings.atc_channel_spacing_hz;
+  }
+  const auto aviation_catalog_state = orcsdr::catalog::state();
+  live.aviation_catalog_installed = aviation_catalog_state.packs[1].installed;
+  live.aviation_catalog_repair_required =
+      strcmp(aviation_catalog_state.packs[1].status, "REPAIR REQUIRED") == 0;
+  live.aviation_download_busy = aviation_catalog_state.busy &&
+      aviation_catalog_state.pack_index == 1 &&
+      (aviation_catalog_state.operation == orcsdr::catalog::Operation::install ||
+       aviation_catalog_state.operation == orcsdr::catalog::Operation::check_install);
+  live.aviation_download_progress_percent = live.aviation_download_busy
+      ? aviation_catalog_state.progress_percent : 0;
+  strlcpy(live.aviation_download_message, aviation_catalog_state.message,
+          sizeof(live.aviation_download_message));
+  live.wifi_connected = orcsdr::wifi::connected();
+  live.sd_ready = g_sd_ready;
   live.channel_db = orcsdr::airband::carrier_level_db(rtl_audio.dc);
   live.receiver_running =
       rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running;
@@ -6173,10 +6234,18 @@ bool airband_tune_hook(uint32_t frequency_hz) {
   return queue_local_rtl_listen(RtlBand::airband, frequency_hz, false);
 }
 
-void airband_home_hook() { show_home(); }
+void airband_home_hook() {
+  if (adsb_atc_listening) {
+    adsb_atc_listening = false;
+    orcsdr::adsb::set_atc_listening(false, orcsdr::adsb::atc_frequency_hz());
+    if (queue_local_rtl_listen(RtlBand::adsb, kAdsbDefaultHz, false)) return;
+  }
+  show_home();
+}
 void airband_settings_hook() {
   open_global_settings(orcsdr::settings::Section::radio_defaults);
 }
+void airband_download_data_hook() { (void)start_aviation_data_install(); }
 void airband_location_settings_hook() {
   open_global_settings(orcsdr::settings::Section::location_adsb);
 }
@@ -6810,8 +6879,9 @@ void draw_sdr_screen(RtlBand band, uint32_t frequency_hz, uint8_t volume) {
     resume_rtl_speaker();
     orcsdr::airband::configure(
         {airband_tune_hook, airband_home_hook, airband_settings_hook,
-         airband_location_settings_hook, airband_gain_hook, airband_filter_hook,
-         airband_scope_span_hook, airband_scope_span_set_hook});
+         airband_location_settings_hook, airband_download_data_hook,
+         airband_gain_hook, airband_filter_hook, airband_scope_span_hook,
+         airband_scope_span_set_hook});
     orcsdr::airband::enter(airband_live_state());
     orcsdr::screens::finish_transition();
     return;
@@ -9763,6 +9833,25 @@ void resume_deferred_radio() {
 
 bool pause_radio_for_catalog() { return pause_radio_for_io(catalog_radio_paused); }
 void resume_radio_after_catalog() { resume_radio_after_io(catalog_radio_paused); }
+
+bool start_aviation_data_install() {
+  if (orcsdr::catalog::state().busy) return false;
+  if (!ensure_tab5_sd() || g_sd_fs == nullptr) {
+    open_global_settings(orcsdr::settings::Section::data_maps);
+    return false;
+  }
+  orcsdr::catalog::begin(g_sd_fs, orcsdr::storage::free_bytes());
+  if (!orcsdr::wifi::connected()) {
+    open_global_settings(orcsdr::settings::Section::data_maps);
+    return false;
+  }
+  if (!pause_radio_for_catalog() || !orcsdr::catalog::request_aviation_install()) {
+    resume_radio_after_catalog();
+    return false;
+  }
+  Serial.println("ORC_AVIATION_DATA_INSTALL_STARTED source=SIGNED_CATALOG pack=aviation");
+  return true;
+}
 
 void schedule_wifi_reconnect(const char* why) {
   if (!settings_wifi_power_enabled || !wifi_auto_reconnect_armed || !wifi_profile_count) return;
@@ -14186,6 +14275,22 @@ void handle_global_settings_action(const orcsdr::settings::Action& action) {
       }
       update_global_settings();
       break;
+    case orcsdr::settings::ActionKind::catalog_install_latest:
+      if (action.value == 1) {
+        (void)start_aviation_data_install();
+      } else if (orcsdr::catalog::state().busy || !ensure_tab5_sd() ||
+                 !orcsdr::wifi::connected()) {
+        Serial.println("ORC_CATALOG_INSTALL_LATEST_REJECTED");
+      } else {
+        orcsdr::catalog::begin(g_sd_fs, orcsdr::storage::free_bytes());
+        if (!pause_radio_for_catalog() ||
+            !orcsdr::catalog::request_install_latest(static_cast<uint8_t>(action.value))) {
+          resume_radio_after_catalog();
+          Serial.println("ORC_CATALOG_INSTALL_LATEST_REJECTED");
+        }
+      }
+      update_global_settings();
+      break;
     case orcsdr::settings::ActionKind::catalog_remove:
       if (!orcsdr::catalog::request_remove(static_cast<uint8_t>(action.value)))
         Serial.println("ORC_CATALOG_REMOVE_REJECTED");
@@ -16660,14 +16765,22 @@ void handle_sdr_touch(int32_t x, int32_t y) {
                     gain, esp_rtl_sdr_err_to_name(result));
     } else if (action == orcsdr::adsb::Action::open_data_settings) {
       open_global_settings(orcsdr::settings::Section::data_maps);
+    } else if (action == orcsdr::adsb::Action::open_location_settings) {
+      open_global_settings(orcsdr::settings::Section::location_adsb);
+    } else if (action == orcsdr::adsb::Action::atc_data_download) {
+      (void)start_aviation_data_install();
     } else if (action == orcsdr::adsb::Action::exit) {
       show_home();
     } else if (action == orcsdr::adsb::Action::atc_listen) {
-      const uint32_t frequency_hz = orcsdr::adsb::atc_frequency_hz();
-      if (frequency_hz == 0) return;
+      const uint32_t preset_frequency_hz = orcsdr::adsb::atc_frequency_hz();
+      const uint32_t frequency_hz = preset_frequency_hz
+          ? preset_frequency_hz : orcsdr::airband::default_frequency();
       adsb_atc_listening = true;
-      orcsdr::adsb::set_atc_listening(true, frequency_hz);
-      queue_local_rtl_listen(RtlBand::browse, frequency_hz, false);
+      orcsdr::adsb::set_atc_listening(true, preset_frequency_hz);
+      if (!queue_local_rtl_listen(RtlBand::airband, frequency_hz, false)) {
+        adsb_atc_listening = false;
+        orcsdr::adsb::set_atc_listening(false, preset_frequency_hz);
+      }
     } else if (action == orcsdr::adsb::Action::atc_resume) {
       adsb_atc_listening = false;
       orcsdr::adsb::set_atc_listening(false, orcsdr::adsb::atc_frequency_hz());
@@ -21085,6 +21198,8 @@ void loop() {
     if (catalog_was_busy && !catalog_state.busy && g_sd_fs != nullptr) {
       orcsdr::maps::rescan();
       refresh_adsb_atc_preset();
+      if (rtl_ui_band == RtlBand::airband && orcsdr::airband::active())
+        orcsdr::airband::serial_action("RELOAD", false, 0, airband_live_state());
       resume_radio_after_catalog();
     }
     catalog_was_busy = catalog_state.busy;

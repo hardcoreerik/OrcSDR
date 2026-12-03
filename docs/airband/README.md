@@ -14,9 +14,10 @@ queries, and future location-aware radio databases.
 
 If no receiver location is configured, Airband still supports manual tuning,
 full-band scanning, and one-touch 121.500 MHz guard reception. Airport-bank
-scanning and database-derived airport/controller labels are disabled until a
-location is set. This prevents a national or global database from presenting
-an arbitrary frequency record as if it were local RF identity.
+scanning and nearby-airport labels are disabled until a location is set.
+Worldwide aviation data is installed independently of location; if it is
+missing or incompatible, the Airports and Setup screens offer direct Wi-Fi
+download/repair to the Tab5 SD card.
 
 ## Dashboard tabs
 
@@ -126,14 +127,21 @@ OrcSDR also reads the legacy U.S. path for backward compatibility:
 /orcsdr/data/faa_aviation.idx
 ~~~
 
-Two schemas are accepted.
+Three schemas are accepted.
 
-### ORCAIR2 — global/provenance-aware
+### ORCAIR3 — current worldwide/provenance-aware format
 
 ~~~text
-ORCAIR2
-COM<TAB>lat_e7<TAB>lon_e7<TAB>frequency_hz<TAB>service<TAB>country<TAB>airport_ident<TAB>airport_name<TAB>callsign<TAB>source_class<TAB>source_name<TAB>label
+ORCAIR3
+COM<TAB>lat_e7<TAB>lon_e7<TAB>carrier_hz<TAB>channel_hz<TAB>spacing_hz<TAB>service<TAB>country<TAB>airport_ident<TAB>airport_name<TAB>callsign<TAB>source_class<TAB>source_name<TAB>label
 ~~~
+
+`carrier_hz` is the actual RF frequency the receiver tunes.
+`channel_hz` is the published aviation channel designator shown to the user.
+`spacing_hz` is 25000, 8333, or 0 when source spacing is unknown. For 8.33
+kHz channelization, the generator maps the published 5 kHz channel designator
+to its actual 8.333 kHz carrier. Unknown/nonstandard values are preserved
+rather than guessed.
 
 Source classes are `OFFICIAL`, `LICENSED`, `COMMUNITY`, `USER`, `DERIVED`, or
 `UNKNOWN`. They describe provenance; they are not a claim that the currently
@@ -141,10 +149,23 @@ heard RF transmission was positively identified.
 
 `tools/data_catalog/build_ourairports_aviation_index.py` converts the public-
 domain OurAirports `airports.csv` and `airport-frequencies.csv` exports into
-ORCAIR2 country, region, or radius-limited packs. OurAirports records are
-marked `COMMUNITY`. Official national AIP/eAIP importers can emit the same
+ORCAIR3 worldwide, country, region, or radius-limited packs. OurAirports records
+are marked `COMMUNITY`. Official national AIP/eAIP importers can emit the same
 schema as `OFFICIAL`, allowing authoritative records to enrich or replace the
 baseline without changing the firmware data model.
+
+The December 2, 2026 worldwide snapshot contains 27,791 VHF communication
+records across 11,127 airports and 236 countries. The service classifier
+identifies 6,152 airports with at least one controlled-service candidate
+(tower, ground, approach, departure, center or clearance), across 221 countries.
+This is a community data classification, not a verified count of every
+operational ATC airport.
+
+### ORCAIR2 — legacy global format
+
+Older ORCAIR2 files contain a single `frequency_hz` field. They remain readable,
+but cannot distinguish an 8.33 kHz published channel designator from its RF
+carrier. New releases should use ORCAIR3.
 
 ### ORCCAT1 — legacy FAA compatibility
 
@@ -153,8 +174,9 @@ ORCCAT1
 ATC <latitude_e7> <longitude_e7> <frequency_hz> <label>
 ~~~
 
-Legacy rows are treated as official FAA provenance. Existing packs continue to
-work unchanged.
+Only coordinate-bearing ATC rows are accepted as aviation data. The generic
+ORCCAT1 JSON record index is not an aviation catalog and is rejected. Existing
+valid FAA-style packs continue to work unchanged.
 
 ## Database identity versus measured RF
 
@@ -234,8 +256,10 @@ far-row rejection. `tests/test_data_catalog.py` covers the ORCAIR2 generator.
   and held on 121.875 MHz at 6 to 9 dB SNR.
 - Location: with none configured nothing is read from the SD card and no
   "nearby" airport or label is shown. With a test location set, the worldwide
-  OurAirports pack (27,758 records, 3.2 MB) yields 32/29/13 entries at 100/50/25
-  nm and 32 with no radius; database matches (e.g. `KEUG`) appear only on
+  OurAirports pack (27,791 records, 3.49 MB) yields 32/29/13 entries at 100/50/25
+  nm and 32 with no radius; the December 2, 2026 snapshot covers 11,127 airports
+  with VHF records, including 6,152 controlled-service candidates; database matches
+  (e.g. `KEUG`) appear only on
   catalog frequencies and never on others.
 - Leaving for Home, FM, AM and Shortwave and re-entering Airband releases and
   reacquires the receiver with no crash; heap and DMA minimums stayed flat.
@@ -256,8 +280,11 @@ over the noise, so antenna placement still matters.
 - Loading a worldwide pack takes about 2.5 to 3 seconds on the UI thread (it
   runs when Airband is entered with a location, when the radius changes, and
   on Reload). It is bounded in memory (32 entries) but not yet off-thread.
-- The FAA record-index pack installed by Data & Maps has no coordinates and is
-  reported as an unsupported format; an ORCAIR2 `aviation.idx` is required for
-  nearby-airport features. There is no published ORCAIR2 pack yet.
+- The generic ORCCAT1 record-index pack is not an aviation catalog: it has no
+  coordinate-bearing ATC rows and is rejected by the AirBand parser. The
+  installer now validates aviation content, marks incompatible files for
+  repair, and offers direct download to the Tab5 SD card. The ORCAIR3 worldwide
+  runtime/source artifacts are generated in this branch; publishing them in the
+  signed catalog remains a release step.
 - Opening the ADS-B dashboard on the bench can reset the device through the
   task watchdog; this reproduces on `main` and is tracked in issue 131.

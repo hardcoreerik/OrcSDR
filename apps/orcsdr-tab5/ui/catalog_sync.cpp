@@ -1,5 +1,6 @@
 #include "catalog_sync.hpp"
 #include "p25_config.hpp"
+#include "airband_catalog.hpp"
 
 #include "wifi_service.hpp"
 #include <esp_crt_bundle.h>
@@ -69,7 +70,7 @@ uint8_t g_requested_pack = 0;
 constexpr const char* kIds[kBuiltInPackCount] = {
     "faa_aircraft", "aviation", "noaa_weather", "fcc_broadcast", "lane_county_map"};
 constexpr const char* kTitles[kBuiltInPackCount] = {
-    "FAA AIRCRAFT", "AVIATION / ATC", "NOAA WEATHER", "FCC FM / AM", "REGIONAL MAP (LEGACY)"};
+    "FAA AIRCRAFT", "WORLDWIDE AVIATION", "NOAA WEATHER", "FCC FM / AM", "REGIONAL MAP (LEGACY)"};
 
 int pack_index(const char* id) {
   if (id == nullptr) return -1;
@@ -169,22 +170,39 @@ void refresh_installed() {
       heap_caps_malloc(sizeof(Pack) * kPackCount, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (!packs) return;
   bool installed[kPackCount]{};
+  bool invalid[kPackCount]{};
   bool update_available[kPackCount]{};
   portENTER_CRITICAL(&g_lock);
   std::copy(g_packs, g_packs + kPackCount, packs);
   portEXIT_CRITICAL(&g_lock);
   for (uint8_t i = 0; i < kPackCount; ++i) {
     const auto& pack = packs[i];
-    installed[i] = pack.available && pack.runtime.destination[0] &&
-                   g_fs->exists(pack.runtime.destination);
+    if (!pack.available || !pack.runtime.destination[0]) continue;
+    const char* installed_path = nullptr;
+    const char* candidates[2] = {pack.runtime.destination, nullptr};
+    if (i == 1) candidates[1] = orcsdr::airband::kLegacyCatalogPath;
+    for (const char* candidate : candidates) {
+      if (!candidate || !g_fs->exists(candidate)) continue;
+      bool usable = true;
+      if (i == 1)
+        usable = orcsdr::airband::Catalog::validate_file(g_fs, candidate) ==
+                 orcsdr::airband::LoadResult::ok;
+      if (!usable) {
+        invalid[i] = true;
+        continue;
+      }
+      installed[i] = true;
+      installed_path = candidate;
+      break;
+    }
     if (installed[i] && pack.p25_profile) {
       char version_path[112]{};
-      snprintf(version_path, sizeof(version_path), "%s.ver", pack.runtime.destination);
+      snprintf(version_path, sizeof(version_path), "%.95s.ver", installed_path);
       installed[i] = g_fs->exists(version_path);
     }
     if (installed[i]) {
       char version_path[112]{}, local[sizeof(pack.version)]{};
-      snprintf(version_path, sizeof(version_path), "%s.ver", pack.runtime.destination);
+      snprintf(version_path, sizeof(version_path), "%.95s.ver", installed_path);
       File version = g_fs->open(version_path, FILE_READ);
       if (version) {
         const size_t used = version.readBytesUntil('\n', local, sizeof(local) - 1);
@@ -202,7 +220,9 @@ void refresh_installed() {
     view.installed = installed[i];
     view.update_available = update_available[i];
     if (view.installed && !view.update_available) strlcpy(view.status, "INSTALLED", sizeof(view.status));
-    if (!view.installed && packs[i].available) strlcpy(view.status, "AVAILABLE", sizeof(view.status));
+    else if (view.installed && view.update_available) strlcpy(view.status, "UPDATE AVAILABLE", sizeof(view.status));
+    else if (i == 1 && invalid[i]) strlcpy(view.status, "REPAIR REQUIRED", sizeof(view.status));
+    else if (!view.installed && packs[i].available) strlcpy(view.status, "AVAILABLE", sizeof(view.status));
   }
   portEXIT_CRITICAL(&g_lock);
   heap_caps_free(packs);
@@ -368,6 +388,7 @@ bool parse_manifest(const uint8_t* data, size_t size) {
           !safe_text(cJSON_GetObjectItemCaseSensitive(node, "source_date"), views[index].source_date,
                      sizeof(views[index].source_date))) break;
       parsed[index].available = true;
+      views[index].available = true;
       parsed[index].p25_profile = p25_profile;
       strlcpy(parsed[index].version, views[index].version, sizeof(parsed[index].version));
       seen[index] = true;
@@ -497,8 +518,8 @@ bool download_artifact(const Artifact& artifact, uint8_t pack_index,
   bool schema_ok = artifact.archive
       ? (memcmp(header, "PK\003\004", 4) == 0 || memcmp(header, "PK\005\006", 4) == 0)
       : pack_index == 0 ? memcmp(header, "ORCADSB1", 8) == 0
-      : pack_index == 1 ? (memcmp(header, "ORCAIR2\n", 8) == 0 ||
-                           memcmp(header, "ORCCAT1\n", 8) == 0)
+      : pack_index == 1 ? (orcsdr::airband::Catalog::validate_file(g_fs, temporary) ==
+                           orcsdr::airband::LoadResult::ok)
       : pack_index == 4 ? memcmp(header, "ORCMAP1\n", 8) == 0
                         : memcmp(header, "ORCCAT1\n", 8) == 0;
   if (!artifact.archive && g_packs[pack_index].p25_profile) {
@@ -566,6 +587,69 @@ bool activate_pack(const Pack& pack) {
   return true;
 }
 
+bool install_pack(uint8_t pack_index) {
+  if (pack_index >= kPackCount || !g_packs[pack_index].available) {
+    set_message("Selected data pack is not available in the signed catalog");
+    return false;
+  }
+  const auto& pack = g_packs[pack_index];
+  const uint64_t required = static_cast<uint64_t>(pack.runtime.bytes) + pack.archive.bytes + 2 * kChunkBytes;
+  if (g_free_bytes < required) {
+    set_message("Not enough SD space for pack");
+    return false;
+  }
+
+  bool directories_ready = true;
+  if (pack.p25_profile) {
+    char directory[80]{};
+    char version_path[112]{};
+    snprintf(directory, sizeof(directory), "%s/%s", orcsdr::p25config::kProfilesRoot,
+             g_state.packs[pack_index].id);
+    snprintf(version_path, sizeof(version_path), "%s.ver", pack.runtime.destination);
+    char backup[112]{}, temporary[112]{};
+    snprintf(backup, sizeof(backup), "%s.bak", pack.runtime.destination);
+    snprintf(temporary, sizeof(temporary), "%s.part", pack.runtime.destination);
+    orcsdr::p25config::StoreState profiles{};
+    char error[64]{};
+    directories_ready = orcsdr::p25config::refresh(*g_fs, &profiles, error, sizeof(error));
+    bool profile_known = false;
+    for (size_t i = 0; i < profiles.count; ++i)
+      profile_known |= strcmp(profiles.profiles[i].id, g_state.packs[pack_index].id) == 0;
+    const bool catalog_owned = g_fs->exists(version_path);
+    const bool profile_files = g_fs->exists(pack.runtime.destination) ||
+                               g_fs->exists(backup) || g_fs->exists(temporary);
+    if ((!catalog_owned && (profile_known || profile_files)) ||
+        (!profile_known && profiles.count >= orcsdr::p25config::kMaxProfiles))
+      directories_ready = false;
+    directories_ready = directories_ready &&
+        (g_fs->exists(orcsdr::p25config::kProfilesRoot) ||
+         g_fs->mkdir(orcsdr::p25config::kProfilesRoot)) &&
+        (g_fs->exists(directory) || g_fs->mkdir(directory));
+  }
+  set_message(directories_ready ? "Downloading runtime index"
+                                : "P25 profile slot or ID unavailable");
+  bool ok = directories_ready && download_artifact(pack.runtime, pack_index, 0, 45);
+  if (ok) {
+    set_message("Downloading source archive");
+    ok = download_artifact(pack.archive, pack_index, 45, 55);
+  }
+  if (ok) ok = activate_pack(pack);
+  if (!ok) {
+    discard_staged(pack.runtime);
+    discard_staged(pack.archive);
+  }
+  if (ok) set_message("Pack installed and verified");
+  if (ok) {
+    portENTER_CRITICAL(&g_lock);
+    auto& view = g_state.packs[pack_index];
+    view.installed = true;
+    view.update_available = false;
+    strlcpy(view.status, "INSTALLED", sizeof(view.status));
+    portEXIT_CRITICAL(&g_lock);
+  }
+  return ok;
+}
+
 void worker(void*) {
   // Catalogs are manual operations. Keep their bounded transfer buffers out
   // of the small FreeRTOS task stack and release them after each request.
@@ -579,7 +663,7 @@ void worker(void*) {
   bool ok = false;
   if (!manifest || !signature) {
     set_message("Catalog buffer allocation failed");
-  } else if (operation == Operation::check) {
+  } else if (operation == Operation::check || operation == Operation::check_install) {
     set_message("Checking signed data catalog");
     bool manifest_ok = false;
     bool signature_ok = false;
@@ -617,59 +701,9 @@ void worker(void*) {
       refresh_installed();
       ESP_LOGI(kTag, "check stage=installed_refreshed");
     }
-  } else if (operation == Operation::install && pack_index < kPackCount && g_packs[pack_index].available) {
-    const auto& pack = g_packs[pack_index];
-    const uint64_t required = static_cast<uint64_t>(pack.runtime.bytes) + pack.archive.bytes + 2 * kChunkBytes;
-    if (g_free_bytes < required) {
-      set_message("Not enough SD space for pack");
-    } else {
-      bool directories_ready = true;
-      if (pack.p25_profile) {
-        char directory[80]{};
-        char version_path[112]{};
-        snprintf(directory, sizeof(directory), "%s/%s", orcsdr::p25config::kProfilesRoot,
-                 g_state.packs[pack_index].id);
-        snprintf(version_path, sizeof(version_path), "%s.ver", pack.runtime.destination);
-        char backup[112]{}, temporary[112]{};
-        snprintf(backup, sizeof(backup), "%s.bak", pack.runtime.destination);
-        snprintf(temporary, sizeof(temporary), "%s.part", pack.runtime.destination);
-        orcsdr::p25config::StoreState profiles{};
-        char error[64]{};
-        directories_ready = orcsdr::p25config::refresh(*g_fs, &profiles, error, sizeof(error));
-        bool profile_known = false;
-        for (size_t i = 0; i < profiles.count; ++i)
-          profile_known |= strcmp(profiles.profiles[i].id,
-                                  g_state.packs[pack_index].id) == 0;
-        const bool catalog_owned = g_fs->exists(version_path);
-        const bool profile_files = g_fs->exists(pack.runtime.destination) ||
-                                   g_fs->exists(backup) || g_fs->exists(temporary);
-        if ((!catalog_owned && (profile_known || profile_files)) ||
-            (!profile_known && profiles.count >= orcsdr::p25config::kMaxProfiles))
-          directories_ready = false;
-        directories_ready = directories_ready &&
-            (g_fs->exists(orcsdr::p25config::kProfilesRoot) ||
-             g_fs->mkdir(orcsdr::p25config::kProfilesRoot)) &&
-            (g_fs->exists(directory) || g_fs->mkdir(directory));
-      }
-      set_message(directories_ready ? "Downloading runtime index"
-                                    : "P25 profile slot or ID unavailable");
-      ok = directories_ready && download_artifact(pack.runtime, pack_index, 0, 45);
-      if (ok) { set_message("Downloading source archive"); ok = download_artifact(pack.archive, pack_index, 45, 55); }
-      if (ok) ok = activate_pack(pack);
-      if (!ok) {
-        discard_staged(pack.runtime);
-        discard_staged(pack.archive);
-      }
-    }
-    set_message(ok ? "Pack installed and verified" : g_state.message);
-    if (ok) {
-      portENTER_CRITICAL(&g_lock);
-      auto& view = g_state.packs[pack_index];
-      view.installed = true;
-      view.update_available = false;
-      strlcpy(view.status, "INSTALLED", sizeof(view.status));
-      portEXIT_CRITICAL(&g_lock);
-    }
+    if (ok && operation == Operation::check_install) ok = install_pack(pack_index);
+  } else if (operation == Operation::install && pack_index < kPackCount) {
+    ok = install_pack(pack_index);
   } else if (operation == Operation::remove && pack_index < kPackCount && g_packs[pack_index].available) {
     const auto& pack = g_packs[pack_index];
     ok = true;
@@ -743,7 +777,12 @@ bool request(Operation operation, uint8_t pack_index) {
   g_requested = operation;
   g_requested_pack = pack_index;
   set_busy(operation, 0);
-  set_message(operation == Operation::check ? "Catalog check queued" : "Data operation queued");
+  portENTER_CRITICAL(&g_lock);
+  g_state.pack_index = pack_index;
+  portEXIT_CRITICAL(&g_lock);
+  set_message(operation == Operation::check ? "Catalog check queued"
+      : operation == Operation::check_install ? "Preparing signed catalog and data download"
+                                               : "Data operation queued");
   if (xTaskCreatePinnedToCoreWithCaps(worker, "catalog_sync", 32768, nullptr, 3,
                                       &g_worker, 1,
                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
@@ -770,11 +809,25 @@ void begin(orcsdr::storage::FileSystem* filesystem, uint64_t free_bytes) {
       {"/orcsdr/data/noaa_weather.idx", nullptr, nullptr},
       {"/orcsdr/data/fcc_broadcast.idx", nullptr, nullptr},
       {nullptr, nullptr, nullptr}};
+  // A power loss can leave the previous catalog under its backup name.
+  if (filesystem && g_worker == nullptr && !filesystem->exists(orcsdr::airband::kCatalogPath)) {
+    const char* backup = "/orcsdr/data/aviation.idx.bak";
+    if (orcsdr::airband::Catalog::validate_file(filesystem, backup) ==
+        orcsdr::airband::LoadResult::ok) {
+      (void)filesystem->rename(backup, orcsdr::airband::kCatalogPath);
+    }
+  }
   bool installed[kBuiltInPackCount]{};
+  bool invalid[kBuiltInPackCount]{};
   char versions[kBuiltInPackCount][sizeof(PackView::version)]{};
   for (uint8_t i = 0; filesystem != nullptr && g_worker == nullptr && i < kBuiltInPackCount; ++i) {
     for (const char* path : kOfflinePaths[i]) {
       if (path == nullptr || !filesystem->exists(path)) continue;
+      if (i == 1 && orcsdr::airband::Catalog::validate_file(filesystem, path) !=
+                        orcsdr::airband::LoadResult::ok) {
+        invalid[i] = true;
+        continue;
+      }
       installed[i] = true;
       char version_path[112]{};
       snprintf(version_path, sizeof(version_path), "%s.ver", path);
@@ -795,8 +848,19 @@ void begin(orcsdr::storage::FileSystem* filesystem, uint64_t free_bytes) {
     strlcpy(view.title, kTitles[i], sizeof(view.title));
     view.installed = installed[i];
     strlcpy(view.version, versions[i], sizeof(view.version));
-    strlcpy(view.status, installed[i] ? "INSTALLED" : "CHECK CATALOG", sizeof(view.status));
+    const char* status = installed[i] ? "INSTALLED"
+                         : invalid[i] ? "REPAIR REQUIRED"
+                         : filesystem == nullptr ? "SD CARD REQUIRED"
+                                                  : "DOWNLOAD REQUIRED";
+    strlcpy(view.status, status, sizeof(view.status));
   }
+  if (filesystem == nullptr)
+    strlcpy(g_state.message, "Insert an SD card to install aviation data", sizeof(g_state.message));
+  else if (!installed[1])
+    strlcpy(g_state.message, invalid[1]
+        ? "Installed aviation data is incompatible; download a repair pack"
+        : "Worldwide aviation data can be downloaded directly over Wi-Fi",
+        sizeof(g_state.message));
   portEXIT_CRITICAL(&g_lock);
 }
 
@@ -807,6 +871,14 @@ void poll(bool) {
 }
 bool request_check() { return request(Operation::check, 0); }
 bool request_install(uint8_t pack_index) { return request(Operation::install, pack_index); }
+bool request_install_latest(uint8_t pack_index) {
+  return request(Operation::check_install, pack_index);
+}
+bool request_aviation_install() {
+  const int index = pack_index("aviation");
+  return index >= 0 && request_install_latest(static_cast<uint8_t>(index));
+}
+
 bool request_remove(uint8_t pack_index) { return request(Operation::remove, pack_index); }
 
 State state() {

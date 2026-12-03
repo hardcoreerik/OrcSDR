@@ -10,7 +10,16 @@ namespace orcsdr::airband {
 
 struct LiveState {
   uint32_t now_ms = 0;
-  uint32_t frequency_hz = kGuardFrequencyHz;
+  uint32_t frequency_hz = kGuardFrequencyHz;          // Actual RF carrier.
+  uint32_t channel_frequency_hz = 0;                  // Published channel designator.
+  uint32_t channel_spacing_hz = 0;                    // 25000, 8333, or 0 when unknown.
+  bool aviation_catalog_installed = false;
+  bool aviation_catalog_repair_required = false;
+  bool aviation_download_busy = false;
+  uint8_t aviation_download_progress_percent = 0;
+  char aviation_download_message[80]{};
+  bool wifi_connected = false;
+  bool sd_ready = false;
   // In-channel carrier level (mean envelope of the channel-filtered IQ) in dBFS.
   float channel_db = -120.0f;
   bool receiver_running = false;
@@ -32,6 +41,7 @@ struct Hooks {
   void (*show_home)() = nullptr;
   void (*open_radio_settings)() = nullptr;
   void (*open_location_settings)() = nullptr;
+  void (*download_aviation_data)() = nullptr;
   // Applies a shared receiver-control action (RF gain, tuner AGC, RTL AGC) to the driver.
   bool (*apply_gain)(const receiver_controls::Action& action) = nullptr;
   // Applies the AM channel filter bandwidth (Hz) to the live receiver.

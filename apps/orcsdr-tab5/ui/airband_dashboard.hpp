@@ -14,7 +14,9 @@ enum class Tab : uint8_t { listen, scan, airports, activity, setup, scope };
 
 struct Snapshot {
   uint32_t now_ms = 0;
-  uint32_t frequency_hz = kGuardFrequencyHz;
+  uint32_t frequency_hz = kGuardFrequencyHz;          // Actual RF carrier.
+  uint32_t channel_frequency_hz = 0;                  // Published channel designator.
+  uint32_t channel_spacing_hz = 0;                    // 25000, 8333, or 0 when unknown.
   float channel_db = -120.0f;  // in-channel carrier level, dBFS
   float snr_db = 0.0f;         // carrier above the tracked noise floor
   float floor_db = -120.0f;
@@ -33,6 +35,13 @@ struct Snapshot {
 
   bool catalog_loaded = false;
   LoadResult load_result = LoadResult::not_loaded;
+  bool aviation_catalog_installed = false;
+  bool aviation_catalog_repair_required = false;
+  bool aviation_download_busy = false;
+  uint8_t aviation_download_progress_percent = 0;
+  char aviation_download_message[80]{};
+  bool wifi_connected = false;
+  bool sd_ready = false;
   bool location_configured = false;
   receiver_controls::State controls{};
   int16_t gain_steps_tenth_db[32]{};
@@ -71,6 +80,7 @@ enum class ActionKind : uint8_t {
   hang_up,
   priority_toggle,
   reload_catalog,
+  download_aviation_data,
   clear_activity,
   open_settings,
   open_location_settings,

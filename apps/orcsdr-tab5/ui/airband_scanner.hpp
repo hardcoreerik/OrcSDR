@@ -16,7 +16,9 @@ enum class ScanSource : uint8_t { airport_bank, full_band };
 enum class ScanState : uint8_t { off, scanning, settling, receiving, hang, held };
 
 struct BankEntry {
-  uint32_t frequency_hz = 0;
+  uint32_t frequency_hz = 0;          // Actual RF carrier.
+  uint32_t channel_frequency_hz = 0;  // Published channel designator.
+  uint32_t channel_spacing_hz = 0;    // 25000, 8333, or 0 when unknown.
   float distance_nm = 0.0f;
   char label[40]{};
 };

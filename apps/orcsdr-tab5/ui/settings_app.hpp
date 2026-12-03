@@ -42,6 +42,7 @@ struct CatalogPackView {
   char status[24]{};
   uint32_t runtime_bytes = 0;
   uint32_t archive_bytes = 0;
+  bool available = false;
   bool installed = false;
   bool update_available = false;
 };
@@ -187,6 +188,7 @@ enum class ActionKind : uint8_t {
   graphics_changed
   ,catalog_check
   ,catalog_install
+  ,catalog_install_latest
   ,catalog_remove
   ,web_console_changed
   ,rtl_usb_safe_mode_reset

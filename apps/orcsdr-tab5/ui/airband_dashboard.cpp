@@ -386,11 +386,19 @@ void draw_gain() {
 void draw_now_card() {
   card(kNowCard, state_color());
   char value[80];
-  std::snprintf(value, sizeof(value), "%.3f", mhz(g_snapshot.frequency_hz));
+  const uint32_t display_hz = g_snapshot.channel_frequency_hz
+                                   ? g_snapshot.channel_frequency_hz
+                                   : g_snapshot.frequency_hz;
+  std::snprintf(value, sizeof(value), "%.3f", mhz(display_hz));
   text(value, 48, 166, TFT_WHITE, 7, middle_left);
-  text("MHz", 48, 222, kCyan, 3, middle_left);
+  text("MHz CHANNEL", 48, 222, kCyan, 2, middle_left);
   text(g_snapshot.current_label[0] ? g_snapshot.current_label : "AIRBAND",
        48, 258, kMuted, 2, middle_left);
+  if (display_hz != g_snapshot.frequency_hz) {
+    std::snprintf(value, sizeof(value), "RF CARRIER %.6f MHz",
+                  static_cast<double>(g_snapshot.frequency_hz) / 1e6);
+    text(value, 48, 282, kAmber, 1, middle_left);
+  }
   std::snprintf(value, sizeof(value), "%s   AM",
                 state_name(g_snapshot.scan_state));
   text(value, 516, 255, state_color(), 2, middle_right);
@@ -410,8 +418,19 @@ void draw_controls() {
   button(control(0, 2), source_name(g_snapshot.scan.source),
          g_snapshot.scan.source == ScanSource::airport_bank);
   button(control(1, 2), spacing_name(g_snapshot.scan.spacing));
-  button(control(2, 2), g_snapshot.catalog_loaded ? "AVIATION DATA READY" : "NO AVIATION DATA",
-         g_snapshot.catalog_loaded, true, 2);
+  char aviation_action[32];
+  if (g_snapshot.aviation_download_busy)
+    std::snprintf(aviation_action, sizeof(aviation_action), "DOWNLOADING %u%%",
+                  static_cast<unsigned>(g_snapshot.aviation_download_progress_percent));
+  else if (!g_snapshot.aviation_catalog_installed)
+    strlcpy(aviation_action, g_snapshot.aviation_catalog_repair_required
+                                ? "REPAIR DATA" : "DOWNLOAD DATA", sizeof(aviation_action));
+  else
+    strlcpy(aviation_action, g_snapshot.location_configured
+                                ? "AVIATION DATA READY" : "SET RECEIVER LOCATION",
+            sizeof(aviation_action));
+  button(control(2, 2), aviation_action, g_snapshot.aviation_catalog_installed,
+         !g_snapshot.aviation_download_busy, 2);
 }
 
 void draw_status() {
@@ -427,10 +446,17 @@ void draw_status() {
                 static_cast<double>(g_snapshot.scan.hang_ms) / 1000.0);
   text(value, 44, 434, TFT_WHITE, 2, middle_left);
   if (!g_snapshot.location_configured)
-    text("Receiver location not set: airport labels and airport-bank scanning are off.",
+    text(g_snapshot.aviation_catalog_repair_required
+             ? "Aviation catalog needs repair: tap REPAIR DATA in Airports."
+             : g_snapshot.aviation_catalog_installed
+                 ? "Receiver location not set: add coordinates to show nearby airport channels."
+                 : "Aviation data missing: download the worldwide catalog from the Airports tab.",
+         44, 474, kAmber, 2, middle_left);
+  else if (!g_snapshot.aviation_catalog_installed)
+    text("Worldwide aviation data missing or incompatible: tap DOWNLOAD DATA in Airports.",
          44, 474, kAmber, 2, middle_left);
   else if (!g_snapshot.catalog_loaded)
-    text("Aviation data not loaded: manual tuning and full-band scan still work.",
+    text("Catalog installed, but no nearby rows loaded: increase the radius or reload.",
          44, 474, kAmber, 2, middle_left);
   else
     text("Airport bank uses the closest catalog entries (database, not RF-decoded).",
@@ -469,8 +495,16 @@ void draw_scan_bank() {
   for (size_t i = 0; i < rows; ++i) {
     const Rect r{24, 330 + static_cast<int>(i) * 54, 1232, 48};
     const auto& entry = g_snapshot.bank[i];
-    std::snprintf(value, sizeof(value), "%2u   %9.3f MHz   %-40.40s",
-                  static_cast<unsigned>(i + 1), mhz(entry.frequency_hz), entry.label);
+    const uint32_t channel_hz = entry.channel_frequency_hz
+                                    ? entry.channel_frequency_hz : entry.frequency_hz;
+    if (channel_hz != entry.frequency_hz) {
+      std::snprintf(value, sizeof(value), "%2u   %9.3f CH   RF %9.6f MHz   %-34.34s",
+                    static_cast<unsigned>(i + 1), mhz(channel_hz),
+                    static_cast<double>(entry.frequency_hz) / 1e6, entry.label);
+    } else {
+      std::snprintf(value, sizeof(value), "%2u   %9.3f MHz   %-40.40s",
+                    static_cast<unsigned>(i + 1), mhz(entry.frequency_hz), entry.label);
+    }
     button(r, value, entry.frequency_hz == g_snapshot.frequency_hz, true, 2);
   }
   if (rows == 0)
@@ -486,58 +520,118 @@ void draw_scan() {
 
 void draw_airports() {
   page_title("AIRPORT / ATC CHANNELS",
-             "Offline aviation catalog. Nearby rows are database context, not RF-decoded identity.");
-  button({990, 114, 266, 58},
-         g_snapshot.location_configured ? "RELOAD DATA" : "SET LOCATION");
-  char radius_label[32];
-  if (g_snapshot.scan.radius_nm == 0)
-    std::snprintf(radius_label, sizeof(radius_label), "RADIUS: ANY");
+             "Worldwide aviation catalog. Nearby rows are database context, not RF-decoded identity.");
+  char download_label[32];
+  if (g_snapshot.aviation_download_busy)
+    std::snprintf(download_label, sizeof(download_label), "DOWNLOADING %u%%",
+                  static_cast<unsigned>(g_snapshot.aviation_download_progress_percent));
+  else if (!g_snapshot.aviation_catalog_installed)
+    strlcpy(download_label, g_snapshot.aviation_catalog_repair_required
+                               ? "REPAIR DATA" : "DOWNLOAD DATA", sizeof(download_label));
   else
+    strlcpy(download_label, g_snapshot.location_configured ? "RELOAD DATA" : "DATA INSTALLED",
+            sizeof(download_label));
+  button({990, 114, 266, 58}, download_label, false,
+         !g_snapshot.aviation_download_busy &&
+             (!g_snapshot.aviation_catalog_installed || g_snapshot.location_configured));
+  char radius_label[32];
+  if (!g_snapshot.location_configured) {
+    strlcpy(radius_label, "SET LOCATION", sizeof(radius_label));
+  } else if (g_snapshot.scan.radius_nm == 0) {
+    std::snprintf(radius_label, sizeof(radius_label), "RADIUS: ANY");
+  } else {
     std::snprintf(radius_label, sizeof(radius_label), "RADIUS: %u nm",
                   static_cast<unsigned>(g_snapshot.scan.radius_nm));
-  button({700, 114, 274, 58}, radius_label, false, g_snapshot.location_configured);
-  char value[128];
+  }
+  button({700, 114, 274, 58}, radius_label, false, true);
+  char value[160];
   if (!g_snapshot.location_configured) {
     card({24, 218, 1232, 270});
-    text("RECEIVER LOCATION NOT SET", 640, 286, kAmber, 3);
-    text("Set one OrcSDR receiver location for Airband, ADS-B, and OrcMaps.",
-         640, 342, TFT_WHITE, 2);
-    text("Airport-bank scanning and station labels stay disabled until location is set.",
-         640, 386, kMuted, 2);
-    text("Manual tuning, 121.500 Guard, and full-band scanning still work.",
-         640, 430, kGreen, 2);
+    text("RECEIVER LOCATION NOT SET", 640, 274, kAmber, 3);
+    text("Set one OrcSDR receiver location for AirBand, ADS-B, and OrcMaps.",
+         640, 326, TFT_WHITE, 2);
+    if (g_snapshot.aviation_download_busy) {
+      std::snprintf(value, sizeof(value), "WORLDWIDE AVIATION DATA DOWNLOADING: %u%%",
+                    static_cast<unsigned>(g_snapshot.aviation_download_progress_percent));
+      text(value, 640, 370, kCyan, 2);
+    } else if (!g_snapshot.aviation_catalog_installed) {
+      text(g_snapshot.aviation_catalog_repair_required
+               ? "Installed aviation data is incompatible. Tap REPAIR DATA above."
+               : "Worldwide aviation data is missing. Tap DOWNLOAD DATA above.",
+           640, 370, kAmber, 2);
+      text(!g_snapshot.sd_ready
+               ? "Insert a microSD card; OrcSDR stores the catalog in /orcsdr/data/."
+               : g_snapshot.wifi_connected
+                   ? "The signed catalog will download and install directly to this Tab5 SD card."
+                   : "Connect Wi-Fi in Settings > Connectivity, then tap the data button above.",
+           640, 410, TFT_WHITE, 2);
+    } else {
+      text("Worldwide aviation data is installed. Set location to show nearby airports.",
+           640, 370, kGreen, 2);
+    }
+    text("Manual tuning, 121.500 Guard, and full-band scanning remain available.",
+         640, 454, kMuted, 2);
     return;
   }
   if (!g_snapshot.catalog_loaded || g_snapshot.catalog_count == 0) {
     card({24, 218, 1232, 270});
-    switch (g_snapshot.load_result) {
-      case LoadResult::no_matching_entries:
-        text("NO AVIATION DATA NEAR THIS LOCATION", 640, 294, kAmber, 3);
-        text("Nothing in the catalog is inside the radius shown above.", 640, 350, TFT_WHITE, 2);
-        text("Increase the radius, or use manual tuning / full-band scan.", 640, 396, kMuted, 2);
-        break;
-      case LoadResult::bad_header:
-      case LoadResult::unsupported_rows:
-        text("AVIATION DATA FORMAT NOT SUPPORTED", 640, 294, kAmber, 3);
-        text("The installed file is not an ORCAIR2 airport catalog.", 640, 350, TFT_WHITE, 2);
-        text("Install /orcsdr/data/aviation.idx (see docs/airband/README.md).", 640, 396, kMuted, 2);
-        break;
-      default:
-        text("AVIATION DATA NOT INSTALLED", 640, 294, kAmber, 3);
-        text("Expected file: /orcsdr/data/aviation.idx (ORCAIR2).", 640, 350, TFT_WHITE, 2);
-        text("Manual tuning and full-band scan remain available.", 640, 396, kMuted, 2);
-        break;
+    if (g_snapshot.aviation_download_busy) {
+      text("INSTALLING WORLDWIDE AVIATION DATA", 640, 270, kCyan, 3);
+      std::snprintf(value, sizeof(value), "%u%% complete",
+                    static_cast<unsigned>(g_snapshot.aviation_download_progress_percent));
+      text(value, 640, 324, TFT_WHITE, 2);
+      if (g_snapshot.aviation_download_message[0])
+        text(g_snapshot.aviation_download_message, 640, 364, kMuted, 2);
+      text("Keep the Tab5 powered on and connected to Wi-Fi.", 640, 422, TFT_WHITE, 2);
+    } else if (!g_snapshot.aviation_catalog_installed ||
+               g_snapshot.aviation_catalog_repair_required ||
+               g_snapshot.load_result == LoadResult::bad_header ||
+               g_snapshot.load_result == LoadResult::unsupported_rows) {
+      text(g_snapshot.aviation_catalog_repair_required ? "AVIATION DATA NEEDS REPAIR"
+                                                            : "WORLDWIDE AVIATION DATA NOT INSTALLED",
+           640, 270, kAmber, 3);
+      text(g_snapshot.aviation_catalog_repair_required
+               ? "The installed catalog is incompatible or damaged."
+               : "Airport and VHF communication data is missing from the SD card.",
+           640, 326, TFT_WHITE, 2);
+      text(!g_snapshot.sd_ready
+               ? "Insert a microSD card; the catalog installs to /orcsdr/data/aviation.idx."
+               : g_snapshot.wifi_connected
+                   ? "Tap the data button above to download, verify, and install the signed worldwide pack."
+                   : "Connect Wi-Fi in Settings > Connectivity, then tap the data button above.",
+           640, 374, kMuted, 2);
+      text("No computer or manual SD-card file copying is required.", 640, 422, kGreen, 2);
+    } else if (g_snapshot.load_result == LoadResult::no_matching_entries) {
+      text("NO AVIATION DATA NEAR THIS LOCATION", 640, 270, kAmber, 3);
+      text("The installed worldwide catalog has no entries inside this radius.",
+           640, 326, TFT_WHITE, 2);
+      text("Increase the radius or browse AirBand manually.", 640, 374, kMuted, 2);
+    } else {
+      text("AVIATION CATALOG NOT READY", 640, 270, kAmber, 3);
+      text("Tap DOWNLOAD DATA above to install or repair the worldwide catalog.",
+           640, 326, TFT_WHITE, 2);
+      text("Manual tuning and full-band scanning remain available.", 640, 386, kMuted, 2);
     }
     return;
   }
   const size_t rows = std::min<size_t>(kListRows, g_snapshot.catalog_count);
   for (size_t i = 0; i < rows; ++i) {
     const CatalogEntry& entry = g_snapshot.catalog[i];
-    std::snprintf(value, sizeof(value),
-                  "%9.3f MHz   %-9s   %5.1f nm   %-9s   %-34.34s",
-                  mhz(entry.frequency_hz), service_name(entry.service),
-                  static_cast<double>(entry.distance_nm),
-                  source_class_name(entry.source_class), entry.label);
+    const uint32_t channel_hz = entry.channel_frequency_hz
+                                    ? entry.channel_frequency_hz : entry.frequency_hz;
+    if (channel_hz != entry.frequency_hz) {
+      std::snprintf(value, sizeof(value),
+                    "%9.3f CH  RF %9.6f  %-9s %5.1f nm  %-9s  %-25.25s",
+                    mhz(channel_hz), static_cast<double>(entry.frequency_hz) / 1e6,
+                    service_name(entry.service), static_cast<double>(entry.distance_nm),
+                    source_class_name(entry.source_class), entry.label);
+    } else {
+      std::snprintf(value, sizeof(value),
+                    "%9.3f MHz   %-9s   %5.1f nm   %-9s   %-34.34s",
+                    mhz(entry.frequency_hz), service_name(entry.service),
+                    static_cast<double>(entry.distance_nm),
+                    source_class_name(entry.source_class), entry.label);
+    }
     button(list_row(static_cast<int>(i)), value,
            entry.frequency_hz == g_snapshot.frequency_hz, true, 2);
   }
@@ -598,7 +692,10 @@ void setup_value(int row, char* out, size_t size) {
       std::snprintf(out, size, "%s", g_snapshot.scan.priority_guard ? "ON" : "OFF");
       break;
     case 6:
-      std::snprintf(out, size, "%s", g_snapshot.catalog_loaded ? "LOADED" : "MISSING");
+      std::snprintf(out, size, "%s", g_snapshot.aviation_download_busy ? "DOWNLOADING"
+                                : g_snapshot.aviation_catalog_installed ? "INSTALLED"
+                                : g_snapshot.aviation_catalog_repair_required ? "REPAIR REQUIRED"
+                                                                               : "MISSING");
       break;
     default: out[0] = '\0'; break;
   }
@@ -627,9 +724,25 @@ void draw_setup() {
     setup_value(row, value, sizeof(value));
     const bool cycle = row == 0 || row == 1 || row == 3 || row == 5 || row == 6;
     if (!cycle) button(setup_rect(kMinusBase, row), "-");
-    button(setup_rect(kValueBase, row), row == 6 && !g_snapshot.catalog_loaded
-                                           ? "RELOAD DATA" : value,
-           row == 5 && g_snapshot.scan.priority_guard);
+    char action_value[32];
+    const char* shown_value = value;
+    bool action_enabled = true;
+    if (row == 6) {
+      if (g_snapshot.aviation_download_busy) {
+        std::snprintf(action_value, sizeof(action_value), "DOWNLOADING %u%%",
+                      static_cast<unsigned>(g_snapshot.aviation_download_progress_percent));
+        action_enabled = false;
+      } else {
+        strlcpy(action_value, g_snapshot.aviation_catalog_installed
+                                  ? "RELOAD DATA"
+                                  : g_snapshot.aviation_catalog_repair_required
+                                      ? "REPAIR DATA" : "DOWNLOAD DATA",
+                sizeof(action_value));
+      }
+      shown_value = action_value;
+    }
+    button(setup_rect(kValueBase, row), shown_value,
+           row == 5 && g_snapshot.scan.priority_guard, action_enabled);
     if (!cycle) button(setup_rect(kPlusBase, row), "+");
   }
 }
@@ -699,7 +812,11 @@ Action listen_touch(int32_t x, int32_t y) {
   if (hit(x, y, control(2, 1))) return {ActionKind::tune_up};
   if (hit(x, y, control(0, 2))) return {ActionKind::source_cycle};
   if (hit(x, y, control(1, 2))) return {ActionKind::spacing_cycle};
-  if (hit(x, y, control(2, 2))) return {ActionKind::reload_catalog};
+  if (hit(x, y, control(2, 2)) && !g_snapshot.aviation_download_busy) {
+    if (!g_snapshot.aviation_catalog_installed) return {ActionKind::download_aviation_data};
+    if (!g_snapshot.location_configured) return {ActionKind::open_location_settings};
+    return {ActionKind::reload_catalog};
+  }
   using receiver_controls::Availability;
   using receiver_controls::Control;
   const bool gain_ok = receiver_controls::item(Control::rf_gain, g_snapshot.controls)
@@ -728,11 +845,13 @@ Action scan_touch(int32_t x, int32_t y) {
 }
 
 Action airports_touch(int32_t x, int32_t y) {
-  if (hit(x, y, {700, 114, 274, 58}) && g_snapshot.location_configured)
-    return {ActionKind::radius_cycle};
-  if (hit(x, y, {990, 114, 266, 58}))
-    return g_snapshot.location_configured ? Action{ActionKind::reload_catalog}
+  if (hit(x, y, {700, 114, 274, 58}))
+    return g_snapshot.location_configured ? Action{ActionKind::radius_cycle}
                                           : Action{ActionKind::open_location_settings};
+  if (hit(x, y, {990, 114, 266, 58}) && !g_snapshot.aviation_download_busy) {
+    if (!g_snapshot.aviation_catalog_installed) return {ActionKind::download_aviation_data};
+    if (g_snapshot.location_configured) return {ActionKind::reload_catalog};
+  }
   const size_t rows = std::min<size_t>(kListRows, g_snapshot.catalog_count);
   for (size_t i = 0; i < rows; ++i)
     if (hit(x, y, list_row(static_cast<int>(i))))
@@ -759,7 +878,10 @@ Action setup_touch(int32_t x, int32_t y) {
         case 1: return {ActionKind::source_cycle};
         case 3: return {ActionKind::settle_cycle};
         case 5: return {ActionKind::priority_toggle};
-        case 6: return {ActionKind::reload_catalog};
+        case 6:
+          if (g_snapshot.aviation_download_busy) return {};
+          return g_snapshot.aviation_catalog_installed ? Action{ActionKind::reload_catalog}
+                                                       : Action{ActionKind::download_aviation_data};
         default: break;
       }
     }
@@ -819,7 +941,9 @@ void dashboard_update(const Snapshot& snapshot) {
       snapshot.sound_enabled != old.sound_enabled ||
       snapshot.battery_percent != old.battery_percent ||
       snapshot.running != old.running;
-  const bool frequency_changed = snapshot.frequency_hz != old.frequency_hz;
+  const bool frequency_changed = snapshot.frequency_hz != old.frequency_hz ||
+                                  snapshot.channel_frequency_hz != old.channel_frequency_hz ||
+                                  snapshot.channel_spacing_hz != old.channel_spacing_hz;
   const bool state_changed = snapshot.scan_state != old.scan_state;
   const bool settings_changed =
       snapshot.scan.squelch_db != old.scan.squelch_db ||
@@ -831,8 +955,16 @@ void dashboard_update(const Snapshot& snapshot) {
       snapshot.scan.radius_nm != old.scan.radius_nm;
   const bool data_changed =
       snapshot.catalog_loaded != old.catalog_loaded ||
-      snapshot.catalog_count != old.catalog_count ||
       snapshot.load_result != old.load_result ||
+      snapshot.aviation_catalog_installed != old.aviation_catalog_installed ||
+      snapshot.aviation_catalog_repair_required != old.aviation_catalog_repair_required ||
+      snapshot.aviation_download_busy != old.aviation_download_busy ||
+      snapshot.aviation_download_progress_percent != old.aviation_download_progress_percent ||
+      snapshot.wifi_connected != old.wifi_connected ||
+      snapshot.sd_ready != old.sd_ready ||
+      std::strncmp(snapshot.aviation_download_message, old.aviation_download_message,
+                   sizeof(snapshot.aviation_download_message)) != 0 ||
+      snapshot.catalog_count != old.catalog_count ||
       snapshot.location_configured != old.location_configured ||
       snapshot.bank_count != old.bank_count ||
       snapshot.activity_count != old.activity_count;

@@ -52,6 +52,30 @@ class FileLineSource final : public LineSource {
 
 }  // namespace
 
+namespace {
+constexpr size_t kBigChunk = 4096;
+
+LoadResult validate_open_file(storage::File& file) {
+  char small[256];
+  char* big = static_cast<char*>(
+      heap_caps_malloc(kBigChunk, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  FileLineSource source(file, big != nullptr ? big : small,
+                        big != nullptr ? kBigChunk : sizeof(small));
+  const LoadResult result = Catalog::validate_from(source);
+  if (big != nullptr) heap_caps_free(big);
+  return result;
+}
+}  // namespace
+
+LoadResult Catalog::validate_file(storage::FileSystem* filesystem, const char* path) {
+  if (!filesystem || !path || !path[0]) return LoadResult::no_source;
+  storage::File file = filesystem->open(path);
+  if (!file) return LoadResult::no_source;
+  const LoadResult result = validate_open_file(file);
+  file.close();
+  return result;
+}
+
 bool Catalog::load(storage::FileSystem* filesystem, const Location& location) {
   clear();
   location_configured_ = location.configured;
@@ -63,24 +87,37 @@ bool Catalog::load(storage::FileSystem* filesystem, const Location& location) {
     result_ = LoadResult::no_source;
     return false;
   }
+
   storage::File file = filesystem->open(kCatalogPath);
-  if (!file) file = filesystem->open(kLegacyCatalogPath);
-  if (!file) {
-    result_ = LoadResult::no_source;
-    return false;
+  if (file) {
+    char small[256];
+    char* big = static_cast<char*>(
+        heap_caps_malloc(kBigChunk, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    FileLineSource source(file, big != nullptr ? big : small,
+                          big != nullptr ? kBigChunk : sizeof(small));
+    const bool loaded = load_from(source, location);
+    file.close();
+    if (big != nullptr) heap_caps_free(big);
+    if (loaded) return true;
+    // If the worldwide pack has no local match, allow the legacy FAA catalog
+    // to provide a fallback (for example, an authoritative local frequency).
   }
-  // Large reads amortise the FAT/SD command overhead; fall back to a small stack buffer if the
-  // heap is tight (a catalog load must never fail for lack of a 4 KB buffer).
-  constexpr size_t kBigChunk = 4096;
-  char small[256];
-  char* big = static_cast<char*>(
-      heap_caps_malloc(kBigChunk, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-  FileLineSource source(file, big != nullptr ? big : small,
-                        big != nullptr ? kBigChunk : sizeof(small));
-  const bool loaded = load_from(source, location);
-  file.close();
-  if (big != nullptr) heap_caps_free(big);
-  return loaded;
+
+  // A stale/incompatible preferred file must not hide a valid legacy FAA index.
+  file = filesystem->open(kLegacyCatalogPath);
+  if (file) {
+    char small[256];
+    char* big = static_cast<char*>(
+        heap_caps_malloc(kBigChunk, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    FileLineSource source(file, big != nullptr ? big : small,
+                          big != nullptr ? kBigChunk : sizeof(small));
+    const bool loaded = load_from(source, location);
+    file.close();
+    if (big != nullptr) heap_caps_free(big);
+    return loaded;
+  }
+  if (result_ == LoadResult::not_loaded) result_ = LoadResult::no_source;
+  return false;
 }
 
 }  // namespace orcsdr::airband

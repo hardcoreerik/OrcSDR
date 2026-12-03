@@ -61,6 +61,19 @@ std::string row(int32_t lat_e7, int32_t lon_e7, uint32_t hz, const char* service
   return buffer;
 }
 
+// ORCAIR3 stores the RF carrier and published channel designator separately.
+std::string row_v3(int32_t lat_e7, int32_t lon_e7, uint32_t carrier_hz,
+                   uint32_t channel_hz, uint32_t spacing_hz, const char* service,
+                   const char* country, const char* ident, const char* airport,
+                   const char* source_class, const char* label) {
+  char buffer[440];
+  std::snprintf(buffer, sizeof(buffer),
+                "COM\t%d\t%d\t%u\t%u\t%u\t%s\t%s\t%s\t%s\t\t%s\tOURAIRPORTS\t%s\n",
+                lat_e7, lon_e7, carrier_hz, channel_hz, spacing_hz, service, country,
+                ident, airport, source_class, label);
+  return buffer;
+}
+
 constexpr int32_t kEugLat = 441246000, kEugLon = -1232119000;   // Eugene, OR area
 constexpr int32_t kPdxLat = 455887000, kPdxLon = -1225975000;   // Portland, OR area
 constexpr int32_t kSinLat = 13644400, kSinLon = 1039940000;     // Singapore area
@@ -330,6 +343,60 @@ void test_duplicates_collapse() {
   CHECK(catalog.count() == 1);
 }
 
+void test_orcair3_channel_and_service_filter() {
+  using namespace orcsdr::airband;
+  std::string text = "ORCAIR3\n";
+  text += row_v3(kEugLat, kEugLon, 118075000, 118080000, 8333,
+                 "APPROACH", "NL", "EHAM", "Amsterdam Schiphol", "COMMUNITY",
+                 "EHAM APPROACH 118.080");
+  text += row_v3(kEugLat + 10000, kEugLon, 118025000, 118025000, 25000,
+                 "CTAF", "US", "KTEST", "Test Field", "COMMUNITY", "KTEST CTAF");
+  text += row_v3(kEugLat + 20000, kEugLon, 118900000, 118900000, 25000,
+                 "TOWER", "US", "KNEAR", "Near Field", "COMMUNITY", "KNEAR TOWER");
+
+  {
+    StringSource source(text);
+    Catalog catalog;
+    CHECK(catalog.load_from(source, Location{true, kEugLat, kEugLon}));
+    CHECK(catalog.global_schema());
+    CHECK(catalog.count() == 3);
+    CHECK(catalog.entry(0)->frequency_hz == 118075000);
+    CHECK(catalog.entry(0)->channel_frequency_hz == 118080000);
+    CHECK(catalog.entry(0)->channel_spacing_hz == 8333);
+  }
+  {
+    StringSource source(text);
+    Catalog catalog;
+    Location controlled{true, kEugLat, kEugLon};
+    controlled.controlled_only = true;
+    CHECK(catalog.load_from(source, controlled));
+    CHECK(catalog.count() == 2);
+    for (size_t i = 0; i < catalog.count(); ++i)
+      CHECK(is_controlled_service(catalog.entry(i)->service));
+  }
+  {
+    StringSource source(text);
+    Catalog catalog;
+    Location advisory{true, kEugLat, kEugLon};
+    advisory.advisory_only = true;
+    CHECK(catalog.load_from(source, advisory));
+    CHECK(catalog.count() == 1);
+    CHECK(catalog.entry(0)->service == Service::ctaf);
+  }
+}
+
+void test_validation_probe_uses_runtime_parser() {
+  using namespace orcsdr::airband;
+  StringSource good("ORCAIR3\n" + row_v3(kEugLat, kEugLon, 118075000, 118080000, 8333,
+                                            "APPROACH", "NL", "EHAM", "Amsterdam",
+                                            "COMMUNITY", "EHAM APPROACH"));
+  CHECK(Catalog::validate_from(good) == LoadResult::ok);
+  StringSource generic("ORCCAT1\n{\"schema\":\"orcsdr-record-index-v1\"}\n");
+  CHECK(Catalog::validate_from(generic) == LoadResult::unsupported_rows);
+  StringSource wrong("NOT_AN_AVIATION_CATALOG\n");
+  CHECK(Catalog::validate_from(wrong) == LoadResult::bad_header);
+}
+
 }  // namespace
 
 int main() {
@@ -345,6 +412,8 @@ int main() {
   test_unsupported_schema_bails_early();
   test_load_results();
   test_radius_limits_nearby_entries();
+  test_orcair3_channel_and_service_filter();
+  test_validation_probe_uses_runtime_parser();
   CHECK(orcsdr::airband::Catalog::self_check());
   std::puts("airband_catalog_tests: PASS");
   return 0;

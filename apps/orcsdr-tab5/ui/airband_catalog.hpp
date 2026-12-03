@@ -19,12 +19,17 @@ enum class Service : uint8_t {
   approach,
   departure,
   center,
+  clearance,
   atis,
   awos,
   ctaf,
   unicom,
-  clearance,
   emergency,
+  afis,
+  flight_information,
+  flight_service,
+  radio,
+  other,
 };
 
 enum class SourceClass : uint8_t {
@@ -39,7 +44,12 @@ enum class SourceClass : uint8_t {
 struct CatalogEntry {
   int32_t latitude_e7 = 0;
   int32_t longitude_e7 = 0;
+  // frequency_hz is the actual RF carrier the RTL-SDR must tune.
+  // channel_frequency_hz is the pilot-facing channel designator (equal to RF
+  // for 25 kHz channels and mapped to the carrier for 8.33 kHz channels).
   uint32_t frequency_hz = 0;
+  uint32_t channel_frequency_hz = 0;
+  uint32_t channel_spacing_hz = 0;  // 25000, 8333, or 0 when source spacing is unknown.
   float distance_nm = 0.0f;
   Service service = Service::unknown;
   SourceClass source_class = SourceClass::unknown;
@@ -56,6 +66,8 @@ struct Location {
   int32_t latitude_e7 = 0;
   int32_t longitude_e7 = 0;
   uint16_t radius_nm = 0;  // 0 = no distance limit
+  bool controlled_only = false;  // Tower/ground/approach/departure/center/clearance.
+  bool advisory_only = false;   // CTAF/UNICOM/AFIS/flight-information/radio fallback.
 };
 
 // Great-circle distance between two E7 lat/lon points, in nautical miles.
@@ -83,6 +95,8 @@ const char* load_result_name(LoadResult result);
 
 const char* service_name(Service service);
 Service classify_service(const char* label);
+bool is_controlled_service(Service service);
+bool is_advisory_service(Service service);
 const char* source_class_name(SourceClass source_class);
 SourceClass parse_source_class(const char* value);
 
@@ -91,10 +105,15 @@ class Catalog {
   static constexpr size_t kCapacity = 32;
 
   // Streams /orcsdr/data/aviation.idx (or the legacy FAA index) from the SD card.
+  // If the preferred file exists but is incompatible, a valid legacy file is still tried.
   bool load(storage::FileSystem* filesystem, const Location& location);
-  // Parses an ORCAIR2 / legacy ORCCAT1 stream, keeping at most kCapacity entries
-  // (nearest to the location when one is configured). Never loads the full file.
+  // Parses ORCAIR3, ORCAIR2, or the coordinate-bearing legacy ORCCAT1 stream,
+  // keeping at most kCapacity entries (nearest to the location). Never loads the full file.
   bool load_from(LineSource& source, const Location& location);
+  // Fast schema probe: uses the same row parsers as load_from and requires at least
+  // one usable aviation record within the first kProbeRows rows.
+  static LoadResult validate_from(LineSource& source);
+  static LoadResult validate_file(storage::FileSystem* filesystem, const char* path);
   void clear();
   bool loaded() const { return loaded_; }
   LoadResult last_result() const { return result_; }

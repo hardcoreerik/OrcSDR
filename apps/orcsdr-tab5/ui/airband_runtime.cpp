@@ -25,6 +25,8 @@ bool g_loaded = false;
 std::atomic<bool> g_audio_open{true};
 ChannelSquelch g_squelch;
 uint32_t g_saved_frequency_hz = kGuardFrequencyHz;
+uint32_t g_channel_frequency_hz = 0;
+uint32_t g_channel_spacing_hz = 0;
 Location g_catalog_location{};
 bool g_catalog_attempted = false;
 
@@ -162,6 +164,16 @@ const Snapshot& snapshot(const LiveState& live) {
   reset_snapshot(out);
   out.now_ms = live.now_ms;
   out.frequency_hz = live.frequency_hz;
+  out.channel_frequency_hz = g_channel_frequency_hz ? g_channel_frequency_hz
+                                                    : live.channel_frequency_hz;
+  out.channel_spacing_hz = g_channel_spacing_hz ? g_channel_spacing_hz
+                                                : live.channel_spacing_hz;
+  out.aviation_download_busy = live.aviation_download_busy;
+  out.aviation_download_progress_percent = live.aviation_download_progress_percent;
+  std::strncpy(out.aviation_download_message, live.aviation_download_message,
+               sizeof(out.aviation_download_message) - 1);
+  out.wifi_connected = live.wifi_connected;
+  out.sd_ready = live.sd_ready;
   out.channel_db = live.channel_db;
   out.snr_db = g_squelch.snr_db();
   out.floor_db = g_squelch.floor_db();
@@ -193,6 +205,8 @@ const Snapshot& snapshot(const LiveState& live) {
 
   out.catalog_loaded = g_catalog.loaded();
   out.load_result = g_catalog.last_result();
+  out.aviation_catalog_installed = live.aviation_catalog_installed;
+  out.aviation_catalog_repair_required = live.aviation_catalog_repair_required;
   out.catalog_count = static_cast<uint8_t>(
       std::min<size_t>(g_catalog.count(), Catalog::kCapacity));
   for (size_t i = 0; i < out.catalog_count; ++i)
@@ -216,6 +230,8 @@ bool tune(uint32_t frequency_hz) {
   frequency_hz = std::clamp(frequency_hz, kMinFrequencyHz, kMaxFrequencyHz);
   if (!g_hooks.tune(frequency_hz)) return false;
   save_frequency(frequency_hz);
+  g_channel_frequency_hz = frequency_hz;
+  g_channel_spacing_hz = 0;
   return true;
 }
 
@@ -293,18 +309,40 @@ void dispatch(const Action& action, const LiveState& live) {
     case ActionKind::tune_catalog: {
       g_scanner.stop();
       uint32_t frequency_hz = 0;
+      uint32_t channel_frequency_hz = 0;
+      uint32_t channel_spacing_hz = 0;
       if (action.value < 0) {
         const size_t index = static_cast<size_t>(-action.value - 1);
         if (const Activity* item = g_scanner.activity(index))
           frequency_hz = item->frequency_hz;
       } else if (dashboard_tab() == Tab::scan) {
-        if (const BankEntry* item = g_scanner.bank(static_cast<size_t>(action.value)))
+        if (const BankEntry* item = g_scanner.bank(static_cast<size_t>(action.value))) {
           frequency_hz = item->frequency_hz;
+          channel_frequency_hz = item->channel_frequency_hz;
+          channel_spacing_hz = item->channel_spacing_hz;
+        }
       } else {
-        if (const CatalogEntry* item = g_catalog.entry(static_cast<size_t>(action.value)))
+        if (const CatalogEntry* item = g_catalog.entry(static_cast<size_t>(action.value))) {
           frequency_hz = item->frequency_hz;
+          channel_frequency_hz = item->channel_frequency_hz;
+          channel_spacing_hz = item->channel_spacing_hz;
+        }
       }
-      if (frequency_hz != 0) (void)tune(frequency_hz);
+      if (frequency_hz != 0 && tune(frequency_hz)) {
+        g_channel_frequency_hz = channel_frequency_hz ? channel_frequency_hz : frequency_hz;
+        g_channel_spacing_hz = channel_spacing_hz;
+        if (channel_frequency_hz != 0) {
+          // Unknown source spacing uses a safe conventional 25 kHz filter;
+          // the catalog row still retains its unknown-spacing marker.
+          s.spacing = channel_spacing_hz == 8333 ? Spacing::khz833 : Spacing::khz25;
+          g_custom_filter_hz = 0;
+          if (open_store()) (void)g_store.put_u32("filter_hz", 0);
+          save_settings();
+          if (g_hooks.apply_filter)
+            g_hooks.apply_filter(filter_bandwidth_hz(s.spacing));
+          g_squelch.reset();
+        }
+      }
       break;
     }
     case ActionKind::source_cycle:
@@ -388,6 +426,9 @@ void dispatch(const Action& action, const LiveState& live) {
     case ActionKind::open_location_settings:
       if (g_hooks.open_location_settings) g_hooks.open_location_settings();
       return;
+    case ActionKind::download_aviation_data:
+      if (g_hooks.download_aviation_data) g_hooks.download_aviation_data();
+      return;
     case ActionKind::exit_home:
       leave();
       if (g_hooks.show_home) g_hooks.show_home();
@@ -426,6 +467,20 @@ bool apply_saved_gain(const LiveState& live) {
 void enter(const LiveState& live) {
   g_gain_pending = true;
   load_settings_once();
+  g_channel_frequency_hz = live.channel_frequency_hz ? live.channel_frequency_hz
+                                                      : live.frequency_hz;
+  g_channel_spacing_hz = live.channel_spacing_hz;
+  if (live.channel_frequency_hz != 0) {
+    // A catalog handoff has an explicit channel designator. Unknown spacing
+    // falls back to the conventional 25 kHz receiver filter, not a stale 8.33 setting.
+    g_scanner.settings().spacing = live.channel_spacing_hz == 8333
+                                       ? Spacing::khz833 : Spacing::khz25;
+    g_custom_filter_hz = 0;
+    if (open_store()) (void)g_store.put_u32("filter_hz", 0);
+    save_settings();
+    if (g_hooks.apply_filter)
+      g_hooks.apply_filter(filter_bandwidth_hz(g_scanner.settings().spacing));
+  }
   g_squelch.reset();
   publish_audio_squelch();
   Location requested{live.location_configured, live.latitude_e7, live.longitude_e7};

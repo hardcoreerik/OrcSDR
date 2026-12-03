@@ -92,18 +92,45 @@ class P25CatalogTest(unittest.TestCase):
             module_spec.loader.exec_module(module)
             runtime = work / "aviation.idx"
             runtime.write_text(
+                "ORCAIR3\n"
+                "COM\t135019000\t1039940000\t118075000\t118080000\t8333\tAPPROACH\tSG\tWSSS\t"
+                "Singapore Changi Airport\t\tCOMMUNITY\tOURAIRPORTS\tWSSS Approach\n",
+                encoding="ascii", newline="\n",
+            )
+            module.validate_artifact("aviation", runtime, False)
+            module.validate_artifact("faa_aviation", runtime, False)
+            runtime.write_text(
+                "ORCAIR3\n"
+                "COM\t135019000\t1039940000\t118000000\t118000000\t8333\tAPPROACH\tSG\tWSSS\t"
+                "Singapore Changi Airport\t\tCOMMUNITY\tOURAIRPORTS\tWSSS Approach\n",
+                encoding="ascii", newline="\n",
+            )
+            module.validate_artifact("aviation", runtime, False)
+            runtime.write_text(
+                "ORCAIR3\n"
+                "COM\t135019000\t1039940000\t118600000\t118600000\t25000\tTOWER\tSG\tWSSS\t"
+                "Singapore Changi Airport\t\tCOMMUNITY\tOURAIRPORTS\tWSSS TOWER\n",
+                encoding="ascii", newline="\n",
+            )
+            module.validate_artifact("aviation", runtime, False)
+            runtime.write_text(
                 "ORCAIR2\n"
                 "COM\t135019000\t1039940000\t118600000\tTOWER\tSG\tWSSS\t"
                 "Singapore Changi Airport\t\tCOMMUNITY\tOURAIRPORTS\tWSSS TOWER\n",
                 encoding="ascii", newline="\n",
             )
             module.validate_artifact("aviation", runtime, False)
-            module.validate_artifact("faa_aviation", runtime, False)
             runtime.write_text(
                 "ORCCAT1\nATC 441246000 -1232119000 124150000 KEUG TOWER\n",
                 encoding="ascii", newline="\n",
             )
             module.validate_artifact("aviation", runtime, False)
+            runtime.write_text(
+                "ORCCAT1\n{\"airport\":\"WSSS\",\"frequency\":118600000}\n",
+                encoding="ascii", newline="\n",
+            )
+            with self.assertRaises(ValueError):
+                module.validate_artifact("aviation", runtime, False)
             runtime.write_text("BADSCHEMA\n", encoding="ascii", newline="\n")
             with self.assertRaises(ValueError):
                 module.validate_artifact("aviation", runtime, False)
@@ -137,19 +164,51 @@ class P25CatalogTest(unittest.TestCase):
                      "description": "Ground", "frequency_mhz": "124.300"},
                     {"airport_ident": "WSSS", "type": "TWR",
                      "description": "Tower", "frequency_mhz": "118.600"},
+                    {"airport_ident": "WSSS", "type": "APP",
+                     "description": "Approach", "frequency_mhz": "118.080"},
                 ])
             output = work / "aviation.idx"
+            report = work / "aviation-report.json"
             run = subprocess.run(
                 [sys.executable, str(AIRBAND_BUILDER),
                  "--airports", str(airports), "--frequencies", str(frequencies),
-                 "--country", "SG", "--output", str(output)],
+                 "--country", "SG", "--output", str(output), "--report-json", str(report)],
                 check=True, capture_output=True, text=True)
-            self.assertIn("wrote 2 ORCAIR2 records", run.stdout)
+            self.assertIn("wrote 3 ORCAIR3 records", run.stdout)
             text_value = output.read_text(encoding="ascii")
-            self.assertTrue(text_value.startswith("ORCAIR2\n"))
-            self.assertIn("\tSG\tWSSS\tSingapore Changi Airport\t", text_value)
+            self.assertTrue(text_value.startswith("ORCAIR3\n"))
+            self.assertIn("\t118075000\t118080000\t8333\tAPPROACH\tSG\tWSSS\t", text_value)
             self.assertIn("\tCOMMUNITY\tOURAIRPORTS\t", text_value)
+            self.assertEqual(json.loads(report.read_text(encoding="utf-8"))["unique_airports_with_controlled_service"], 1)
             self.assertNotIn("KEUG", text_value)
+
+            with frequencies.open("a", encoding="utf-8", newline="") as stream:
+                csv.writer(stream).writerow(["WSSS", "APP", "Approach", "118.080"])
+                csv.writer(stream).writerow(["KEUG", "TWR", "Invalid", "999.000"])
+            packer = AIRBAND_BUILDER.with_name("prepare_worldwide_aviation_pack.py")
+            first, second = work / "pack-a", work / "pack-b"
+            for target in (first, second):
+                subprocess.run([sys.executable, str(packer), "--source-dir", str(work),
+                                "--output-dir", str(target), "--snapshot-date", "2026-12-02"],
+                               check=True, capture_output=True, text=True)
+            for artifact in first.iterdir():
+                self.assertEqual(artifact.read_bytes(), (second / artifact.name).read_bytes(),
+                                 artifact.name)
+            world_report = json.loads((first / "aviation-report.json").read_text(encoding="utf-8"))
+            self.assertEqual(world_report["frequency_records_in_catalog"], 4)
+            self.assertEqual(world_report["duplicate_frequency_rows"], 1)
+            self.assertEqual(world_report["invalid_or_out_of_band_rows"], 1)
+
+    def test_ourairports_service_normalization_and_833_channel_mapping(self):
+        module_spec = importlib.util.spec_from_file_location("orcsdr_airband_builder", AIRBAND_BUILDER)
+        module = importlib.util.module_from_spec(module_spec)
+        module_spec.loader.exec_module(module)
+        self.assertEqual(module.channel_to_carrier(118080000), (118075000, 8333))
+        self.assertEqual(module.channel_to_carrier(118010000), (118008333, 8333))
+        self.assertEqual(module.channel_to_carrier(118025000), (118025000, 0))
+        self.assertEqual(module.service("A/D", "Minneapolis CNTR"), "CENTER")
+        self.assertEqual(module.service("A/D", "APP/DEP"), "APPROACH")
+        self.assertEqual(module.service("AFIS", "Aerodrome Flight Information Service"), "AFIS")
 
 if __name__ == "__main__":
     unittest.main()

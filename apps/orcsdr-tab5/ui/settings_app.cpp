@@ -309,14 +309,31 @@ void draw_location() {
 void draw_data_maps() {
   text("DATA & MAPS", 330, 115, kBlue, 3);
   char catalog[112], catalog_action[32];
-  snprintf(catalog, sizeof(catalog), "%s%s", g_state.catalog_ready ? "SIGNED CATALOG " : "NO CATALOG ",
-           g_state.catalog_date[0] ? g_state.catalog_date : "CHECK MANUALLY");
+  snprintf(catalog, sizeof(catalog), "%s%s", g_state.catalog_ready ? "SIGNED CATALOG "
+                                                                    : "SIGNED CATALOG NOT CHECKED ",
+           g_state.catalog_date[0] ? g_state.catalog_date : "");
   text(catalog, 330, 153, g_state.catalog_ready ? kGreen : kMuted, 2);
-  snprintf(catalog_action, sizeof(catalog_action), g_state.catalog_busy ? "WORKING %u%%" : "CHECK FOR UPDATES",
-           static_cast<unsigned>(g_state.catalog_progress_percent));
+  if (g_state.catalog_busy) {
+    snprintf(catalog_action, sizeof(catalog_action), "WORKING %u%%",
+             static_cast<unsigned>(g_state.catalog_progress_percent));
+  } else if (!g_state.sd_ready) {
+    strlcpy(catalog_action, "SD CARD REQUIRED", sizeof(catalog_action));
+  } else if (!g_state.wifi_connected) {
+    strlcpy(catalog_action, "CONNECT WI-FI", sizeof(catalog_action));
+  } else {
+    strlcpy(catalog_action, "CHECK FOR UPDATES", sizeof(catalog_action));
+  }
   button(catalog_action, 940, 126, 278, 48,
-         g_state.catalog_busy ? TFT_DARKGREY : TFT_DARKCYAN);
-  if (g_state.catalog_message[0]) text(g_state.catalog_message, 330, 180, kMuted, 2);
+         g_state.catalog_busy || !g_state.sd_ready ? TFT_DARKGREY : TFT_DARKCYAN);
+  if (!g_state.sd_ready) {
+    text("Insert microSD for /orcsdr/data/aviation.idx.",
+         330, 180, TFT_ORANGE, 2);
+  } else if (!g_state.wifi_connected) {
+    text("Connect Wi-Fi in Connectivity, then choose DOWNLOAD on Worldwide Aviation.",
+         330, 180, kMuted, 2);
+  } else if (g_state.catalog_message[0]) {
+    text(g_state.catalog_message, 330, 180, kMuted, 2);
+  }
 
   // The signed catalog may contain more than the five historical built-ins.
   // Page by nonempty pack IDs; touch actions retain the catalog's original
@@ -342,16 +359,31 @@ void draw_data_maps() {
     M5.Display.fillRoundRect(330, y, 888, 88, 8, kPanel);
     M5.Display.drawRoundRect(330, y, 888, 88, 8, kBlue);
     text(pack.title[0] ? pack.title : "DATA PACK", 350, y + 24, kBlue, 3);
-    char detail[96];
-    snprintf(detail, sizeof(detail), "v%s  source %s  %.1f + %.1f MB",
-             pack.version[0] ? pack.version : "--", pack.source_date[0] ? pack.source_date : "--",
-             pack.runtime_bytes / 1048576.0, pack.archive_bytes / 1048576.0);
+    char detail[112];
+    const bool aviation_pack = strcmp(pack.id, "aviation") == 0;
+    const bool legacy_pack = strcmp(pack.id, "lane_county_map") == 0;
+    if (pack.runtime_bytes || pack.archive_bytes) {
+      snprintf(detail, sizeof(detail), "v%s  source %s  %.2f MB runtime + %.2f MB archive",
+               pack.version[0] ? pack.version : "--", pack.source_date[0] ? pack.source_date : "--",
+               pack.runtime_bytes / 1048576.0, pack.archive_bytes / 1048576.0);
+    } else if (aviation_pack) {
+      strlcpy(detail, "WORLDWIDE AIRPORTS + VHF COMMUNICATION FREQUENCIES", sizeof(detail));
+    } else if (!pack.installed) {
+      strlcpy(detail, "Tap DOWNLOAD to fetch, verify and install this data to SD",
+              sizeof(detail));
+    } else {
+      strlcpy(detail, "Signed catalog metadata appears after CHECK FOR UPDATES",
+              sizeof(detail));
+    }
     text(detail, 350, y + 47, TFT_WHITE, 1);
     text(pack.status[0] ? pack.status : "CHECK CATALOG", 350, y + 70,
          pack.installed ? kGreen : kMuted, 1);
-    const char* install = pack.installed ? (pack.update_available ? "UPDATE" : "REINSTALL") : "INSTALL";
-    button(install, 930, y + 14, 132, 42,
-           g_state.catalog_busy || !g_state.catalog_ready ? TFT_DARKGREY : TFT_DARKCYAN);
+    const char* install = !pack.installed ? (legacy_pack ? "LEGACY" : strcmp(pack.status, "REPAIR REQUIRED") == 0 ? "REPAIR" : "DOWNLOAD")
+        : pack.installed ? (pack.update_available ? "UPDATE" : "REINSTALL") : "INSTALL";
+    const bool can_install = !g_state.catalog_busy && g_state.sd_ready &&
+                             g_state.wifi_connected && !legacy_pack &&
+                             (!pack.installed || g_state.catalog_ready);
+    button(install, 930, y + 14, 132, 42, can_install ? TFT_DARKCYAN : TFT_DARKGREY);
     button(g_catalog_cursor.armed == pack_index ? "CONFIRM" : "REMOVE", 1072, y + 14, 126, 42,
            pack.installed && !g_state.catalog_busy ? TFT_MAROON : TFT_DARKGREY);
   }
@@ -1264,8 +1296,17 @@ Action handle_touch(int32_t x, int32_t y) {
     }
   } else if (g_section == Section::data_maps) {
     if(hit(x,y,1000,665,218,36))return {ActionKind::open_local_maps,0};
-    if (hit(x, y, 940, 126, 278, 48) && !g_state.catalog_busy)
+    if (hit(x, y, 940, 126, 278, 48) && !g_state.catalog_busy) {
+      if (!g_state.sd_ready) return {};
+      if (!g_state.wifi_connected) {
+        g_section = Section::connectivity;
+        ensure_rail_visible();
+        draw_rail();
+        draw_content();
+        return {};
+      }
       return {ActionKind::catalog_check, 0};
+    }
     const size_t pages = orcsdr::map_catalog_paging::page_count(g_state.catalog_packs);
     if (hit(x, y, 650, 137, 120, 42) && g_catalog_cursor.page > 0) {
       (void)g_catalog_cursor.turn(g_state.catalog_packs, -1);
@@ -1282,7 +1323,11 @@ Action handle_touch(int32_t x, int32_t y) {
           g_state.catalog_packs, g_catalog_cursor.page, row);
       if (pack_index < 0) continue;
       const int row_y = 185 + static_cast<int>(row) * 96;
-      if (hit(x, y, 930, row_y + 14, 132, 42)) {
+      if (hit(x, y, 930, row_y + 14, 132, 42) &&
+          !g_state.catalog_busy && g_state.sd_ready && g_state.wifi_connected) {
+        if (!g_state.catalog_packs[pack_index].installed &&
+            strcmp(g_state.catalog_packs[pack_index].id, "lane_county_map") != 0)
+          return {ActionKind::catalog_install_latest, pack_index};
         const int selected = g_catalog_cursor.install(g_state.catalog_packs, row,
                                                      g_state.catalog_ready, g_state.catalog_busy);
         if (selected >= 0) return {ActionKind::catalog_install, selected};

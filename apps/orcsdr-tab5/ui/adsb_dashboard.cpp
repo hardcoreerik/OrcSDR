@@ -632,17 +632,48 @@ void draw_target() {
   }
   M5.Display.drawFastHLine(36, 415, 460, kBorder);
   plane(126, 494, 58, TFT_LIGHTGREY);
-  char atc[44];
-  if (g_atc_listening) strlcpy(atc, "RESUME ADS-B", sizeof(atc));
-  else if (g_settings.atc_frequency_hz) {
-    const uint32_t mhz = g_settings.atc_frequency_hz / 1000000;
-    const uint32_t khz = (g_settings.atc_frequency_hz % 1000000) / 1000;
-    snprintf(atc, sizeof(atc), "LISTEN %.22s %lu.%03lu", g_settings.atc_label,
-             static_cast<unsigned long>(mhz), static_cast<unsigned long>(khz));
+  char atc[48];
+  if (g_atc_listening) {
+    strlcpy(atc, "RETURN TO ADS-B", sizeof(atc));
+  } else if (g_live_snapshot.aviation_download_busy) {
+    snprintf(atc, sizeof(atc), "DOWNLOADING %u%%",
+             static_cast<unsigned>(g_live_snapshot.aviation_download_progress_percent));
+  } else if (g_settings.atc_frequency_hz) {
+    const uint32_t display_hz = g_settings.atc_channel_frequency_hz
+                                    ? g_settings.atc_channel_frequency_hz
+                                    : g_settings.atc_frequency_hz;
+    snprintf(atc, sizeof(atc), "LISTEN %.18s %lu.%03lu", g_settings.atc_label,
+             static_cast<unsigned long>(display_hz / 1000000),
+             static_cast<unsigned long>((display_hz % 1000000) / 1000));
+  } else if (!g_live_snapshot.aviation_catalog_ready) {
+    strlcpy(atc, g_live_snapshot.aviation_catalog_repair_required ? "REPAIR DATA" : "DOWNLOAD DATA", sizeof(atc));
+  } else if (!g_settings.location_configured) {
+    strlcpy(atc, "SET RECEIVER LOCATION", sizeof(atc));
+  } else {
+    strlcpy(atc, "OPEN AIRBAND", sizeof(atc));
   }
-  else strlcpy(atc, "ATC DATA NOT INSTALLED", sizeof(atc));
   button(atc, 230, 462, 250, 54,
-         g_atc_listening ? TFT_DARKGREEN : g_settings.atc_frequency_hz ? TFT_NAVY : TFT_DARKGREY);
+         g_atc_listening ? TFT_DARKGREEN
+         : g_live_snapshot.aviation_download_busy ? TFT_DARKGREY
+         : g_settings.atc_frequency_hz ? TFT_NAVY : TFT_DARKCYAN);
+  if (g_live_snapshot.aviation_download_busy && g_live_snapshot.aviation_download_message[0])
+    text(g_live_snapshot.aviation_download_message, 230, 442, kMuted, 1, middle_left);
+  else if (g_settings.atc_frequency_hz && g_settings.atc_channel_frequency_hz &&
+           g_settings.atc_channel_frequency_hz != g_settings.atc_frequency_hz) {
+    snprintf(atc, sizeof(atc), "RF CARRIER %.6f MHz",
+             static_cast<double>(g_settings.atc_frequency_hz) / 1e6);
+    text(atc, 230, 442, kMuted, 1, middle_left);
+  } else if (!g_live_snapshot.aviation_catalog_ready)
+    text(!g_live_snapshot.sd_ready ? "Insert a microSD card to install aviation data"
+         : !g_live_snapshot.wifi_connected ? "Connect Wi-Fi in Settings > Data & Maps"
+         : g_live_snapshot.aviation_download_message[0]
+             ? g_live_snapshot.aviation_download_message
+             : "Worldwide airport and ATC data · stored on SD",
+         230, 442, kMuted, 1, middle_left);
+  else if (!g_settings.location_configured)
+    text("Set receiver coordinates to find nearby services", 230, 442, kMuted, 1, middle_left);
+  else if (!g_settings.atc_frequency_hz)
+    text("No nearby preset. Open AirBand to browse channels.", 230, 442, kMuted, 1, middle_left);
 
   char values[9][32], secondary[9][28];
   memset(secondary, 0, sizeof(secondary));
@@ -758,16 +789,28 @@ void draw_stats() {
   }
 
   struct DataCard { const char* title; const char* line1; const char* line2; bool ready; };
-  char atc_line[36];
-  if (g_settings.atc_frequency_hz)
-    snprintf(atc_line, sizeof(atc_line), "%.24s %lu.%03lu", g_settings.atc_label,
-             static_cast<unsigned long>(g_settings.atc_frequency_hz / 1000000),
-             static_cast<unsigned long>((g_settings.atc_frequency_hz % 1000000) / 1000));
-  else strlcpy(atc_line, "NO NEARBY PRESET", sizeof(atc_line));
+  char atc_line[44];
+  if (g_live_snapshot.aviation_download_busy) {
+    snprintf(atc_line, sizeof(atc_line), "DOWNLOADING %u%%",
+             static_cast<unsigned>(g_live_snapshot.aviation_download_progress_percent));
+  } else if (g_settings.atc_frequency_hz) {
+    const uint32_t display_hz = g_settings.atc_channel_frequency_hz
+                                    ? g_settings.atc_channel_frequency_hz
+                                    : g_settings.atc_frequency_hz;
+    snprintf(atc_line, sizeof(atc_line), "%.18s %lu.%03lu", g_settings.atc_label,
+             static_cast<unsigned long>(display_hz / 1000000),
+             static_cast<unsigned long>((display_hz % 1000000) / 1000));
+  } else if (!g_live_snapshot.aviation_catalog_ready) {
+    strlcpy(atc_line, "DOWNLOAD AVIATION DATA", sizeof(atc_line));
+  } else if (!g_settings.location_configured) {
+    strlcpy(atc_line, "SET RECEIVER LOCATION", sizeof(atc_line));
+  } else {
+    strlcpy(atc_line, "OPEN AIRBAND", sizeof(atc_line));
+  }
   const DataCard data[] = {{"FAA AIRCRAFT DB", g_live_snapshot.faa_aircraft_installed ? "INSTALLED" : "NOT INSTALLED", "REGISTRATION LOOKUP", g_live_snapshot.faa_aircraft_installed},
-                           {"FAA AVIATION DB", g_live_snapshot.faa_aviation_installed ? "INSTALLED" : "NOT INSTALLED", "AIRPORT / ATC DATA", g_live_snapshot.faa_aviation_installed},
+                           {"WORLD AVIATION DB", g_live_snapshot.aviation_catalog_ready ? "INSTALLED" : "NOT INSTALLED", "WORLDWIDE AIRPORT / ATC DATA", g_live_snapshot.aviation_catalog_ready},
                            {"OFFLINE MAP", maps::installed() ? "LOCAL MAPS AVAILABLE" : "NOT INSTALLED", "WORLD / REGIONAL", maps::installed()},
-                           {"LISTEN TO ATC", atc_line, g_atc_listening ? "ADS-B PAUSED" : "MANUAL START", g_settings.atc_frequency_hz != 0}};
+                           {"ATC / AIRBAND", atc_line, g_atc_listening ? "ADS-B PAUSED" : "MANUAL TUNING", g_live_snapshot.aviation_catalog_ready || g_settings.atc_frequency_hz != 0}};
   for (int i = 0; i < 4; ++i) {
     const int x = 14 + i * 313;
     card(x, 458, 301, 166);
@@ -852,11 +895,22 @@ void draw_settings() {
     button("MANAGE FAA DATA", 516, 248, 320, 50, TFT_DARKGREEN);
 
     card(874, 108, 374, 214);
-    text("FAA AVIATION DATABASE", 894, 137, kBlue, 1, middle_left);
-    text("Airports and verified frequencies", 894, 176, TFT_LIGHTGREY, 1, middle_left);
-    text(g_live_snapshot.faa_aviation_installed ? "INSTALLED" : "NOT INSTALLED",
-         894, 214, g_live_snapshot.faa_aviation_installed ? kGreen : TFT_ORANGE, 1, middle_left);
-    button("MANAGE AVIATION DATA", 894, 248, 334, 50, TFT_DARKGREEN);
+    text("WORLDWIDE AVIATION DATA", 894, 137, kBlue, 1, middle_left);
+    text("Airport and VHF communication frequencies", 894, 176, TFT_LIGHTGREY, 1, middle_left);
+    const char* aviation_status = g_live_snapshot.aviation_download_busy ? "DOWNLOADING"
+        : g_live_snapshot.aviation_catalog_ready ? "INSTALLED"
+        : !g_live_snapshot.sd_ready ? "SD CARD REQUIRED"
+        : !g_live_snapshot.wifi_connected ? "WI-FI REQUIRED"
+        : g_live_snapshot.aviation_catalog_repair_required ? "REPAIR REQUIRED"
+        : "NOT INSTALLED - DOWNLOAD READY";
+    text(aviation_status, 894, 214,
+         g_live_snapshot.aviation_download_busy ? kBlue
+         : g_live_snapshot.aviation_catalog_ready ? kGreen : TFT_ORANGE, 1, middle_left);
+    const char* aviation_button = g_live_snapshot.aviation_catalog_ready ? "MANAGE AVIATION DATA"
+        : g_live_snapshot.aviation_catalog_repair_required ? "REPAIR AVIATION DATA"
+                                                          : "DOWNLOAD AVIATION DATA";
+    button(aviation_button, 894, 248, 334, 50,
+           g_live_snapshot.aviation_download_busy ? TFT_DARKGREY : TFT_DARKGREEN);
 
     card(496, 340, 360, 264);
     text("OFFLINE MAP", 516, 370, kBlue, 2, middle_left);
@@ -867,17 +921,36 @@ void draw_settings() {
 
     card(874, 340, 374, 264);
     text("ATC AUDIO", 894, 370, kBlue, 2, middle_left);
-    text(g_settings.atc_frequency_hz ? g_settings.atc_label : "No verified nearby preset",
+    text(g_settings.atc_frequency_hz ? g_settings.atc_label
+         : !g_live_snapshot.aviation_catalog_ready ? "Worldwide aviation data is missing"
+         : !g_settings.location_configured ? "Receiver location is not set"
+                                           : "No nearby preset; browse AirBand",
          894, 414, TFT_WHITE, 1, middle_left);
     if (g_settings.atc_frequency_hz) {
+      const uint32_t display_hz = g_settings.atc_channel_frequency_hz
+                                      ? g_settings.atc_channel_frequency_hz
+                                      : g_settings.atc_frequency_hz;
       snprintf(value, sizeof(value), "%lu.%03lu MHz",
-               static_cast<unsigned long>(g_settings.atc_frequency_hz / 1000000),
-               static_cast<unsigned long>((g_settings.atc_frequency_hz % 1000000) / 1000));
+               static_cast<unsigned long>(display_hz / 1000000),
+               static_cast<unsigned long>((display_hz % 1000000) / 1000));
       text(value, 894, 448, kGreen, 2, middle_left);
+      if (display_hz != g_settings.atc_frequency_hz) {
+        snprintf(value, sizeof(value), "RF CARRIER %.6f MHz",
+                 static_cast<double>(g_settings.atc_frequency_hz) / 1e6);
+        text(value, 894, 480, kMuted, 1, middle_left);
+      }
+    } else if (g_live_snapshot.aviation_download_busy) {
+      snprintf(value, sizeof(value), "Downloading %u%%",
+               static_cast<unsigned>(g_live_snapshot.aviation_download_progress_percent));
+      text(value, 894, 448, kBlue, 1, middle_left);
     }
-    button(g_atc_listening ? "RESUME ADS-B" : "LISTEN MANUALLY",
-           894, 516, 334, 54,
-           g_settings.atc_frequency_hz ? TFT_DARKGREEN : TFT_DARKGREY);
+    const char* atc_action = g_atc_listening ? "RETURN TO ADS-B"
+        : g_settings.atc_frequency_hz ? "LISTEN MANUALLY"
+        : !g_live_snapshot.aviation_catalog_ready ? "DOWNLOAD DATA"
+        : !g_settings.location_configured ? "SET RECEIVER LOCATION" : "OPEN AIRBAND";
+    button(atc_action, 894, 516, 334, 54,
+           g_atc_listening ? TFT_DARKGREEN
+           : g_live_snapshot.aviation_download_busy ? TFT_DARKGREY : TFT_DARKCYAN);
   }
 }
 
@@ -1087,9 +1160,12 @@ Action handle_touch(int32_t x, int32_t y) {
       toggle_lock();
       redraw_content();
     }
-    if (hit(x, y, 230, 462, 250, 54) &&
-        (g_atc_listening || g_settings.atc_frequency_hz))
-      return g_atc_listening ? Action::atc_resume : Action::atc_listen;
+    if (hit(x, y, 230, 462, 250, 54) && !g_live_snapshot.aviation_download_busy) {
+      if (g_atc_listening) return Action::atc_resume;
+      if (!g_live_snapshot.aviation_catalog_ready) return Action::atc_data_download;
+      if (!g_settings.location_configured) return Action::open_location_settings;
+      return Action::atc_listen;
+    }
     if (hit(x, y, 1005, 550, 210, 54)) {
       g_view = View::radar;
       g_locked = true;
@@ -1118,8 +1194,15 @@ Action handle_touch(int32_t x, int32_t y) {
       g_active = false;
       return Action::exit;
     } else if (hit(x, y, 894, 516, 334, 54) &&
-               (g_atc_listening || g_settings.atc_frequency_hz)) {
-      return g_atc_listening ? Action::atc_resume : Action::atc_listen;
+               !g_live_snapshot.aviation_download_busy) {
+      if (g_atc_listening) return Action::atc_resume;
+      if (!g_live_snapshot.aviation_catalog_ready) return Action::atc_data_download;
+      if (!g_settings.location_configured) return Action::open_location_settings;
+      return Action::atc_listen;
+    } else if (hit(x, y, 894, 248, 334, 50)) {
+      if (!g_live_snapshot.aviation_catalog_ready && !g_live_snapshot.aviation_download_busy)
+        return Action::atc_data_download;
+      return Action::open_data_settings;
     } else if (hit(x, y, 496, 108, 752, 496)) {
       return Action::open_data_settings;
     }

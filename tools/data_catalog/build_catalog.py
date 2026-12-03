@@ -2,8 +2,9 @@
 """Build and sign one reproducible OrcSDR catalog-v1 GitHub Release directory.
 
 The input file names the already-normalized runtime index and the untouched
-source archive for each approved U.S. data pack. This script never puts a
-private key in the repository or uploads a release.
+source archive for each approved data pack, including the worldwide aviation
+catalog. This script never puts a private key in the repository or uploads a
+release.
 """
 
 from __future__ import annotations
@@ -36,6 +37,65 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def validate_aviation_runtime(source: Path) -> None:
+    with source.open(encoding="ascii", newline="") as stream:
+        header = stream.readline().strip()
+        if header not in {"ORCAIR3", "ORCAIR2", "ORCCAT1"}:
+            raise ValueError(f"aviation runtime index has unsupported header: {source}")
+        valid_rows = 0
+        for line_number, raw_line in enumerate(stream, start=2):
+            line = raw_line.rstrip("\r\n")
+            if not line:
+                continue
+            if len(line) >= 320:
+                raise ValueError(f"aviation row exceeds firmware parser limit at {source}:{line_number}")
+            try:
+                if header == "ORCCAT1":
+                    fields = line.split(None, 4)
+                    if len(fields) != 5 or fields[0] != "ATC":
+                        raise ValueError("expected coordinate-bearing ATC row")
+                    lat, lon, carrier = int(fields[1]), int(fields[2]), int(fields[3])
+                    if not -900000000 <= lat <= 900000000 or not -1800000000 <= lon <= 1800000000:
+                        raise ValueError("coordinates out of range")
+                    if not 118000000 <= carrier <= 136975000 or not fields[4].strip():
+                        raise ValueError("frequency or label invalid")
+                else:
+                    fields = line.split("\t")
+                    expected = 14 if header == "ORCAIR3" else 12
+                    if len(fields) != expected or fields[0] != "COM":
+                        raise ValueError(f"expected COM row with {expected} tab-separated fields")
+                    lat, lon = int(fields[1]), int(fields[2])
+                    if not -900000000 <= lat <= 900000000 or not -1800000000 <= lon <= 1800000000:
+                        raise ValueError("coordinates out of range")
+                    carrier = int(fields[3])
+                    if not 118000000 <= carrier <= 136975000:
+                        raise ValueError("carrier outside civil VHF airband")
+                    if header == "ORCAIR3":
+                        channel, spacing = int(fields[4]), int(fields[5])
+                        if not 118000000 <= channel <= 136975000:
+                            raise ValueError("channel outside civil VHF airband")
+                        if spacing not in (0, 8333, 25000):
+                            raise ValueError("unsupported channel spacing")
+                        if spacing == 8333:
+                            remainder = channel % 25000
+                            base = channel - remainder
+                            expected_carrier = {0: base, 5000: base, 10000: base + 8333,
+                                                15000: base + 16667}.get(remainder)
+                            if expected_carrier != carrier:
+                                raise ValueError("8.33 kHz channel/carrier mapping mismatch")
+                        elif carrier != channel:
+                            raise ValueError("25 kHz/unknown spacing must preserve carrier")
+                        if not fields[13].strip():
+                            raise ValueError("missing aviation label")
+                    elif not fields[11].strip():
+                        raise ValueError("missing aviation label")
+                valid_rows += 1
+            except (ValueError, IndexError) as error:
+                raise ValueError(f"invalid aviation row at {source}:{line_number}: {error}") from error
+        if valid_rows == 0:
+            raise ValueError(f"aviation runtime index contains no usable records: {source}")
+
+
 def validate_artifact(pack_id: str, source: Path, archive: bool) -> None:
     with source.open("rb") as stream:
         prefix = stream.read(8)
@@ -61,8 +121,7 @@ def validate_artifact(pack_id: str, source: Path, archive: bool) -> None:
         if prefix != b"ORCMAP1\n":
             raise ValueError(f"{pack_id} runtime index must start with ORCMAP1: {source}")
     elif canonical_pack_id(pack_id) == "aviation":
-        if prefix not in (b"ORCAIR2\n", b"ORCCAT1\n"):
-            raise ValueError(f"{pack_id} runtime index must start with ORCAIR2 or ORCCAT1: {source}")
+        validate_aviation_runtime(source)
     elif prefix != b"ORCCAT1\n":
         raise ValueError(f"{pack_id} runtime index must start with ORCCAT1: {source}")
 
@@ -101,6 +160,7 @@ def main() -> None:
         raise ValueError("packs must use unique supported IDs/slots")
     args.out.mkdir(parents=True, exist_ok=True)
     catalog_packs = []
+    sdcard_assets: list[str] = []
     for pack in packs:
         runtime_source = Path(pack["runtime"])
         archive_source = Path(pack["archive"])
@@ -110,6 +170,13 @@ def main() -> None:
                                 f"{pack['id']}-runtime{runtime_source.suffix}")
         archive = copy_artifact(archive_source, args.out, args.release_base,
                                 f"{pack['id']}-source{archive_source.suffix}")
+        sdcard_source_value = pack.get("sdcard")
+        if sdcard_source_value:
+            sdcard_source = Path(sdcard_source_value)
+            validate_artifact(pack["id"], sdcard_source, True)
+            sdcard_asset = copy_artifact(sdcard_source, args.out, args.release_base,
+                                         f"{pack['id']}-sdcard{sdcard_source.suffix}")
+            sdcard_assets.append(sdcard_asset["url"])
         runtime["destination"] = pack["runtime_destination"]
         archive["destination"] = pack["archive_destination"]
         catalog_pack = {
@@ -137,7 +204,8 @@ def main() -> None:
     (args.out / "catalog-v1.sig").write_bytes(base64.b64encode(der_path.read_bytes()) + b"\n")
     der_path.unlink()
     print(json.dumps({"catalog": str(catalog_path), "sha256": sha256(catalog_path),
-                      "signature": str(args.out / "catalog-v1.sig")}, indent=2))
+                      "signature": str(args.out / "catalog-v1.sig"),
+                      "optional_sdcard_assets": sdcard_assets}, indent=2))
 
 
 if __name__ == "__main__":
