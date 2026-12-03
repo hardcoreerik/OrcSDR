@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Host checks for dv_modes.py (no radio, no external encoder). Run: python tools/dv_pluto/test_dv_modes.py"""
+import unittest
+import numpy as np
+import dv_modes as m
+
+def slice4(f, outer):
+    s = f / outer
+    return np.where(s >= 0, np.where(s > 2 / 3, 1, 0), np.where(s < -2 / 3, 3, 2))
+
+class Modes(unittest.TestCase):
+    def test_x25_check_value(self):
+        self.assertEqual(m.x25(b'123456789'), 0x906E)
+
+    def test_c4fm_eye_is_open_for_both_shapes(self):
+        dib = np.random.default_rng(1).integers(0, 4, 2000)
+        for kind, outer in (('p25', 1800.0), ('ysf', 2700.0)):
+            f = m.shape_c4fm(dib, outer, kind)
+            if kind == 'p25':                       # the receiver's half of the P25 pair is an integrate-and-dump
+                f = np.convolve(f, np.ones(10) / 10, 'same')
+            errors = min(int((slice4(np.roll(f, -d)[:len(dib) * 10:10], outer)[20:-20] != dib[20:-20]).sum()) for d in range(-5, 6))
+            self.assertEqual(errors, 0, kind)
+
+    def test_dstar_stream_layout(self):
+        frames = ['01' * 48, '10' * 48]
+        bits = m.dstar_stream(frames, 'N0CALL', 'CQCQCQ')
+        self.assertEqual(''.join(map(str, bits[64:79])), '111011001010000')
+        self.assertEqual(len(bits), 64 + 15 + 660 + 2 * 96 + 32 + 16)
+        self.assertEqual(''.join(map(str, bits[739:835])), frames[0])
+
+    def test_dstar_gmsk_recovers_bits(self):
+        bits = np.random.default_rng(2).integers(0, 2, 1000)
+        f = m.shape_gmsk(bits)
+        self.assertTrue(np.array_equal((f[5::10] > 0).astype(int), bits))
+
+    def test_bad_input_is_refused(self):
+        a = m.parser().parse_args(['p25', 'x', 'y'])
+        for mode, text in (('p25', '01249'), ('dmr', 'ABCD'), ('dstar', '0101')):
+            with self.assertRaises(SystemExit):
+                m.build(mode, text, a)
+
+    def test_label_has_what_pluto_tx_needs(self):
+        a = m.parser().parse_args(['ysf', 'x', 'y'])
+        bb, label = m.build('ysf', '0123' * 120, a)
+        for key in ('seconds', 'src', 'dst', 'cc', 'slot', 'frames_sent'):
+            self.assertIn(key, label)
+        self.assertTrue(np.allclose(np.abs(bb), 1.0, atol=1e-5))
+
+if __name__ == '__main__':
+    unittest.main()

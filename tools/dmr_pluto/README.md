@@ -45,6 +45,32 @@ python tools/dmr_pluto/pluto_tx.py call.npz --atten-db 60 --physical-pad-db 30 -
 python tools/dmr_pluto/sweep.py call.npz --wiring "TX1 -> 30 dB pad -> SMA cable -> V4L" --physical-pad-db 30 --ladder 60,66,72,78,84,89 --seconds 30 --uri ip:<pluto> --yes-conducted-no-antenna
 ```
 
+## Long calls: `--chip-fir`
+
+The lab board (firmware v2.3) plays only the **first 16 MiB (1.75 s at 2.4 MS/s)** of a longer repeating buffer, then goes quiet while attenuation
+and the transmit oscillator still read as on. Found 2026-12-03: a Tab5 decoded exactly the first 54 voice frames of every long call, and a PC replay
+of the call cut at 16 MiB gives the same 54. `pluto_tx.py` refuses a repeating buffer over that size, so the default 8-superframe call used by
+`sweep.py` and `tab5_loop_test.py` is refused too.
+
+Tried on the board, neither plays a long call:
+
+- `--once` streams the call a single time in 109 ms blocks. Signal reached the Tab5 for under a second, then the attenuation read muted and the push
+  timed out. The cause is not established; the 250 ms starve watchdog muting a late stream is the likely one.
+- Feeding 300 kS/s through the FPGA's 8x transmit interpolator: nothing reached the Tab5. The devkit already documents that this interpolator does
+  not work on this board and must not be engaged (`fishball-devit/docs/block-design.md`). The mode was removed, and `pluto_tx.py` now refuses to
+  transmit if the DAC core is left at that rate.
+
+`--chip-fir` **plays the whole call** (2026-12-03). It runs the board at 600 kS/s through the AD9361's own FIR (loaded by
+pyadi-iio), where the 6.4 s test clip with a 0.5 s gap is a 16.48 MB repeating buffer, under the limit; the longest cycle that fits is about
+6.9 s. The carrier sits 100 kHz above the LO. Rate and filter are put back afterwards.
+
+Cabled run at 40 dB with a 30 dB pad into the COM17 Tab5, one pass (6.6 s): the Tab5 channel level held for the whole call and it counted
+**15 more voice groups and 270 more voice frames, the whole clip, with 0 errors**; no DMA underflows. The level read half that of the
+2.4 MS/s runs, so expect about 6 dB below the printed estimate. That run's filter restore failed (`EINVAL`) and was finished by hand; the code
+now uses the combined switch, **which has not been run on the board from the script**. While the rate was being changed, before and after the
+transmission, the Tab5 level rose from 1 to as much as 9 (the signal read 127): the chip's recalibration puts a little out of TX1 even with
+the transmitter muted. Keep the cable and pad in place for the whole run. Tests: `test_chip_fir.py`, `test_stream_tx.py`.
+
 ## Not done / unverified
 
 - No transmission has ever been made with this harness. The Pluto path (`pluto_tx.py` real mode, OrcAnomaly import, buffer size on firmware v2.3,
