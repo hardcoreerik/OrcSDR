@@ -150,6 +150,14 @@ int main() {
   }
   CHECK(g_log.empty());
 
+  {  // page text: the escape's own delimiter is escaped too, and a character is never cut in half
+    char out[64];
+    CHECK(escape_text("a<22>\"\\\n", 8, out, sizeof(out)) == std::string(out).size());
+    CHECK(std::string(out) == "a<3c>22><22><5c><0a>");
+    char tiny[6];
+    CHECK(escape_text("ab\n", 3, tiny, sizeof(tiny)) == 2 && std::string(tiny) == "ab");
+  }
+
   if (failures == 0) {
     std::printf("PASS: RTL_POCSAG STATUS, SCAN, SCAN_STOP, SET_BAUD, SET_POLARITY and TUNE replies, silent "
                 "unauthenticated fall-through, parse errors and call order\n");

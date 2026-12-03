@@ -27,6 +27,7 @@ bool self_check() { return true; }
 }
 namespace orcsdr::freq_keypad {
 void draw(int, uint16_t, const char*, const char*, const char*, const char*) {}
+void show_title(const char*, uint16_t) {}
 Result handle_touch(int32_t, int32_t, char*, size_t) { return Result::none; }
 bool self_check() { return true; }
 }
@@ -45,8 +46,8 @@ Snapshot make(uint32_t n) {
     DisplayMessage& m = s.messages[i];
     m.capcode = 1000 + static_cast<uint32_t>(i);
     m.timestamp_ms = host::now_ms - 2000;
-    std::strcpy(m.text, "TEST PAGE");
-    m.text_length = 9;
+    std::snprintf(m.text, sizeof(m.text), "PAGE %u", static_cast<unsigned>(n));
+    m.text_length = static_cast<uint16_t>(std::strlen(m.text));
     m.baud = 1200;
     m.type = MessageType::alpha;
   }
@@ -65,6 +66,22 @@ Snapshot make(uint32_t n) {
   s.decoder_stats.fec_history_count = 5;
   s.decoder_stats.fec_history_write = (5 + n) % Stats::kFecHistoryCapacity;
   return s;
+}
+
+// A picture below the header and receiver row that carries `needle`: the change reached the tab's own cards.
+bool content_shows(const std::string& needle) {
+  for (const auto& p : host::pictures) {
+    if (p.y < 158) continue;
+    for (const auto& t : p.texts)
+      if (t.find(needle) != std::string::npos) return true;
+  }
+  return false;
+}
+
+int content_pictures() {
+  int count = 0;
+  for (const auto& p : host::pictures) count += p.y >= 158;
+  return count;
 }
 
 // The codeword strip of the Signal tab.
@@ -92,9 +109,11 @@ int main() {
       update();
       CHECK(host::full_clears == 0);
       CHECK(host::pushes > 0);                                   // the change reached the screen
-      char count[16];
-      std::snprintf(count, sizeof(count), "%u", static_cast<unsigned>(n));
-      CHECK(host::drew(count));                                  // and carries the new value
+      // The value each tab has to bring up to date: a page's text, a hit count, the codeword or message totals.
+      char value[24];
+      if (tab == 0 || tab == 4) std::snprintf(value, sizeof(value), "PAGE %u", static_cast<unsigned>(n));
+      else std::snprintf(value, sizeof(value), "%u", static_cast<unsigned>(tab == 2 ? 10 * n : n));
+      CHECK(content_shows(value));
       for (const auto& c : host::direct) {
         if (tab == 2 && in_strip(c)) continue;
         std::printf("tab %s tick %u: drawn straight on the display: %s '%s' at %d,%d %dx%d\n", names[tab], tick,
@@ -103,6 +122,34 @@ int main() {
       }
     }
   }
+  // A new revision carrying the same data repaints no card, and animation ticks without new samples paint nothing.
+  for (int tab : {2, 3, 4}) {
+    (void)handle_touch(tab * 256 + 100, 683);
+    Snapshot same = make(300);
+    set_live_snapshot(same);
+    host::now_ms += 1500;
+    update();
+    for (uint32_t tick = 1; tick <= 4; ++tick) {
+      host::now_ms += 1100;
+      ++same.revision;
+      set_live_snapshot(same);
+      host::reset();
+      update();
+      CHECK(host::full_clears == 0);
+      CHECK(content_pictures() == 0);
+      CHECK(host::direct.empty());
+    }
+  }
+  CHECK(interaction_check());
+  // The documentation demo must not stay behind as the live snapshot.
+  set_live_snapshot(make(321));
+  load_demo_snapshot(152007500);
+  enter(settings);
+  leave();
+  host::reset();
+  enter(settings);
+  CHECK(host::drew("321"));
+  CHECK(!host::drew("STATION 4"));
   // Leaving gives the buffer back; entering again works and repaints the layout once.
   leave();
   host::reset();

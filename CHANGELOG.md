@@ -5,6 +5,10 @@ This is the **project-level release and current-source index**. It links the aut
 ## Unreleased
 
 ### POCSAG
+- Flash: the off-screen repaint helper no longer copies its body into every card, which leaves 273,824 bytes free in the app partition (11,680 above the 256 KiB release guard).
+- Review fixes: six repaired codewords in a row no longer drop the lock and cut a page short; a held unfiltered sync match is cancelled if a neighbour takes over; a page ended by loss of lock is marked incomplete; a 95-character page is no longer marked truncated for its fill; a raw page keeps its last word when it fits exactly; message list export is one consistent snapshot and also escapes `<`.
+- Review fixes, dashboard: changing baud or polarity no longer retunes the radio away from a discovered channel, and tapping the selected setting no longer restarts the decoder; a frequency entered on the numpad always tunes, and a refused one says why; IDs and Session show all 12 retained entries, a tap opens the row that was on screen, and the eighth Activity capcode fits; only cards whose data changed are repainted; the scan card shows the configured dwell; documentation demo pages no longer remain after leaving.
+- Review fixes, files and tools: a `dwell_ms` line after a full scan list applies and a scan list cut at the read limit drops its cut line; the golden vectors are checked against their generator in CI; bench, injector and replay tools keep within the 12-page archive, keep one file per level and accept awkward paths.
 - CI: the recorded serial route table (`tests/data/serial_command_routes.tsv`) now lists the authenticated `RTL_POCSAG MESSAGES` route; the check that compares it with the firmware had been failing on this branch.
 - CI: new POCSAG host test workflow (decoder core with sanitizers, scan list, injector scoring, dashboard no-flicker test via tools/test-pocsag-dashboard-render.sh).
 - No more flicker on the POCSAG dashboard. The IDs, Activity and Session tabs blanked and redrew every card once a second, and the top bar, the Live and Signal panels and the soft-decision trace and lattice erased before redrawing. Each region that changes is now composed off screen in PSRAM (one buffer, at most 704 KB, freed on leaving) and copied to the display (new pocsag_canvas.hpp). A new host test (tests/pocsag_dashboard_render_tests.cpp) fails if a live tick draws straight on the display.
@@ -33,6 +37,7 @@ This is the **project-level release and current-source index**. It links the aut
   - Not changed yet: 12.5 kHz channel spacing, the 95-character text cap, national character sets, live 512/2400 baud evidence.
 
 ### Digital Voice
+- SIGNAL waterfall: if its picture buffer could only be allocated later, it is now rebuilt from the history instead of starting empty.
 
 - SIGNAL screen: scanning no longer blanks the spectrum at every channel change. The receiver discards blocks for 600 ms after a retune, and the screen showed that as an empty graph and a restarted waterfall about every two seconds. The last picture now stays up for up to 2.5 s, the trace dimmed and marked RETUNING, and the waterfall carries on below a dashed line when the new channel arrives. A longer loss of the spectrum, or a stopped receiver, still clears it. On the first picture of a new channel the side panels and small plots repaint one screen update later. Scanning and decoding are unchanged. Host tests (with sanitizers) pass.
 - Wiki: new Digital Voice page (DMR, NXDN and P25 Phase I) with seven device screenshots from COM17 on 1 December 2026, added to the wiki sidebar, Home table and Screenshot Catalog (hashes recorded there); the P25 Radio page now points to it. Wiki-only change, no firmware change.

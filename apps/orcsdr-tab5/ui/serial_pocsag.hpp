@@ -8,6 +8,7 @@
 //
 // Every route except "RTL_POCSAG STATUS" (counters only, no page content) has `authenticated` in its own condition: an unauthenticated line does not
 // match, prints nothing and is left to the rest of the dispatcher.
+#include <cstddef>
 #include <cstdint>
 
 namespace orcsdr::serial_pocsag {
@@ -26,6 +27,11 @@ struct Hooks {
   uint32_t (*tune)(uint32_t frequency_hz) = nullptr;
   void (*print_messages)() = nullptr;               // the whole RTL_POCSAG MESSAGES reply (decoded pages: authenticated)
 };
+
+// Page text as it appears between the quotes of an RTL_POCSAG_MESSAGE line: anything that is not printable ASCII, and
+// the quote, backslash and '<' that would make the line ambiguous, as <hh>. Writes a NUL-terminated string of whole
+// characters and returns its length.
+size_t escape_text(const char* text, size_t length, char* out, size_t capacity);
 
 // Returns true when `command` (not null) was an RTL_POCSAG command that matched a route, whether it ran or replied
 // with an error.

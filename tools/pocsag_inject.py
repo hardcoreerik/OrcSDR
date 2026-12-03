@@ -34,6 +34,7 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -68,9 +69,9 @@ def build_runner(decoder_dir: Path) -> tuple[str, str]:
     digest = hashlib.sha256(b"".join(p.read_bytes() for p in sources)).hexdigest()
     # not /tmp: that is wiped when an idle WSL instance stops
     runner = f"/var/tmp/pocsag_replay-{digest[:12]}-{os.getpid()}"
-    cmd = (f"g++ -std=c++17 -O2 -I'{wsl_path(decoder_dir)}' '{wsl_path(sources[0])}' '{wsl_path(sources[1])}' "
-           f"-lm -o {runner}")
-    r = subprocess.run(["wsl", "-e", "bash", "-lc", cmd], capture_output=True, text=True)
+    cmd = ["g++", "-std=c++17", "-O2", "-I" + wsl_path(decoder_dir), wsl_path(sources[0]), wsl_path(sources[1]),
+           "-lm", "-o", runner]   # arguments as they are: no shell to trip over a quote in a path
+    r = subprocess.run(["wsl", "-e", *cmd], capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit("could not build the replay runner in WSL:\n" + r.stderr)
     return runner, digest
@@ -170,7 +171,8 @@ def fm_audio(mix: np.ndarray, centre_hz: float, bw_hz: float) -> np.ndarray:
 def run_multimon(files: list[Path], baud: int | None, invert: bool) -> dict[str, list[dict]]:
     modes = [baud] if baud else [512, 1200, 2400]
     demods = " ".join(f"-a POCSAG{m}" for m in modes)
-    script = "".join(f"echo 'FILE {f.name}'; multimon-ng -q -t raw {'-i ' if invert else ''}{demods} -f alpha '{wsl_path(f)}' 2>/dev/null; "
+    script = "".join(f"echo {shlex.quote('FILE ' + f.name)}; multimon-ng -q -t raw {'-i ' if invert else ''}{demods} -f alpha "
+                     f"{shlex.quote(wsl_path(f))} 2>/dev/null; "
                      'echo "EXIT $?"; ' for f in files)
     r = subprocess.run(["wsl", "-e", "bash"], input=script, capture_output=True, text=True, errors="replace")
     per: dict[str, list[dict]] = {}
@@ -262,7 +264,7 @@ def main() -> None:
     results = []
     t0 = time.time()
     plan = [(s, a.trials) for s in snrs] + ([(None, a.control)] if a.control else [])
-    for snr, trials in plan:
+    for level, (snr, trials) in enumerate(plan):
         files, meta_rows = [], []
         for k in range(trials):
             start = a.noise_start if a.noise_start is not None else float(rng.uniform(0, file_s - total_s))
@@ -276,7 +278,7 @@ def main() -> None:
                 lead = int(LEAD_S * DECODER_FS)
                 mix[lead:lead + len(carrier)] += amp * carrier
             clipped = float(np.mean((np.abs(mix.real) > 1) | (np.abs(mix.imag) > 1)))
-            name = f"snr{'ctl' if snr is None else f'{snr:+.0f}'}_{k:02d}.cu8"
+            name = f"snr{'ctl' if snr is None else f'{snr:+g}'}_L{level:02d}_{k:02d}.cu8"   # unique per level
             path = a.out / name
             cu8 = quantise(mix)
             cu8.tofile(path)

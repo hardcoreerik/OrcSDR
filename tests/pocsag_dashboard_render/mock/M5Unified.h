@@ -15,8 +15,10 @@ struct Call { int x, y, w, h; bool text; std::string str; };
 inline std::vector<Call> direct;        // primitives drawn straight on the display
 inline std::vector<std::string> texts;  // every string drawn anywhere
 inline int pushes = 0, full_clears = 0;
+struct Push { int x, y; std::vector<std::string> texts; };
+inline std::vector<Push> pictures;      // every off-screen picture copied to the display, with the text drawn in it
 inline uint32_t now_ms = 10000;
-inline void reset() { direct.clear(); texts.clear(); pushes = full_clears = 0; }
+inline void reset() { direct.clear(); texts.clear(); pictures.clear(); pushes = full_clears = 0; }
 inline bool drew(const std::string& needle) {
   for (const auto& t : texts) if (t.find(needle) != std::string::npos) return true;
   return false;
@@ -58,8 +60,15 @@ class LovyanGFX {
 
 class M5Canvas : public lgfx::LovyanGFX {
  public:
-  void setBuffer(void*, int, int, int) {}
-  void pushSprite(lgfx::LovyanGFX*, int, int) { ++host::pushes; }
+  void setBuffer(void*, int, int, int) { first_text_ = host::texts.size(); }
+  void pushSprite(lgfx::LovyanGFX*, int x, int y) {
+    ++host::pushes;
+    const size_t first = first_text_ < host::texts.size() ? first_text_ : host::texts.size();
+    host::pictures.push_back({x, y, {host::texts.begin() + static_cast<std::ptrdiff_t>(first), host::texts.end()}});
+  }
+
+ private:
+  size_t first_text_ = 0;
 };
 
 struct M5Stub {

@@ -73,7 +73,7 @@ struct Message {
   uint16_t uncorrectable_words = 0;
   char text[kMaxMessageChars] = {};
   uint16_t text_length = 0;
-  // The message codewords' 20-bit payloads exactly as received (a word that
+  // The message codewords' 20-bit payloads after error correction (a word that
   // could not be corrected is kRawLost), so an interpretation can be redone.
   uint8_t raw_word_count = 0;
   uint32_t raw_words[kMaxRawWords] = {};
@@ -272,6 +272,7 @@ class Decoder {
   uint16_t lock_valid_words_ = 0;
   // Last 8 codewords of this lock, newest in bit 0: 1 = not clean (corrected or unreadable).
   uint8_t recent_unclean_ = 0;
+  uint8_t recent_lost_ = 0;        // same window: 1 = unreadable
   uint8_t message_lost_run_ = 0;   // consecutive unreadable message words
   uint8_t sync_miss_run_ = 0;
   uint8_t valid_since_miss_ = 0;   // clean codewords since the last missed batch sync

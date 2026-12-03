@@ -30,6 +30,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Golden vectors match their generator
+        run: python3 tools/pocsag_golden_vectors.py | diff --strip-trailing-cr - tests/pocsag_golden_vectors.inc
       - name: Decoder core
         run: bash tools/test-pocsag-core.sh
       - name: Scan list

@@ -40,22 +40,14 @@ struct Ink {
 class OffScreen {
  public:
   // Draws fn() over the rectangle, starting from `background`. Anything fn draws outside the rectangle is cut off.
-  // Inside another compose(), or without memory, fn() simply draws where the ink already points.
+  // Inside another compose(), fn() simply draws into the outer picture. Without memory it draws on the display over a
+  // freshly filled rectangle, so fn() must keep to it.
   template <class Fn>
   void compose(Ink& ink, int x, int y, int w, int h, uint16_t background, Fn&& fn) {
-    if (ink.sprite || w <= 0 || h <= 0 || !ensure(static_cast<size_t>(w) * static_cast<size_t>(h))) {
-      fn();
-      return;
-    }
-    sprite_->setBuffer(pixels_, w, h, 16);
-    ink.sprite = sprite_;
-    ink.ox = x;
-    ink.oy = y;
-    ink.fillRect(x, y, w, h, background);
+    // fn() appears once and the rest is out of line: this template is instantiated for every card, and flash is short.
+    const bool picture = begin(ink, x, y, w, h, background);
     fn();
-    ink.sprite = nullptr;
-    ink.ox = ink.oy = 0;
-    sprite_->pushSprite(&M5.Display, x, y);
+    if (picture) end(ink, x, y);
   }
 
   // The largest rectangle compose() will be asked for, in pixels.
@@ -69,6 +61,25 @@ class OffScreen {
   }
 
  private:
+  __attribute__((noinline)) bool begin(Ink& ink, int x, int y, int w, int h, uint16_t background) {
+    if (ink.sprite || w <= 0 || h <= 0) return false;
+    const bool ready = ensure(static_cast<size_t>(w) * static_cast<size_t>(h));
+    if (ready) {
+      sprite_->setBuffer(pixels_, w, h, 16);
+      ink.sprite = sprite_;
+      ink.ox = x;
+      ink.oy = y;
+    }
+    ink.fillRect(x, y, w, h, background);   // without a picture this repaints the rectangle in place
+    return ready;
+  }
+
+  __attribute__((noinline)) void end(Ink& ink, int x, int y) {
+    ink.sprite = nullptr;
+    ink.ox = ink.oy = 0;
+    sprite_->pushSprite(&M5.Display, x, y);
+  }
+
   bool ensure(size_t pixels) {
     if (pixels > capacity_) return false;
     if (!pixels_) pixels_ = heap_caps_malloc(capacity_ * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

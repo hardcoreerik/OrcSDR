@@ -122,17 +122,16 @@ const GoldenVector& vector_named(const char* name) {
   fail(name, __LINE__);
 }
 
-Captured run_golden(const char* name, uint16_t samples_per_symbol, bool one_is_high,
-                    Decoder* decoder) {
-  const GoldenVector& v = vector_named(name);
+Captured run_words(const uint32_t* words, size_t count, uint16_t samples_per_symbol, bool one_is_high,
+                   Decoder* decoder) {
   std::vector<float> samples;
   auto push_bit = [&](bool bit) {
     const float level = (bit == one_is_high ? 1.0f : -1.0f) * 0.8f;
     for (uint16_t i = 0; i < samples_per_symbol; ++i) samples.push_back(level);
   };
   for (int i = 0; i < 576; ++i) push_bit((i & 1) == 0);   // preamble: 1010...
-  for (size_t w = 0; w < v.count; ++w)
-    for (int b = 31; b >= 0; --b) push_bit(((v.words[w] >> b) & 1u) != 0);
+  for (size_t w = 0; w < count; ++w)
+    for (int b = 31; b >= 0; --b) push_bit(((words[w] >> b) & 1u) != 0);
   Captured captured;
   captured.decoder = decoder;
   for (float sample : samples)
@@ -141,6 +140,11 @@ Captured run_golden(const char* name, uint16_t samples_per_symbol, bool one_is_h
         [](const Message& m, void* ctx) { static_cast<Captured*>(ctx)->messages.push_back(m); },
         &captured);
   return captured;
+}
+
+Captured run_golden(const char* name, uint16_t samples_per_symbol, bool one_is_high, Decoder* decoder) {
+  const GoldenVector& v = vector_named(name);
+  return run_words(v.words, v.count, samples_per_symbol, one_is_high, decoder);
 }
 
 void expect_text(const Message& m, uint32_t capcode, uint8_t function, MessageType type,
@@ -178,7 +182,7 @@ void test_golden_numeric_and_functions() {
     CHECK(c.messages.size() == 1);
     EXPECT_TEXT(c.messages[0], 1234563, 1, MessageType::alpha, "PAGE ME NOW");
     CHECK(c.messages[0].format_inferred);
-    CHECK(c.messages[0].raw_word_count == 5);
+    CHECK(c.messages[0].raw_word_count == 4);
   }
   {
     Decoder d;
@@ -212,6 +216,20 @@ void test_golden_loss_handling() {
     EXPECT_TEXT(c.messages[2], 24002, 3, MessageType::alpha, "THIRD PAGE");
   }
   {
+    // Six repaired words in a row are a weak link, not a dead one: the lock and the whole page survive.
+    const GoldenVector& v = vector_named("three_pages_clean");
+    std::vector<uint32_t> words(v.words, v.words + v.count);
+    int flipped = 0;
+    for (size_t i = 0; i < words.size() && flipped < 6; ++i)
+      if (i % 17 && (words[i] >> 31)) { words[i] ^= 1u << 7; ++flipped; }
+    Decoder d;
+    auto c = run_words(words.data(), words.size(), 32, true, &d);
+    CHECK(c.messages.size() == 3);
+    EXPECT_TEXT(c.messages[0], 8001, 3, MessageType::alpha, kLong);
+    CHECK(c.messages[0].corrected_bits == 6 && !c.messages[0].incomplete);
+    CHECK(d.stats().sync_losses == 0);
+  }
+  {
     // One damaged sync word (3 bit errors) must not cost the message or the pages after it.
     Decoder d;
     auto c = run_golden("three_pages_sync_3bit_error", 32, true, &d);
@@ -229,6 +247,9 @@ void test_golden_loss_handling() {
     auto c = run_golden("dense_two_syncs_lost", 32, true, &d);
     CHECK(!c.messages.empty());
     CHECK(c.messages[0].capcode == 8001 && c.messages[0].incomplete);
+    CHECK(c.messages.size() == 2);   // and it re-locks in time for the page that follows
+    EXPECT_TEXT(c.messages[1], 16001, 3, MessageType::alpha, "AFTER");
+    CHECK(!c.messages[1].incomplete);
     CHECK(d.stats().sync_losses == 1 && d.stats().messages_incomplete == 1);
   }
   {
@@ -368,8 +389,8 @@ void test_repeated_transmissions() {
         }
       };
       auto push_bit = [&](bool bit) { for (uint16_t i = 0; i < sps; ++i) samples.push_back(bit ? 0.8f : -0.8f); };
+      noise(static_cast<size_t>(0.2f * 38400));   // once: between repeats only the stated gap
       for (int repeat = 0; repeat < 4; ++repeat) {
-        noise(static_cast<size_t>(0.2f * 38400));
         for (int i = 0; i < 576; ++i) push_bit((i & 1) == 0);
         for (size_t w = 0; w < v.count; ++w)
           for (int b = 31; b >= 0; --b) push_bit(((v.words[w] >> b) & 1u) != 0);
@@ -412,14 +433,16 @@ unsigned decode_in_noise(uint32_t seed, unsigned samples_per_bit, float snr_db, 
     return (static_cast<double>(state) + 0.5) / 4294967296.0;
   };
   Decoder decoder;
-  unsigned good = 0;
+  struct Count { unsigned exact = 0, all = 0; } count;
   std::array<uint8_t, 4096> iq{};
   size_t used = 0;
   double phase = 0;
   auto flush = [&]() {
     decoder.process_cu8(iq.data(), used, [](const Message& m, void* ctx) {
-      if (m.capcode == 1234563 && std::strncmp(m.text, "PAGE ME NOW", 11) == 0) ++*static_cast<unsigned*>(ctx);
-    }, &good);
+      Count& c = *static_cast<Count*>(ctx);
+      ++c.all;
+      if (m.capcode == 1234563 && !m.incomplete && std::strcmp(m.text, "PAGE ME NOW") == 0) ++c.exact;
+    }, &count);
     used = 0;
   };
   auto sample = [&](double level, double frequency) {
@@ -436,7 +459,7 @@ unsigned decode_in_noise(uint32_t seed, unsigned samples_per_bit, float snr_db, 
     for (unsigned n = 0; n < samples_per_bit; ++n) sample(amplitude, offset_hz + (bit ? 4500.0 : -4500.0));
   for (int n = 0; n < 300000; ++n) sample(0.0, 0.0);
   flush();
-  return good;
+  return count.exact == 1 && count.all == 1 ? 1u : 0u;   // the page, exactly, and nothing else
 }
 
 // A page must survive a signal only a few dB above the noise at every rate. The earlier symbol timing, nudged on every

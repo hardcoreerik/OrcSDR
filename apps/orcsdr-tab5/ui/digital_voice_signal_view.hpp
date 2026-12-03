@@ -252,6 +252,7 @@ class Plots {
     s->setColorDepth(16);
     s->setPsram(true);
     if (!s->createSprite(w, h)) { delete s; return nullptr; }
+    if (i == 4) rebuild_ = true;                        // a new waterfall sprite starts empty: fill it from the history
     return spr_[i] = s;
   }
 #endif

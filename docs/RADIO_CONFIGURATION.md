@@ -58,7 +58,7 @@ OrcSDR is used worldwide, so the POCSAG dashboard's "FIND PAGERS" scan list is
 of nationwide-allocated US paging-only channels (FCC Part 22), used only
 until you save your own list. Put your own researched candidates — local
 paging licenses, historical sites, known-active commercial paging channels —
-in this file; `#` starts a comment. A line is a frequency in Hz (`152007500`), a frequency in MHz (anything with a decimal point, `152.0075`), a range `first-last/step` (`931.0125-931.9875/25k`, step in Hz or kHz with a `k`), or `dwell_ms=6000` (seconds on each channel, 1000 to 30000, default 4000). The list holds up to 256 frequencies; lines that cannot be read are skipped and counted in the `RTL_POCSAG_SCAN_LIST` line printed at boot:
+in this file; `#` starts a comment. A line is a frequency in Hz (`152007500`), a frequency in MHz (anything with a decimal point, `152.0075`), a range `first-last/step` (`931.0125-931.9875/25k`, step in Hz or kHz with a `k`), or `dwell_ms=6000` (milliseconds on each channel, 1000 to 30000, default 4000). The list holds up to 256 frequencies; lines that cannot be read are skipped and counted in the `RTL_POCSAG_SCAN_LIST` line printed at boot:
 
 ```text
 # POCSAG / paging test list -- example only, not shipped as a default.

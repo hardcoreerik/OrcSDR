@@ -30,11 +30,25 @@ void json_text(const char* text, uint16_t length) {
   std::putchar('"');
 }
 
+// A path as a JSON string: Windows separators and quotes escaped; other bytes (UTF-8 included) as they are.
+void json_path(const char* path) {
+  std::putchar('"');
+  for (const char* p = path; *p; ++p) {
+    const unsigned char c = static_cast<unsigned char>(*p);
+    if (c == '"' || c == '\\') std::printf("\\%c", c);
+    else if (c < 0x20) std::printf("\\u%04x", c);
+    else std::putchar(c);
+  }
+  std::putchar('"');
+}
+
 void on_message(const orcsdr::pocsag::Message& m, void* context) {
   const Context* ctx = static_cast<const Context*>(context);
-  std::printf("{\"file\":\"%s\",\"kind\":\"page\",\"capcode\":%lu,\"function\":%u,\"baud\":%u,\"inverted\":%d,"
+  std::printf("{\"file\":");
+  json_path(ctx->file);
+  std::printf(",\"kind\":\"page\",\"capcode\":%lu,\"function\":%u,\"baud\":%u,\"inverted\":%d,"
               "\"corrected_bits\":%u,\"uncorrectable_words\":%u,\"truncated\":%d,\"incomplete\":%d,\"text\":",
-              ctx->file, static_cast<unsigned long>(m.capcode), m.function, m.baud, m.inverted ? 1 : 0,
+              static_cast<unsigned long>(m.capcode), m.function, m.baud, m.inverted ? 1 : 0,
               m.corrected_bits, m.uncorrectable_words, m.truncated ? 1 : 0, m.incomplete ? 1 : 0);
   json_text(m.text, m.text_length);
   std::printf("}\n");
@@ -67,7 +81,9 @@ int main(int argc, char** argv) {
   for (const char* path : files) {
     std::FILE* f = std::fopen(path, "rb");
     if (!f) {
-      std::printf("{\"file\":\"%s\",\"kind\":\"error\",\"error\":\"cannot open\"}\n", path);
+      std::printf("{\"file\":");
+      json_path(path);
+      std::printf(",\"kind\":\"error\",\"error\":\"cannot open\"}\n");
       continue;
     }
     Decoder decoder;   // a fresh decoder per file: counters and lock state never leak between trials
@@ -78,9 +94,11 @@ int main(int argc, char** argv) {
       decoder.process_cu8(buffer.data(), got, on_message, &ctx);
     std::fclose(f);
     const Stats& s = decoder.stats();
-    std::printf("{\"file\":\"%s\",\"kind\":\"stats\",\"messages\":%lu,\"codewords\":%lu,\"valid\":%lu,\"corrected\":%lu,"
+    std::printf("{\"file\":");
+    json_path(path);
+    std::printf(",\"kind\":\"stats\",\"messages\":%lu,\"codewords\":%lu,\"valid\":%lu,\"corrected\":%lu,"
                 "\"uncorrectable\":%lu,\"batches\":%lu,\"sync_losses\":%lu,\"baud\":%u,\"inverted\":%d}\n",
-                path, static_cast<unsigned long>(s.messages_decoded), static_cast<unsigned long>(s.codewords_total),
+                static_cast<unsigned long>(s.messages_decoded), static_cast<unsigned long>(s.codewords_total),
                 static_cast<unsigned long>(s.codewords_valid), static_cast<unsigned long>(s.codewords_corrected),
                 static_cast<unsigned long>(s.codewords_uncorrectable), static_cast<unsigned long>(s.batches_synced),
                 static_cast<unsigned long>(s.sync_losses), s.detected_baud, s.inverted ? 1 : 0);

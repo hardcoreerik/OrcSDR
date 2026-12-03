@@ -35,7 +35,8 @@ constexpr int kRowY = kHeaderH + 8, kRowH = 40;
 // 12px bottom margin so cards never overlap the tab strip.
 constexpr int kBodyY = kRowY + kRowH + 10;
 constexpr int kContentH = kTabsY - kBodyY - 12;
-constexpr int kListRows = 10;   // rows the IDs and Session lists show
+constexpr int kListRows = 12;   // rows the IDs and Session lists show: everything the snapshot retains
+constexpr int kListPitch = 32;
 // The widest card: the session list. Everything repainted on a live tick is composed off screen (pocsag_canvas.hpp).
 constexpr size_t kLargestCardPixels = 740u * static_cast<size_t>(kContentH);
 Ink ink;
@@ -80,7 +81,30 @@ bool ensure_live_snapshot() {
   return g_snapshot != nullptr;
 }
 
+// What each list row on the screen shows, so a tap picks that entry even if a newer snapshot has moved the list.
+struct PaintedRows {
+  uint32_t ids[kListRows];
+  uint32_t pages[kListRows];
+  uint32_t signal[kListRows];
+};
+PaintedRows* g_painted = nullptr;
+Snapshot* g_before_demo = nullptr;   // the real snapshot while the documentation demo is showing
+bool g_live_before_demo = false;
+
+bool ensure_painted() {
+  if (!g_painted) {
+    g_painted = static_cast<PaintedRows*>(heap_caps_malloc(sizeof(PaintedRows), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (g_painted) *g_painted = PaintedRows{};
+  }
+  return g_painted != nullptr;
+}
+
+uint32_t page_id(const DisplayMessage& m) {
+  return (m.capcode * 16777619u) ^ static_cast<uint32_t>(m.timestamp_ms);
+}
+
 bool g_keypad = false;
+bool g_entry_rejected = false;
 char g_entry[16] = {};
 uint32_t g_row_hz = 0;
 bool g_row_scanning = false;
@@ -550,8 +574,11 @@ void draw_scan_region(const Snapshot& snapshot) {
                            static_cast<unsigned>(snapshot.scan_count));
     else snprintf(label, sizeof(label), "FIND PAGERS  (%u FREQS)", static_cast<unsigned>(snapshot.candidate_count));
     text(label, kScanButtonX + kScanButtonW / 2, kScanButtonY + kScanButtonH / 2, TFT_WHITE, 1);
-    text(scanning ? "Listening 4 s on each channel" : "Visits the channels in pocsag_scan.cfg",
-         kScanCardX + kScanCardW / 2, kScanButtonY + kScanButtonH + 22, kMuted, 1);
+    char note[48];
+    if (!scanning) snprintf(note, sizeof(note), "Visits the channels in pocsag_scan.cfg");
+    else if (!snapshot.scan_dwell_ms) snprintf(note, sizeof(note), "Listening on each channel");
+    else snprintf(note, sizeof(note), "Listening %g s on each channel", snapshot.scan_dwell_ms / 1000.0);
+    text(note, kScanCardX + kScanCardW / 2, kScanButtonY + kScanButtonH + 22, kMuted, 1);
   });
 }
 
@@ -720,6 +747,7 @@ void draw_sig_messages(const Snapshot& snapshot) {
       text(code, kSgLX + 20, y + kSgRowH / 2, kCyan, 1, middle_left);
       preview(m.text_length ? m.text : (m.type == MessageType::tone_only ? "tone only" : "(no text)"), kSgLX + 130,
               y + kSgRowH / 2, kSgLW - 130 - 20, TFT_WHITE);
+      if (g_painted) g_painted->signal[row] = page_id(m);
     }
   });
 }
@@ -1010,33 +1038,52 @@ void update_signal() {
   g_sig_keys = now;
 }
 
+// Where the page that was painted in `row` is now; the row itself if nothing was recorded, SIZE_MAX if it has gone.
+size_t painted_page(const Snapshot& snapshot, uint32_t id, size_t row) {
+  if (!id) return row;
+  for (size_t i = 0; i < snapshot.message_count; ++i)
+    if (page_id(snapshot.messages[i]) == id) return i;
+  return SIZE_MAX;
+}
+
 // Touch on the Signal tab: a page row selects it, a segment sets the baud rate or polarity. True when it handled the tap.
 bool signal_touch(int32_t x, int32_t y, Action* action) {
   const Snapshot& snapshot = live_snapshot();
   if (hit(x, y, kSgLX, kSgRowY0, kSgLW, kSgRows * kSgRowH)) {
     const size_t row = static_cast<size_t>((y - kSgRowY0) / kSgRowH);
     if (row < snapshot.message_count) {
-      g_sig_selected = row;
+      const size_t index = painted_page(snapshot, g_painted ? g_painted->signal[row] : 0, row);
+      if (index < static_cast<size_t>(kSgRows)) g_sig_selected = index;   // else gone: just show the list as it is now
       draw_sig_messages(snapshot);
       draw_sig_details(snapshot);
-      g_sig_keys = compute_sig_keys(snapshot);
+      const SigKeys now = compute_sig_keys(snapshot);   // only the keys of what was painted
+      g_sig_keys.msgs = now.msgs;
+      g_sig_keys.detail = now.detail;
     }
     *action = Action::none;
     return true;
   }
   for (int i = 0; i < 4; ++i)
     if (hit(x, y, kSgRX + 16 + i * (kSgBaudSegW + 6), kSgBaudY, kSgBaudSegW, kSgSegH)) {
+      if (g_settings.baud_bps == kBaudChoices[i]) {   // applying it again would restart the decoder mid-page
+        *action = Action::none;
+        return true;
+      }
       g_settings.baud_bps = kBaudChoices[i];
       draw_sig_controls();
-      g_sig_keys = compute_sig_keys(snapshot);
+      g_sig_keys.ctl = compute_sig_keys(snapshot).ctl;
       *action = Action::settings_changed;
       return true;
     }
   for (int i = 0; i < 3; ++i)
     if (hit(x, y, kSgRX + 16 + i * (kSgPolSegW + 6), kSgPolY, kSgPolSegW, kSgSegH)) {
+      if (g_settings.polarity_mode == i) {
+        *action = Action::none;
+        return true;
+      }
       g_settings.polarity_mode = static_cast<decltype(g_settings.polarity_mode)>(i);
       draw_sig_controls();
-      g_sig_keys = compute_sig_keys(snapshot);
+      g_sig_keys.ctl = compute_sig_keys(snapshot).ctl;
       *action = Action::settings_changed;
       return true;
     }
@@ -1050,10 +1097,15 @@ void kpi_card(int x, int y, int w, int h, const char* label, const char* value,
   text(value, x + w / 2, y + h / 2 + 10, value_color, 2);
 }
 
-void draw_activity() {
-  const Stats& stats = live_snapshot().decoder_stats;
+constexpr int kKpiH = 90, kActGap = 16;
+constexpr int kPanelY = kBodyY + kKpiH + kActGap, kPanelH = kBodyY + kContentH - kPanelY;
+constexpr int kPanelW = (1240 - kActGap) / 2, kTopX = 20 + kPanelW + kActGap;
+constexpr int kTopRows = 8, kTopFirstY = 66;
+constexpr int kTopPitch = (kPanelH - kTopFirstY - 16) / (kTopRows - 1);   // the last row ends inside the card
 
-  const int kpi_y = kBodyY, kpi_h = 90, kpi_gap = 16;
+void draw_activity_kpis() {
+  const Stats& stats = live_snapshot().decoder_stats;
+  const int kpi_y = kBodyY, kpi_h = kKpiH, kpi_gap = kActGap;
   const int kpi_w = (1240 - kpi_gap * 3) / 4;
   char value[24];
 
@@ -1073,13 +1125,13 @@ void draw_activity() {
 
   snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(stats.codewords_uncorrectable));
   kpi_card(20 + 3 * (kpi_w + kpi_gap), kpi_y, kpi_w, kpi_h, "UNCORRECTABLE", value, kRed);
+}
 
-  const int panel_y = kpi_y + kpi_h + 16;
-  const int panel_h = kBodyY + kContentH - panel_y;
-  const int panel_gap = 16;
-  const int panel_w = (1240 - panel_gap) / 2;
-
-  // Left: message-type distribution.
+// Left: message-type distribution.
+void draw_activity_types() {
+  const Stats& stats = live_snapshot().decoder_stats;
+  const int panel_y = kPanelY, panel_h = kPanelH, panel_w = kPanelW;
+  char value[24];
   card(20, panel_y, panel_w, panel_h);
   text("MESSAGE TYPE DISTRIBUTION", 44, panel_y + 24, kCyan, 1, middle_left);
   const uint32_t type_counts[3] = {stats.messages_alpha, stats.messages_numeric,
@@ -1100,9 +1152,13 @@ void draw_activity() {
   if (stats.messages_decoded == 0)
     text("NO MESSAGES YET", 44 + panel_w / 2 - 44, panel_y + panel_h / 2 + 40, kMuted, 1);
 
-  // Right: top CAPCODEs by hit count (sorted from the bounded identity
-  // snapshot -- a small, cheap sort of at most kIdentityCapacity entries).
-  const int right_x = 20 + panel_w + panel_gap;
+}
+
+// Right: top CAPCODEs by hit count (sorted from the bounded identity
+// snapshot -- a small, cheap sort of at most kIdentityCapacity entries).
+void draw_activity_top() {
+  const int panel_y = kPanelY, panel_h = kPanelH, panel_w = kPanelW, right_x = kTopX;
+  char value[24];
   card(right_x, panel_y, panel_w, panel_h);
   text("TOP CAPCODES", right_x + 24, panel_y + 24, kCyan, 1, middle_left);
   if (live_snapshot().identity_count == 0) {
@@ -1111,18 +1167,21 @@ void draw_activity() {
   }
   size_t order[kIdentityCapacity];
   const size_t identity_count = std::min(live_snapshot().identity_count, kIdentityCapacity);
-  for (size_t i = 0; i < identity_count; ++i) order[i] = i;
-  std::sort(order, order + identity_count, [](size_t a, size_t b) {
-    return live_snapshot().identities[a].hit_count > live_snapshot().identities[b].hit_count;
-  });
-  const size_t top_count = std::min<size_t>(identity_count, 8);
+  // Insertion sort, most hits first: at most twelve entries (std::sort here trips a false array-bounds error in GCC 14).
+  for (size_t i = 0; i < identity_count; ++i) {
+    size_t at = i;
+    for (; at > 0 && live_snapshot().identities[order[at - 1]].hit_count < live_snapshot().identities[i].hit_count; --at)
+      order[at] = order[at - 1];
+    order[at] = i;
+  }
+  const size_t top_count = std::min<size_t>(identity_count, kTopRows);
   uint32_t top_max = 1;
   for (size_t i = 0; i < top_count; ++i)
     top_max = std::max(top_max, live_snapshot().identities[order[i]].hit_count);
   const int top_bar_x0 = right_x + 200, top_bar_max_w = panel_w - 240;
   for (size_t i = 0; i < top_count; ++i) {
     const IdentitySummary& id = live_snapshot().identities[order[i]];
-    const int y = panel_y + 66 + static_cast<int>(i) * 44;
+    const int y = panel_y + kTopFirstY + static_cast<int>(i) * kTopPitch;
     char capcode[16];
     snprintf(capcode, sizeof(capcode), "%lu", static_cast<unsigned long>(id.capcode));
     text(id.alias[0] ? id.alias : capcode, right_x + 24, y, TFT_WHITE, 1, middle_left);
@@ -1134,16 +1193,19 @@ void draw_activity() {
   }
 }
 
-void draw_ids() {
+void draw_activity() {
+  draw_activity_kpis();
+  draw_activity_types();
+  draw_activity_top();
+}
+
+void draw_ids_list() {
   const auto& snapshot = live_snapshot();
   card(20, kBodyY, 570, kContentH);
-  card(606, kBodyY, 654, kContentH);
   text("CAPCODE DIRECTORY", 40, 185, kCyan, 1, middle_left);
-  text("ID DETAILS", 628, 185, kCyan, 1, middle_left);
   const size_t count = std::min(snapshot.identity_count, static_cast<size_t>(kListRows));
   if (!count) {
     text("No pager IDs received yet", 305, 410, kMuted, 1);
-    text("Details appear after a decoded message", 933, 410, kMuted, 1);
     return;
   }
   g_selected_id = std::min(g_selected_id, count - 1);
@@ -1152,11 +1214,12 @@ void draw_ids() {
   text("HITS", 558, 221, kMuted, 1, middle_right);
   for (size_t i = 0; i < count; ++i) {
     const auto& id = snapshot.identities[i];
-    const int y = 254 + static_cast<int>(i) * 36;
+    const int y = 254 + static_cast<int>(i) * kListPitch;
     if (i == g_selected_id) {
-      ink.fillRoundRect(30, y - 16, 550, 33, 5, 0x0928);
-      ink.drawRoundRect(30, y - 16, 550, 33, 5, kCyan);
+      ink.fillRoundRect(30, y - 15, 550, kListPitch - 2, 5, 0x0928);
+      ink.drawRoundRect(30, y - 15, 550, kListPitch - 2, 5, kCyan);
     }
+    if (g_painted) g_painted->ids[i] = id.capcode;
     char value[24];
     snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(id.capcode));
     text(value, 42, y, TFT_WHITE, 1, middle_left);
@@ -1164,6 +1227,18 @@ void draw_ids() {
     snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(id.hit_count));
     text(value, 558, y, kGreen, 1, middle_right);
   }
+}
+
+void draw_ids_detail() {
+  const auto& snapshot = live_snapshot();
+  card(606, kBodyY, 654, kContentH);
+  text("ID DETAILS", 628, 185, kCyan, 1, middle_left);
+  const size_t count = std::min(snapshot.identity_count, static_cast<size_t>(kListRows));
+  if (!count) {
+    text("Details appear after a decoded message", 933, 410, kMuted, 1);
+    return;
+  }
+  g_selected_id = std::min(g_selected_id, count - 1);
   const auto& id = snapshot.identities[g_selected_id];
   preview(id.alias[0] ? id.alias : "Unassigned pager", 630, 236, 600, kCyan, 2);
   char value[80];
@@ -1186,13 +1261,16 @@ void draw_ids() {
   text("No message retained in recent history", 630, 490, kMuted, 1, middle_left);
 }
 
-void draw_archive() {
+void draw_ids() {
+  draw_ids_list();
+  draw_ids_detail();
+}
+
+void draw_archive_list() {
   const auto& snapshot = live_snapshot();
   card(20, kBodyY, 740, kContentH);
-  card(776, kBodyY, 484, kContentH);
   text("SESSION MESSAGES", 42, 185, kCyan, 1, middle_left);
   text("Recent messages in RAM / cleared on restart", 42, 215, kMuted, 1, middle_left);
-  text("MESSAGE DETAILS", 798, 185, kCyan, 1, middle_left);
   const size_t count = std::min(snapshot.message_count, static_cast<size_t>(kListRows));
   if (!count) {
     text("No messages received yet", 390, 410, kMuted, 1);
@@ -1201,16 +1279,26 @@ void draw_archive() {
   g_selected_message = std::min(g_selected_message, count - 1);
   for (size_t i = 0; i < count; ++i) {
     const auto& m = snapshot.messages[i];
-    const int y = 256 + static_cast<int>(i) * 36;
+    const int y = 256 + static_cast<int>(i) * kListPitch;
     if (i == g_selected_message) {
-      ink.fillRoundRect(30, y - 16, 720, 33, 5, 0x0928);
-      ink.drawRoundRect(30, y - 16, 720, 33, 5, kCyan);
+      ink.fillRoundRect(30, y - 15, 720, kListPitch - 2, 5, 0x0928);
+      ink.drawRoundRect(30, y - 15, 720, kListPitch - 2, 5, kCyan);
     }
+    if (g_painted) g_painted->pages[i] = page_id(m);
     char code[24];
     snprintf(code, sizeof(code), "%lu", static_cast<unsigned long>(m.capcode));
     text(code, 42, y, kCyan, 1, middle_left);
     preview(m.text_length ? m.text : "(no text)", 196, y, 530);
   }
+}
+
+void draw_archive_detail() {
+  const auto& snapshot = live_snapshot();
+  card(776, kBodyY, 484, kContentH);
+  text("MESSAGE DETAILS", 798, 185, kCyan, 1, middle_left);
+  const size_t count = std::min(snapshot.message_count, static_cast<size_t>(kListRows));
+  if (!count) return;
+  g_selected_message = std::min(g_selected_message, count - 1);
   const auto& m = snapshot.messages[g_selected_message];
   char value[64];
   snprintf(value, sizeof(value), "CAPCODE %lu", static_cast<unsigned long>(m.capcode));
@@ -1231,19 +1319,83 @@ void draw_archive() {
   for (size_t i = 0; i < line_count; ++i)
     text(lines[i], 800, 400 + static_cast<int>(i) * 26, TFT_WHITE, 1, middle_left);
 }
-void compose_ids() {
-  compose(20, kBodyY, 570, kContentH, kBg, [] { draw_ids(); });
-  compose(606, kBodyY, 654, kContentH, kBg, [] { draw_ids(); });
+void draw_archive() {
+  draw_archive_list();
+  draw_archive_detail();
 }
-void compose_activity() {
-  constexpr int kKpiH = 90, kPanelY = kBodyY + kKpiH + 16, kPanelW = (1240 - 16) / 2;
-  compose(20, kBodyY, 1240, kKpiH, kBg, [] { draw_activity(); });
-  compose(20, kPanelY, kPanelW, kBodyY + kContentH - kPanelY, kBg, [] { draw_activity(); });
-  compose(20 + kPanelW + 16, kPanelY, kPanelW, kBodyY + kContentH - kPanelY, kBg, [] { draw_activity(); });
+
+// The inputs of each card of the IDs, Activity and Session tabs: a card is repainted only when its own change.
+struct CardKeys {
+  uint32_t first = 0, second = 0, third = 0;
+};
+CardKeys g_card_keys;
+
+uint32_t mix_text(uint32_t h, const char* s) {
+  while (*s) h = mix(h, static_cast<uint8_t>(*s++));
+  return h;
 }
-void compose_archive() {
-  compose(20, kBodyY, 740, kContentH, kBg, [] { draw_archive(); });
-  compose(776, kBodyY, 484, kContentH, kBg, [] { draw_archive(); });
+
+uint32_t mix_identity(uint32_t h, const IdentitySummary& id) {
+  return mix_text(mix(mix(h, id.capcode), id.hit_count), id.alias);
+}
+
+CardKeys compute_card_keys() {
+  const Snapshot& snapshot = live_snapshot();
+  const Stats& stats = snapshot.decoder_stats;
+  CardKeys k;
+  if (g_view == View::ids) {
+    const size_t count = std::min(snapshot.identity_count, static_cast<size_t>(kListRows));
+    const size_t selected = count ? std::min(g_selected_id, count - 1) : 0;
+    k.first = mix(mix(2166136261u, static_cast<uint32_t>(count)), static_cast<uint32_t>(selected));
+    for (size_t i = 0; i < count; ++i) k.first = mix_identity(k.first, snapshot.identities[i]);
+    k.second = mix(2166136261u, static_cast<uint32_t>(count));
+    if (count) {
+      const IdentitySummary& id = snapshot.identities[selected];
+      k.second = mix_text(mix_identity(k.second, id), id.group);
+      k.second = mix(k.second, (millis() - static_cast<uint32_t>(id.last_seen_ms)) / 1000);
+      for (size_t i = 0; i < snapshot.message_count; ++i)
+        if (snapshot.messages[i].capcode == id.capcode) {
+          k.second = mix(k.second, page_id(snapshot.messages[i]));
+          break;
+        }
+    }
+  } else if (g_view == View::activity) {
+    const uint32_t permille = stats.codewords_total
+                                  ? static_cast<uint32_t>(1000.0f * stats.codewords_valid / stats.codewords_total + 0.5f) : 0;
+    k.first = mix(mix(mix(mix(2166136261u, stats.messages_decoded), static_cast<uint32_t>(snapshot.identity_count)), permille),
+                  stats.codewords_uncorrectable);
+    k.second = mix(mix(mix(mix(2166136261u, stats.messages_alpha), stats.messages_numeric), stats.messages_tone_only),
+                   stats.messages_decoded ? 1u : 0u);
+    k.third = mix(2166136261u, static_cast<uint32_t>(snapshot.identity_count));
+    for (size_t i = 0; i < std::min(snapshot.identity_count, kIdentityCapacity); ++i)
+      k.third = mix_identity(k.third, snapshot.identities[i]);
+  } else if (g_view == View::archive) {
+    const size_t count = std::min(snapshot.message_count, static_cast<size_t>(kListRows));
+    const size_t selected = count ? std::min(g_selected_message, count - 1) : 0;
+    k.first = mix(mix(2166136261u, static_cast<uint32_t>(count)), static_cast<uint32_t>(selected));
+    for (size_t i = 0; i < count; ++i) k.first = mix(k.first, page_id(snapshot.messages[i]));
+    k.second = count ? message_key(snapshot.messages[selected]) : 1u;
+    if (count) k.second = mix(k.second, page_id(snapshot.messages[selected]));
+  }
+  return k;
+}
+
+// Repaints, off screen, the cards whose inputs changed. Each draw function stays inside its own card.
+void update_cards() {
+  const CardKeys now = compute_card_keys();
+  const bool first = now.first != g_card_keys.first, second = now.second != g_card_keys.second;
+  if (g_view == View::ids) {
+    if (first) compose(20, kBodyY, 570, kContentH, kBg, [] { draw_ids_list(); });
+    if (second) compose(606, kBodyY, 654, kContentH, kBg, [] { draw_ids_detail(); });
+  } else if (g_view == View::activity) {
+    if (first) compose(20, kBodyY, 1240, kKpiH, kBg, [] { draw_activity_kpis(); });
+    if (second) compose(20, kPanelY, kPanelW, kPanelH, kBg, [] { draw_activity_types(); });
+    if (now.third != g_card_keys.third) compose(kTopX, kPanelY, kPanelW, kPanelH, kBg, [] { draw_activity_top(); });
+  } else if (g_view == View::archive) {
+    if (first) compose(20, kBodyY, 740, kContentH, kBg, [] { draw_archive_list(); });
+    if (second) compose(776, kBodyY, 484, kContentH, kBg, [] { draw_archive_detail(); });
+  }
+  g_card_keys = now;
 }
 
 void redraw_content() {
@@ -1256,6 +1408,7 @@ void redraw_content() {
     case View::archive: draw_archive(); break;
     default: break;
   }
+  g_card_keys = compute_card_keys();
 }
 
 // MHz text from the numpad ("152.0075") to Hz, exactly (up to 6 decimals), inside the receiver's range.
@@ -1288,11 +1441,13 @@ bool parse_frequency_mhz(const char* entry, uint32_t minimum_hz, uint32_t maximu
   return true;
 }
 
+constexpr char kKeypadTitle[] = "ENTER POCSAG FREQUENCY";
+
 void draw_keypad() {
   char hint[32];
   snprintf(hint, sizeof(hint), "%.3f - %.0f",
            g_settings.min_frequency_hz / 1000000.0, g_settings.max_frequency_hz / 1000000.0);
-  freq_keypad::draw(kHeaderH, kBg, "ENTER POCSAG FREQUENCY", hint, "MHz", g_entry);
+  freq_keypad::draw(kHeaderH, kBg, kKeypadTitle, hint, "MHz", g_entry);
 }
 
 void redraw() {
@@ -1313,7 +1468,9 @@ void enter(const Settings& settings_value) {
   g_settings = settings_value;
   g_view = View::live;
   g_keypad = false;
+  g_entry_rejected = false;
   g_entry[0] = '\0';
+  ensure_painted();
   if (!ensure_live_snapshot()) {
     g_active = false;
     g_live = false;
@@ -1328,6 +1485,12 @@ void leave() {
   g_keypad = false;
   M5.Display.setFont(nullptr);
   g_off.release();
+  if (g_before_demo) {   // the sample pages must not be what the next entry shows
+    live_snapshot() = *g_before_demo;
+    g_live = g_live_before_demo;
+    heap_caps_free(g_before_demo);
+    g_before_demo = nullptr;
+  }
 }
 
 void draw() {
@@ -1360,14 +1523,10 @@ void update() {
   // No view clears anything on screen here: each card that changes is composed off screen and copied over.
   if (g_view == View::live) {
     update_live();
-  } else if (g_view == View::ids) {
-    compose_ids();
   } else if (g_view == View::signal) {
     update_signal();
-  } else if (g_view == View::activity) {
-    compose_activity();
-  } else if (g_view == View::archive) {
-    compose_archive();
+  } else {
+    update_cards();
   }
 }
 
@@ -1375,6 +1534,10 @@ void set_live_snapshot(const Snapshot& snapshot) {
   if (!ensure_live_snapshot()) return;
   live_snapshot() = snapshot;
   g_live = true;
+  if (g_before_demo) {   // real data has replaced the sample pages: nothing left to restore
+    heap_caps_free(g_before_demo);
+    g_before_demo = nullptr;
+  }
 }
 
 Action handle_touch(int32_t x, int32_t y) {
@@ -1385,6 +1548,7 @@ Action handle_touch(int32_t x, int32_t y) {
     const auto result = freq_keypad::handle_touch(x, y, g_entry, sizeof(g_entry));
     if (result == freq_keypad::Result::cancelled) {
       g_keypad = false;
+      g_entry_rejected = false;
       g_entry[0] = '\0';
       redraw();
       return Action::none;
@@ -1392,13 +1556,21 @@ Action handle_touch(int32_t x, int32_t y) {
     if (result == freq_keypad::Result::submitted) {
       uint32_t hz = 0;
       if (parse_frequency_mhz(g_entry, g_settings.min_frequency_hz, g_settings.max_frequency_hz, &hz)) {
-        const bool changed = hz != g_settings.frequency_hz;
         g_settings.frequency_hz = hz;
         g_keypad = false;
+        g_entry_rejected = false;
         g_entry[0] = '\0';
         redraw();
-        return changed ? Action::settings_changed : Action::none;
+        return Action::tune_requested;   // the caller knows where the receiver is now
       }
+      char range[40];
+      snprintf(range, sizeof(range), "USE %.3f - %.0f MHz", g_settings.min_frequency_hz / 1000000.0,
+               g_settings.max_frequency_hz / 1000000.0);
+      freq_keypad::show_title(range, kRed);
+      g_entry_rejected = true;
+    } else if (result == freq_keypad::Result::changed && g_entry_rejected) {
+      freq_keypad::show_title(kKeypadTitle);
+      g_entry_rejected = false;
     }
     return Action::none;
   }
@@ -1417,14 +1589,27 @@ Action handle_touch(int32_t x, int32_t y) {
     Action signal_action = Action::none;
     if (signal_touch(x, y, &signal_action)) return signal_action;
   }
-  if (g_view == View::ids && x >= 30 && x < 580 && y >= 238 && y < 238 + 36 * kListRows) {
-    const size_t index = (y - 238) / 36;
-    if (index < live_snapshot().identity_count) { g_selected_id = index; redraw_content(); }
+  if (g_view == View::ids && x >= 30 && x < 580 && y >= 238 && y < 238 + kListPitch * kListRows) {
+    const Snapshot& snapshot = live_snapshot();
+    size_t index = static_cast<size_t>((y - 238) / kListPitch);
+    if (index < snapshot.identity_count) {
+      const uint32_t painted = g_painted ? g_painted->ids[index] : 0;
+      if (painted)
+        for (size_t i = 0; i < snapshot.identity_count; ++i)
+          if (snapshot.identities[i].capcode == painted) { index = i; break; }
+      if (!painted || snapshot.identities[index].capcode == painted) g_selected_id = index;
+      update_cards();
+    }
     return Action::none;
   }
-  if (g_view == View::archive && x >= 30 && x < 750 && y >= 240 && y < 240 + 36 * kListRows) {
-    const size_t index = (y - 240) / 36;
-    if (index < live_snapshot().message_count) { g_selected_message = index; redraw_content(); }
+  if (g_view == View::archive && x >= 30 && x < 750 && y >= 240 && y < 240 + kListPitch * kListRows) {
+    const Snapshot& snapshot = live_snapshot();
+    const size_t row = static_cast<size_t>((y - 240) / kListPitch);
+    if (row < snapshot.message_count) {
+      const size_t index = painted_page(snapshot, g_painted ? g_painted->pages[row] : 0, row);
+      if (index < static_cast<size_t>(kListRows)) g_selected_message = index;
+      update_cards();
+    }
     return Action::none;
   }
   if (y >= kTabsY && y < 720 && x >= 0 && x < 1280) {
@@ -1438,6 +1623,12 @@ Action handle_touch(int32_t x, int32_t y) {
 void load_demo_snapshot(uint32_t frequency_hz) {
   if (!ensure_live_snapshot()) return;
   Snapshot& snap = live_snapshot();
+  if (!g_before_demo) {
+    g_before_demo = static_cast<Snapshot*>(heap_caps_malloc(sizeof(Snapshot), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!g_before_demo) return;   // no room to keep the real pages: show them rather than lose them
+    *g_before_demo = snap;
+    g_live_before_demo = g_live;
+  }
   snap = Snapshot{};
   struct Demo { uint32_t capcode; uint8_t function; MessageType type; uint16_t baud; const char* text; uint16_t corrected;
                 uint16_t bad; bool incomplete; bool inferred; uint32_t age_s; };
@@ -1516,12 +1707,19 @@ bool interaction_check() {
          static_cast<int>(g_view) == i && ok;
   }
   (void)handle_touch(640, 680);
-  for (int i = 0; i < 4; ++i)
-    ok = handle_touch(700, 599) == Action::settings_changed && ok;
-  for (int i = 0; i < 3; ++i)
-    ok = handle_touch(1050, 599) == Action::settings_changed && ok;
-  ok = g_settings.baud_bps == saved.baud_bps &&
-       g_settings.polarity_mode == saved.polarity_mode && ok;
+  // Every segment selects its own value; tapping the one already selected changes nothing.
+  for (int i = 3; i >= 0; --i) {
+    const int x = kSgRX + 16 + i * (kSgBaudSegW + 6) + kSgBaudSegW / 2;
+    const bool differs = g_settings.baud_bps != kBaudChoices[i];
+    ok = handle_touch(x, kSgBaudY + kSgSegH / 2) == (differs ? Action::settings_changed : Action::none) && ok;
+    ok = g_settings.baud_bps == kBaudChoices[i] && handle_touch(x, kSgBaudY + kSgSegH / 2) == Action::none && ok;
+  }
+  for (int i = 2; i >= 0; --i) {
+    const int x = kSgRX + 16 + i * (kSgPolSegW + 6) + kSgPolSegW / 2;
+    const bool differs = g_settings.polarity_mode != i;
+    ok = handle_touch(x, kSgPolY + kSgSegH / 2) == (differs ? Action::settings_changed : Action::none) && ok;
+    ok = g_settings.polarity_mode == i && ok;
+  }
   (void)handle_touch(128, 680);
   ok = handle_touch(kScanButtonX + 10, kScanButtonY + 10) ==
        (live_snapshot().scanning ? Action::scan_cancelled : Action::scan_requested) && ok;

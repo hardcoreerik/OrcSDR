@@ -70,6 +70,16 @@ int main() {
     r = run("152007500", &v);
     CHECK(r.count == 1);
   }
+  {  // a dwell line after a list that filled up still applies
+    Result r = run("931.0125-931.9875/25k\ndwell_ms=6000\n", &v, 10);
+    CHECK(r.count == 10 && r.full && r.dwell_ms == 6000u);
+  }
+  {  // a file cut at the read limit loses its cut line instead of gaining another frequency
+    const char* text = "152007500\n152.00";
+    CHECK(complete_lines(text, std::strlen(text)) == 10);
+    CHECK(complete_lines("152.00", 6) == 0);
+    CHECK(complete_lines("152007500\n", 10) == 10);
+  }
   std::puts("pocsag_scan_list_tests: all checks passed");
   return 0;
 }

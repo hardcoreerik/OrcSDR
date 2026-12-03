@@ -103,13 +103,18 @@ struct Writer {
 
 }  // namespace
 
+size_t complete_lines(const char* text, size_t length) {
+  while (length > 0 && text[length - 1] != '\n') --length;
+  return length;
+}
+
 Result parse(const char* text, size_t length, uint32_t* out, size_t capacity, uint32_t min_hz, uint32_t max_hz) {
   Result result;
   if (!text || !out) return result;
   Writer writer{out, capacity, min_hz, max_hz, &result};
   const char* const text_end = text + length;
   const char* line = text;
-  while (line < text_end && !result.full) {
+  while (line < text_end) {   // read on after the list fills: a later dwell_ms line still applies
     const char* line_end = line;
     while (line_end < text_end && *line_end != '\n') ++line_end;
     const char* end = line_end;

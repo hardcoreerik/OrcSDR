@@ -24,6 +24,20 @@ void say(const Hooks& hooks, const char* format, ...) {
 
 }  // namespace
 
+size_t escape_text(const char* text, size_t length, char* out, size_t capacity) {
+  if (capacity == 0) return 0;
+  size_t n = 0;
+  for (size_t i = 0; i < length; ++i) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    const bool plain = c >= 32 && c < 127 && c != '"' && c != '\\' && c != '<';
+    if (n + (plain ? 1u : 4u) >= capacity) break;
+    if (plain) out[n++] = static_cast<char>(c);
+    else n += static_cast<size_t>(snprintf(out + n, capacity - n, "<%02x>", c));
+  }
+  out[n] = 0;
+  return n;
+}
+
 bool handle_command(const char* command, bool authenticated, const Hooks& hooks) {
   if (strcmp(command, "RTL_POCSAG STATUS") == 0) {
     hooks.print_status();

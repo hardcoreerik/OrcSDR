@@ -79,5 +79,7 @@ An independent review against ITU-R M.584-2 Annex 1 found that the original roun
 
 Covered by those vectors: every numeric symbol, space-filled numeric pages, function 0/1/2/3 payload reading (including a network profile that puts text on function 0), a message crossing batches, one damaged sync word, two in a row, a lost address with and without an idle word before it, a correctable address, and a lost alpha or numeric message word.
 
-Still not covered: live 512 and 2400 bit/s reception, a recording from an independent transmitter, adjacent-channel selectivity (a second paging channel 12.5-50 kHz away at -6 dB relative level defeated decode in lab simulation), national character sets, and text longer than 95 characters (flagged TRUNCATED, not stored).
+Still not covered: live 512 and 2400 bit/s reception, a recording from an independent transmitter, a neighbouring channel at 12.5 kHz, national character sets, and text longer than 95 characters (flagged TRUNCATED, not stored).
+
+Neighbouring channels: the host suite decodes the wanted page through `process_cu8` beside a stronger random-FSK neighbour at +25 and -25 kHz (12 dB above the page) and at +50 kHz (about 16 dB above). An earlier lab simulation, before the channel filter, lost decode with a neighbour 12.5-50 kHz away.
 

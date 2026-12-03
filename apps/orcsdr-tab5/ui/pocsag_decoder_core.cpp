@@ -232,6 +232,7 @@ void Decoder::reset() {
   message_raw_count_ = 0;
   lock_valid_words_ = 0;
   recent_unclean_ = 0;
+  recent_lost_ = 0;
   message_lost_run_ = 0;
   sync_miss_run_ = 0;
   valid_since_miss_ = 0;
@@ -348,6 +349,12 @@ uint16_t Decoder::render_numeric(const uint32_t* words, size_t count, char* out,
   return length;
 }
 
+namespace {
+// The last codeword is filled out with End of Message / End of Text / End of Transmission / Null characters
+// (M.584-2 s2.2): padding, not text.
+bool is_alpha_fill(char c) { return c == 0x00 || c == 0x03 || c == 0x04 || c == 0x19; }
+}  // namespace
+
 // Alphanumeric format: 7-bit characters (bit 1 first) packed into the
 // consecutive 20-bit blocks, so a character may straddle two codewords. A lost
 // codeword costs the characters it carried: one '?' stands for them, and the
@@ -362,6 +369,7 @@ uint16_t Decoder::render_alpha(const uint32_t* words, size_t count, char* out, u
   int gap_phase = 0;        // bits into a character at the end of the lost span
   const auto put = [&](char c) -> bool {
     if (length + 1u >= capacity) {
+      if (is_alpha_fill(c)) return true;   // fill that does not fit loses nothing
       *truncated = true;
       return false;
     }
@@ -404,8 +412,8 @@ uint16_t Decoder::render_alpha(const uint32_t* words, size_t count, char* out, u
 namespace {
 
 bool alpha_plausible(const char* text, uint16_t length) {
-  // Trailing EOT/NUL fill is padding, not text.
-  while (length > 0 && (text[length - 1] == 0x04 || text[length - 1] == 0x00)) --length;
+  // Trailing fill is padding, not text.
+  while (length > 0 && is_alpha_fill(text[length - 1])) --length;
   if (length == 0) return false;
   unsigned printable = 0;
   for (uint16_t i = 0; i < length; ++i) {
@@ -483,7 +491,7 @@ void Decoder::finalize_message(MessageCallback callback, void* ctx) {
       length = 0;
       for (uint16_t i = 0; i < message_raw_count_; ++i) {
         const uint32_t w = message_raw_[i];
-        if (length + 7u >= sizeof(numeric)) { cut = true; break; }
+        if (length + (i ? 6u : 5u) >= sizeof(numeric)) { cut = true; break; }   // the word, its space and the NUL
         if (i) numeric[length++] = ' ';
         for (int sh = 16; sh >= 0; sh -= 4) numeric[length++] = w == kRawLost ? '?' : kHex[(w >> sh) & 0xFu];
       }
@@ -492,13 +500,8 @@ void Decoder::finalize_message(MessageCallback callback, void* ctx) {
   msg.type = type;
   if (type == MessageType::numeric)
     while (length > 0 && text[length - 1] == ' ') --length;   // fill, not information (M.584-2 s2.1)
-  if (type == MessageType::alpha) {
-    // The last codeword is filled out with End of Message / End of Text /
-    // End of Transmission / Null characters (M.584-2 s2.2): padding, not text.
-    while (length > 0 && (text[length - 1] == 0x00 || text[length - 1] == 0x03 ||
-                          text[length - 1] == 0x04 || text[length - 1] == 0x19))
-      --length;
-  }
+  if (type == MessageType::alpha)
+    while (length > 0 && is_alpha_fill(text[length - 1])) --length;
   if (cut) msg.truncated = true;
   msg.text_length = length;
   if (length) std::memcpy(msg.text, text, length);
@@ -523,7 +526,7 @@ void Decoder::finalize_message(MessageCallback callback, void* ctx) {
 
 void Decoder::drop_lock(MessageCallback callback, void* ctx) {
   if (message_active_) {
-    message_incomplete_ = message_raw_count_ > 0 && message_lost_run_ > 0;   // lost words ended it, not a clean idle
+    message_incomplete_ = true;   // the lock ended it: no idle or next address closed the page
     finalize_message(callback, ctx);
   }
   ++stats_.sync_losses;
@@ -568,14 +571,7 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
     if (lock_valid_words_ < 0xFFFFu) ++lock_valid_words_;
     if (valid_since_miss_ < 0xFFu) ++valid_since_miss_;
   }
-  // Six unreadable codewords in a row is not a fade, it is the end of the transmission: waiting for two missed batch
-  // syncs (up to two batches of noise) let the lock sit through the next transmission's preamble, so a page that
-  // followed another by less than a second or so was missed. A bench with repeated transmissions lost about
-  // half of them at 512 and 1200 bit/s and seven in eight at 2400.
-  if (status != 0 && !confirmed_idle && (recent_unclean_ & 0x3Fu) == 0x3Fu) {
-    drop_lock(callback, ctx);
-    return;
-  }
+  recent_lost_ = static_cast<uint8_t>((recent_lost_ << 1) | (status == 2 ? 1u : 0u));
 
   if (status == 0) {
     ++stats_.codewords_valid;
@@ -589,6 +585,16 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
   } else {
     ++stats_.codewords_uncorrectable;
     record_fec_outcome(2);
+  }
+
+  // Six codewords in a row that are not clean, at least half of them unreadable, is not a fade, it is the end of the
+  // transmission: waiting for two missed batch syncs (up to two batches of noise) let the lock sit through the next
+  // transmission's preamble, so a page that followed another by less than a second or so was missed. A bench with
+  // repeated transmissions lost about half of them at 512 and 1200 bit/s and seven in eight at 2400. Words the FEC
+  // keeps repairing do not count on their own: that is a weak link, not a dead one.
+  if (status != 0 && !confirmed_idle && (recent_unclean_ & 0x3Fu) == 0x3Fu && bit_count(recent_lost_ & 0x3Fu) >= 3) {
+    drop_lock(callback, ctx);
+    return;
   }
 
   if (status == 2) {
@@ -761,6 +767,7 @@ bool Decoder::search_channels(float wide, float narrow, size_t* winner) {
       }
     }
   }
+  if (wide_blocked_) held_channel_ = -1;   // the neighbour took over while the match was held
   if (held_channel_ >= 0 && --held_samples_left_ <= 0) {
     *winner = static_cast<size_t>(held_channel_);
     held_channel_ = -1;
@@ -819,6 +826,7 @@ void Decoder::process_dual_discriminator(float wide, float narrow, MessageCallba
       codeword_bit_count_ = 0;
       lock_valid_words_ = 0;
       recent_unclean_ = 0;
+      recent_lost_ = 0;
       message_lost_run_ = 0;
       sync_miss_run_ = 0;
       valid_since_miss_ = 0;

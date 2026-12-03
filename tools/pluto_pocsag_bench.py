@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import time
@@ -141,6 +142,9 @@ def make_plan(regions, tiers, include_unverified):
     return cases, notes
 
 
+TAB5_PAGE_ARCHIVE = 12   # kPocsagMessageCount in the firmware
+
+
 def score(case, messages, repeats):
     rows = []
     for capcode, function, kind, text in case["pages"]:
@@ -164,7 +168,8 @@ def parse_messages(lines):
         for part in line[len("RTL_POCSAG_MESSAGE "):].split(" text=")[0].split():
             k, _, v = part.partition("=")
             d[k] = v
-        d["text"] = line.split(' text="', 1)[1].rsplit('"', 1)[0] if ' text="' in line else ""
+        raw = line.split(' text="', 1)[1].rsplit('"', 1)[0] if ' text="' in line else ""
+        d["text"] = re.sub(r"<([0-9a-f]{2})>", lambda m: chr(int(m.group(1), 16)), raw)
         d["capcode"] = int(d.get("capcode", 0))
         d["function"] = int(d.get("function", 0))
         msgs.append(d)
@@ -307,6 +312,10 @@ def main():
                 continue
             secs = seconds_for(c)
             repeats = max(1, int(secs // period))
+            # The Tab5 keeps 12 pages: a longer case would evict some before they can be read, and score them as missed.
+            fits = max(1, TAB5_PAGE_ARCHIVE // max(1, len(c["pages"])))
+            if repeats > fits:
+                repeats, secs = fits, fits * period
             if c["freq_hz"] != current:
                 current = c["freq_hz"]
                 pluto.retune(current - LO_OFFSET_HZ)
