@@ -17,6 +17,9 @@ struct Settings {
   uint16_t baud_bps = 0;
   // 0 = AUTO, 1 = NORMAL, 2 = INVERTED.
   uint8_t polarity_mode = 0;
+  // Range the frequency editor accepts (the receiver's tuning range); 0 = not set.
+  uint32_t min_frequency_hz = 0;
+  uint32_t max_frequency_hz = 0;
 };
 
 // Matches the LIVE view's visible row count (draw_live() shows at most 12);
@@ -32,6 +35,8 @@ struct DisplayMessage {
   uint16_t baud = 0;
   bool inverted = false;
   bool truncated = false;
+  bool incomplete = false;       // transmission ended before the message did
+  bool format_inferred = false;  // numeric/alpha chosen by looking at the payload
   uint16_t corrected_bits = 0;
   uint16_t uncorrectable_words = 0;
   char text[kMaxMessageChars] = {};
@@ -80,13 +85,15 @@ struct Snapshot {
   size_t scan_index = 0;
   size_t scan_count = 0;
   uint32_t scan_frequency_hz = 0;
+  uint32_t scan_dwell_ms = 0;   // time on each channel; 0 = not stated
 };
 
 enum class View : uint8_t { live, ids, signal, activity, archive, count };
 
 enum class Action : uint8_t {
   none,
-  settings_changed,
+  settings_changed,   // baud rate or polarity
+  tune_requested,     // a frequency entered on the numpad (settings().frequency_hz)
   scan_requested,
   scan_cancelled,
   exit,
@@ -96,11 +103,17 @@ void enter(const Settings& settings);
 void leave();
 void draw();
 void update();
+// How often the caller should hand over a fresh snapshot: faster while the Signal tab is animating.
+uint32_t publish_interval_ms();
 void set_live_snapshot(const Snapshot& snapshot);
 Action handle_touch(int32_t x, int32_t y);
 const Settings& settings();
 uint8_t view();
 bool active();
+bool keypad_open();   // the frequency editor (shared numpad) is showing
+// Fills the live snapshot with illustrative pages and counters for documentation screenshots (the UI
+// documentation "demo" mode). Never called in normal operation; nothing in it was received.
+void load_demo_snapshot(uint32_t frequency_hz);
 bool self_check();
 bool interaction_check();  // Explicit UI regression only; never called at boot.
 

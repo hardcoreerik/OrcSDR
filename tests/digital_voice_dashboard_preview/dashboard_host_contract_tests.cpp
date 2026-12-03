@@ -372,11 +372,55 @@ int main(){
     // a new epoch starts the history over again, and the header names the real tuner centre
     ss.follow_active=true;ss.scan.phase=ScanPhase::holding;pd.epoch=7;pd.spectrum_epoch=7;pd.symbol_epoch=7;pd.now_ms=2500;pd.spectrum_ms=2500;pd.symbol_ms=2500;++pd.spectrum_seq;++ss.revision;show();
     FCHK(host_stub::pushed_images>=1&&host_stub::contains("TUNER 464.3025 MHz"));        // a decoder epoch change alone does not restart the waterfall (the channel did not change)
+    // a retune: for a moment there is no spectrum. The last picture stays up, marked, with the old channel's labels; nothing is blanked.
+    ss.follow_active=false;ss.scan.phase=ScanPhase::scanning;pd.spectrum_valid=false;pd.now_ms=2600;++ss.revision;show();
+    FCHK(host_stub::contains("RETUNING")&&host_stub::contains("TUNER 464.3025 MHz")&&!host_stub::contains("NO SPECTRUM")&&!host_stub::contains("SCANNING: NO")&&host_stub::full_clear_count==0&&!host_stub::out_of_bounds);
+    pd.now_ms=3000;show();FCHK(host_stub::pushed_images==0&&!host_stub::contains("RETUNING"));          // holding repaints nothing again
+    // the new channel: new labels at once, the old waterfall rows stay under a dividing line, the panels and small plots follow one tick later
+    pd.spectrum_valid=true;pd.center_hz=453752500;pd.channel_hz=453812500;pd.now_ms=3200;pd.spectrum_ms=3200;++pd.spectrum_seq;++ss.revision;show();
+    FCHK(host_stub::contains("TUNER 453.7525 MHz")&&!host_stub::contains("RETUNING")&&!host_stub::contains("SIGNAL SUMMARY")&&!host_stub::contains("NOT LOCKED")&&!host_stub::contains("4FSK DECISIONS"));
+    FCHK(host_stub::pushed_images>=3);                                                                  // old rows, the line and the new row
+    pd.now_ms=3220;show();FCHK(host_stub::contains("4FSK DECISIONS")||host_stub::contains("NOT LOCKED")||host_stub::contains("RAW DISC"));
+    // a spectrum that stays away is not held for ever
+    pd.spectrum_valid=false;pd.now_ms=3300;++ss.revision;show();FCHK(host_stub::contains("RETUNING"));
+    pd.now_ms=3220+signal_view::Plots::kHoldMs+1;show();FCHK(host_stub::contains("SCANNING: NO SINGLE-CHANNEL SPECTRUM")&&!host_stub::contains("RETUNING")&&host_stub::pushed_images==0);
+    // a receiver that stopped is not a retune: the picture goes at once
+    pd.spectrum_valid=true;pd.now_ms=6000;pd.spectrum_ms=6000;++pd.spectrum_seq;++ss.revision;show();
+    ss.scan.phase=ScanPhase::idle;pd.spectrum_valid=false;pd.now_ms=6100;++ss.revision;show();FCHK(host_stub::contains("NO SPECTRUM")&&!host_stub::contains("RETUNING"));
+    ss.follow_active=true;ss.scan.phase=ScanPhase::holding;pd.spectrum_valid=true;pd.now_ms=6200;pd.spectrum_ms=6200;++pd.spectrum_seq;++ss.revision;show();
     // analysis density: the same screen, still inside the content area, never a full clear
     su.density=Density::analysis_first;ss.revision+=5;show();FCHK(host_stub::contains("SIGNAL SUMMARY")&&!host_stub::out_of_bounds&&host_stub::full_clear_count==0);
     // leaving and coming back repaints the layout once and the history starts over
     FCHK(apply_ui_action(su,{ActionKind::switch_view,static_cast<uint8_t>(View::live)},ss));
     sd.set_plot(nullptr);
+    {
+      // Waterfall rows keep their colours only while the axis under the labels is theirs and the picture is live.
+      signal_view::Plots plots;FCHK(plots.ensure());
+      auto half=[](uint16_t swapped){const uint16_t c=signal_view::swap565(swapped);return signal_view::swap565(signal_view::tone_half(c));};
+      constexpr int newest=signal_view::waterfall.y,x=30;               // a column away from the channel's edges
+      Snapshot ps=ss;ps.scan.phase=ScanPhase::scanning;ps.follow_active=false;
+      PlotData a=pd;a.epoch=a.spectrum_epoch=21;a.spectrum_valid=true;a.center_hz=464302500;a.channel_hz=464362500;a.now_ms=a.spectrum_ms=20000;a.spectrum_seq=900;
+      ps.follow_active=true;ps.scan.phase=ScanPhase::holding;
+      a.symbol_valid=true;a.symbol_epoch=21;a.symbol_ms=20000;a.symbol_protocol=Protocol::unknown;a.reference_count=0;a.symbol_count=40;a.extent_hz=3000;
+      host_stub::pixel_rows.clear();plots.draw(sdisp,ps,a,true);
+      const uint16_t live=host_stub::pixel_rows[newest][x];
+      FCHK(half(live)!=live);
+      PlotData gone=a;gone.spectrum_valid=false;gone.now_ms=20200;
+      plots.draw(sdisp,ps,gone,false);
+      FCHK(host_stub::pixel_rows[newest][x]==half(live));               // held: dimmed
+      gone.symbol_valid=false;gone.iq_count=0;
+      host_stub::reset();plots.draw(sdisp,ps,gone,true);                  // an overlay closed during the hold, and no sprites here
+      FCHK(host_stub::contains("RETUNING")&&host_stub::contains("RAW DISC (NO LOCK)")&&!host_stub::contains("NO FRESH IQ")&&!host_stub::contains("NOT LOCKED"));
+      {bool q=false;for(const auto& c:host_stub::calls)q=q||(c.kind==host_stub::Prim::text&&c.str=="Q");FCHK(q&&host_stub::full_clear_count==0);}   // the I/Q traces came back
+      PlotData back=a;back.now_ms=back.spectrum_ms=20400;++back.spectrum_seq;
+      plots.draw(sdisp,ps,back,false);
+      FCHK(host_stub::pixel_rows[newest][x]==live&&host_stub::pixel_rows[newest+1][x]==live);   // same centre again: full colour
+      PlotData moved=back;moved.center_hz=453752500;moved.channel_hz=453812500;moved.now_ms=moved.spectrum_ms=20600;++moved.spectrum_seq;
+      plots.draw(sdisp,ps,moved,false);
+      FCHK(host_stub::pixel_rows[newest][x]==live);                      // the new centre's row
+      FCHK(host_stub::pixel_rows[newest+2][x]==half(live));              // below the dividing line: the old centre's rows
+      plots.release();
+    }
   }
   ui.density=Density::analysis_first;
   host_stub::reset();assert(dashboard.present(display,s,ui,true,false));

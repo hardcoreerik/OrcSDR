@@ -208,26 +208,27 @@ order	guard	match	auth	deny
 206	-	exact:"RTL_SIGNAL"	none	-
 207	-	exact:"RTL_PRESET_SCAN"	condition	-
 208	-	exact:"RTL_POCSAG STATUS"	none	-
-209	-	exact:"RTL_POCSAG_SCAN"	condition	-
-210	-	exact:"RTL_POCSAG_SCAN_STOP"	condition	-
-211	-	prefix[20]:"RTL_POCSAG_SET_BAUD "	condition	-
-212	-	prefix[24]:"RTL_POCSAG_SET_POLARITY "	condition	-
-213	-	prefix[16]:"RTL_POCSAG_TUNE "	condition	-
-214	-	exact:"RTL_PRESET_LIST"	none	-
-215	-	prefix[17]:"RTL_PRESET_TUNE "	condition	-
-216	-	exact:"RTL_RDS_CAPTURE_START"	none	-
-217	-	exact:"RTL_RDS_CAPTURE_STOP" | exact:"RTL_RDS_CAPTURE_SAVE"	none	-
-218	-	exact:"RTL_RDS_CAPTURE_STATUS"	none	-
-219	-	prefix[15]:"RTL_RDS_REPLAY "	none	-
-220	#if ORCSDR_DSP_AB	prefix[22]:"RTL_RDS_REPLAY_SAMPLE "	none	-
-221	-	exact:"RTL_RDS_STATUS"	none	-
-222	-	prefix[5]:"PAIR "	none	-
-223	-	prefix[5]:"AUTH "	inside	-
-224	-	exact:"PING"	condition	-
-225	-	prefix[14]:"PREPARE_FLASH "	condition	-
-226	-	prefix[9]:"SET_WIFI "	condition	-
-227	-	prefix[15]:"INSTALL_STATUS "	condition	-
-228	-	prefix[11]:"ROTATE_KEY "	condition	-
-229	-	exact:"TEST_PRESSURE"	condition	-
-230	-	exact:"PRESSURE_ACK"	condition	-
-231	-	prefix[4]:"ACK "	condition	-
+209	-	exact:"RTL_POCSAG MESSAGES"	condition	-
+210	-	exact:"RTL_POCSAG_SCAN"	condition	-
+211	-	exact:"RTL_POCSAG_SCAN_STOP"	condition	-
+212	-	prefix[20]:"RTL_POCSAG_SET_BAUD "	condition	-
+213	-	prefix[24]:"RTL_POCSAG_SET_POLARITY "	condition	-
+214	-	prefix[16]:"RTL_POCSAG_TUNE "	condition	-
+215	-	exact:"RTL_PRESET_LIST"	none	-
+216	-	prefix[17]:"RTL_PRESET_TUNE "	condition	-
+217	-	exact:"RTL_RDS_CAPTURE_START"	none	-
+218	-	exact:"RTL_RDS_CAPTURE_STOP" | exact:"RTL_RDS_CAPTURE_SAVE"	none	-
+219	-	exact:"RTL_RDS_CAPTURE_STATUS"	none	-
+220	-	prefix[15]:"RTL_RDS_REPLAY "	none	-
+221	#if ORCSDR_DSP_AB	prefix[22]:"RTL_RDS_REPLAY_SAMPLE "	none	-
+222	-	exact:"RTL_RDS_STATUS"	none	-
+223	-	prefix[5]:"PAIR "	none	-
+224	-	prefix[5]:"AUTH "	inside	-
+225	-	exact:"PING"	condition	-
+226	-	prefix[14]:"PREPARE_FLASH "	condition	-
+227	-	prefix[9]:"SET_WIFI "	condition	-
+228	-	prefix[15]:"INSTALL_STATUS "	condition	-
+229	-	prefix[11]:"ROTATE_KEY "	condition	-
+230	-	exact:"TEST_PRESSURE"	condition	-
+231	-	exact:"PRESSURE_ACK"	condition	-
+232	-	prefix[4]:"ACK "	condition	-

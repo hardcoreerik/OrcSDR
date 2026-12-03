@@ -208,6 +208,7 @@
 #include "p25_voice.hpp"
 #include "pocsag_dashboard.hpp"
 #include "pocsag_decoder_core.hpp"
+#include "pocsag_scan_list.hpp"
 #include "pocsag_store.hpp"
 #include "radio_session.hpp"
 #include "receiver_source_policy.hpp"
@@ -795,8 +796,10 @@ constexpr uint32_t kPocsagDiscoveryDefaultChannelsHz[] = {
     152007500, 152240000, 152480000, 152840000,
     157450000, 157740000, 158100000, 158460000, 158700000,
 };
-constexpr size_t kPocsagDiscoveryMaxChannels = 32;
-static uint32_t pocsag_discovery_channels_hz[kPocsagDiscoveryMaxChannels]{};
+// 256 covers a whole paging band (the 931 MHz band alone is 40 channels) with room for several; the arrays live in PSRAM.
+constexpr size_t kPocsagDiscoveryMaxChannels = 256;
+EXT_RAM_BSS_ATTR static uint32_t pocsag_discovery_channels_hz[kPocsagDiscoveryMaxChannels];
+static uint32_t pocsag_discovery_dwell_ms = orcsdr::pocsag_scan_list::kDefaultDwellMs;
 static size_t pocsag_discovery_channel_count = 0;
 constexpr uint32_t kP25MinHz = ESP_RTL_SDR_FREQ_MIN_HZ;
 constexpr uint32_t kP25MaxHz = ESP_RTL_SDR_FREQ_MAX_HZ;
@@ -1444,10 +1447,10 @@ static bool pocsag_config_loaded = false;
 static std::atomic<bool> pocsag_scan_requested{false};
 static std::atomic<bool> pocsag_scan_cancel_requested{false};
 static std::atomic<bool> pocsag_scan_active{false};
-static float pocsag_candidate_dbfs[kPocsagDiscoveryMaxChannels]{};
-static uint32_t pocsag_candidate_valid[kPocsagDiscoveryMaxChannels]{};
-static uint32_t pocsag_candidate_corrected[kPocsagDiscoveryMaxChannels]{};
-static uint32_t pocsag_candidate_messages[kPocsagDiscoveryMaxChannels]{};
+EXT_RAM_BSS_ATTR static float pocsag_candidate_dbfs[kPocsagDiscoveryMaxChannels];
+EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_valid[kPocsagDiscoveryMaxChannels];
+EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_corrected[kPocsagDiscoveryMaxChannels];
+EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_messages[kPocsagDiscoveryMaxChannels];
 
 // Loads /orcsdr/pocsag_scan.cfg (one frequency in Hz per non-comment line,
 // '#' for comments) into pocsag_discovery_channels_hz, bounded at
@@ -1456,28 +1459,26 @@ static uint32_t pocsag_candidate_messages[kPocsagDiscoveryMaxChannels]{};
 // every line fails to parse -- never leaves the scan list empty.
 __attribute__((noinline)) void load_pocsag_scan_list() {  // kept out of setup_boot_to_home(): main-task stack
   pocsag_discovery_channel_count = 0;
+  pocsag_discovery_dwell_ms = orcsdr::pocsag_scan_list::kDefaultDwellMs;
   if (orcsdr::storage::mounted()) {
     File file = orcsdr::storage::filesystem().open("/orcsdr/pocsag_scan.cfg", FILE_READ);
     if (file) {
-      char line[32];
-      size_t read_len;
-      while (pocsag_discovery_channel_count < kPocsagDiscoveryMaxChannels && file.available()) {
-        read_len = file.readBytesUntil('\n', line, sizeof(line) - 1);
-        // readBytesUntil() does not null-terminate; do it at the returned
-        // length, which is the only reliable end-of-content marker (a line
-        // shorter than the previous one would otherwise leave stale bytes
-        // past the real content).
-        line[read_len] = '\0';
-        char* cr = strchr(line, '\r');
-        if (cr) *cr = '\0';
-        char* trimmed = line;
-        while (*trimmed == ' ' || *trimmed == '\t') ++trimmed;
-        if (*trimmed == '\0' || *trimmed == '#') continue;
-        char* end = nullptr;
-        const unsigned long hz = strtoul(trimmed, &end, 10);
-        if (end == trimmed || hz == 0) continue;
-        pocsag_discovery_channels_hz[pocsag_discovery_channel_count++] =
-            static_cast<uint32_t>(hz);
+      constexpr size_t kMaxFileBytes = 16384;
+      const size_t size = file.size() < kMaxFileBytes ? static_cast<size_t>(file.size()) : kMaxFileBytes;
+      char* text = static_cast<char*>(heap_caps_malloc(size + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+      if (text) {
+        const size_t got = orcsdr::pocsag_scan_list::read_window(text, size, [&](char* to, size_t n) { return file.read(reinterpret_cast<uint8_t*>(to), n); });
+        const size_t length = got < file.size() ? orcsdr::pocsag_scan_list::complete_lines(text, got) : got;   // cut or short read
+        const auto parsed = orcsdr::pocsag_scan_list::parse(text, length, pocsag_discovery_channels_hz,
+                                                            kPocsagDiscoveryMaxChannels,
+                                                            kRtlBrowseMinHz, kRtlBrowseMaxHz);
+        pocsag_discovery_channel_count = parsed.count;
+        pocsag_discovery_dwell_ms = parsed.dwell_ms;
+        Serial.printf("RTL_POCSAG_SCAN_LIST count=%u rejected=%u duplicates=%u full=%u dwell_ms=%lu truncated=%u using=%s\n",
+                      static_cast<unsigned>(parsed.count), static_cast<unsigned>(parsed.lines_rejected),
+                      static_cast<unsigned>(parsed.duplicates), parsed.full ? 1u : 0u,
+                      static_cast<unsigned long>(parsed.dwell_ms), got < file.size() ? 1u : 0u, parsed.count ? "file" : "builtin");
+        heap_caps_free(text);
       }
       file.close();
     }
@@ -2211,6 +2212,8 @@ struct PocsagStoredMessage {
   uint16_t baud = 0;
   bool inverted = false;
   bool truncated = false;
+  bool incomplete = false;
+  bool format_inferred = false;
   uint16_t corrected_bits = 0;
   uint16_t uncorrectable_words = 0;
   char text[orcsdr::pocsag::kMaxMessageChars]{};
@@ -2266,6 +2269,8 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   slot.baud = msg.baud;
   slot.inverted = msg.inverted;
   slot.truncated = msg.truncated;
+  slot.incomplete = msg.incomplete;
+  slot.format_inferred = msg.format_inferred;
   slot.corrected_bits = msg.corrected_bits;
   slot.uncorrectable_words = msg.uncorrectable_words;
   slot.text_length = msg.text_length;
@@ -2289,7 +2294,8 @@ void print_pocsag_status() {
   Serial.printf(
       "RTL_POCSAG_STATUS lock=%u baud=%u inverted=%u frequency_hz=%lu scanning=%u "
       "batches=%lu sync_losses=%lu codewords=%lu valid=%lu corrected=%lu corrected_bits=%lu "
-      "uncorrectable=%lu parity_failures=%lu messages=%lu truncated=%lu\n",
+      "uncorrectable=%lu parity_failures=%lu messages=%lu truncated=%lu incomplete=%lu "
+      "sync_misses=%lu addresses_dropped=%lu narrow=%u in_channel=%.2f\n",
       static_cast<unsigned>(stats.lock), static_cast<unsigned>(stats.detected_baud),
       stats.inverted ? 1u : 0u, static_cast<unsigned long>(pocsag_config_frequency_hz),
       active_scan == ActiveScan::pocsag_discovery ? 1u : 0u,
@@ -2302,7 +2308,49 @@ void print_pocsag_status() {
       static_cast<unsigned long>(stats.codewords_uncorrectable),
       static_cast<unsigned long>(stats.parity_failures),
       static_cast<unsigned long>(stats.messages_decoded),
-      static_cast<unsigned long>(stats.messages_truncated));
+      static_cast<unsigned long>(stats.messages_truncated),
+      static_cast<unsigned long>(stats.messages_incomplete),
+      static_cast<unsigned long>(stats.sync_misses),
+      static_cast<unsigned long>(stats.addresses_dropped), stats.narrow_filter ? 1u : 0u,
+      static_cast<double>(stats.in_channel_ratio));
+}
+
+// One line per retained page (newest first) so a bench can score what was actually decoded. Authenticated: it carries
+// message text. Non-printable characters are shown as <hex>; quotes and backslashes too, so a line parses unambiguously.
+void print_pocsag_messages() {
+  if (!pocsag_messages) {
+    Serial.println("RTL_POCSAG_MESSAGES_ERROR not_initialized");
+    return;
+  }
+  auto* copy = static_cast<PocsagStoredMessage*>(
+      heap_caps_malloc(sizeof(PocsagStoredMessage) * kPocsagMessageCount, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!copy) {
+    Serial.println("RTL_POCSAG_MESSAGES_ERROR no_memory");
+    return;
+  }
+  portENTER_CRITICAL(&pocsag_messages_mux);   // one lock for the whole list: a page arriving mid-print cannot shift it
+  const size_t count = pocsag_message_count;
+  for (size_t i = 0; i < count; ++i)
+    copy[i] = pocsag_messages[(pocsag_message_write + kPocsagMessageCount - 1 - i) % kPocsagMessageCount];
+  portEXIT_CRITICAL(&pocsag_messages_mux);
+  Serial.printf("RTL_POCSAG_MESSAGES count=%u\n", static_cast<unsigned>(count));
+  for (size_t i = 0; i < count; ++i) {
+    const PocsagStoredMessage& m = copy[i];
+    const char* type = m.type == orcsdr::pocsag::MessageType::alpha ? "alpha"
+                       : m.type == orcsdr::pocsag::MessageType::numeric ? "numeric"
+                       : m.type == orcsdr::pocsag::MessageType::tone_only ? "tone"
+                       : m.type == orcsdr::pocsag::MessageType::raw ? "raw" : "unknown";
+    char text[orcsdr::pocsag::kMaxMessageChars * 4 + 1];
+    orcsdr::serial_pocsag::escape_text(m.text, m.text_length, text, sizeof(text));
+    Serial.printf("RTL_POCSAG_MESSAGE index=%u age_ms=%lu capcode=%lu function=%u type=%s baud=%u inverted=%u "
+                  "corrected_bits=%u bad_words=%u truncated=%u incomplete=%u inferred=%u text=\"%s\"\n",
+                  static_cast<unsigned>(i), static_cast<unsigned long>(millis() - m.timestamp_ms),
+                  static_cast<unsigned long>(m.capcode), static_cast<unsigned>(m.function), type,
+                  static_cast<unsigned>(m.baud), m.inverted ? 1u : 0u, static_cast<unsigned>(m.corrected_bits),
+                  static_cast<unsigned>(m.uncorrectable_words), m.truncated ? 1u : 0u, m.incomplete ? 1u : 0u,
+                  m.format_inferred ? 1u : 0u, text);
+  }
+  heap_caps_free(copy);
 }
 
 void publish_pocsag_snapshot(uint32_t now) {
@@ -2310,7 +2358,7 @@ void publish_pocsag_snapshot(uint32_t now) {
   static uint32_t last_sample_ms = 0;
   static uint32_t last_revision = UINT32_MAX;
   static uint32_t ui_revision = 0;
-  if (now - last_sample_ms < 500u) return;
+  if (now - last_sample_ms < orcsdr::pocsag::publish_interval_ms()) return;
   last_sample_ms = now;
   const uint32_t revision = pocsag_message_revision.load(std::memory_order_acquire);
   const bool receiving = rtl_ui_band == RtlBand::pocsag &&
@@ -2341,6 +2389,8 @@ void publish_pocsag_snapshot(uint32_t now) {
     out.baud = stored.baud;
     out.inverted = stored.inverted;
     out.truncated = stored.truncated;
+    out.incomplete = stored.incomplete;
+    out.format_inferred = stored.format_inferred;
     out.corrected_bits = stored.corrected_bits;
     out.uncorrectable_words = stored.uncorrectable_words;
     memcpy(out.text, stored.text, sizeof(out.text));
@@ -2371,6 +2421,7 @@ void publish_pocsag_snapshot(uint32_t now) {
     snapshot.scan_index = scan_progress.index;
     snapshot.scan_count = scan_progress.count;
     snapshot.scan_frequency_hz = scan_progress.frequency_hz;
+    snapshot.scan_dwell_ms = pocsag_discovery_dwell_ms;
   }
   snapshot.revision = ++ui_revision;
   orcsdr::pocsag::set_live_snapshot(snapshot);
@@ -6165,6 +6216,8 @@ void draw_pocsag_dashboard(bool static_panel) {
   if (!static_panel && !orcsdr::screens::may_draw(orcsdr::screens::Id::pocsag)) return;
   if (!static_panel) orcsdr::screens::note_visible_update(orcsdr::screens::Id::pocsag);
   pocsag_dashboard_settings.frequency_hz = pocsag_config_frequency_hz;
+  pocsag_dashboard_settings.min_frequency_hz = kRtlBrowseMinHz;
+  pocsag_dashboard_settings.max_frequency_hz = kRtlBrowseMaxHz;
   pocsag_dashboard_settings.baud_bps = pocsag_baud_bps.load(std::memory_order_relaxed);
   pocsag_dashboard_settings.polarity_mode = pocsag_polarity_mode.load(std::memory_order_relaxed);
   publish_pocsag_snapshot(millis());
@@ -11221,7 +11274,7 @@ void service_shared_scan(uint32_t now) {
     // with the parallel baud/polarity AUTO search this decoder already runs.
     const orcsdr::scan::Plan plan{orcsdr::scan::Mode::channel_list,
                                   pocsag_discovery_channels_hz,
-                                  pocsag_discovery_channel_count, 0, 0, 4000, true};
+                                  pocsag_discovery_channel_count, 0, 0, pocsag_discovery_dwell_ms, true};
     if (scan_engine.start(plan, pocsag_config_frequency_hz, now)) {
       active_scan = ActiveScan::pocsag_discovery;
       std::fill(std::begin(pocsag_candidate_dbfs), std::end(pocsag_candidate_dbfs), -120.0f);
@@ -11230,8 +11283,9 @@ void service_shared_scan(uint32_t now) {
       std::fill(std::begin(pocsag_candidate_messages), std::end(pocsag_candidate_messages), 0u);
       pocsag_scan_active.store(true, std::memory_order_release);
       rtl_stream_ui_refresh_pending.store(true, std::memory_order_release);
-      Serial.printf("RTL_POCSAG_DISCOVERY start candidates=%u dwell_ms=4000\n",
-                    static_cast<unsigned>(pocsag_discovery_channel_count));
+      Serial.printf("RTL_POCSAG_DISCOVERY start candidates=%u dwell_ms=%lu\n",
+                    static_cast<unsigned>(pocsag_discovery_channel_count),
+                    static_cast<unsigned long>(pocsag_discovery_dwell_ms));
     }
   }
   const auto progress = scan_engine.progress();
@@ -15971,6 +16025,7 @@ bool shared_keypad_open() {
     case RtlBand::fm: return orcsdr::fm::keypad_open();
     case RtlBand::am: return orcsdr::am::keypad_open();
     case RtlBand::shortwave: return orcsdr::shortwave::keypad_open();
+    case RtlBand::pocsag: return orcsdr::pocsag::keypad_open();
     default: return false;
   }
 }
@@ -16633,6 +16688,13 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       pocsag_baud_bps.store(settings.baud_bps, std::memory_order_relaxed);
       pocsag_polarity_mode.store(settings.polarity_mode, std::memory_order_relaxed);
       pocsag_config_apply_pending.store(true, std::memory_order_release);
+    } else if (action == orcsdr::pocsag::Action::tune_requested) {
+      const uint32_t clamped = rtl_clamp_frequency(RtlBand::pocsag, orcsdr::pocsag::settings().frequency_hz);
+      const RtlCaptureState state = rtl_capture_state.load(std::memory_order_acquire);   // retune unless the receiver is on it
+      if (clamped != pocsag_config_frequency_hz || clamped != rtl_ui_frequency_hz || (state != RtlCaptureState::running && state != RtlCaptureState::queued)) {
+        pocsag_config_frequency_hz = clamped;
+        queue_local_rtl_listen(RtlBand::pocsag, clamped);
+      }
     }
     return;
   }
@@ -16878,11 +16940,11 @@ constexpr UiDocScreen kUiDocScreens[] = {
     {"digital_voice.systems", "live"},
     {"digital_voice.signal", "live"},
     {"digital_voice.setup", "live"},
-    {"pocsag.live", "live"},
-    {"pocsag.ids", "live"},
-    {"pocsag.signal", "live"},
-    {"pocsag.activity", "live"},
-    {"pocsag.session", "live"},
+    {"pocsag.live", "live,demo"},
+    {"pocsag.ids", "live,demo"},
+    {"pocsag.signal", "live,demo"},
+    {"pocsag.activity", "live,demo"},
+    {"pocsag.session", "live,demo"},
     {"home", "live,demo"},
     {"settings.connectivity", "demo"},
     {"settings.firmware-updates", "demo"},
@@ -17159,9 +17221,12 @@ __attribute__((noinline)) bool ui_doc_render(const char* screen_id, bool demo) {
     rtl_ui_active.store(true, std::memory_order_release);
     rtl_ui_band = RtlBand::pocsag;
     pocsag_dashboard_settings.frequency_hz = pocsag_config_frequency_hz;
+    pocsag_dashboard_settings.min_frequency_hz = kRtlBrowseMinHz;
+    pocsag_dashboard_settings.max_frequency_hz = kRtlBrowseMaxHz;
     pocsag_dashboard_settings.baud_bps = pocsag_baud_bps.load(std::memory_order_relaxed);
     pocsag_dashboard_settings.polarity_mode = pocsag_polarity_mode.load(std::memory_order_relaxed);
     publish_pocsag_snapshot(millis());
+    if (demo) orcsdr::pocsag::load_demo_snapshot(pocsag_config_frequency_hz);   // illustrative, badged by ui_doc_badge()
     orcsdr::pocsag::enter(pocsag_dashboard_settings);
     static constexpr const char* names[] = {"live", "ids", "signal", "activity", "session"};
     for (size_t i = 0; i < std::size(names); ++i)
@@ -18880,6 +18945,7 @@ static constexpr orcsdr::serial_pocsag::Hooks kSerialPocsagHooks{
       queue_local_rtl_listen(RtlBand::pocsag, clamped);
       return clamped;
     },
+    print_pocsag_messages,
 };
 
 // The RTL_ACARS STATUS/SELFTEST/ARCHIVETEST, RTL_AIS STATUS/BENCH/TEST and RTL_DROPLOG commands live in

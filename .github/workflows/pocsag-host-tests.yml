@@ -1,0 +1,42 @@
+name: POCSAG host tests
+
+on:
+  pull_request:
+    paths:
+      - 'apps/orcsdr-tab5/ui/pocsag_*'
+      - 'tests/pocsag_*'
+      - 'tests/pocsag_dashboard_render/**'
+      - 'tools/pocsag_*'
+      - 'tools/test-pocsag-*'
+      - '.github/workflows/pocsag-host-tests.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'apps/orcsdr-tab5/ui/pocsag_*'
+      - 'tests/pocsag_*'
+      - 'tests/pocsag_dashboard_render/**'
+      - 'tools/pocsag_*'
+      - 'tools/test-pocsag-*'
+      - '.github/workflows/pocsag-host-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Golden vectors match their generator
+        run: python3 tools/pocsag_golden_vectors.py | diff --strip-trailing-cr - tests/pocsag_golden_vectors.inc
+      - name: Decoder core
+        run: bash tools/test-pocsag-core.sh
+      - name: Scan list
+        run: bash tools/test-pocsag-scan-list.sh
+      - name: Injector scoring
+        run: python3 -m unittest discover -s tests -p 'pocsag_score_tests.py' -v
+      - name: Dashboard no-flicker
+        run: bash tools/test-pocsag-dashboard-render.sh

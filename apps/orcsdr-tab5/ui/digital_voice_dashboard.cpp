@@ -897,7 +897,9 @@ void Dashboard::signal_service(lgfx::LovyanGFX& display,const Snapshot& s,const 
   const bool first=!sig_ready_;
   const bool plots_ok=plots_.ensure();
   const bool spec_ok=live_monitor::spectrum_ok(pd)&&pd.channel_hz!=0;
-  const bool due=first||static_cast<uint32_t>(t-sig_ms_)>=120u;
+  // On the tick a new channel's first spectrum arrives the graphs repaint; the panels wait one tick.
+  const bool graphs_first=!first&&plots_ok&&plots_.g->relabel_pending(pd);
+  const bool due=first||(!graphs_first&&static_cast<uint32_t>(t-sig_ms_)>=120u);
   bool force=first;
   if(plots_ok&&first) plots_.g->reset();
   if(due) {

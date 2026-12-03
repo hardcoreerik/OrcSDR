@@ -72,3 +72,19 @@ Reviewed the user-provided [Flipper POCSAG_Pager implementation](https://github.
 and the local OrcPager RadioLib transmitter to compare polarity, symbol timing,
 and framing. These changes independently implement the receiver DSP; no code
 from that Flipper implementation was copied or redistributed.
+
+## Independent review and golden vectors (2026-12-01)
+
+An independent review against ITU-R M.584-2 Annex 1 found that the original round-trip tests shared their numeric table and bit helpers with the decoder, so a wrong table passed. `tools/pocsag_golden_vectors.py` is now a separate encoder written only from the recommendation (codeword layout, BCH(31,21) plus parity, Table 3, section 2.2). It writes `tests/pocsag_golden_vectors.inc`, which `tests/pocsag_core_tests.cpp` replays at 512, 1200 and 2400 bit/s in both polarities for the numeric cases and at 1200 bit/s for the rest.
+
+Covered by those vectors: every numeric symbol, space-filled numeric pages, function 0/1/2/3 payload reading (including a network profile that puts text on function 0), a message crossing batches, one damaged sync word, two in a row, a lost address with and without an idle word before it, a correctable address, and a lost alpha or numeric message word.
+
+Still not covered: live 512 and 2400 bit/s reception, a recording from an independent transmitter, a neighbouring channel at 12.5 kHz, national character sets, and text longer than 95 characters (flagged TRUNCATED, not stored).
+
+Neighbouring channels: the host suite decodes the wanted page through `process_cu8` beside a stronger random-FSK neighbour at +25 and -25 kHz (12 dB above the page) and at +50 kHz (about 16 dB above). An earlier lab simulation, before the channel filter, lost decode with a neighbour 12.5-50 kHz away.
+
+
+## Known limits of the codeword rules
+
+- A codeword of all zeros or all ones is treated as unreadable, because a dead carrier or silence slices to a constant stream. This also rejects the two real words with those bits: a function 0 address of capcode 0, and a numeric message word of five identical symbols whose bits are all ones.
+- When a codeword inside a message cannot be read, its flag bit decides whether it was a message word (the page continues with a visible gap) or an address word (the page ends). That bit can itself be wrong. If a lost address reads as a message word, the text that follows is shown on the previous page, which is marked UNCORRECTABLE because of the gap. ITU-R M.584-2 section 2.5.1 ends a message at two successive indecipherable words, which this decoder follows.

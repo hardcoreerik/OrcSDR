@@ -7,7 +7,7 @@ build_dir="$(mktemp -d)"
 trap 'rm -rf "$build_dir"' EXIT
 
 sources=(tests/pocsag_core_tests.cpp apps/orcsdr-tab5/ui/pocsag_decoder_core.cpp)
-common=(-std=c++17 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections -Iapps/orcsdr-tab5/ui)
+common=(-std=c++17 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections -Iapps/orcsdr-tab5/ui -Itests)
 
 g++ "${common[@]}" -O2 "${sources[@]}" -Wl,--gc-sections -lm -o "$build_dir/pocsag_core_tests"
 "$build_dir/pocsag_core_tests"

@@ -103,6 +103,11 @@ void tune_point(int* x, int* y) {
   if (y) *y = kActionY + kActionH / 2;
 }
 
+void show_title(const char* title, uint16_t color) {
+  M5.Display.fillRect(kCardX + 10, 150, kCardW - 20, 34, kCardFill);
+  label(title, kCardX + kCardW / 2, 166, color, kCardFill, 3);
+}
+
 Result handle_touch(int32_t x, int32_t y, char* entry, size_t entry_size) {
   if (entry == nullptr || entry_size < 2) return Result::none;
   if (hit(x, y, kCancelX, kActionY, kActionW, kActionH)) return Result::cancelled;

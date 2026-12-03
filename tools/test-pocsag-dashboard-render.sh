@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# No-flicker regression for the POCSAG dashboard (tests/pocsag_dashboard_render_tests.cpp).
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+build_dir="$(mktemp -d)"
+trap 'rm -rf "$build_dir"' EXIT
+
+g++ -std=c++17 -Wall -Wextra -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -Itests/pocsag_dashboard_render/mock -Iapps/orcsdr-tab5/ui \
+  tests/pocsag_dashboard_render_tests.cpp apps/orcsdr-tab5/ui/pocsag_dashboard.cpp -o "$build_dir/pocsag_render"
+"$build_dir/pocsag_render"

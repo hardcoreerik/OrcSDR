@@ -149,11 +149,18 @@ uint32_t pocsag_encode_codeword(uint32_t info21) {
   return (bch31 << 1) | static_cast<uint32_t>(parity);
 }
 
-// Standard public POCSAG numeric 4-bit character set. Each transmitted
-// nibble is bit-reversed relative to natural MSB-first order; callers pass
-// the already-reversed nibble.
+// POCSAG numeric 4-bit character set, ITU-R M.584-2 Annex 1 Table 3 (indexed
+// by the code as numbered there, bit 4..bit 1). Bits go on air starting with
+// bit 1, so each nibble read MSB-first from a codeword is bit-reversed
+// relative to this index; callers pass the already-reversed nibble.
+//   0-9 digits, 10 spare, 11 urgency "U", 12 space, 13 hyphen,
+//   14 closing bracket, 15 opening bracket.
+// The recommendation fixes the meaning of the two bracket codes but not their
+// glyphs; they are shown as ')' and '(' here (some decoders print ']' and '[').
+// The spare code is shown as '*' so it is visible rather than silently lost.
+// Unused trailing positions of the last codeword are filled with spaces (12).
 constexpr char kNumericTable[16] = {'0', '1', '2', '3', '4', '5', '6', '7',
-                                     '8', '9', '*', 'U', '-', ')', '(', ' '};
+                                     '8', '9', '*', 'U', ' ', '-', ')', '('};
 
 uint8_t numeric_char_to_nibble(char c) {
   for (uint8_t i = 0; i < 16; ++i)
@@ -163,11 +170,53 @@ uint8_t numeric_char_to_nibble(char c) {
 
 }  // namespace
 
-Decoder::Decoder() { reset(); }
+Decoder::Decoder() {
+  design_channel_filter();
+  reset();
+}
+
+namespace {
+
+double bessel_i0(double x) {
+  double sum = 1.0, term = 1.0;
+  for (int k = 1; k < 40; ++k) {
+    term *= (x / (2.0 * k)) * (x / (2.0 * k));
+    sum += term;
+  }
+  return sum;
+}
+
+}  // namespace
+
+// Windowed-sinc low-pass at 192 kS/s: cutoff midway between the 10 kHz edge
+// of the signal (4.5 kHz deviation, data sidebands and some tuning error) and
+// the 18 kHz where a channel 25 kHz away begins (its nearer tone is at
+// 20.5 kHz), Kaiser beta 5.65 for about 60 dB of stop band. Unity gain at DC.
+void Decoder::design_channel_filter() {
+  constexpr double kRate = 192000.0;
+  constexpr double kCutoff = 14100.0 / kRate;
+  constexpr double kBeta = 5.65;
+  const double mid = (static_cast<double>(kFirTaps) - 1.0) / 2.0;
+  double sum = 0.0;
+  for (size_t n = 0; n < kFirTaps; ++n) {
+    const double x = static_cast<double>(n) - mid;
+    const double sinc = x == 0.0 ? 2.0 * kCutoff : std::sin(2.0 * kPi * kCutoff * x) / (kPi * x);
+    const double r = x / mid;
+    const double window = bessel_i0(kBeta * std::sqrt(std::max(0.0, 1.0 - r * r))) / bessel_i0(kBeta);
+    fir_taps_[n] = static_cast<float>(sinc * window);
+    sum += fir_taps_[n];
+  }
+  for (size_t n = 0; n < kFirTaps; ++n) fir_taps_[n] = static_cast<float>(fir_taps_[n] / sum);
+}
 
 void Decoder::reset() {
   stats_ = Stats{};
   active_channel_ = -1;
+  held_channel_ = -1;
+  held_samples_left_ = 0;
+  take_held_ = false;
+  idle_accum_ = 0.0f;
+  idle_count_ = 0;
   codeword_index_in_batch_ = 0;
   codeword_accum_ = 0;
   codeword_bit_count_ = 0;
@@ -179,9 +228,16 @@ void Decoder::reset() {
   message_corrected_bits_ = 0;
   message_uncorrectable_words_ = 0;
   message_truncated_ = false;
-  message_text_length_ = 0;
-  alpha_bit_accum_ = 0;
-  alpha_bit_count_ = 0;
+  message_incomplete_ = false;
+  message_raw_count_ = 0;
+  lock_valid_words_ = 0;
+  recent_unclean_ = 0;
+  recent_lost_ = 0;
+  message_lost_run_ = 0;
+  sync_miss_run_ = 0;
+  valid_since_miss_ = 0;
+  reacquire_channel_ = -1;
+  reacquire_samples_left_ = 0;
   cic_stage1_ = CicStage{};
   cic_stage2_ = CicStage{};
   dc_prev_i_ = dc_prev_q_ = dc_prev_y_i_ = dc_prev_y_q_ = 0.0f;
@@ -189,6 +245,15 @@ void Decoder::reset() {
   discriminator_prev_q_ = 0.0f;
   discriminator_primed_ = false;
   discriminator_center_ = 0.0f;
+  for (size_t i = 0; i < 2 * kFirTaps; ++i) fir_hist_i_[i] = fir_hist_q_[i] = 0.0f;
+  fir_pos_ = 0;
+  narrow_prev_i_ = 1.0f;
+  narrow_prev_q_ = 0.0f;
+  narrow_primed_ = false;
+  narrow_center_ = 0.0f;
+  power_total_ = power_in_channel_ = 0.0f;
+  power_samples_ = 0;
+  wide_blocked_ = false;
   mark_mean_ = 0.5f;
   space_mean_ = -0.5f;
 
@@ -198,7 +263,7 @@ void Decoder::reset() {
     Baud baud;
     Polarity polarity;
   };
-  static constexpr Spec kSpecs[Decoder::kChannelCount] = {
+  static constexpr Spec kSpecs[6] = {
       {75, false, Baud::b512, Polarity::normal},
       {75, true, Baud::b512, Polarity::inverted},
       {32, false, Baud::b1200, Polarity::normal},
@@ -208,12 +273,14 @@ void Decoder::reset() {
   };
   for (size_t i = 0; i < kChannelCount; ++i) {
     channels_[i] = Channel{};
+    const Spec& spec = kSpecs[i % 6];
     const bool baud_ok =
-        configured_baud_ == Baud::auto_detect || configured_baud_ == kSpecs[i].baud;
+        configured_baud_ == Baud::auto_detect || configured_baud_ == spec.baud;
     const bool polarity_ok = configured_polarity_ == Polarity::auto_detect ||
-                              configured_polarity_ == kSpecs[i].polarity;
-    channels_[i].samples_per_symbol = (baud_ok && polarity_ok) ? kSpecs[i].sps : 0;
-    channels_[i].inverted = kSpecs[i].inverted;
+                              configured_polarity_ == spec.polarity;
+    channels_[i].samples_per_symbol = (baud_ok && polarity_ok) ? spec.sps : 0;
+    channels_[i].inverted = spec.inverted;
+    channels_[i].path = i < 6 ? 1 : 0;
   }
 }
 
@@ -223,7 +290,19 @@ void Decoder::configure(Baud baud, Polarity polarity) {
   reset();
 }
 
-void Decoder::record_soft_sample(float sample) {
+void Decoder::sample_idle(float narrow) {
+  ++idle_count_;
+  if (idle_count_ > kIdleSamplePeriod - kIdleSampleSpan) idle_accum_ += narrow;
+  if (idle_count_ < kIdleSamplePeriod) return;
+  record_soft_sample(idle_accum_ / kIdleSampleSpan, true);
+  idle_accum_ = 0.0f;
+  idle_count_ = 0;
+}
+
+void Decoder::record_soft_sample(float sample, bool idle) {
+  ++stats_.soft_samples_total;
+  const uint64_t bit = uint64_t{1} << stats_.soft_symbol_write;
+  stats_.soft_idle_mask = idle ? stats_.soft_idle_mask | bit : stats_.soft_idle_mask & ~bit;
   stats_.soft_symbols[stats_.soft_symbol_write] = sample;
   stats_.soft_symbol_write = (stats_.soft_symbol_write + 1) % Stats::kSoftSymbolCapacity;
   if (stats_.soft_symbol_count < Stats::kSoftSymbolCapacity) ++stats_.soft_symbol_count;
@@ -235,54 +314,204 @@ void Decoder::record_fec_outcome(uint8_t outcome) {
   if (stats_.fec_history_count < Stats::kFecHistoryCapacity) ++stats_.fec_history_count;
 }
 
-void Decoder::append_char(char c) {
-  if (message_text_length_ + 1u >= kMaxMessageChars) {
+void Decoder::set_function_format(uint8_t function, Format format) {
+  if (function < 4) function_format_[function] = format;
+}
+
+void Decoder::append_raw_word(uint32_t data20) {
+  if (message_raw_count_ >= kMaxRawWords) {
     message_truncated_ = true;
     return;
   }
-  message_text_[message_text_length_++] = c;
+  message_raw_[message_raw_count_++] = data20;
 }
 
-void Decoder::append_numeric_payload(uint32_t data20) {
-  for (int i = 0; i < 5; ++i) {
-    const uint8_t nibble = static_cast<uint8_t>((data20 >> (16 - 4 * i)) & 0xFu);
-    const uint8_t reversed = reverse_bits(nibble, 4);
-    append_char(kNumericTable[reversed]);
+// Numeric format: five 4-bit characters per codeword, first character in the
+// most significant nibble, each nibble's bits reversed (bit 1 is sent first).
+// A lost codeword leaves five '?' so digits are never silently dropped.
+uint16_t Decoder::render_numeric(const uint32_t* words, size_t count, char* out, uint16_t capacity,
+                                 bool* truncated) {
+  uint16_t length = 0;
+  for (size_t w = 0; w < count; ++w) {
+    for (int i = 0; i < 5; ++i) {
+      char c = '?';
+      if (words[w] != kRawLost) {
+        const uint8_t nibble = static_cast<uint8_t>((words[w] >> (16 - 4 * i)) & 0xFu);
+        c = kNumericTable[reverse_bits(nibble, 4)];
+      }
+      if (length + 1u >= capacity) {
+        *truncated = true;
+        return length;
+      }
+      out[length++] = c;
+    }
   }
+  return length;
 }
 
-void Decoder::append_alpha_payload(uint32_t data20) {
-  uint32_t combined = (alpha_bit_accum_ << 20) | (data20 & 0xFFFFFu);
-  int total_bits = static_cast<int>(alpha_bit_count_) + 20;
-  while (total_bits >= 7) {
-    total_bits -= 7;
-    const uint8_t chunk = static_cast<uint8_t>((combined >> total_bits) & 0x7Fu);
-    const uint8_t ascii = reverse_bits(chunk, 7);
-    append_char(static_cast<char>(ascii));
+namespace {
+// The last codeword is filled out with End of Message / End of Text / End of Transmission / Null characters
+// (M.584-2 s2.2): padding, not text.
+bool is_alpha_fill(char c) { return c == 0x00 || c == 0x03 || c == 0x04 || c == 0x19; }
+}  // namespace
+
+// Alphanumeric format: 7-bit characters (bit 1 first) packed into the
+// consecutive 20-bit blocks, so a character may straddle two codewords. A lost
+// codeword costs the characters it carried: one '?' stands for them, and the
+// character grid is re-found from the number of bits that went missing, so the
+// text after the gap is still right instead of shifted.
+uint16_t Decoder::render_alpha(const uint32_t* words, size_t count, char* out, uint16_t capacity,
+                               bool* truncated) {
+  uint16_t length = 0;
+  uint32_t pending = 0;     // bits of a character begun in an earlier word
+  int pending_bits = 0;
+  bool in_gap = false;      // the previous word was lost
+  int gap_phase = 0;        // bits into a character at the end of the lost span
+  const auto put = [&](char c) -> bool {
+    if (length + 1u >= capacity) {
+      if (is_alpha_fill(c)) return true;   // fill that does not fit loses nothing
+      *truncated = true;
+      return false;
+    }
+    out[length++] = c;
+    return true;
+  };
+  for (size_t w = 0; w < count; ++w) {
+    if (words[w] == kRawLost) {
+      if (!in_gap) {
+        gap_phase = pending_bits;
+        if (!put('?')) return length;
+      }
+      in_gap = true;
+      gap_phase = (gap_phase + 20) % 7;
+      pending = 0;
+      pending_bits = 0;
+      continue;
+    }
+    uint32_t data = words[w] & 0xFFFFFu;
+    int bits = 20;
+    if (in_gap) {
+      const int skip = (7 - gap_phase) % 7;   // the rest of a character that began in the gap
+      bits -= skip;
+      data &= (1u << bits) - 1u;
+      in_gap = false;
+    }
+    uint32_t combined = (pending << bits) | data;
+    int total = pending_bits + bits;
+    while (total >= 7) {
+      total -= 7;
+      const uint8_t chunk = static_cast<uint8_t>((combined >> total) & 0x7Fu);
+      if (!put(static_cast<char>(reverse_bits(chunk, 7)))) return length;
+    }
+    pending = combined & ((1u << total) - 1u);
+    pending_bits = total;
   }
-  alpha_bit_accum_ = combined & ((1u << total_bits) - 1u);
-  alpha_bit_count_ = static_cast<uint8_t>(total_bits);
+  return length;
 }
+
+namespace {
+
+bool alpha_plausible(const char* text, uint16_t length) {
+  // Trailing fill is padding, not text.
+  while (length > 0 && is_alpha_fill(text[length - 1])) --length;
+  if (length == 0) return false;
+  unsigned printable = 0;
+  for (uint16_t i = 0; i < length; ++i) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    if ((c >= 0x20 && c < 0x7F) || c == 0x0A || c == 0x0D || c == 0x09) ++printable;
+  }
+  return printable * 10u >= static_cast<unsigned>(length) * 9u;
+}
+
+// Only digits, spaces and hyphens: what an ordinary numeric page contains.
+bool numeric_plausible(const char* text, uint16_t length) {
+  while (length > 0 && text[length - 1] == ' ') --length;
+  if (length == 0) return false;
+  for (uint16_t i = 0; i < length; ++i) {
+    const char c = text[i];
+    if (!((c >= '0' && c <= '9') || c == ' ' || c == '-')) return false;
+  }
+  return true;
+}
+
+}  // namespace
 
 void Decoder::finalize_message(MessageCallback callback, void* ctx) {
   Message msg{};
   msg.capcode = message_capcode_;
   msg.function = message_function_;
-  msg.type = message_codeword_count_ == 0 ? MessageType::tone_only : message_type_;
   msg.baud = active_channel_ >= 0
                  ? static_cast<uint16_t>(kInternalSampleRateHz /
                                           channels_[active_channel_].samples_per_symbol)
                  : 0;
   msg.inverted = active_channel_ >= 0 && channels_[active_channel_].inverted;
   msg.truncated = message_truncated_;
+  msg.incomplete = message_incomplete_;
   msg.corrected_bits = message_corrected_bits_;
   msg.uncorrectable_words = message_uncorrectable_words_;
-  msg.text_length = message_text_length_;
-  std::memcpy(msg.text, message_text_, message_text_length_);
-  msg.text[message_text_length_] = '\0';
+  msg.raw_word_count = static_cast<uint8_t>(message_raw_count_);
+  for (uint16_t i = 0; i < message_raw_count_; ++i) msg.raw_words[i] = message_raw_[i];
+
+  char numeric[kMaxMessageChars];
+  char alpha[kMaxMessageChars];
+  const Format format = function_format_[message_function_ & 3u];
+  bool numeric_cut = false, alpha_cut = false;
+  uint16_t numeric_length = 0, alpha_length = 0;
+  if (format != Format::alpha)
+    numeric_length = render_numeric(message_raw_, message_raw_count_, numeric, sizeof(numeric), &numeric_cut);
+  if (format != Format::numeric)
+    alpha_length = render_alpha(message_raw_, message_raw_count_, alpha, sizeof(alpha), &alpha_cut);
+
+  MessageType type = MessageType::numeric;
+  const char* text = numeric;
+  uint16_t length = numeric_length;
+  bool cut = numeric_cut;
+  if (message_raw_count_ == 0) {
+    type = MessageType::tone_only;
+    length = 0;
+  } else if (format == Format::alpha) {
+    type = MessageType::alpha; text = alpha; length = alpha_length; cut = alpha_cut;
+  } else if (format == Format::auto_detect) {
+    msg.format_inferred = true;
+    const bool is_alpha = alpha_plausible(alpha, alpha_length);
+    const bool is_numeric = numeric_plausible(numeric, numeric_length);
+    if (is_alpha && !is_numeric) {
+      type = MessageType::alpha; text = alpha; length = alpha_length; cut = alpha_cut;
+    } else if (is_numeric && !is_alpha) {
+      type = MessageType::numeric;
+    } else if (is_alpha && is_numeric) {
+      // Digits-only text reads the same either way up to coding: keep the
+      // numeric reading, which is what a numeric pager would show.
+      type = MessageType::numeric;
+    } else {
+      // Neither reading is plausible: show the words themselves rather than
+      // text that only looks like a message.
+      type = MessageType::raw;
+      static const char kHex[] = "0123456789ABCDEF";
+      length = 0;
+      for (uint16_t i = 0; i < message_raw_count_; ++i) {
+        const uint32_t w = message_raw_[i];
+        if (length + (i ? 6u : 5u) >= sizeof(numeric)) { cut = true; break; }   // the word, its space and the NUL
+        if (i) numeric[length++] = ' ';
+        for (int sh = 16; sh >= 0; sh -= 4) numeric[length++] = w == kRawLost ? '?' : kHex[(w >> sh) & 0xFu];
+      }
+    }
+  }
+  msg.type = type;
+  if (type == MessageType::numeric)
+    while (length > 0 && text[length - 1] == ' ') --length;   // fill, not information (M.584-2 s2.1)
+  if (type == MessageType::alpha)
+    while (length > 0 && is_alpha_fill(text[length - 1])) --length;
+  if (cut) msg.truncated = true;
+  msg.text_length = length;
+  if (length) std::memcpy(msg.text, text, length);
+  for (uint16_t i = 0; i < length; ++i)
+    if (msg.text[i] == 0) msg.text[i] = ' ';   // the text is a C string; the raw words keep the original
+  msg.text[length] = 0;
 
   ++stats_.messages_decoded;
   if (msg.truncated) ++stats_.messages_truncated;
+  if (msg.incomplete) ++stats_.messages_incomplete;
   switch (msg.type) {
     case MessageType::alpha: ++stats_.messages_alpha; break;
     case MessageType::numeric: ++stats_.messages_numeric; break;
@@ -292,9 +521,20 @@ void Decoder::finalize_message(MessageCallback callback, void* ctx) {
   if (callback) callback(msg, ctx);
 
   message_active_ = false;
-  message_text_length_ = 0;
-  alpha_bit_accum_ = 0;
-  alpha_bit_count_ = 0;
+  message_raw_count_ = 0;
+}
+
+void Decoder::drop_lock(MessageCallback callback, void* ctx) {
+  if (message_active_) {
+    message_incomplete_ = true;   // the lock ended it: no idle or next address closed the page
+    finalize_message(callback, ctx);
+  }
+  ++stats_.sync_losses;
+  stats_.lock = LockState::lost;
+  reacquire_channel_ = active_channel_;
+  reacquire_samples_left_ = 3u * kInternalSampleRateHz;
+  active_channel_ = -1;
+  flush_search();
 }
 
 void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* ctx) {
@@ -303,6 +543,12 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
   uint32_t corrected31 = 0;
   int error_bits = 0;
   int status = decode_bch31(bch31, &corrected31, &error_bits);
+  // A dead carrier or silence slices to a constant bit stream: 32 zeros is a valid address codeword (capcode 0) and
+  // would be reported as a page. No real transmission sends a word with no transitions at all.
+  if (codeword32 == 0u || codeword32 == 0xFFFFFFFFu) {
+    status = 2;
+    ++stats_.parity_failures;
+  }
 
   if (status != 2) {
     const int expected_parity = bit_count(corrected31) & 1;
@@ -313,8 +559,24 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
     }
   }
 
+  // A word that FEC repaired into exactly the idle codeword is as good as a clean word for judging the link: the
+  // chance that noise lands on that one value is negligible. (On a link where every word needs a repair, as in the
+  // multimon-ng BCH reference recordings, this is what proves the signal real.)
+  const bool confirmed_idle = status == 1 && corrected31 == (kIdleWord >> 1);
+
+  // Quality of the words just before this one (before this word is counted).
+  const int recent_unclean = bit_count(recent_unclean_);
+  recent_unclean_ = static_cast<uint8_t>((recent_unclean_ << 1) | ((status != 0 && !confirmed_idle) ? 1u : 0u));
+  if (confirmed_idle) {
+    if (lock_valid_words_ < 0xFFFFu) ++lock_valid_words_;
+    if (valid_since_miss_ < 0xFFu) ++valid_since_miss_;
+  }
+  recent_lost_ = static_cast<uint8_t>((recent_lost_ << 1) | (status == 2 ? 1u : 0u));
+
   if (status == 0) {
     ++stats_.codewords_valid;
+    if (lock_valid_words_ < 0xFFFFu) ++lock_valid_words_;
+    if (valid_since_miss_ < 0xFFu) ++valid_since_miss_;
     record_fec_outcome(0);
   } else if (status == 1) {
     ++stats_.codewords_corrected;
@@ -325,11 +587,40 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
     record_fec_outcome(2);
   }
 
+  // Six codewords in a row that are not clean, at least half of them unreadable, is not a fade, it is the end of the
+  // transmission: waiting for two missed batch syncs (up to two batches of noise) let the lock sit through the next
+  // transmission's preamble, so a page that followed another by less than a second or so was missed. A bench with
+  // repeated transmissions lost about half of them at 512 and 1200 bit/s and seven in eight at 2400. Words the FEC
+  // keeps repairing do not count on their own: that is a weak link, not a dead one.
+  if (status != 0 && !confirmed_idle && (recent_unclean_ & 0x3Fu) == 0x3Fu && bit_count(recent_lost_ & 0x3Fu) >= 3) {
+    drop_lock(callback, ctx);
+    return;
+  }
+
   if (status == 2) {
+    // The word cannot be read. Its flag bit (the first bit received) still
+    // says what kind of word it was most of the time: a message word that is
+    // lost leaves a visible gap in its message; an address-position word that
+    // is lost ends the message in progress (it was either idle fill or the
+    // next page's address, which cannot be reported) and must not let the next
+    // page's payload be appended to this one.
+    const bool flag = ((bch31 >> 30) & 1u) != 0;
     if (message_active_) {
-      ++message_uncorrectable_words_;
-      ++message_codeword_count_;
+      if (flag) {
+        ++message_uncorrectable_words_;
+        append_raw_word(kRawLost);
+        // ITU-R M.584-2 s2.5.1: stop decoding a message when two successive
+        // information codewords are indecipherable. What follows is noise or
+        // another page, not more of this one.
+        if (++message_lost_run_ >= 2) {
+          message_incomplete_ = true;
+          finalize_message(callback, ctx);
+        }
+      } else {
+        finalize_message(callback, ctx);
+      }
     }
+    if (!flag) ++stats_.addresses_dropped;
     return;
   }
 
@@ -342,15 +633,17 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
       return;
     }
     if (message_active_) finalize_message(callback, ctx);
-    // Only a genuinely valid (syndrome-zero) address codeword is trusted to
-    // start a message. BCH(31,21) has a 10-bit syndrome space, so roughly
-    // half of pure-noise codewords will superficially pass as "corrected"
-    // (status 1) by chance -- accepting those here is exactly the mechanism
-    // that turns a spurious sync-word lock on noise into a fabricated
-    // capcode and message text. A merely-corrected codeword in address
-    // position is treated the same as uncorrectable for message-formation
-    // purposes; it still counts toward the general codeword/FEC stats above.
-    if (status != 0) return;
+    // A corrected address word is only believed on a link that is otherwise
+    // healthy: this lock has produced clean codewords and at most one of the
+    // previous eight was not clean. BCH(31,21) with a 10-bit syndrome
+    // "corrects" about a quarter of all random words (parity included), so on
+    // a noisy stretch a corrected address is more likely noise than a page.
+    // After a missed batch sync the stream is unproven again: a new page needs two clean words first.
+    const bool on_probation = sync_miss_run_ > 0 && valid_since_miss_ < 2;
+    if ((status != 0 && (lock_valid_words_ < 2 || recent_unclean > 1)) || on_probation) {
+      ++stats_.addresses_dropped;
+      return;
+    }
     const uint32_t address18 = (data20 >> 2) & 0x3FFFFu;
     const uint8_t function = static_cast<uint8_t>(data20 & 0x3u);
     const uint8_t frame_number = static_cast<uint8_t>((codeword_index_in_batch_ / 2) & 0x7u);
@@ -362,55 +655,80 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
     message_corrected_bits_ = static_cast<uint16_t>(status == 1 ? error_bits : 0);
     message_uncorrectable_words_ = 0;
     message_truncated_ = false;
-    message_text_length_ = 0;
-    alpha_bit_accum_ = 0;
-    alpha_bit_count_ = 0;
+    message_incomplete_ = false;
+    message_raw_count_ = 0;
+    message_lost_run_ = 0;
   } else {
     if (!message_active_) return;
+    message_lost_run_ = 0;
     ++message_codeword_count_;
     if (status == 1)
       message_corrected_bits_ =
           static_cast<uint16_t>(message_corrected_bits_ + error_bits);
-    if (message_type_ == MessageType::alpha)
-      append_alpha_payload(data20);
-    else
-      append_numeric_payload(data20);
-    if (message_text_length_ >= kMaxMessageChars - 1) message_truncated_ = true;
+    append_raw_word(data20);
   }
 }
 
-void Decoder::nudge_symbol_phase(Channel& ch, float signed_sample) {
-  const bool raw_bit = signed_sample >= 0.0f;
-  if (ch.has_raw_bit && raw_bit != ch.last_raw_bit) {
-    // Integrate-and-dump decisions belong at symbol boundaries, not centers.
-    // Move the boundary toward each transition by at most one sample. The
-    // old center-seeking nudge mixed adjacent symbols in each integration.
-    const uint16_t half = ch.samples_per_symbol / 2;
-    if (ch.sample_counter < half) {
-      if (ch.sample_counter) --ch.sample_counter;
-    } else {
-      ++ch.sample_counter;
-    }
-  }
-  ch.last_raw_bit = raw_bit;
-  ch.has_raw_bit = true;
+bool Decoder::clock_symbol(Channel& ch, float signed_sample, float* soft) {
+  if (ch.sample_counter < ch.samples_per_symbol / 2)
+    ch.head_sum += signed_sample;
+  else
+    ch.tail_sum += signed_sample;
+  ch.symbol_accum += signed_sample;
+  ++ch.symbol_accum_count;
+  if (++ch.sample_counter < ch.samples_per_symbol) return false;
+  ch.sample_counter = 0;
+  *soft = ch.symbol_accum / static_cast<float>(ch.symbol_accum_count);
+  ch.symbol_accum = 0.0f;
+  ch.symbol_accum_count = 0;
+  track_symbol_timing(ch, *soft);
+  return true;
 }
 
-bool Decoder::search_channels(float sample, size_t* winner) {
+void Decoder::track_symbol_timing(Channel& ch, float soft) {
+  constexpr float kLoopGain = 0.15f;
+  if ((soft >= 0.0f) != (ch.last_soft >= 0.0f)) {
+    const float amplitude = 0.5f * (std::fabs(soft) + std::fabs(ch.last_soft));
+    // The window centred on the boundary just passed: second half of the previous symbol, first half of this one.
+    const float middle = (ch.last_tail_sum + ch.head_sum) / static_cast<float>(ch.samples_per_symbol);
+    float error = amplitude > 1e-6f ? middle / amplitude : 0.0f;   // +1: half a symbol late
+    if (soft < 0.0f) error = -error;
+    error = std::max(-1.0f, std::min(1.0f, error));
+    ch.timing_residue += kLoopGain * error * 0.5f * static_cast<float>(ch.samples_per_symbol);
+    const int step = static_cast<int>(ch.timing_residue);
+    ch.timing_residue -= static_cast<float>(step);
+    ch.sample_counter = static_cast<int16_t>(ch.sample_counter + step);   // late: the next symbol ends sooner
+  }
+  ch.last_soft = soft;
+  ch.last_tail_sum = ch.tail_sum;
+  ch.head_sum = 0.0f;
+  ch.tail_sum = 0.0f;
+}
+
+void Decoder::flush_search() {
+  held_channel_ = -1;
+  held_samples_left_ = 0;
+  take_held_ = false;
+  for (size_t i = 0; i < kChannelCount; ++i) {
+    Channel& ch = channels_[i];
+    const Channel keep = ch;
+    ch = Channel{};
+    ch.samples_per_symbol = keep.samples_per_symbol;
+    ch.inverted = keep.inverted;
+    ch.path = keep.path;
+  }
+}
+
+bool Decoder::search_channels(float wide, float narrow, size_t* winner) {
+  if (reacquire_samples_left_ > 0 && --reacquire_samples_left_ == 0) reacquire_channel_ = -1;
   for (size_t i = 0; i < kChannelCount; ++i) {
     Channel& ch = channels_[i];
     if (ch.samples_per_symbol == 0) continue;
+    if (ch.path == 0 && wide_blocked_) continue;
+    const float sample = ch.path ? narrow : wide;
     const float signed_sample = ch.inverted ? -sample : sample;
-    nudge_symbol_phase(ch, signed_sample);
-
-    ch.symbol_accum += signed_sample;
-    ++ch.symbol_accum_count;
-    if (++ch.sample_counter < ch.samples_per_symbol) continue;
-    ch.sample_counter = 0;
-    const float soft =
-        ch.symbol_accum_count > 0 ? ch.symbol_accum / static_cast<float>(ch.symbol_accum_count) : 0.0f;
-    ch.symbol_accum = 0.0f;
-    ch.symbol_accum_count = 0;
+    float soft = 0.0f;
+    if (!clock_symbol(ch, signed_sample, &soft)) continue;
     const bool bit = soft >= 0.0f;
     if (ch.has_last_bit) {
       // Confidence decays rather than resets on a single non-alternating
@@ -430,29 +748,41 @@ bool Decoder::search_channels(float sample, size_t* winner) {
     // Require some preamble alternation before trusting a sync-word
     // correlation, to keep random noise from producing a spurious lock
     // (this repo's own false-positive-control discipline, see phasing.md).
-    if (ch.transition_run >= 6) {
+    const bool gate_open = ch.transition_run >= 6 ||
+                           (static_cast<int>(i) == reacquire_channel_ && reacquire_samples_left_ > 0);
+    if (gate_open) {
       const uint32_t diff = ch.bit_shift ^ kSyncWord;
       if (bit_count(diff) <= 2) {
+        if (ch.path == 0) {
+          if (held_channel_ < 0) {
+            held_channel_ = static_cast<int>(i);
+            // The filter delays the other path by about 9 samples; wait that plus a quarter symbol, less than a symbol.
+            held_samples_left_ = std::min<int>(ch.samples_per_symbol - 2, 8 + ch.samples_per_symbol / 4);
+          }
+          continue;
+        }
+        held_channel_ = -1;
         *winner = i;
         return true;
       }
     }
   }
+  if (wide_blocked_) held_channel_ = -1;   // the neighbour took over while the match was held
+  if (held_channel_ >= 0 && --held_samples_left_ <= 0) {
+    *winner = static_cast<size_t>(held_channel_);
+    held_channel_ = -1;
+    take_held_ = true;
+    return true;
+  }
   return false;
 }
 
-bool Decoder::slice_active_channel(float sample, bool* bit) {
+bool Decoder::slice_active_channel(float wide, float narrow, bool* bit) {
   Channel& ch = channels_[static_cast<size_t>(active_channel_)];
+  const float sample = ch.path ? narrow : wide;
   const float signed_sample = ch.inverted ? -sample : sample;
-  nudge_symbol_phase(ch, signed_sample);
-  ch.symbol_accum += signed_sample;
-  ++ch.symbol_accum_count;
-  if (++ch.sample_counter < ch.samples_per_symbol) return false;
-  ch.sample_counter = 0;
-  const float soft =
-      ch.symbol_accum_count > 0 ? ch.symbol_accum / static_cast<float>(ch.symbol_accum_count) : 0.0f;
-  ch.symbol_accum = 0.0f;
-  ch.symbol_accum_count = 0;
+  float soft = 0.0f;
+  if (!clock_symbol(ch, signed_sample, &soft)) return false;
   *bit = soft >= 0.0f;
   // Track mark/space discriminator-cluster means for the FSK deviation
   // estimate exposed on the SIGNAL dashboard.
@@ -463,29 +793,49 @@ bool Decoder::slice_active_channel(float sample, bool* bit) {
     space_mean_ += kTrackGain * (soft - space_mean_);
   stats_.fsk_deviation_hz =
       (mark_mean_ - space_mean_) * (static_cast<float>(kInternalSampleRateHz) * 0.5f / kPi);
-  record_soft_sample(soft);
+  record_soft_sample(soft, false);
   return true;
 }
 
 void Decoder::process_discriminator_sample(float sample, MessageCallback callback,
                                             void* context) {
+  process_dual_discriminator(sample, sample, callback, context);
+}
+
+void Decoder::process_dual_discriminator(float wide, float narrow, MessageCallback callback,
+                                         void* context) {
   if (active_channel_ < 0) {
+    sample_idle(narrow);
     size_t winner = 0;
-    if (search_channels(sample, &winner)) {
+    if (search_channels(wide, narrow, &winner)) {
       active_channel_ = static_cast<int>(winner);
       Channel& ch = channels_[winner];
       ch.bit_shift = 0;
-      ch.sample_counter = 0;
-      ch.symbol_accum = 0.0f;
-      ch.symbol_accum_count = 0;
+      if (!take_held_) {   // a held match is already part way through the first bit after its sync word
+        ch.sample_counter = 0;
+        ch.symbol_accum = 0.0f;
+        ch.symbol_accum_count = 0;
+        ch.head_sum = 0.0f;
+        ch.tail_sum = 0.0f;
+      }
+      take_held_ = false;
       ch.transition_run = 0;
       ch.has_last_bit = false;
       codeword_index_in_batch_ = 0;
       codeword_accum_ = 0;
       codeword_bit_count_ = 0;
+      lock_valid_words_ = 0;
+      recent_unclean_ = 0;
+      recent_lost_ = 0;
+      message_lost_run_ = 0;
+      sync_miss_run_ = 0;
+      valid_since_miss_ = 0;
+      reacquire_channel_ = -1;
+      reacquire_samples_left_ = 0;
       stats_.lock = LockState::locked;
       stats_.detected_baud = static_cast<uint16_t>(kInternalSampleRateHz / ch.samples_per_symbol);
       stats_.inverted = ch.inverted;
+      stats_.narrow_filter = ch.path == 1;
       ++stats_.batches_synced;
     } else {
       stats_.lock = LockState::searching;
@@ -494,7 +844,7 @@ void Decoder::process_discriminator_sample(float sample, MessageCallback callbac
   }
 
   bool bit = false;
-  if (!slice_active_channel(sample, &bit)) return;
+  if (!slice_active_channel(wide, narrow, &bit)) return;
   codeword_accum_ = (codeword_accum_ << 1) | (bit ? 1u : 0u);
   if (++codeword_bit_count_ < 32) return;
   codeword_bit_count_ = 0;
@@ -505,11 +855,26 @@ void Decoder::process_discriminator_sample(float sample, MessageCallback callbac
     if (bit_count(codeword ^ kSyncWord) <= 2) {
       ++stats_.batches_synced;
       codeword_index_in_batch_ = 0;
+      sync_miss_run_ = 0;
+    } else if (++sync_miss_run_ < 2) {
+      valid_since_miss_ = 0;
+      // One damaged sync word does not end a transmission: the symbol clock
+      // is still good, so read the next batch on the same timing. Lock is
+      // dropped only after two in a row.
+      ++stats_.sync_misses;
+      codeword_index_in_batch_ = 0;
     } else {
+      ++stats_.sync_misses;
       ++stats_.sync_losses;
       stats_.lock = LockState::lost;
-      if (message_active_) finalize_message(callback, context);
+      if (message_active_) {
+        message_incomplete_ = true;   // the rest of the message was never received
+        finalize_message(callback, context);
+      }
+      reacquire_channel_ = active_channel_;
+      reacquire_samples_left_ = 3u * kInternalSampleRateHz;
       active_channel_ = -1;
+      flush_search();
     }
     return;
   }
@@ -526,8 +891,9 @@ void Decoder::process_cu8(const uint8_t* iq, size_t bytes, MessageCallback callb
     const float fi = (static_cast<int>(iq[i]) - 127) / 128.0f;
     const float fq = (static_cast<int>(iq[i + 1]) - 127) / 128.0f;
 
-    // One-pole DC blocker: y[n] = x[n] - x[n-1] + R*y[n-1].
-    constexpr float kDcR = 0.995f;
+    // One-pole DC blocker: y[n] = x[n] - x[n-1] + R*y[n-1]. The corner is about 15 Hz: a wide notch (the former 0.995 is
+    // about 770 Hz) removes one FSK tone entirely when the carrier is off by the deviation, 4.5 kHz.
+    constexpr float kDcR = 0.9999f;
     const float y_i = fi - dc_prev_i_ + kDcR * dc_prev_y_i_;
     const float y_q = fq - dc_prev_q_ + kDcR * dc_prev_y_q_;
     dc_prev_i_ = fi;
@@ -545,6 +911,11 @@ void Decoder::process_cu8(const uint8_t* iq, size_t bytes, MessageCallback callb
     const float s2_q = cic_stage1_.integrator_q * 0.2f;
     cic_stage1_.integrator_i = 0.0f;
     cic_stage1_.integrator_q = 0.0f;
+    // Channel filter history at 192 kS/s (doubled buffer: no wrap in the dot product).
+    fir_hist_i_[fir_pos_] = fir_hist_i_[fir_pos_ + kFirTaps] = s2_i;
+    fir_hist_q_[fir_pos_] = fir_hist_q_[fir_pos_ + kFirTaps] = s2_q;
+    const size_t newest = fir_pos_;
+    fir_pos_ = fir_pos_ + 1 == kFirTaps ? 0 : fir_pos_ + 1;
     if (!discriminator_primed_) {
       discriminator_prev_i_ = s2_i;
       discriminator_prev_q_ = s2_q;
@@ -566,9 +937,41 @@ void Decoder::process_cu8(const uint8_t* iq, size_t bytes, MessageCallback callb
     // offset greater than the deviation puts both FSK tones on one side of
     // zero and the slicer cannot see any preamble transitions. Track slowly
     // compared with 512 baud so message runs are not mistaken for tuning.
-    discriminator_center_ += 0.001f * (sample - discriminator_center_);
+    // Once locked, a run of identical bits (the zero padding that ends most alpha pages is 13 bits at 512 bit/s, 25 ms)
+    // must not drag the centre: at the acquisition rate it moved the slicer threshold across the tone and cost the word.
+    const float centre_rate = stats_.lock == LockState::locked ? 0.0001f : 0.001f;
+    discriminator_center_ += centre_rate * (sample - discriminator_center_);
     stats_.frequency_offset_hz = discriminator_center_ * (kInternalSampleRateHz * 0.5f);
-    process_discriminator_sample(sample - discriminator_center_, callback, context);
+    // The channel-filtered path: one FIR output per 38.4 kS/s instant, then the
+    // discriminator on consecutive outputs (a tone within +/-19.2 kHz cannot wrap).
+    float filtered_i = 0.0f, filtered_q = 0.0f;
+    for (size_t k = 0; k < kFirTaps; ++k) {
+      filtered_i += fir_taps_[k] * fir_hist_i_[newest + kFirTaps - k];
+      filtered_q += fir_taps_[k] * fir_hist_q_[newest + kFirTaps - k];
+    }
+    float narrow = 0.0f;
+    if (narrow_primed_) {
+      const float ncross = narrow_prev_i_ * filtered_q - narrow_prev_q_ * filtered_i;
+      const float ndot = narrow_prev_i_ * filtered_i + narrow_prev_q_ * filtered_q;
+      narrow = atan2f(ncross, ndot) * (1.0f / kPi);
+    }
+    narrow_prev_i_ = filtered_i;
+    narrow_prev_q_ = filtered_q;
+    narrow_primed_ = true;
+    narrow_center_ += centre_rate * (narrow - narrow_center_);
+    {
+      constexpr float kAlpha = 1.0f / 2048.0f;   // about 53 ms
+      power_total_ += kAlpha * (s2_i * s2_i + s2_q * s2_q - power_total_);
+      power_in_channel_ += kAlpha * (filtered_i * filtered_i + filtered_q * filtered_q - power_in_channel_);
+      if (power_samples_ < 100000u) ++power_samples_;
+      if (power_total_ > 2e-5f) stats_.in_channel_ratio = power_in_channel_ / power_total_;
+      // Noise alone gives about 0.15 and a signal on the channel more; below 0.08
+      // a stronger signal outside the channel is dominating the wide path.
+      wide_blocked_ = power_samples_ > 4096u && power_total_ > 2e-5f &&
+                      power_in_channel_ < 0.08f * power_total_;
+    }
+    process_dual_discriminator(sample - discriminator_center_, narrow - narrow_center_, callback,
+                               context);
   }
 }
 
@@ -769,7 +1172,7 @@ bool Decoder::self_check() {
   // -- the worst case, where a fixed-phase integrate-and-dump slicer never
   // recovers a clean alternating bitstream and sync-word correlation never
   // fires (this reproduces the real on-air failure this decoder had before
-  // nudge_symbol_phase() existed). A working timing-recovery loop must
+  // the decoder tracked symbol timing). A working timing-recovery loop must
   // converge off the preamble's transitions despite that and still decode.
   {
     constexpr uint32_t kCapcode = 1234560u;

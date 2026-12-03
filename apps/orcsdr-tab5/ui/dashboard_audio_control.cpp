@@ -66,6 +66,7 @@ bool hit(int32_t x, int32_t y, int bx, int by, int bw, int bh) {
 
 void text(const char* value, int x, int y, uint16_t color = TFT_WHITE,
           int size = 2) {
+  M5.Display.setFont(nullptr);   // the header's own text must not inherit a dashboard's font
   M5.Display.setTextDatum(middle_center);
   M5.Display.setTextSize(size);
   M5.Display.setTextColor(color);

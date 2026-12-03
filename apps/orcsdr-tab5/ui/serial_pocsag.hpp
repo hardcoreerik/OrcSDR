@@ -1,13 +1,14 @@
 #pragma once
-// The RTL_POCSAG serial commands: STATUS, SCAN, SCAN_STOP, SET_BAUD, SET_POLARITY and TUNE.
+// The RTL_POCSAG serial commands: STATUS, MESSAGES, SCAN, SCAN_STOP, SET_BAUD, SET_POLARITY and TUNE.
 //
 // A serial command family moved out of process_command() in main.cpp (see serial_help.hpp for the convention). The
 // routes, their order, the authentication checks and every reply are the ones the dispatcher had. Everything the
 // commands read from or do to the device goes through Hooks, so the family builds and is tested on the host; it
 // keeps no state of its own.
 //
-// Every route except "RTL_POCSAG STATUS" has `authenticated` in its own condition: an unauthenticated line does not
+// Every route except "RTL_POCSAG STATUS" (counters only, no page content) has `authenticated` in its own condition: an unauthenticated line does not
 // match, prints nothing and is left to the rest of the dispatcher.
+#include <cstddef>
 #include <cstdint>
 
 namespace orcsdr::serial_pocsag {
@@ -24,7 +25,13 @@ struct Hooks {
   void (*set_polarity)(uint8_t mode) = nullptr;     // 0 = AUTO, 1 = NORMAL, 2 = INVERTED; same
   // Clamps to the POCSAG band, records it as the POCSAG frequency, queues the band switch; returns the clamped value.
   uint32_t (*tune)(uint32_t frequency_hz) = nullptr;
+  void (*print_messages)() = nullptr;               // the whole RTL_POCSAG MESSAGES reply (decoded pages: authenticated)
 };
+
+// Page text as it appears between the quotes of an RTL_POCSAG_MESSAGE line: anything that is not printable ASCII, and
+// the quote, backslash and '<' that would make the line ambiguous, as <hh>. Writes a NUL-terminated string of whole
+// characters and returns its length.
+size_t escape_text(const char* text, size_t length, char* out, size_t capacity);
 
 // Returns true when `command` (not null) was an RTL_POCSAG command that matched a route, whether it ran or replied
 // with an error.
