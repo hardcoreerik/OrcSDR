@@ -9,7 +9,8 @@
 //   right column ......... SIGNAL SUMMARY and DECODER / IQ DIAGNOSTICS
 //
 // No flicker: a graph is composed off screen (a PSRAM sprite) and pushed once; the waterfall rows are overwritten in place; nothing is
-// cleared and redrawn on screen. Graphs repaint at most ten times a second and only when their data moved.
+// cleared and redrawn on screen. Graphs repaint at most ten times a second and only when their data moved. Through a retune the last
+// picture stays up, dimmed and marked RETUNING, and the waterfall carries on below a dashed line.
 #include "digital_voice_dashboard_model.hpp"
 #include "digital_voice_dashboard_paint.hpp"
 #include "digital_voice_live_monitor.hpp"
@@ -31,7 +32,7 @@ using layout::Rect;
 // Where a graph repaint spends its time (microseconds summed over repaints): the trace, the waterfall, the three small plots. RTL_DV SPEC prints them.
 inline uint64_t g_prof_us[3] = {0, 0, 0};
 inline uint32_t g_prof_n = 0;
-inline uint32_t g_restart[4] = {0, 0, 0, 0};   // waterfall restarts: [0] stream changed (centre/span/channel), [1] spectrum not valid, [2] first start, [3] last reason code
+inline uint32_t g_restart[4] = {0, 0, 0, 0};   // waterfall: [0] channel changes divided by a line, [1] history cleared (spectrum lost or another span), [2] first start, [3] unused
 #if defined(ESP_PLATFORM)
 inline uint64_t prof_now() { return static_cast<uint64_t>(esp_timer_get_time()); }
 #else
@@ -229,10 +230,14 @@ struct Canvas {
 class Plots {
   uint8_t* history_ = nullptr;                         // kRows x hi_bins (34 KiB, PSRAM), newest row at head_-1
   int16_t smooth_[live_monitor::hi_bins] = {};         // the cyan line: the live spectrum smoothed over a few frames (display only; the waterfall shows the raw bins)
+  int16_t avg_[live_monitor::hi_bins] = {}, peak_[live_monitor::hi_bins] = {};   // the last frame drawn, so a held picture can be composed again
+  uint8_t divider_[kRows] = {};                        // 1: this history row is the line of a channel change
   unsigned count_ = 0, head_ = 0;
-  uint32_t epoch_ = 0, seq_ = 0, center_ = 0, span_ = 0, channel_ = 0, drawn_seq_ = 0, last_ms_ = 0, drawn_sym_seq_ = 0;
-  bool initialized_ = false, ok_ = false, scanning_ = false;
+  uint32_t seq_ = 0, center_ = 0, span_ = 0, channel_ = 0, rbw_ = 0, drawn_seq_ = 0, last_ms_ = 0, last_ok_ms_ = 0, drawn_sym_seq_ = 0;
+  bool initialized_ = false, scanning_ = false, small_due_ = false;
   unsigned drawn_sym_kind_ = 99;
+  enum class Mode : uint8_t { none, live, held };
+  Mode mode_ = Mode::none;
   uint64_t t_trace_ = 0;                               // microseconds the last trace composition took (profiling)
   unsigned wf_top_ = 0;                                // the waterfall sprite is a ring: this row of it is the newest (no scrolling, no copying)
   uint32_t cost_ms_ = 0;                               // smoothed milliseconds one graph repaint takes (paces the next one)
@@ -287,6 +292,7 @@ class Plots {
   }
 
  public:
+  static constexpr uint32_t kHoldMs = 2500;           // how long the last picture stays up without a spectrum
   bool ensure() {
     if (history_) return true;
 #if defined(ESP_PLATFORM)
@@ -310,61 +316,99 @@ class Plots {
 #endif
     reset();
   }
-  void reset() { count_ = head_ = 0; initialized_ = ok_ = false; drawn_seq_ = 0; last_ms_ = 0; drawn_sym_kind_ = 99; pending_ = 0; rebuild_ = true; }
+  void reset() { wipe(); initialized_ = small_due_ = false; mode_ = Mode::none; drawn_seq_ = 0; last_ms_ = 0; last_ok_ms_ = 0; drawn_sym_kind_ = 99; }
   unsigned rows_held() const { return count_; }
+
+  // True when the next draw() starts a new stream (or resumes after a held picture): the caller leaves its own repaints for
+  // the following tick, so one UI tick does not carry the whole screen.
+  bool relabel_pending(const PlotData& d) const {
+    if (!initialized_ || count_ == 0 || !(live_monitor::spectrum_ok(d) && d.channel_hz != 0)) return false;
+    return mode_ != Mode::live || center_ != d.center_hz || span_ != d.span_hz || channel_ != d.channel_hz;
+  }
+  bool holding() const { return mode_ == Mode::held; }
 
   // One call per UI tick. force = entry, a card repaint, or an overlay dismissal. Everything else is decided here from the data.
   void draw(lgfx::LovyanGFX& g, const Snapshot& s, const PlotData& d, bool force) {
     if (!history_) return;
     const bool ok = live_monitor::spectrum_ok(d) && d.channel_hz != 0;
     const bool hop = hopping(s);
-    const bool stream_changed = !initialized_ || center_ != d.center_hz || span_ != d.span_hz || channel_ != d.channel_hz;
-    if ((stream_changed || !ok) && count_ != 0) { if (!ok) ++g_restart[1]; else if (initialized_) ++g_restart[0]; else ++g_restart[2]; }
-    if (stream_changed || !ok) { count_ = head_ = 0; pending_ = 0; rebuild_ = true; }
-    const bool fresh_frame = ok && (stream_changed || seq_ != d.spectrum_seq);
-    if (ok && (stream_changed || seq_ != d.spectrum_seq)) {
-      uint8_t* r = history_ + static_cast<size_t>(head_) * live_monitor::hi_bins;
-      for (unsigned i = 0; i < live_monitor::hi_bins; ++i) r[i] = static_cast<uint8_t>(intensity(d.spec_live[i]));
-      head_ = (head_ + 1) % kRows;
-      count_ = std::min(count_ + 1, kRows);
-      ++pending_;
-      seq_ = d.spectrum_seq;
-      for (unsigned i = 0; i < live_monitor::hi_bins; ++i)          // smoothing: 60 percent of the way to the new value, restarted with every new stream
-        smooth_[i] = stream_changed || count_ == 1 ? d.spec_live[i] : static_cast<int16_t>(smooth_[i] + (d.spec_live[i] - smooth_[i]) * 3 / 5);
+    // A retune leaves a gap without a spectrum (the receiver discards blocks while the tuner settles). The last picture stays
+    // up, marked, for a short while; only a longer loss of the spectrum clears it.
+    const bool hold = !ok && count_ != 0 && live_monitor::running(s) && static_cast<uint32_t>(d.now_ms - last_ok_ms_) < kHoldMs;
+    const Mode mode = ok ? Mode::live : hold ? Mode::held : Mode::none;
+    if (mode == Mode::none && count_ != 0) { ++g_restart[1]; wipe(); }
+    const bool stream_changed = ok && (count_ == 0 || center_ != d.center_hz || span_ != d.span_hz || channel_ != d.channel_hz);
+    if (stream_changed) {
+      if (count_ != 0 && span_ != d.span_hz) { ++g_restart[1]; wipe(); }      // another span: the old rows do not fit this axis
+      if (count_ != 0) { ++g_restart[0]; push_row(nullptr); }                  // another channel: a dashed line divides old rows from new
+      else ++g_restart[2];
+      center_ = d.center_hz; span_ = d.span_hz; channel_ = d.channel_hz; rbw_ = d.rbw_hz;
     }
-    (void)fresh_frame;
+    if (ok) {
+      last_ok_ms_ = d.now_ms;
+      if (stream_changed || seq_ != d.spectrum_seq) {
+        push_row(d.spec_live.data());
+        seq_ = d.spectrum_seq;
+        for (unsigned i = 0; i < live_monitor::hi_bins; ++i) {         // smoothing: 60 percent of the way to the new value, restarted with every new stream
+          smooth_[i] = stream_changed ? d.spec_live[i] : static_cast<int16_t>(smooth_[i] + (d.spec_live[i] - smooth_[i]) * 3 / 5);
+          avg_[i] = d.spec_avg[i];
+          peak_[i] = d.spec_peak[i];
+        }
+      }
+    }
     // Graphs repaint at most about twenty times a second, and never faster than the last repaint took plus a little: a slow unit (more
     // background load) then repaints at a steady pace instead of alternating between one and two new rows per push.
     const bool due = static_cast<uint32_t>(d.now_ms - last_ms_) >= std::max<uint32_t>(45u, cost_ms_ + 12u);
-    const bool state_moved = force || stream_changed || ok != ok_ || hop != scanning_;
+    const bool state_moved = force || stream_changed || mode != mode_ || hop != scanning_;
     const bool new_row = ok && seq_ != drawn_seq_;
     const unsigned kind = locked_ok(s, d) ? 2 : raw_ok(d) ? 1 : 0;
-    const bool sym_moved = kind != drawn_sym_kind_ || (kind != 0 && d.symbol_seq != drawn_sym_seq_);
-    if (state_moved || (due && (new_row || sym_moved || (s.rf_trace_on && live_monitor::running(s))))) {
-      const uint64_t t0 = prof_now();
-      draw_spectrum(g, s, d, ok, hop, state_moved);
-      const uint64_t t1 = prof_now();
-      if (state_moved || sym_moved || static_cast<uint32_t>(d.now_ms - last_small_ms_) >= 200u) {   // diagnostics: five times a second is enough
-        draw_level(g, s);
+    const bool sym_moved = mode != Mode::held && (kind != drawn_sym_kind_ || (kind != 0 && d.symbol_seq != drawn_sym_seq_));
+    mode_ = mode; scanning_ = hop; initialized_ = true;
+    if (!(state_moved || small_due_ || (due && (new_row || sym_moved || (s.rf_trace_on && live_monitor::running(s)))))) return;
+    const uint64_t t0 = prof_now();
+    t_trace_ = 0;
+    if (state_moved || new_row) draw_spectrum(g, s, hop, state_moved);
+    const uint64_t t1 = prof_now();
+    // The first picture of a new stream already repaints the labels, the trace and the waterfall: the small plots follow one tick later.
+    const bool defer = stream_changed && !force;
+    if (defer) small_due_ = true;
+    else if (state_moved || small_due_ || sym_moved || static_cast<uint32_t>(d.now_ms - last_small_ms_) >= 200u) {   // diagnostics: five times a second is enough
+      draw_level(g, s);
+      if (mode_ != Mode::held || force) {                              // while held, the symbols and the scope keep their last picture too
         draw_symbols(g, d, kind);
         draw_iq(g, d, ok);
-        last_small_ms_ = d.now_ms;
+        drawn_sym_seq_ = d.symbol_seq;
+        drawn_sym_kind_ = kind;
       }
-      const uint64_t t2 = prof_now();
-      cost_ms_ = (cost_ms_ * 3u + static_cast<uint32_t>((t2 - t0) / 1000u)) / 4u;      // smoothed repaint cost (0 off the device)
-      g_prof_us[0] += t_trace_; g_prof_us[1] += (t1 - t0) - t_trace_; g_prof_us[2] += t2 - t1; ++g_prof_n;
-      drawn_seq_ = seq_;
-      drawn_sym_seq_ = d.symbol_seq;
-      drawn_sym_kind_ = kind;
-      last_ms_ = d.now_ms;
+      last_small_ms_ = d.now_ms;
+      small_due_ = false;
     }
-    ok_ = ok; scanning_ = hop; initialized_ = true;
-    epoch_ = d.epoch; center_ = d.center_hz; span_ = d.span_hz; channel_ = d.channel_hz;
+    const uint64_t t2 = prof_now();
+    cost_ms_ = (cost_ms_ * 3u + static_cast<uint32_t>((t2 - t0) / 1000u)) / 4u;      // smoothed repaint cost (0 off the device)
+    g_prof_us[0] += t_trace_; g_prof_us[1] += (t1 - t0) - t_trace_; g_prof_us[2] += t2 - t1; ++g_prof_n;
+    drawn_seq_ = seq_;
+    last_ms_ = d.now_ms;
   }
 
  private:
-  void draw_spectrum(lgfx::LovyanGFX& g, const Snapshot& s, const PlotData& d, bool ok, bool hop, bool statics) {
+  void wipe() { count_ = head_ = 0; pending_ = 0; rebuild_ = true; }
+  void push_row(const int16_t* live) {                     // nullptr: the dividing line of a channel change
+    uint8_t* r = history_ + static_cast<size_t>(head_) * live_monitor::hi_bins;
+    for (unsigned i = 0; i < live_monitor::hi_bins; ++i) r[i] = live ? static_cast<uint8_t>(intensity(live[i])) : 0u;
+    divider_[head_] = live ? 0u : 1u;
+    head_ = (head_ + 1) % kRows;
+    count_ = std::min(count_ + 1, kRows);
+    ++pending_;
+  }
+  static int stream_x(uint32_t center, uint32_t span, int64_t hz) {
+    PlotData axis{};
+    axis.center_hz = center; axis.span_hz = span;
+    return bin_x(axis, hz);
+  }
+
+  void draw_spectrum(lgfx::LovyanGFX& g, const Snapshot& s, bool hop, bool statics) {
     const Protocol proto = s.protocol == Protocol::unknown ? Protocol::dmr : s.protocol;
+    const bool held = mode_ == Mode::held, shown = mode_ != Mode::none;
     if (statics) {                                           // the labels around the plot: only when the stream or the layout changed
       g.fillRect(graph.x + 2, graph.y + 2, 90, graph.h - 4, kPanel);                       // power axis column
       g.fillRect(freq_labels.x, freq_labels.y, freq_labels.w, freq_labels.h, kPanel);
@@ -375,13 +419,13 @@ class Plots {
         g.drawString(b, kPlotX - 8 - static_cast<int>(g.textWidth(b)), ty(t * 10));
       }
       text(g, "dBFS", graph.x + 10, header.y + 10, kCyan);
-      if (ok) {
+      if (shown) {
         char b[96];
-        std::snprintf(b, sizeof(b), "TUNER %.4f MHz  SPAN %u kHz  RBW %u Hz  CH %.4f MHz", d.center_hz / 1e6, static_cast<unsigned>(d.span_hz / 1000), static_cast<unsigned>(d.rbw_hz), d.channel_hz / 1e6);
+        std::snprintf(b, sizeof(b), "TUNER %.4f MHz  SPAN %u kHz  RBW %u Hz  CH %.4f MHz", center_ / 1e6, static_cast<unsigned>(span_ / 1000), static_cast<unsigned>(rbw_), channel_ / 1e6);
         text(g, b, header.x, header.y + 10, kMuted);
         for (int i = 0; i <= 8; i += 2) {
           const int x = trace.x + i * (trace.w - 1) / 8;
-          const int64_t hz = static_cast<int64_t>(d.center_hz) - static_cast<int64_t>(d.span_hz) / 2 + static_cast<int64_t>(d.span_hz) * i / 8;
+          const int64_t hz = static_cast<int64_t>(center_) - static_cast<int64_t>(span_) / 2 + static_cast<int64_t>(span_) * i / 8;
           std::snprintf(b, sizeof(b), "%.3f", static_cast<double>(hz) / 1e6);
           g.setFont(nullptr); g.setTextSize(2); g.setTextDatum(middle_left); g.setTextColor(kMuted);
           const int tw = static_cast<int>(g.textWidth(b));
@@ -391,37 +435,41 @@ class Plots {
     }
     // The trace is composed off screen and pushed once.
     const uint64_t tt0 = prof_now();
-    t_trace_ = 0;
     Canvas c = open(g, 0, trace);
     c.fillRect(trace.x, trace.y, trace.w, trace.h, kBg);
-    if (!ok) {
+    if (!shown) {
       c.text(hop ? "SCANNING: NO SINGLE-CHANNEL SPECTRUM" : "NO SPECTRUM (NO FRESH IQ FOR THIS CHANNEL)", kPlotX + 16, trace.y + 30, kAmber);
       c.text(hop ? "The waterfall restarts at every channel change." : "Start FOLLOW, HOLD a channel, or SCAN.", kPlotX + 16, trace.y + 62, kMuted);
       close(g, 0, trace, c);
       if (statics) g.fillRect(waterfall.x, waterfall.y, waterfall.w, waterfall.h, kBg);
       return;
     }
+    auto tone = [&](uint16_t col) { return held ? static_cast<uint16_t>((col >> 1) & 0x7BEF) : col; };   // held picture: half brightness
     for (int t = -100; t <= -20; t += 20) c.drawFastHLine(trace.x, ty(t * 10), trace.w, kEdge);
     for (int i = 0; i <= 8; ++i) c.drawFastVLine(trace.x + i * (trace.w - 1) / 8, trace.y, trace.h, kEdge);
     int prev_y = -1;
     for (unsigned i = 0; i < live_monitor::hi_bins; ++i) {   // averaged power as filled bars, the live power as a cyan line, the slow peak hold as amber dots
       const int x = trace.x + static_cast<int>(i) * kBinPx;
-      const int ya = ty(d.spec_avg[i]);
-      c.fillRect(x, ya, kBinPx, trace.y + trace.h - ya, kSelected);
+      const int ya = ty(avg_[i]);
+      c.fillRect(x, ya, kBinPx, trace.y + trace.h - ya, tone(kSelected));
       const int yl = ty(smooth_[i]);
-      if (prev_y >= 0) c.drawLine(x - kBinPx, prev_y, x, yl, kCyan); else c.drawPixel(x, yl, kCyan);
+      if (prev_y >= 0) c.drawLine(x - kBinPx, prev_y, x, yl, tone(kCyan)); else c.drawPixel(x, yl, tone(kCyan));
       prev_y = yl;
-      c.drawPixel(x + 1, ty(d.spec_peak[i]), kAmber);
+      c.drawPixel(x + 1, ty(peak_[i]), tone(kAmber));
     }
     const int half = channel_width_hz(proto) / 2;           // the selected channel (amber edges, white centre) and the true tuner centre (dim)
-    const int xl = bin_x(d, static_cast<int64_t>(d.channel_hz) - half), xr = bin_x(d, static_cast<int64_t>(d.channel_hz) + half);
-    const int xc = bin_x(d, d.channel_hz), xt = bin_x(d, d.center_hz);
+    const int xl = stream_x(center_, span_, static_cast<int64_t>(channel_) - half), xr = stream_x(center_, span_, static_cast<int64_t>(channel_) + half);
+    const int xc = stream_x(center_, span_, channel_), xt = stream_x(center_, span_, center_);
     for (int y = trace.y; y < trace.y + trace.h; y += 6) {
-      if (xl >= 0) c.drawFastVLine(xl, y, 3, kAmber);
-      if (xr >= 0) c.drawFastVLine(xr, y, 3, kAmber);
+      if (xl >= 0) c.drawFastVLine(xl, y, 3, tone(kAmber));
+      if (xr >= 0) c.drawFastVLine(xr, y, 3, tone(kAmber));
     }
-    if (xc >= 0) c.drawFastVLine(xc, trace.y, trace.h, kWhite);
+    if (xc >= 0) c.drawFastVLine(xc, trace.y, trace.h, tone(kWhite));
     if (xt >= 0) for (int y = trace.y; y < trace.y + trace.h; y += 8) c.drawFastVLine(xt, y, 2, kMuted);
+    if (held) {
+      c.fillRect(trace.x + trace.w - 150, trace.y + 6, 144, 26, kBg);
+      c.text("RETUNING", trace.x + trace.w - 126, trace.y + 19, kAmber);
+    }
     t_trace_ = prof_now() - tt0;
     close(g, 0, trace, c);
     // The waterfall. On the device it lives in a sprite: a new frame scrolls it down two pixels, writes the newest row at the top and pushes the
@@ -430,13 +478,17 @@ class Plots {
     uint16_t line[live_monitor::hi_bins * kBinPx];
     auto make_line = [&](unsigned age) {
       const uint8_t* src = history_ + static_cast<size_t>((head_ + kRows - 1 - age) % kRows) * live_monitor::hi_bins;
+      if (divider_[(head_ + kRows - 1 - age) % kRows]) {               // a channel change: a dashed line across the waterfall
+        for (int x = 0; x < kPlotW; ++x) line[x] = swap565((x / 8) & 1 ? kBg : kMuted);
+        return;
+      }
       for (unsigned i = 0; i < live_monitor::hi_bins; ++i) { const uint16_t col = swap565(heat(src[i])); for (int k = 0; k < kBinPx; ++k) line[i * kBinPx + k] = col; }
       if (mx0 >= 0 && mx0 < kPlotW) line[mx0] = swap565(kAmber);               // the selected channel's edges ride along with every row
       if (mx1 >= 0 && mx1 < kPlotW) line[mx1] = swap565(kAmber);
     };
 #if defined(ESP_PLATFORM)
     if (auto* w = sprite(4, kPlotW, waterfall.h)) {
-      if (statics || rebuild_) {
+      if (rebuild_) {
         w->fillRect(0, 0, kPlotW, waterfall.h, kBg);
         wf_top_ = 0;
         for (unsigned r = 0; r < count_; ++r) { make_line(r); w->pushImage(0, static_cast<int>(r) * kRowPx, kPlotW, kRowPx, line); }

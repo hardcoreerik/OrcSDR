@@ -372,6 +372,22 @@ int main(){
     // a new epoch starts the history over again, and the header names the real tuner centre
     ss.follow_active=true;ss.scan.phase=ScanPhase::holding;pd.epoch=7;pd.spectrum_epoch=7;pd.symbol_epoch=7;pd.now_ms=2500;pd.spectrum_ms=2500;pd.symbol_ms=2500;++pd.spectrum_seq;++ss.revision;show();
     FCHK(host_stub::pushed_images>=1&&host_stub::contains("TUNER 464.3025 MHz"));        // a decoder epoch change alone does not restart the waterfall (the channel did not change)
+    // a retune: for a moment there is no spectrum. The last picture stays up, marked, with the old channel's labels; nothing is blanked.
+    ss.follow_active=false;ss.scan.phase=ScanPhase::scanning;pd.spectrum_valid=false;pd.now_ms=2600;++ss.revision;show();
+    FCHK(host_stub::contains("RETUNING")&&host_stub::contains("TUNER 464.3025 MHz")&&!host_stub::contains("NO SPECTRUM")&&!host_stub::contains("SCANNING: NO")&&host_stub::full_clear_count==0&&!host_stub::out_of_bounds);
+    pd.now_ms=3000;show();FCHK(host_stub::pushed_images==0&&!host_stub::contains("RETUNING"));          // holding repaints nothing again
+    // the new channel: new labels at once, the old waterfall rows stay under a dividing line, the panels and small plots follow one tick later
+    pd.spectrum_valid=true;pd.center_hz=453752500;pd.channel_hz=453812500;pd.now_ms=3200;pd.spectrum_ms=3200;++pd.spectrum_seq;++ss.revision;show();
+    FCHK(host_stub::contains("TUNER 453.7525 MHz")&&!host_stub::contains("RETUNING")&&!host_stub::contains("SIGNAL SUMMARY")&&!host_stub::contains("NOT LOCKED")&&!host_stub::contains("4FSK DECISIONS"));
+    FCHK(host_stub::pushed_images>=3);                                                                  // old rows, the line and the new row
+    pd.now_ms=3220;show();FCHK(host_stub::contains("4FSK DECISIONS")||host_stub::contains("NOT LOCKED")||host_stub::contains("RAW DISC"));
+    // a spectrum that stays away is not held for ever
+    pd.spectrum_valid=false;pd.now_ms=3300;++ss.revision;show();FCHK(host_stub::contains("RETUNING"));
+    pd.now_ms=3220+signal_view::Plots::kHoldMs+1;show();FCHK(host_stub::contains("SCANNING: NO SINGLE-CHANNEL SPECTRUM")&&!host_stub::contains("RETUNING")&&host_stub::pushed_images==0);
+    // a receiver that stopped is not a retune: the picture goes at once
+    pd.spectrum_valid=true;pd.now_ms=6000;pd.spectrum_ms=6000;++pd.spectrum_seq;++ss.revision;show();
+    ss.scan.phase=ScanPhase::idle;pd.spectrum_valid=false;pd.now_ms=6100;++ss.revision;show();FCHK(host_stub::contains("NO SPECTRUM")&&!host_stub::contains("RETUNING"));
+    ss.follow_active=true;ss.scan.phase=ScanPhase::holding;pd.spectrum_valid=true;pd.now_ms=6200;pd.spectrum_ms=6200;++pd.spectrum_seq;++ss.revision;show();
     // analysis density: the same screen, still inside the content area, never a full clear
     su.density=Density::analysis_first;ss.revision+=5;show();FCHK(host_stub::contains("SIGNAL SUMMARY")&&!host_stub::out_of_bounds&&host_stub::full_clear_count==0);
     // leaving and coming back repaints the layout once and the history starts over
