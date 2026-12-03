@@ -212,6 +212,9 @@ void Decoder::design_channel_filter() {
 void Decoder::reset() {
   stats_ = Stats{};
   active_channel_ = -1;
+  held_channel_ = -1;
+  held_samples_left_ = 0;
+  take_held_ = false;
   codeword_index_in_batch_ = 0;
   codeword_accum_ = 0;
   codeword_bit_count_ = 0;
@@ -514,6 +517,7 @@ void Decoder::drop_lock(MessageCallback callback, void* ctx) {
   reacquire_channel_ = active_channel_;
   reacquire_samples_left_ = 3u * kInternalSampleRateHz;
   active_channel_ = -1;
+  flush_search();
 }
 
 void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* ctx) {
@@ -645,21 +649,54 @@ void Decoder::on_codeword(uint32_t codeword32, MessageCallback callback, void* c
   }
 }
 
-void Decoder::nudge_symbol_phase(Channel& ch, float signed_sample) {
-  const bool raw_bit = signed_sample >= 0.0f;
-  if (ch.has_raw_bit && raw_bit != ch.last_raw_bit) {
-    // Integrate-and-dump decisions belong at symbol boundaries, not centers.
-    // Move the boundary toward each transition by at most one sample. The
-    // old center-seeking nudge mixed adjacent symbols in each integration.
-    const uint16_t half = ch.samples_per_symbol / 2;
-    if (ch.sample_counter < half) {
-      if (ch.sample_counter) --ch.sample_counter;
-    } else {
-      ++ch.sample_counter;
-    }
+bool Decoder::clock_symbol(Channel& ch, float signed_sample, float* soft) {
+  if (ch.sample_counter < ch.samples_per_symbol / 2)
+    ch.head_sum += signed_sample;
+  else
+    ch.tail_sum += signed_sample;
+  ch.symbol_accum += signed_sample;
+  ++ch.symbol_accum_count;
+  if (++ch.sample_counter < ch.samples_per_symbol) return false;
+  ch.sample_counter = 0;
+  *soft = ch.symbol_accum / static_cast<float>(ch.symbol_accum_count);
+  ch.symbol_accum = 0.0f;
+  ch.symbol_accum_count = 0;
+  track_symbol_timing(ch, *soft);
+  return true;
+}
+
+void Decoder::track_symbol_timing(Channel& ch, float soft) {
+  constexpr float kLoopGain = 0.15f;
+  if ((soft >= 0.0f) != (ch.last_soft >= 0.0f)) {
+    const float amplitude = 0.5f * (std::fabs(soft) + std::fabs(ch.last_soft));
+    // The window centred on the boundary just passed: second half of the previous symbol, first half of this one.
+    const float middle = (ch.last_tail_sum + ch.head_sum) / static_cast<float>(ch.samples_per_symbol);
+    float error = amplitude > 1e-6f ? middle / amplitude : 0.0f;   // +1: half a symbol late
+    if (soft < 0.0f) error = -error;
+    error = std::max(-1.0f, std::min(1.0f, error));
+    ch.timing_residue += kLoopGain * error * 0.5f * static_cast<float>(ch.samples_per_symbol);
+    const int step = static_cast<int>(ch.timing_residue);
+    ch.timing_residue -= static_cast<float>(step);
+    ch.sample_counter = static_cast<int16_t>(ch.sample_counter + step);   // late: the next symbol ends sooner
   }
-  ch.last_raw_bit = raw_bit;
-  ch.has_raw_bit = true;
+  ch.last_soft = soft;
+  ch.last_tail_sum = ch.tail_sum;
+  ch.head_sum = 0.0f;
+  ch.tail_sum = 0.0f;
+}
+
+void Decoder::flush_search() {
+  held_channel_ = -1;
+  held_samples_left_ = 0;
+  take_held_ = false;
+  for (size_t i = 0; i < kChannelCount; ++i) {
+    Channel& ch = channels_[i];
+    const Channel keep = ch;
+    ch = Channel{};
+    ch.samples_per_symbol = keep.samples_per_symbol;
+    ch.inverted = keep.inverted;
+    ch.path = keep.path;
+  }
 }
 
 bool Decoder::search_channels(float wide, float narrow, size_t* winner) {
@@ -670,16 +707,8 @@ bool Decoder::search_channels(float wide, float narrow, size_t* winner) {
     if (ch.path == 0 && wide_blocked_) continue;
     const float sample = ch.path ? narrow : wide;
     const float signed_sample = ch.inverted ? -sample : sample;
-    nudge_symbol_phase(ch, signed_sample);
-
-    ch.symbol_accum += signed_sample;
-    ++ch.symbol_accum_count;
-    if (++ch.sample_counter < ch.samples_per_symbol) continue;
-    ch.sample_counter = 0;
-    const float soft =
-        ch.symbol_accum_count > 0 ? ch.symbol_accum / static_cast<float>(ch.symbol_accum_count) : 0.0f;
-    ch.symbol_accum = 0.0f;
-    ch.symbol_accum_count = 0;
+    float soft = 0.0f;
+    if (!clock_symbol(ch, signed_sample, &soft)) continue;
     const bool bit = soft >= 0.0f;
     if (ch.has_last_bit) {
       // Confidence decays rather than resets on a single non-alternating
@@ -704,10 +733,25 @@ bool Decoder::search_channels(float wide, float narrow, size_t* winner) {
     if (gate_open) {
       const uint32_t diff = ch.bit_shift ^ kSyncWord;
       if (bit_count(diff) <= 2) {
+        if (ch.path == 0) {
+          if (held_channel_ < 0) {
+            held_channel_ = static_cast<int>(i);
+            // The filter delays the other path by about 9 samples; wait that plus a quarter symbol, less than a symbol.
+            held_samples_left_ = std::min<int>(ch.samples_per_symbol - 2, 8 + ch.samples_per_symbol / 4);
+          }
+          continue;
+        }
+        held_channel_ = -1;
         *winner = i;
         return true;
       }
     }
+  }
+  if (held_channel_ >= 0 && --held_samples_left_ <= 0) {
+    *winner = static_cast<size_t>(held_channel_);
+    held_channel_ = -1;
+    take_held_ = true;
+    return true;
   }
   return false;
 }
@@ -716,15 +760,8 @@ bool Decoder::slice_active_channel(float wide, float narrow, bool* bit) {
   Channel& ch = channels_[static_cast<size_t>(active_channel_)];
   const float sample = ch.path ? narrow : wide;
   const float signed_sample = ch.inverted ? -sample : sample;
-  nudge_symbol_phase(ch, signed_sample);
-  ch.symbol_accum += signed_sample;
-  ++ch.symbol_accum_count;
-  if (++ch.sample_counter < ch.samples_per_symbol) return false;
-  ch.sample_counter = 0;
-  const float soft =
-      ch.symbol_accum_count > 0 ? ch.symbol_accum / static_cast<float>(ch.symbol_accum_count) : 0.0f;
-  ch.symbol_accum = 0.0f;
-  ch.symbol_accum_count = 0;
+  float soft = 0.0f;
+  if (!clock_symbol(ch, signed_sample, &soft)) return false;
   *bit = soft >= 0.0f;
   // Track mark/space discriminator-cluster means for the FSK deviation
   // estimate exposed on the SIGNAL dashboard.
@@ -752,9 +789,14 @@ void Decoder::process_dual_discriminator(float wide, float narrow, MessageCallba
       active_channel_ = static_cast<int>(winner);
       Channel& ch = channels_[winner];
       ch.bit_shift = 0;
-      ch.sample_counter = 0;
-      ch.symbol_accum = 0.0f;
-      ch.symbol_accum_count = 0;
+      if (!take_held_) {   // a held match is already part way through the first bit after its sync word
+        ch.sample_counter = 0;
+        ch.symbol_accum = 0.0f;
+        ch.symbol_accum_count = 0;
+        ch.head_sum = 0.0f;
+        ch.tail_sum = 0.0f;
+      }
+      take_held_ = false;
       ch.transition_run = 0;
       ch.has_last_bit = false;
       codeword_index_in_batch_ = 0;
@@ -809,6 +851,7 @@ void Decoder::process_dual_discriminator(float wide, float narrow, MessageCallba
       reacquire_channel_ = active_channel_;
       reacquire_samples_left_ = 3u * kInternalSampleRateHz;
       active_channel_ = -1;
+      flush_search();
     }
     return;
   }
@@ -825,8 +868,9 @@ void Decoder::process_cu8(const uint8_t* iq, size_t bytes, MessageCallback callb
     const float fi = (static_cast<int>(iq[i]) - 127) / 128.0f;
     const float fq = (static_cast<int>(iq[i + 1]) - 127) / 128.0f;
 
-    // One-pole DC blocker: y[n] = x[n] - x[n-1] + R*y[n-1].
-    constexpr float kDcR = 0.995f;
+    // One-pole DC blocker: y[n] = x[n] - x[n-1] + R*y[n-1]. The corner is about 15 Hz: a wide notch (the former 0.995 is
+    // about 770 Hz) removes one FSK tone entirely when the carrier is off by the deviation, 4.5 kHz.
+    constexpr float kDcR = 0.9999f;
     const float y_i = fi - dc_prev_i_ + kDcR * dc_prev_y_i_;
     const float y_q = fq - dc_prev_q_ + kDcR * dc_prev_y_q_;
     dc_prev_i_ = fi;
@@ -1105,7 +1149,7 @@ bool Decoder::self_check() {
   // -- the worst case, where a fixed-phase integrate-and-dump slicer never
   // recovers a clean alternating bitstream and sync-word correlation never
   // fires (this reproduces the real on-air failure this decoder had before
-  // nudge_symbol_phase() existed). A working timing-recovery loop must
+  // the decoder tracked symbol timing). A working timing-recovery loop must
   // converge off the preamble's transitions despite that and still decode.
   {
     constexpr uint32_t kCapcode = 1234560u;

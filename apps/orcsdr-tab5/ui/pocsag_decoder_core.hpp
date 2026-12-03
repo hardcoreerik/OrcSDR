@@ -181,17 +181,20 @@ class Decoder {
     uint16_t samples_per_symbol = 0;
     bool inverted = false;
     uint8_t path = 0;  // 0 = wide front end, 1 = channel-filtered
-    uint16_t sample_counter = 0;
+    int16_t sample_counter = 0;   // can be set a few samples either side of zero by the timing loop
     float symbol_accum = 0.0f;
     uint16_t symbol_accum_count = 0;
     uint32_t bit_shift = 0;
     uint8_t transition_run = 0;
     bool last_bit = false;
     bool has_last_bit = false;
-    // Raw (pre-integration) sign tracker for symbol-timing recovery -- see
-    // search_channels()'s zero-crossing realignment.
-    bool last_raw_bit = false;
-    bool has_raw_bit = false;
+    // Symbol timing (data-transition tracking loop): integrals of the first and second half of the current symbol,
+    // the second half of the previous one, the previous soft decision and the correction not yet applied.
+    float head_sum = 0.0f;
+    float tail_sum = 0.0f;
+    float last_tail_sum = 0.0f;
+    float last_soft = 0.0f;
+    float timing_residue = 0.0f;
   };
   // 3 bauds x 2 polarities, each listening through the channel filter (the
   // first six, preferred on a tie) and through the wide front end.
@@ -203,13 +206,17 @@ class Decoder {
   // Feeds one discriminator sample to the active (locked) channel's bit
   // slicer; returns true and sets *bit when a new symbol decision lands.
   bool slice_active_channel(float wide, float narrow, bool* bit);
-  // Gardner-style early/late symbol-timing correction, applied on every
-  // detected raw sign transition (same technique multimon-ng's POCSAG
-  // demodulators use on raw discriminator samples): a small proportional
-  // nudge, not a hard phase reset, so a single noisy transition can't swing
-  // the sampling instant -- it converges over the many transitions in the
-  // preamble and keeps tracking small clock-rate differences afterward.
-  void nudge_symbol_phase(Channel& ch, float signed_sample);
+  // Adds one discriminator sample to the channel's symbol integrator. True when a symbol ends, with its mean in *soft;
+  // the symbol clock is corrected at the same time.
+  bool clock_symbol(Channel& ch, float signed_sample, float* soft);
+  // Data-transition tracking loop: the integral over the half symbol each side of a boundary between two different bits is
+  // zero when the boundary is in the right place, and its sign says which way it is out. Averaging over a whole symbol
+  // keeps noise from moving the clock, which a correction on raw zero crossings does not.
+  void track_symbol_timing(Channel& ch, float soft);
+  // Forgets everything the search channels have accumulated. Must run whenever a lock is given up: the channels are not
+  // fed while another one is locked, so their registers still hold bits from before, and one of those can complete a
+  // stale sync word on the very next bit and frame the whole batch wrongly.
+  void flush_search();
 
   void on_codeword(uint32_t codeword32, MessageCallback callback, void* ctx);
   void finalize_message(MessageCallback callback, void* ctx);
@@ -262,6 +269,11 @@ class Decoder {
   // After a lost lock the channel that held it may re-lock on a sync word
   // without a fresh preamble for a while (a transmission keeps going with no
   // preamble between its batches).
+  // A sync match on the unfiltered path is held briefly: that path has no filter delay, so it sees every sync word first,
+  // and must only win if no channel-filtered one matches the same word.
+  int held_channel_ = -1;
+  int held_samples_left_ = 0;
+  bool take_held_ = false;
   int reacquire_channel_ = -1;
   uint32_t reacquire_samples_left_ = 0;
 

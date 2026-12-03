@@ -391,6 +391,68 @@ void test_repeated_transmissions() {
 
 }  // namespace
 
+// ---- Weak signals in noise, through the whole IQ front end ------------------
+// White Gaussian noise from a fixed generator (not std::normal_distribution, whose output differs between libraries).
+// snr_db is signal power over the noise power in a 12.5 kHz channel.
+unsigned decode_in_noise(uint32_t seed, unsigned samples_per_bit, float snr_db, float offset_hz) {
+  using namespace orcsdr::pocsag;
+  const GoldenVector& v = vector_named("function1_alpha");
+  std::vector<bool> bits;
+  for (int i = 0; i < 576; ++i) bits.push_back((i & 1) == 0);
+  for (size_t w = 0; w < v.count; ++w)
+    for (int b = 31; b >= 0; --b) bits.push_back(((v.words[w] >> b) & 1u) != 0);
+  constexpr double kTwoPi = 6.283185307179586;
+  const double sigma = 0.08;   // per component, in full-scale units
+  const double amplitude = std::sqrt(2.0 * sigma * sigma * 12500.0 / kInputSampleRateHz * std::pow(10.0, snr_db / 10.0));
+  uint32_t state = seed * 2654435761u + 1u;
+  auto uniform = [&]() {
+    state ^= state << 13; state ^= state >> 17; state ^= state << 5;
+    return (static_cast<double>(state) + 0.5) / 4294967296.0;
+  };
+  Decoder decoder;
+  unsigned good = 0;
+  std::array<uint8_t, 4096> iq{};
+  size_t used = 0;
+  double phase = 0;
+  auto flush = [&]() {
+    decoder.process_cu8(iq.data(), used, [](const Message& m, void* ctx) {
+      if (m.capcode == 1234563 && std::strncmp(m.text, "PAGE ME NOW", 11) == 0) ++*static_cast<unsigned*>(ctx);
+    }, &good);
+    used = 0;
+  };
+  auto sample = [&](double level, double frequency) {
+    phase = std::fmod(phase + kTwoPi * frequency / kInputSampleRateHz, kTwoPi);
+    const double radius = sigma * std::sqrt(-2.0 * std::log(uniform())), angle = kTwoPi * uniform();
+    const double i = level * std::cos(phase) + radius * std::cos(angle);
+    const double q = level * std::sin(phase) + radius * std::sin(angle);
+    iq[used++] = static_cast<uint8_t>(std::fmin(255.0, std::fmax(0.0, std::floor(i * 127.5 + 128.0))));
+    iq[used++] = static_cast<uint8_t>(std::fmin(255.0, std::fmax(0.0, std::floor(q * 127.5 + 128.0))));
+    if (used == iq.size()) flush();
+  };
+  for (int n = 0; n < 300000; ++n) sample(0.0, 0.0);
+  for (bool bit : bits)
+    for (unsigned n = 0; n < samples_per_bit; ++n) sample(amplitude, offset_hz + (bit ? 4500.0 : -4500.0));
+  for (int n = 0; n < 300000; ++n) sample(0.0, 0.0);
+  flush();
+  return good;
+}
+
+// A page must survive a signal only a few dB above the noise at every rate. The earlier symbol timing, nudged on every
+// raw zero crossing, decoded none of these.
+void test_weak_signal(unsigned samples_per_bit, float snr_db) {
+  unsigned decoded = 0;
+  for (uint32_t seed = 1; seed <= 6; ++seed) decoded += decode_in_noise(seed, samples_per_bit, snr_db, 0.0f) ? 1 : 0;
+  std::printf("weak signal sps=%u snr=%.0f dB decoded=%u/6\n", samples_per_bit, snr_db, decoded);
+  CHECK(decoded >= 5);
+}
+
+// A carrier off by exactly the deviation puts one tone on zero hertz, where the DC blocker must not swallow it.
+void test_tone_on_dc(float offset_hz) {
+  const unsigned decoded = decode_in_noise(11, 800, 20.0f, offset_hz);
+  std::printf("tone on DC offset=%.0f decoded=%u\n", offset_hz, decoded);
+  CHECK(decoded == 1);
+}
+
 int main() {
   test_self_check();
   test_bad_input_is_inert();
@@ -408,6 +470,11 @@ int main() {
   test_neighbour_channel(50000.0f, 100);
   test_golden_numeric_and_functions();
   test_repeated_transmissions();
+  test_weak_signal(1875, 9.0f);
+  test_weak_signal(800, 9.0f);
+  test_weak_signal(400, 9.0f);
+  test_tone_on_dc(4500.0f);
+  test_tone_on_dc(-4500.0f);
   test_golden_loss_handling();
   std::puts("pocsag_core_tests: all checks passed");
   return 0;
