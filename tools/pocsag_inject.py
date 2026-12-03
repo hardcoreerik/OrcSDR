@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import subprocess
 import sys
 import time
@@ -45,7 +46,7 @@ CHANNEL_HZ = 12_500.0
 CAPCODE = 1234563
 LEAD_S = 0.5
 TAIL_S = 0.8
-WSL_RUNNER = "/tmp/pocsag_replay"
+WSL_RUNNER = "/var/tmp/pocsag_replay"   # not /tmp: that is wiped when an idle WSL instance stops
 
 
 def wsl_path(p: Path) -> str:
@@ -125,6 +126,42 @@ def run_decoder(files: list[Path], baud: int | None) -> dict[str, dict]:
     return per
 
 
+MM_RATE = 22_050
+
+
+def fm_audio(mix: np.ndarray, centre_hz: float, bw_hz: float) -> np.ndarray:
+    """The front end in front of multimon-ng: channel low-pass of +-bw_hz around the carrier, quadrature discriminator,
+    resample to the 22050 Hz signed 16-bit audio multimon-ng reads."""
+    n = np.arange(len(mix))
+    x = mix * np.exp(-2j * np.pi * centre_hz * n / DECODER_FS)
+    x = signal.fftconvolve(x, signal.firwin(511, bw_hz, fs=DECODER_FS, window=("kaiser", 5.65)), mode="same")
+    d = np.angle(x[1:] * np.conj(x[:-1])) * DECODER_FS / (2 * np.pi)
+    audio = signal.resample_poly(d, 147, 6400)   # 960000 -> 22050
+    return np.clip(audio / 12_000.0 * 32767.0, -32768, 32767).astype("<i2")
+
+
+def run_multimon(files: list[Path], baud: int | None, invert: bool) -> dict[str, list[dict]]:
+    modes = [baud] if baud else [512, 1200, 2400]
+    demods = " ".join(f"-a POCSAG{m}" for m in modes)
+    script = "".join(f"echo 'FILE {f.name}'; multimon-ng -q -t raw {'-i ' if invert else ''}{demods} -f alpha '{wsl_path(f)}' 2>/dev/null; "
+                     for f in files)
+    r = subprocess.run(["wsl", "-e", "bash"], input=script, capture_output=True, text=True, errors="replace")
+    per: dict[str, list[dict]] = {}
+    name = None
+    for line in r.stdout.splitlines():
+        if line.startswith("FILE "):
+            name = line[5:].strip()
+            per[name] = []
+            continue
+        m = re.match(r"POCSAG\d+: Address:\s*(\d+)\s+Function:\s*(\d)\s*(?:(?:Alpha|Numeric):\s{0,3}(.*))?$", line)
+        if m and name is not None:
+            text = re.sub(r"(<(NUL|EOT|ETX|STX)>)+$", "", (m.group(3) or "").rstrip()).rstrip()
+            per[name].append({"capcode": int(m.group(1)), "function": int(m.group(2)), "text": text})
+    if len(per) != len(files):
+        sys.exit("multimon-ng did not run over every file:\n" + r.stderr[-2000:])
+    return per
+
+
 def score(pages: list[dict], expected: list[str]) -> dict:
     texts = [p["text"] for p in pages]
     got = sum(1 for e in expected if e in texts)
@@ -153,6 +190,9 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out", type=Path, default=Path("pocsag-inject-out"))
     ap.add_argument("--keep-iq", action="store_true")
+    ap.add_argument("--multimon", action="store_true",
+                    help="also decode every trial with multimon-ng (installed in WSL) behind a host FM discriminator")
+    ap.add_argument("--audio-bw-hz", type=float, default=7500.0, help="channel low-pass in front of the multimon-ng discriminator")
     a = ap.parse_args()
 
     rate = a.noise_rate
@@ -195,8 +235,12 @@ def main() -> None:
             clipped = float(np.mean((np.abs(mix.real) > 1) | (np.abs(mix.imag) > 1)))
             name = f"snr{'ctl' if snr is None else f'{snr:+.0f}'}_{k:02d}.cu8"
             path = a.out / name
-            quantise(mix).tofile(path)
+            cu8 = quantise(mix)
+            cu8.tofile(path)
             files.append(path)
+            if a.multimon:   # the same quantised samples the firmware decoder reads
+                q = (cu8.astype(np.float32) - 127.5) / 127.5
+                fm_audio(q[0::2] + 1j * q[1::2], a.offset_hz, a.audio_bw_hz).tofile(path.with_suffix(".raw"))
             meta_rows.append({"file": name, "noise_start_s": round(start, 2), "channel_noise_power": n_ch,
                               "clipped_fraction": clipped})
         decoded = run_decoder(files, None if a.auto_baud else a.baud)
@@ -207,9 +251,17 @@ def main() -> None:
                         "false": sum(1 for p in d["pages"] if p["capcode"] != CAPCODE)})
             row["stats"] = d["stats"]
             row["snr_db"] = snr
+        if a.multimon:
+            other = run_multimon([f.with_suffix(".raw") for f in files], None if a.auto_baud else a.baud, not a.inverted)
+            for path, row in zip(files, meta_rows):
+                pgs = other[path.with_suffix(".raw").name]
+                row["multimon"] = score(pgs, expected) if snr is not None else {
+                    "sent": 0, "received": 0, "wrong": sum(1 for p in pgs if p["capcode"] == CAPCODE),
+                    "false": sum(1 for p in pgs if p["capcode"] != CAPCODE)}
         if not a.keep_iq:
             for path in files:
                 path.unlink(missing_ok=True)
+                path.with_suffix(".raw").unlink(missing_ok=True)
         results += meta_rows
         sent = sum(r["sent"] for r in meta_rows)
         got = sum(r["received"] for r in meta_rows)
@@ -221,9 +273,18 @@ def main() -> None:
             print(f"{label}: {got}/{sent} pages ({100.0 * got / max(sent, 1):5.1f}%), {full}/{trials} trials complete, "
                   f"{sum(r['wrong'] for r in meta_rows)} wrong, {sum(r['false'] for r in meta_rows)} false, "
                   f"clipped {max(r['clipped_fraction'] for r in meta_rows) * 100:.2f}% max")
+        if a.multimon:
+            m = [r["multimon"] for r in meta_rows]
+            if snr is None:
+                print(f"   multimon-ng: {sum(r['false'] + r['wrong'] for r in m)} pages from noise only")
+            else:
+                mg = sum(r["received"] for r in m)
+                print(f"   multimon-ng: {mg}/{sent} pages ({100.0 * mg / max(sent, 1):5.1f}%), "
+                      f"{sum(1 for r in m if r['received'] == r['sent'])}/{trials} trials complete, "
+                      f"{sum(r['wrong'] for r in m)} wrong, {sum(r['false'] for r in m)} false")
     summary = {"noise": str(a.noise), "noise_rate": rate, "baud": a.baud, "inverted": a.inverted, "offset_hz": a.offset_hz,
                "deviation_hz": a.deviation_hz, "drift_hz_per_s": a.drift_hz_per_s, "noise_rms": a.noise_rms,
-               "pages": a.pages, "seed": a.seed, "channel_hz": CHANNEL_HZ, "trials": results}
+               "audio_bw_hz": a.audio_bw_hz if a.multimon else None, "pages": a.pages, "seed": a.seed, "channel_hz": CHANNEL_HZ, "trials": results}
     (a.out / "results.json").write_text(json.dumps(summary, indent=1))
     print(f"done in {time.time() - t0:.0f} s; results in {a.out / 'results.json'}")
 
