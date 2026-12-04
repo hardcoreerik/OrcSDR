@@ -45,16 +45,16 @@ std::vector<uint8_t> make_iq(std::mt19937& rng, double sigma, const std::vector<
   return out;
 }
 
-uint32_t channel_level_milli(const std::vector<uint8_t>& cu8) {
+uint32_t channel_level_micro(const std::vector<uint8_t>& cu8) {
   dv::Channelizer ch;
   std::vector<dv::Iq48> out(kPairs / 5 + 2);
   (void)ch.process_cu8(cu8.data(), kPairs, out.data(), out.size());
-  return static_cast<uint32_t>(ch.take_level() * 1000.0f);
+  return static_cast<uint32_t>(ch.take_level() * 1000000.0f);
 }
 
-bool current_rule_quiet(dv::RfQuiet& judge, uint32_t level) {
-  dv::ScanStatus s; s.state = dv::ScanState::sampling; s.kind = dv::PlanKind::range; s.frequency_hz = kStart;
-  dv_radio::Status r; r.visit_level_milli = level;
+bool current_rule_quiet(dv::RfQuiet& judge, uint32_t level, uint32_t visit) {
+  dv::ScanStatus s; s.state = dv::ScanState::sampling; s.kind = dv::PlanKind::range; s.frequency_hz = kStart; s.visited = visit;
+  dv_radio::Status r; r.visit_level_micro = level;
   return judge.judge(s, r, false, true);
 }
 
@@ -67,7 +67,7 @@ void sensitivity(double sigma) {
   const uint32_t centre = dv_window::centre_for(kStart, kStep);
   const double offset = static_cast<double>(kStart + under_test * kStep) - centre;
   dv::RfQuiet learned;
-  for (int i = 0; i < 300; ++i) (void)current_rule_quiet(learned, channel_level_milli(make_iq(rng, sigma, {})));
+  for (int i = 0; i < 300; ++i) (void)current_rule_quiet(learned, channel_level_micro(make_iq(rng, sigma, {})), i);
   dv_window::Verdict v[dv_window::kMaxChannels];
   const double snrs[] = {-100, 0, 3, 6, 9, 12, 20};
   for (const double snr : snrs) {
@@ -87,12 +87,12 @@ void sensitivity(double sigma) {
       }
       // Current rule: the same channel and SNR, tuned 60 kHz above centre as the sweep does.
       const auto c_iq = make_iq(rng, sigma, signal ? std::vector<Carrier>{{60000.0, snr}} : std::vector<Carrier>{});
-      const uint32_t level = channel_level_milli(c_iq);
+      const uint32_t level = channel_level_micro(c_iq);
       level_sum += level;
       dv::RfQuiet judge = learned;                                // each trial from the same learned floor
-      current_hits += !current_rule_quiet(judge, level);
+      current_hits += !current_rule_quiet(judge, level, 300);
     }
-    std::printf("sense sigma=%.1f snr=%s%.0f level_milli=%u window_hit=%.1f%% current_hit=%.1f%% window_other_channels=%.2f%%\n",
+    std::printf("sense sigma=%.1f snr=%s%.0f level_micro=%u window_hit=%.1f%% current_hit=%.1f%% window_other_channels=%.2f%%\n",
                 sigma, signal ? "" : "noise ", signal ? snr : 0.0, level_sum / trials, 100.0 * window_hits / trials,
                 100.0 * current_hits / trials, 100.0 * window_other / others);
     std::printf("  lower margins: 5dB_hit=%.1f%% 3dB_hit=%.1f%% 3dB_other_channels=%.2f%%\n",
@@ -100,7 +100,7 @@ void sensitivity(double sigma) {
     if (signal && snr >= 12) CHECK(window_hits >= trials * 99 / 100);
     if (!signal) CHECK(window_hits <= trials / 100);
     if (!signal) CHECK(current_hits <= trials / 100);             // learned noise must read quiet at any of these gains
-    if (signal && snr >= 12) CHECK(current_hits >= trials * 99 / 100);
+    if (signal && snr >= 9) CHECK(current_hits >= trials * 99 / 100);   // at every noise level, not only the louder ones
     CHECK(window_other <= others / 100);
   }
 }

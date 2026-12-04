@@ -12,6 +12,12 @@ This is the **project-level release and current-source index**. It links the aut
 - Cost: a quiet channel now takes about 610 to 640 ms (the 600 ms discard window plus the first block) instead of the intended 370 ms range and 300 ms MONITOR, which were never long enough to hear it.
 - Host test in `tests/digital_voice_live` (synthetic IQ, 8 channels, 30 s). Before: 77 of 78 range visits and 94 of 95 MONITOR visits processed no block (average 383 and 313 ms), and a channel with a strong carrier was left just as fast. After: none unheard, quiet channels average 623 ms, the carrier channel gets at least 1210 ms (range) and 810 ms (MONITOR).
 - Not flashed and not run on a Tab5; the stall seen on the device on 2026-12-04 is explained by this but not shown fixed there.
+- The plain range sweep's quiet-channel skip no longer uses an absolute level. It compares each channel with a floor
+  learned from the sweep itself (6 dB), after listening in full to the first 4 channels of a new sweep or band. On seven
+  Tab5 IQ recordings (offline analysis) the share of visits to busy channels skipped as quiet fell from 100 %, 46 %, 40 %
+  and 7 % to 0 %, 0 %, 40 % and 0 %; quiet channels skipped went from 99.4-100 % to 90.6-100 %. In synthetic tests a
+  9 dB signal is now caught at all three noise levels (0 % before at the lowest); 0-3 dB signals the old rule held at
+  higher noise levels are now skipped. MONITOR is unchanged. Not flashed or run on a Tab5.
 
 ### Digital voice review fixes
 - A System Fusion or D-STAR stream reset no longer moves the voice queue's read position under a copy in progress; a System Fusion message the voice service still holds is dropped.

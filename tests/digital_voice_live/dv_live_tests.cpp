@@ -537,7 +537,7 @@ SweepRun run_sweep(dv::Scanner& scan, bool monitor, uint32_t run_ms, uint32_t lo
       const uint32_t ms = g_now - tuned_at;
       ++r.visits; r.total_ms += ms;
       if (rs.blocks == blocks_at_tune) ++r.unheard;
-      if (ms > r.longest_ms) r.longest_ms = ms;
+      if (ms > r.longest_ms && (monitor || r.visits > dv::RfQuiet::kSweepWarmupVisits)) r.longest_ms = ms;   // a new sweep listens while it learns
       if (ms < r.shortest_ms) r.shortest_ms = ms;
       if (hz == loud_hz) { ++r.loud_visits; if (ms < r.loud_shortest_ms) r.loud_shortest_ms = ms; }
     }

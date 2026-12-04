@@ -107,8 +107,8 @@ std::atomic<uint8_t> g_mask{kMaskAuto};
 std::atomic<uint32_t> g_channel_hz{0}, g_epoch{0}, g_settle_until{0}, g_last_block_ms{0};
 std::atomic<uint32_t> g_blocks{0}, g_wrong_rate{0}, g_settle_skipped{0}, g_gaps{0}, g_loss_events{0};
 std::atomic<uint32_t> g_events{0}, g_dropped{0}, g_seq{0};
-std::atomic<uint32_t> g_max_us{0}, g_level_milli{0};
-std::atomic<uint32_t> g_level_tune{0};              // tune generation of the block g_level_milli was measured on
+std::atomic<uint32_t> g_max_us{0}, g_level_milli{0}, g_level_micro{0};
+std::atomic<uint32_t> g_level_tune{0};              // tune generation of the block the levels were measured on
 std::atomic<uint64_t> g_total_us{0}, g_samples{0}, g_us_ch{0}, g_us_dmr{0}, g_us_n48{0}, g_us_n96{0};
 // Samples actually delivered to each decoder (48 kS/s for DMR and NXDN96, 24 kS/s after the half-rate decimator for NXDN48). `pairs` counts the raw
 // 240 kS/s complex input pairs and is not comparable with these.
@@ -767,7 +767,7 @@ bool start() {
   g_state->dmr_sym_total = 0; g_state->dmr_sym_published = 0; g_state->dmr_sym_seq = 0;
   g_state->last_stats_ms = now();
   g_state->diag = SignalDiag{};
-  g_max_us = g_level_milli = g_level_tune = 0; g_total_us = 0; g_samples = 0;
+  g_max_us = g_level_milli = g_level_micro = g_level_tune = 0; g_total_us = 0; g_samples = 0;
   g_us_ch = g_us_dmr = g_us_n48 = g_us_n96 = 0;
   g_smp_dmr = g_smp_n48 = g_smp_n96 = g_us_p25 = g_smp_p25 = g_us_ysf = g_smp_ysf = g_us_dstar = g_smp_dstar = 0;
   g_dmr_acq = g_dmr_id = g_dmr_ev = 0;
@@ -1017,7 +1017,9 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
         decode_samples(st.out + i, n - i < kWorkerChunk ? n - i : kWorkerChunk, mask);
     }
   }
-  g_level_milli.store(static_cast<uint32_t>(st.channelizer.take_level() * 1000.0f), std::memory_order_relaxed);
+  const float level = st.channelizer.take_level();
+  g_level_milli.store(static_cast<uint32_t>(level * 1000.0f), std::memory_order_relaxed);
+  g_level_micro.store(static_cast<uint32_t>(level * 1000000.0f), std::memory_order_relaxed);   // empty channels read 1 or 2 in thousandths
   g_level_tune.store(g_stream_tune.load(std::memory_order_relaxed), std::memory_order_release);   // after the level it describes
   if (!worker && (t - st.last_stats_ms >= kStatsPeriodMs ||
                   (st.dmr_sym_total != st.dmr_sym_published && st.dmr_sym_count >= 16u &&
@@ -1073,7 +1075,7 @@ Status status() {
   s.avg_block_us = s.blocks ? static_cast<uint32_t>(g_total_us.load() / s.blocks) : 0;
   const bool level_of_visit = g_level_tune.load(std::memory_order_acquire) == g_tune_gen.load(std::memory_order_acquire);
   s.level_milli = g_level_milli.load();
-  s.visit_level_milli = level_of_visit ? s.level_milli : 0u;
+  s.visit_level_micro = level_of_visit ? g_level_micro.load() : 0u;
   s.worker = g_worker_on.load();
   { const uint32_t w = g_ring_w.load(), r = g_ring_r.load(); s.ring_pending = w - r; }
   s.ring_fill_max = g_ring_fill_max.load();

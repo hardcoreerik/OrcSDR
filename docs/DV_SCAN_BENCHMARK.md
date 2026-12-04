@@ -52,15 +52,16 @@ rows only after running the same test signal into each.
 judgement, 300 trials per row, three noise levels (1, 3 and 8 LSB per component). SNR is in 12.5 kHz. The prototype
 (`ui/dv_window_sense.hpp`) is **not wired into the firmware**.
 
-| | Prototype, 7 dB margin | Prototype, 5 dB margin | Current quiet rule |
-|---|---|---|---|
-| Noise alone read as occupied | 0 % | 0 % (channel under test) | 0 % after the fix below; before it, 100 % at 8 LSB |
-| Signal always found from | 9 dB | 6 dB | 12 dB at 1 LSB, 3 dB at 3 LSB, 0 dB at 8 LSB |
-| At 6 dB | 18 to 72 % | 100 % | 0 % at 1 LSB, 100 % at 3 and 8 LSB |
+| | Prototype, 7 dB margin | Prototype, 5 dB margin | Quiet rule now (floor-relative) | Quiet rule before |
+|---|---|---|---|---|
+| Noise alone read as occupied | 0 % | 0 % (channel under test) | 0 % | 0 %; 100 % at 8 LSB before the rounding fix |
+| Signal always found (99 % or more) from | 9 dB | 6 dB | 6 to 9 dB | 12 dB at 1 LSB, 3 dB at 3 LSB, 0 dB at 8 LSB |
+| At 6 dB | 18 to 72 % | 100 % | 92.7 to 100 % | 0 % at 1 LSB, 100 % at 3 and 8 LSB |
+| At 3 dB | not found | not tabulated here | not found | 0 % at 1 LSB, 100 % at 3 and 8 LSB |
 
-The current rule's sensitivity moves with the noise level; the prototype's does not. Where the noise level reads 7 or
-20 (the two higher gains) the current rule is the more sensitive one, so the prototype would need a margin near 5 dB, and
-that margin has to survive a real dongle's uneven noise floor before it counts.
+The earlier rule's sensitivity moved with the noise level; the floor-relative rule's and the prototype's do not. The
+trade: at the two higher noise levels the earlier rule also stayed on signals of 0 to 3 dB that the new one skips.
+Whether either of our decoders can use a signal that weak is not measured.
 
 Retunes for one pass over empty spectrum (time at 623 ms per tune, calculated):
 
@@ -70,12 +71,43 @@ Retunes for one pass over empty spectrum (time at 623 ms per tune, calculated):
 | 400 at 25 kHz (10 MHz) | 50 | 31 s | 249 s |
 
 That is 8 to 11 times fewer retunes, still well behind the DISCOVER pre-screen's 3.2 s, which changes the sample rate.
-Unmeasured: usable bandwidth of a 240 kS/s window (±100 kHz assumed), the DC spike, images, strong-signal splatter.
+Unmeasured: usable bandwidth of a 240 kS/s window (Â±100 kHz assumed), the DC spike, images, strong-signal splatter.
 
-**Defect found by this benchmark, fixed:** the quiet rule's noise floor was a whole-number average that rounded down, so
-it never rose unless a level was 16 or more above it. Where the noise level sat just over the starting floor (20 against
-12 here) no channel ever read quiet, and each empty channel took the full quick listen (about 1.2 s) instead of about
-0.6 s. Not yet known what noise level a Tab5 reports; the rule also stops learning above 35.
+## The quiet rule on recorded IQ (2026-12-04)
+
+Seven recordings from the dev Tab5 with an RTL-SDR Blog V4L (AGC), 152 to 463 MHz, cut into 240 kS/s windows by
+`tools/dv_scan_realiq.py`. They hold third-party transmissions, so they are private and only energy statistics are used.
+This is not the device's own 240 kS/s chain. "Busy" is a channel whose median power is 10 dB or more over the quiet
+channels; "quiet" is one that almost never shows energy.
+
+Empty channels read 0.001 to 0.010 of full scale. The earlier rule treated everything up to at least 0.009 as quiet, so
+it skipped real signals. Share of visits skipped as quiet:
+
+| Capture | Quiet channels: before | Quiet channels: now | Busy channels: before | Busy channels: now |
+|---|---|---|---|---|
+| 152.097 MHz | 100 % | 96.1 % | 0 % | 0 % |
+| 159.000 MHz | 99.4 % | 90.6 % | none busy | none busy |
+| 453.000 MHz | 99.7 % | 98.8 % | 46.1 % | 0 % |
+| 454.800 MHz | 100 % | 100 % | 0 % | 0 % |
+| 460.950 MHz | 100 % | 99.0 % | 6.7 % | 0 % |
+| 463.190 MHz | 100 % | 99.0 % | 40.0 % | 40.0 % |
+| 463.250 MHz | 100 % | 99.0 % | 100 % (1 channel) | 0 % |
+
+"Before" includes the rounding fix below (without it the 159 MHz figure was 88.7 %). The one busy channel at 463.190 MHz
+is skipped 40 % of the time by both; the prototype's rule also sees it in only 72.5 % of blocks, so it is probably not
+transmitting throughout, which is not confirmed. The price: quiet channels that are no longer skipped get the longer
+listen, from nothing at 454.8 MHz to about 9 % of quiet visits at 159 MHz (about 8 % on that pass time, calculated).
+The 6 dB ratio and the learning rates were chosen on these same recordings from one dongle and one site.
+
+**Two defects in the earlier rule, both fixed:** its noise floor was a whole-number average that rounded down, so it
+never rose unless a level was 16 or more above it; and it could not fall below an absolute level that sat above real
+signals. The floor-relative rule learns from the sweep itself: the first 4 visits of a new sweep or band are listened to
+in full, then a channel is quiet within 6 dB of a floor that falls quickly and rises by at most 1/64 per visit.
+MONITOR keeps its earlier rule (with the rounding fix): a stored-channel list is mostly busy channels, so it cannot
+supply its own floor.
+
+Host figures for 8 range channels of quiet synthetic noise over 30 s, including those first 4 visits: 676 ms per
+channel on average (623 ms before this change).
 
 ## Ways to improve, largest first
 

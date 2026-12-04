@@ -96,8 +96,8 @@ struct Status {
   uint32_t dmr_acquisitions = 0, dmr_identities = 0, dmr_events = 0;
   uint32_t nxdn48_frames = 0, nxdn48_sacch_valid = 0, nxdn96_frames = 0, nxdn96_sacch_valid = 0;
   uint32_t max_block_us = 0, avg_block_us = 0;
-  uint32_t level_milli = 0;          // relative channel level x1000; NOT calibrated. Newest processed block, so after a tune it is an earlier channel's until visit_level_milli is set
-  uint32_t visit_level_milli = 0;    // the same level, only once a block received since the last tune has been processed; 0 until then
+  uint32_t level_milli = 0;          // relative channel level x1000; NOT calibrated. Newest processed block, so after a tune it is an earlier channel's until visit_level_micro is set
+  uint32_t visit_level_micro = 0;    // the same level x1000000, only once a block received since the last tune has been processed; 0 until then
   uint64_t samples_in = 0;
   uint32_t state_bytes = 0, alloc_failed_bytes = 0;
   uint32_t ring_pending = 0;         // 48 kS/s samples waiting for the worker
