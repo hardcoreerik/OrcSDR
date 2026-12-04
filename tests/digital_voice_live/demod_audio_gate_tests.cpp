@@ -22,13 +22,13 @@ void pause_1ms() { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
 void test_waits_for_writer_inside() {
   orcsdr::DemodAudioGate gate;
   REQUIRE(gate.enter());                      // a write is in progress
-  std::atomic<bool> owned{false};
+  std::atomic<bool> owned{false}, waiting{false};
   std::thread taker([&] {
-    REQUIRE(gate.set(true, pause_1ms, 5000));
+    REQUIRE(gate.set(true, [&] { waiting = true; pause_1ms(); }, 5000));
     owned = true;
   });
-  for (int i = 0; i < 20; ++i) pause_1ms();
-  REQUIRE(!owned);                            // not handed over while the write runs
+  for (int i = 0; i < 4000 && !waiting; ++i) pause_1ms();
+  REQUIRE(waiting && !owned);                 // inside the handover wait, not handed over while the write runs
   gate.leave();
   taker.join();
   REQUIRE(owned && !gate.enter());            // and no new write is let in

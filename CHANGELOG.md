@@ -12,7 +12,7 @@ This is the **project-level release and current-source index**. It links the aut
 - Known limit, now stated in `main.cpp`: stopping the speaker does not clear the roughly 43 ms already in the I2S DMA queue.
 - The Tab5 UI smoke test opens Digital Voice where it still expected the removed P25 screen.
 - Opening Digital Voice now leaves the band view it was opened from (FM, AM, ADS-B, LoRa and the others); before, that view stayed marked active behind it until Home.
-- Taking the speaker for voice now waits (up to 100 ms) for an analogue audio write already in progress, so it cannot collide with the voice task's buffer reset; if the wait gives up, voice output and reset stay off until that write has left. Host test.
+- Taking the speaker for voice now waits (up to 100 ms) for an analogue audio write already in progress, so it cannot collide with the voice task's buffer reset; if the wait gives up, voice output and reset stay off until that write has left. Host test. The `pluto_tx.py` usage text no longer offers `--once` for calls over 16 MiB.
 - A retune that lands while an IQ block is being admitted no longer gives that block the new channel's name: the block keeps the retune it was admitted under and its results are dropped. Host test that retunes inside admission.
 - System Fusion: callsigns stay through a transmission's terminators and no longer carry into the next one; FICH decisions use the front end's own dibits; a carried FICH now ages on missed-sync frames too; the replay tool reports output write errors.
 - System Fusion and D-STAR front ends take the phase of very small samples (to 1e-25) instead of reading it as zero.
