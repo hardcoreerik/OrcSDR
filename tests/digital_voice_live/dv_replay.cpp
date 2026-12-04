@@ -1,10 +1,11 @@
 // Host replay: CU8 240 kS/s file (channel 60 kHz above the capture centre, as the Tab5 stream is laid out) through the
 // production dv_radio chain. Prints every verified event and the final counters. Real captures: no synthetic data.
-// usage: dv_replay <file.cu8> <channel_hz> [mask 1..31]
+// usage: dv_replay <file.cu8> <channel_hz> [mask 1..63] [file for D-STAR voice bits, one 72-character line per frame]
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
 
+#include "dv_dstar.hpp"
 #include "dv_radio.hpp"
 #include "dv_ysf.hpp"
 
@@ -28,6 +29,7 @@ int main(int argc, char** argv) {
   if (argc > 3) dv_radio::set_protocol_mask(static_cast<uint8_t>(std::atoi(argv[3])));
   dv_radio::tune_channel(static_cast<uint32_t>(std::strtoul(argv[2], nullptr, 10)));
   g_now += 700;
+  FILE* bits = argc > 4 ? std::fopen(argv[4], "w") : nullptr;
   std::vector<uint8_t> buf(16384);
   size_t n, total = 0;
   unsigned shown = 0;
@@ -44,10 +46,20 @@ int main(int argc, char** argv) {
                     e.source_id, e.has_source ? "(v)" : "", e.destination_id, e.has_destination ? "(v)" : "", e.group_call,
                     e.nxdn_rf_channel);
       if (e.ysf_fich_valid && shown <= 40) std::printf("      fich=%08X source='%s' destination='%s'\n", unsigned(e.ysf_fich_raw), e.ysf_source, e.ysf_destination);
+      if (e.dstar_header_valid && shown <= 40) std::printf("      my='%s' ur='%s' rpt1='%s' rpt2='%s'\n", e.dstar_my, e.dstar_ur, e.dstar_rpt1, e.dstar_rpt2);
+    }
+    dv_dstar::VoiceMsg dm;
+    while (dv_dstar::pop_voice(&dm)) {
+      if (!bits || dm.end) continue;
+      for (auto b : dm.bits) std::fputc('0' + b, bits);
+      std::fputc('\n', bits);
     }
     dv_ysf::VoiceMsg vm;
     while (dv_ysf::pop_voice(&vm)) {}
   }
+  if (bits) std::fclose(bits);
+  const auto d = dv_dstar::stats();
+  std::printf("dstar headers=%u late=%u ends=%u losses=%u voice=%u noisy=%u dropped=%u\n", d.headers, d.late_entries, d.ends, d.losses, d.voice_frames, d.noisy_frames, d.voice_dropped);
   const auto y = dv_ysf::stats();
   std::printf("ysf acq=%u frames=%u fich=%u calls=%u voice=%u dropped=%u\n", y.acquisitions, y.frames, y.fich_frames, y.calls, y.voice_frames, y.voice_dropped);
   char line[700]; dv_radio::format_status(line, sizeof(line));

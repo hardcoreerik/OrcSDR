@@ -8,6 +8,7 @@
 #include <new>
 
 #include "dv_p25.hpp"
+#include "dv_dstar.hpp"
 #include "dv_ysf.hpp"
 #include "orcsdr_vocoder.h"
 #include "p25_voice.hpp"
@@ -93,6 +94,16 @@ struct YsfRx {
 };
 YsfRx* g_ysf = nullptr;
 std::atomic<uint32_t> g_ysf_frames{0}, g_ysf_errors{0}, g_ysf_synth_us{0};
+// D-STAR voice: 72 on-air bits per 20 ms from dv_dstar, FEC and synthesis here for the same reason.
+constexpr unsigned kDstarFramesPerPump = 3;
+struct DstarRx {
+  orc_vocoder vocoder;
+  dv_dstar::VoiceMsg msg;
+  bool active = false;
+  uint32_t call = 0, last_frame_ms = 0;
+};
+DstarRx* g_dstar = nullptr;
+std::atomic<uint32_t> g_dstar_frames{0}, g_dstar_muted{0}, g_dstar_errors{0}, g_dstar_synth_us{0};
 std::atomic<uint32_t> g_p25_tg{0}, g_p25_src{0};      // the talkgroup and source the scanner is following (from the grant): labels the voiced call
 
 uint32_t now_ms() { return g_hooks.now_ms ? g_hooks.now_ms() : 0u; }
@@ -233,6 +244,8 @@ bool start() {
   g_p25 = new (alloc(sizeof(P25Rx))) P25Rx();
   if (void* y = alloc(sizeof(YsfRx))) g_ysf = new (y) YsfRx();
   g_ysf_frames = g_ysf_errors = g_ysf_synth_us = 0;
+  if (void* d = alloc(sizeof(DstarRx))) g_dstar = new (d) DstarRx();
+  g_dstar_frames = g_dstar_muted = g_dstar_errors = g_dstar_synth_us = 0;
   if (g_save_on.load() && g_rec->begin()) g_rec->set_enabled(true);
   g_last_pull_ms = now_ms();
   g_pumps = g_max_pump_us = 0;
@@ -280,6 +293,7 @@ void stop() {
   }
   if (g_p25) { g_p25->~P25Rx(); release(g_p25); g_p25 = nullptr; }
   if (g_ysf) { g_ysf->~YsfRx(); release(g_ysf); g_ysf = nullptr; }
+  if (g_dstar) { g_dstar->~DstarRx(); release(g_dstar); g_dstar = nullptr; }
   if (g_rec) { g_rec->~Recorder(); release(g_rec); g_rec = nullptr; }
   if (g_pub) { release(g_pub); g_pub = nullptr; g_last_sig = nullptr; }   // g_last_sig shares g_pub's block
 }
@@ -371,6 +385,42 @@ void ysf_step(YsfRx& r, Engine& e, uint32_t now) {
   if (r.next >= r.msg.count) r.pending = false;
 }
 
+// One step: at most a few 20 ms frames, so the speaker keeps being fed between slices.
+void dstar_step(DstarRx& r, Engine& e, uint32_t now) {
+  for (unsigned n = 0; n < kDstarFramesPerPump; ++n) {
+    if (!dv_dstar::pop_voice(&r.msg)) {
+      if (r.active && now - r.last_frame_ms > dv_dstar::kCallGapMs) { e.end_pcm8k_call(now); r.active = false; }
+      return;
+    }
+    if (r.msg.end) {
+      if (r.active) e.end_pcm8k_call(now);
+      r.active = false;
+      continue;
+    }
+    if (!r.active || r.msg.call != r.call) {         // a new transmission: no predictor state carries over
+      if (r.active) e.end_pcm8k_call(now);
+      orc_vocoder_reset(&r.vocoder);
+      r.call = r.msg.call;
+      r.active = true;
+    }
+    int16_t pcm[160] = {};
+    if (r.msg.noisy) {                               // bits that cannot be trusted are not given to the vocoder
+      g_dstar_muted.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      orc_vocoder_result result;
+      const uint32_t t0 = micros();
+      if (!orc_vocoder_dstar(&r.vocoder, r.msg.bits, pcm, &result)) continue;
+      const uint32_t us = micros() - t0;
+      if (us > g_dstar_synth_us.load(std::memory_order_relaxed)) g_dstar_synth_us.store(us, std::memory_order_relaxed);
+      g_dstar_errors.fetch_add(static_cast<uint32_t>(result.total), std::memory_order_relaxed);
+    }
+    // The call serial space is shared with P25 and System Fusion on this path; this bit keeps D-STAR apart.
+    e.handle_pcm8k(pcm, 0x40000000u | r.call, 0, 0, true, now);
+    g_dstar_frames.fetch_add(1, std::memory_order_relaxed);
+    r.last_frame_ms = now;
+  }
+}
+
 void pump() {
   if (!running() || !g_engine) return;
   const uint32_t t0 = micros();
@@ -433,6 +483,7 @@ void pump() {
     p25_housekeeping(*g_p25, e, now);
   }
   if (g_ysf) ysf_step(*g_ysf, e, now);
+  if (g_dstar) dstar_step(*g_dstar, e, now);
 #if ORCSDR_NXDN_BENCH_VOICE
   discard_stale_nxdn(e);
   const auto synthesized = e.service(now, 3);
@@ -624,6 +675,14 @@ bool handle_command(const char* arg, bool authenticated, void (*write_line)(cons
   if (!*op || std::strcmp(op, "STATUS") == 0) {
     format_status(line, sizeof(line));
     write_line(line);
+    {
+      const auto d = dv_dstar::stats();
+      std::snprintf(line, sizeof(line), "RTL_DV_DSTAR_AUDIO played=%u muted=%u fec_corrections=%u synth_us_max=%u headers=%u header_failures=%u late=%u ends=%u losses=%u calls=%u events=%u voice=%u dropped=%u",
+                    unsigned(g_dstar_frames.load()), unsigned(g_dstar_muted.load()), unsigned(g_dstar_errors.load()), unsigned(g_dstar_synth_us.load()),
+                    unsigned(d.headers), unsigned(d.header_failures), unsigned(d.late_entries), unsigned(d.ends), unsigned(d.losses), unsigned(d.calls),
+                    unsigned(d.events), unsigned(d.voice_frames), unsigned(d.voice_dropped));
+      write_line(line);
+    }
     {
       const auto y = dv_ysf::stats();
       std::snprintf(line, sizeof(line), "RTL_DV_YSF_AUDIO played=%u repeated_bit_errors=%u synth_us_max=%u acq=%u frames=%u fich=%u calls=%u events=%u voice=%u dropped=%u",

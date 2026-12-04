@@ -209,6 +209,9 @@ inline void panel(Paint& p,const Snapshot& s,const PlotData& d,const UiState& u,
     if(run&&s.protocol==Protocol::ysf&&trusted_identity(s)) {          // callsigns, from CRC-valid blocks
       have=true;grp=false;std::snprintf(a,sizeof(a),"%s",s.ysf_source[0]?s.ysf_source:"UNKNOWN");
       std::snprintf(b,sizeof(b),"%s",s.ysf_destination[0]?s.ysf_destination:"UNKNOWN");}
+    if(run&&s.protocol==Protocol::dstar&&trusted_identity(s)&&s.dstar_header_valid) {   // callsigns, from the radio header
+      have=true;grp=false;std::snprintf(a,sizeof(a),"%s",s.dstar_my[0]?s.dstar_my:"UNKNOWN");
+      std::snprintf(b,sizeof(b),"%s",s.dstar_ur[0]?s.dstar_ur:"UNKNOWN");}
     p.fact("SOURCE",a,32,282,listening,have?kWhite:kMuted,90);p.fact(grp?"TG":"DEST",b,330,282,listening,have?kWhite:kMuted,66);
     // Directory hint: a suggestion from a local or imported list, never over-air evidence. Shown only for the tuned frequency in this epoch.
     const bool hint=d.directory_valid&&d.directory_epoch==d.epoch&&hz&&d.directory_hz==hz&&d.directory_source[0];

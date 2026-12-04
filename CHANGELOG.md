@@ -4,6 +4,11 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### D-STAR on the Tab5 (not yet proven over a cable or the air)
+- The Digital Voice dashboard has a D-STAR path: decoder mask 32 and plan token `dstar`, radio header callsigns and voice (new `ui/dv_dstar.cpp`, state and voice ring in PSRAM). CALL/IDENTITY, MY CALL / UR CALL and LAST HEARD show the header callsigns. Automatic detection does not include D-STAR. A transmission joined in the middle plays voice but shows no callsigns; slow data is not decoded.
+- Host: new `dv_dstar_tests`; `dv_replay` takes mask 32. Two externally encoded speech clips, resampled to the Tab5 stream layout, went through the Tab5 receive chain with no voice bit errors (267 of 267 and 388 of 388 frames).
+- Dev Tab5: built (about 212 KiB of the app partition free with the NXDN bench voice option, below the 256 KiB release guard) and flashed. Listening on noise the D-STAR receiver used about 34 % of one core. The first cabled transmission did not reach the receiver (level at noise throughout), cause not yet established, so no D-STAR reception on the device is claimed.
+
 ### D-STAR receiver and voice (host)
 - New `dstar::Receiver` in `components/orcsdr_digital_voice_rx`: 48 kS/s complex IQ to the CRC-checked radio header, on-air voice and slow-data bits, end of transmission, late entry from a data sync, and loss of signal; fixed memory (about 4.7 KB), no allocation. New offline tool `orcsdr_dstar_iq_cli`.
 - Host tests with the test's own modulator: offset to +/-2.5 kHz, 0.75 to 1.3 of nominal deviation, inverted polarity, +/-150 ppm bit clock, fractional timing and any chunk size decode without error; at 12 dB SNR (12.5 kHz) and above no voice bit errors, 24 in 250 frames at 8 dB; nothing from 60 s of noise. Pass in Release and ASan/UBSan.
