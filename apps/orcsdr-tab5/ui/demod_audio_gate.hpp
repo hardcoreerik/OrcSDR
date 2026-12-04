@@ -5,8 +5,9 @@
 
 namespace orcsdr {
 
-// Who may write the speaker batch. While another owner is exclusive the demodulators are turned away, and set(true, ...)
-// returns only once any write that had already been let in has finished, so the new owner has the batch to itself.
+// Who may write the speaker batch. While another owner is exclusive the demodulators are turned away. set(true, ...)
+// waits for any write that had already been let in; the owner touches the batch only once owned() says that write has
+// finished, also after a wait that gave up.
 class DemodAudioGate {
  public:
   bool enter() noexcept {                 // a demodulator before writing; pair a true result with leave()
@@ -20,17 +21,27 @@ class DemodAudioGate {
   // wait() should pause about a millisecond. False if a writer was still inside after `limit` waits.
   template <class Wait>
   bool set(bool exclusive, Wait wait, int limit = 100) noexcept {
+    drained_.store(false);
     exclusive_.store(exclusive);
     if (!exclusive) return true;
-    for (int waited = 0; writers_.load() != 0; ++waited) {
+    for (int waited = 0; !owned(); ++waited) {
       if (waited >= limit) return false;
       wait();
     }
     return true;
   }
 
+  // For the exclusive owner, before it writes or resets the batch: true once every write let in earlier has left.
+  bool owned() noexcept {
+    if (!exclusive_.load()) return false;
+    if (drained_.load()) return true;
+    if (writers_.load() != 0) return false;
+    drained_.store(true);                 // later entries are refused ones: they never touch the batch
+    return true;
+  }
+
  private:
-  std::atomic<bool> exclusive_{false};
+  std::atomic<bool> exclusive_{false}, drained_{false};
   std::atomic<unsigned> writers_{0};
 };
 

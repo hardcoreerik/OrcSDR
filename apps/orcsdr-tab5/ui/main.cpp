@@ -13334,9 +13334,12 @@ void open_digital_voice_dashboard() {
   app.go_home = [] { show_home(); };
   app.now_ms = [] { return static_cast<uint32_t>(millis()); };
   // Voice audio: speech leaves only through the existing speaker sink; the user's sound switch stays the master mute.
-  app.audio_out = [](const int16_t* pcm, size_t n) { queue_audio_samples_unfiltered(const_cast<int16_t*>(pcm), n); };
+  app.audio_out = [](const int16_t* pcm, size_t n) {
+    if (g_demod_audio_gate.owned()) queue_audio_samples_unfiltered(const_cast<int16_t*>(pcm), n);   // never beside a demodulator
+  };
 #if ORCSDR_NXDN_BENCH_VOICE
   app.discard_speaker_audio = [] {
+    if (!g_demod_audio_gate.owned()) return;   // nothing of ours is in the batch yet
     rtl_audio_play_count = 0;
     M5.Speaker.stop(0);   // voice owns channel 0; samples already in the I2S DMA queue (up to about 43 ms) still play
   };

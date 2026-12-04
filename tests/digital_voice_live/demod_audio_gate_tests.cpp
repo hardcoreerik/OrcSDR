@@ -42,7 +42,10 @@ void test_bounded_wait() {
   int waits = 0;
   REQUIRE(!gate.set(true, [&] { ++waits; }, 7));
   REQUIRE(waits == 7 && !gate.enter());
+  REQUIRE(!gate.owned());                     // gave up waiting: still not the owner's batch
   gate.leave();
+  REQUIRE(gate.owned() && !gate.enter() && gate.owned());
+  REQUIRE(gate.set(false, pause_1ms) && !gate.owned());
 }
 
 // A writer that is inside never overlaps the owner after set() has returned.
