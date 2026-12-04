@@ -14,6 +14,8 @@ enum class Result : uint8_t { none, changed, cancelled, submitted };
 // title/hint/unit are copied.
 void draw(int clear_top, uint16_t background, const char* title, const char* hint,
           const char* unit, const char* entry);
+// Repaints just the entry using the unit and hint from the open keypad.
+void show_entry(const char* entry);
 // Replaces the title line alone, for example to say why a value was refused. The entry and the keys are untouched.
 void show_title(const char* title, uint16_t color = 0x05FF);
 // Digits, '.', and backspace edit entry in place (and repaint the field);

@@ -1567,8 +1567,11 @@ Action handle_touch(int32_t x, int32_t y) {
     if (has_home_vfo() && hit(x, y, kHomeVfoX, kHomeVfoY, kHomeVfoW, kHomeVfoH)) {
       const auto hz = static_cast<unsigned long>(g_settings.home_vfo_frequency_hz);
       snprintf(g_entry, sizeof(g_entry), "%lu.%06lu", hz / 1000000ul, hz % 1000000ul);
-      g_entry_rejected = false;
-      draw_keypad();  // Prefill only; the shared TUNE action still confirms the retune.
+      freq_keypad::show_entry(g_entry);  // The shared TUNE action still confirms the retune.
+      if (g_entry_rejected) {
+        freq_keypad::show_title(kKeypadTitle);
+        g_entry_rejected = false;
+      }
       return Action::none;
     }
     const auto result = freq_keypad::handle_touch(x, y, g_entry, sizeof(g_entry));
