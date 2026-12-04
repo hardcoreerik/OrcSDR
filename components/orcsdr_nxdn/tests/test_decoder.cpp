@@ -81,6 +81,10 @@ void collect(const Event& e, void* user) noexcept {
     static_cast<std::vector<Event>*>(user)->push_back(e);
 }
 
+void collect_frame(const orcsdr::nxdn::FrameObservation& f, void* user) noexcept {
+    static_cast<std::vector<orcsdr::nxdn::FrameObservation>*>(user)->push_back(f);
+}
+
 bool test_mode(Mode mode) {
     const auto a=make_frame(41);
     const auto b=make_frame(12);
@@ -89,7 +93,20 @@ bool test_mode(Mode mode) {
     bits.insert(bits.end(),b.begin(),b.end());
     Decoder decoder(mode);
     std::vector<Event> found;
-    TEST(decoder.feed(bits.data(),bits.size(),collect,&found));
+    std::vector<orcsdr::nxdn::FrameObservation> frames;
+    TEST(decoder.feed(bits.data(),bits.size(),collect,&found,collect_frame,&frames));
+    TEST(frames.size()==2);
+    for (std::size_t i=0;i<frames.size();++i) {
+        const auto& f=frames[i];
+        const auto& e=found[i];
+        TEST(f.sacch_crc_valid && f.frame_start_dibit==e.frame_start_dibit);
+        TEST(f.ran==e.ran && f.structure==e.structure);
+        TEST(f.sacch_fragment_bits==e.sacch_fragment_bits);
+        TEST(f.sacch_viterbi_distance==e.sacch_viterbi_distance);
+        TEST(f.voice_mask==15);
+        for (std::size_t j=0;j<f.information_dibits.size();++j)
+            TEST(f.information_dibits[j]==f.voice_dibits[j/36][j%36]);
+    }
     TEST(found.size()==2);
     TEST(found[0].frame_start_dibit==37);
     TEST(found[1].frame_start_dibit==229);
@@ -127,7 +144,10 @@ bool test_mode(Mode mode) {
     // FEC-correct but deliberately incorrect CRC cannot produce RAN.
     auto badcrc=make_frame(41,true);
     Decoder crc_reject(mode);
-    TEST(crc_reject.feed(badcrc.data(),badcrc.size(),collect,&negative));
+    frames.clear();
+    TEST(crc_reject.feed(badcrc.data(),badcrc.size(),collect,&negative,collect_frame,&frames));
+    TEST(frames.size()==1 && !frames[0].sacch_crc_valid);
+    TEST(frames[0].ran==0 && frames[0].structure==0);
     TEST(negative.empty() && crc_reject.counters().sacch_rejected==1);
     // Invalid LICH parity disallows unverified SACCH identities.
     auto badlich=make_frame(41,false,true);
@@ -167,11 +187,54 @@ void feed_symbol(std::uint8_t d,void* arg) noexcept {
     auto* ctx=static_cast<StreamCtx*>(arg);
     (void)ctx->decoder->feed(&d,1,collect,ctx->events);
 }
+// Independent time-domain transmit fixture: rectangular symbol pulse
+// followed by a root-raised-cosine filter (TS 1-A 3.3/3.4).
+// Unlike the old rectangular 1800 Hz fixture, both rates use their actual
+// deviation. A 350 Hz carrier offset remains part of the regression.
+std::vector<orcsdr::nxdn::IQSample> shaped_nxdn_iq(Mode mode,
+        const std::vector<std::uint8_t>& dibits) {
+    constexpr double pi=3.14159265358979323846;
+    constexpr double alpha=0.2;
+    const unsigned sps=mode==Mode::nxdn48?20:10;
+    const double outer=mode==Mode::nxdn48?1050:2400;
+    const int span=8*static_cast<int>(sps);
+    std::vector<double> h(2*span+1);
+    double sum=0;
+    for(int i=-span;i<=span;++i){
+        const double t=double(i)/sps;
+        double v;
+        if(std::abs(t)<1e-9)v=1+alpha*(4/pi-1);
+        else if(std::abs(std::abs(t)-1/(4*alpha))<1e-9)
+            v=alpha/std::sqrt(2.0)*((1+2/pi)*std::sin(pi/(4*alpha))+
+                                     (1-2/pi)*std::cos(pi/(4*alpha)));
+        else v=(std::sin(pi*t*(1-alpha))+4*alpha*t*std::cos(pi*t*(1+alpha)))/
+               (pi*t*(1-16*alpha*alpha*t*t));
+        h[i+span]=v;sum+=v;
+    }
+    for(auto& v:h)v/=sum;
+    std::vector<double> rectangular(dibits.size()*sps);
+    constexpr double levels[]={1.0/3,1,-1.0/3,-1};
+    for(std::size_t i=0;i<rectangular.size();++i)
+        rectangular[i]=levels[dibits[i/sps]]*outer;
+    std::vector<orcsdr::nxdn::IQSample> iq(rectangular.size()+4800);
+    double phase=0;
+    for(std::size_t i=0;i<iq.size();++i){
+        double deviation=0;
+        for(int k=-span;k<=span;++k){
+            const auto j=static_cast<long long>(i)+k;
+            if(j>=0&&static_cast<std::size_t>(j)<rectangular.size())
+                deviation+=rectangular[static_cast<std::size_t>(j)]*h[k+span];
+        }
+        phase+=2*pi*(deviation+350)/48000;
+        iq[i]={static_cast<float>(std::cos(phase)),static_cast<float>(std::sin(phase))};
+    }
+    return iq;
+}
 bool test_iq(Mode mode) {
     using orcsdr::nxdn::IQSample;
     using orcsdr::nxdn::Frontend;
-    constexpr double pi=3.141592653589793;
-    std::vector<std::uint8_t> dibits(30,0);
+    std::vector<std::uint8_t> dibits;
+    for(unsigned i=0;i<120;++i)dibits.insert(dibits.end(),{1,1,3,3});
     for(unsigned i=0;i<8;i++) {
         auto f=make_frame(41);
         // Extend PN9 across the remaining 144 information dibits.
@@ -185,14 +248,7 @@ bool test_iq(Mode mode) {
         dibits.insert(dibits.end(),f.begin(),f.end());
     }
     const unsigned sps=mode==Mode::nxdn48?20:10;
-    std::vector<IQSample> iq(dibits.size()*sps);
-    double phase=0;
-    for(std::size_t i=0;i<iq.size();++i) {
-        std::uint8_t d=dibits[i/sps];
-        const double deviation=d==1?1800:(d==0?600:(d==2?-600:-1800));
-        phase+=2*pi*(deviation+350)/48000;
-        iq[i]={static_cast<float>(std::cos(phase)),static_cast<float>(std::sin(phase))};
-    }
+    const auto iq=shaped_nxdn_iq(mode,dibits);
     Frontend frontend(mode);Decoder decoder(mode);
     std::vector<Event> events;
     StreamCtx ctx{&decoder,&events};

@@ -5,8 +5,8 @@
 #include <cmath>
 #include <vector>
 std::vector<float> dv_test_nxdn_iq48(bool nxdn96, unsigned ran) {
-  constexpr double pi = 3.141592653589793;
-  std::vector<std::uint8_t> dibits(30, 0);
+  std::vector<std::uint8_t> dibits;
+  for(unsigned i=0;i<120;++i)dibits.insert(dibits.end(),{1,1,3,3});
   for (unsigned i = 0; i < 8; i++) {
     auto f = make_frame(static_cast<std::uint8_t>(ran));
     std::uint16_t pn = 0xe4;
@@ -18,15 +18,9 @@ std::vector<float> dv_test_nxdn_iq48(bool nxdn96, unsigned ran) {
     }
     dibits.insert(dibits.end(), f.begin(), f.end());
   }
-  const unsigned sps = nxdn96 ? 10 : 20;
-  std::vector<float> out(dibits.size() * sps * 2);
-  double phase = 0;
-  for (std::size_t i = 0; i < dibits.size() * sps; ++i) {
-    std::uint8_t d = dibits[i / sps];
-    const double deviation = d == 1 ? 1800 : (d == 0 ? 600 : (d == 2 ? -600 : -1800));
-    phase += 2 * pi * (deviation + 350) / 48000;
-    out[2 * i] = static_cast<float>(std::cos(phase));
-    out[2 * i + 1] = static_cast<float>(std::sin(phase));
-  }
+  const auto iq=shaped_nxdn_iq(nxdn96?Mode::nxdn96:Mode::nxdn48,dibits);
+  std::vector<float> out;
+  out.reserve(iq.size()*2);
+  for(const auto& sample:iq){out.push_back(sample.re);out.push_back(sample.im);}
   return out;
 }

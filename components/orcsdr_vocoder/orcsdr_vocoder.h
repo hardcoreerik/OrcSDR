@@ -13,6 +13,14 @@ typedef struct {
 enum orc_privacy { ORC_PRIVACY_UNKNOWN=0, ORC_PRIVACY_CLEAR=1, ORC_PRIVACY_PROTECTED=2 };
 typedef struct { int corrected; int total; char flags[64]; } orc_vocoder_result;
 void orc_vocoder_reset(orc_vocoder *v);
+// FEC-only extraction in the existing DMR AMBE72 wire ordering. No codec
+// state, allocation or audio. Caller owns validated clear-call qualification.
+// Returns 1 on accepted C0 and writes 49 unpacked bits (each 0 or 1).
+// On failure bits are zero; correction counters are optional and report FEC
+// distance, not total channel BER. NXDN compatibility requires conformance.
+int orc_vocoder_ambe72_parameters(const uint8_t wire[9], enum orc_privacy privacy,
+                                 uint8_t bits[49], int *corrected, int *total);
+
 // Nine MSB-first, on-air DMR bytes. Caller owns validated call/slot and privacy.
 // One context per stream; serialize calls (upstream mbelib uses rand()).
 // Returns 1 if processed, 0 if blocked/invalid. Output is always 160 samples when non-null.
