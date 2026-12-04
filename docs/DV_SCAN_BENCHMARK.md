@@ -46,7 +46,38 @@ rows only after running the same test signal into each.
   measurement. Detection probability and false hits against them are unmeasured.
 - Decoding is one channel at a time. Software that decodes every channel in its bandwidth at once will miss fewer calls.
 
-## Ways to improve, largest first (all unproven)
+## Neighbour-channel sensing prototype and the current quiet rule (host, 2026-12-04)
+
+`tests/digital_voice_live/dv_window_tests.cpp`, synthetic 4-level FSK in flat Gaussian noise, one 34 ms block per
+judgement, 300 trials per row, three noise levels (1, 3 and 8 LSB per component). SNR is in 12.5 kHz. The prototype
+(`ui/dv_window_sense.hpp`) is **not wired into the firmware**.
+
+| | Prototype, 7 dB margin | Prototype, 5 dB margin | Current quiet rule |
+|---|---|---|---|
+| Noise alone read as occupied | 0 % | 0 % (channel under test) | 0 % after the fix below; before it, 100 % at 8 LSB |
+| Signal always found from | 9 dB | 6 dB | 12 dB at 1 LSB, 3 dB at 3 LSB, 0 dB at 8 LSB |
+| At 6 dB | 18 to 72 % | 100 % | 0 % at 1 LSB, 100 % at 3 and 8 LSB |
+
+The current rule's sensitivity moves with the noise level; the prototype's does not. Where the noise level reads 7 or
+20 (the two higher gains) the current rule is the more sensitive one, so the prototype would need a margin near 5 dB, and
+that margin has to survive a real dongle's uneven noise floor before it counts.
+
+Retunes for one pass over empty spectrum (time at 623 ms per tune, calculated):
+
+| Channels | Prototype tunes | Prototype pass | Sequential pass |
+|---|---|---|---|
+| 800 at 12.5 kHz (10 MHz) | 70 | 44 s | 498 s |
+| 400 at 25 kHz (10 MHz) | 50 | 31 s | 249 s |
+
+That is 8 to 11 times fewer retunes, still well behind the DISCOVER pre-screen's 3.2 s, which changes the sample rate.
+Unmeasured: usable bandwidth of a 240 kS/s window (±100 kHz assumed), the DC spike, images, strong-signal splatter.
+
+**Defect found by this benchmark, fixed:** the quiet rule's noise floor was a whole-number average that rounded down, so
+it never rose unless a level was 16 or more above it. Where the noise level sat just over the starting floor (20 against
+12 here) no channel ever read quiet, and each empty channel took the full quick listen (about 1.2 s) instead of about
+0.6 s. Not yet known what noise level a Tab5 reports; the rule also stops learning above 35.
+
+## Ways to improve, largest first
 
 1. **Neighbour channels without retuning.** One settled 240 kS/s window holds about 14 channels of 12.5 kHz. Judge their
    energy from the same blocks and retune only past the window. Up to about 10 times fewer retunes on contiguous ranges.
