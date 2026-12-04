@@ -16,6 +16,7 @@
 #include "dv_bandplan.hpp"
 #include "dv_discovery_bridge.hpp"
 #include "dv_radio.hpp"
+#include "dv_rf_quiet.hpp"
 #include "dv_spectrum.hpp"
 #include "p25_decoder_core.hpp"
 #include "dv_names.hpp"
@@ -61,9 +62,7 @@ struct State {
   uint16_t non_dv_n = 0;
   bool visit_had_dv = false;
   uint32_t last_disc_hz = 0;
-  uint32_t mon_noise_milli = 18;           // rolling RF noise floor for fast RF-gated MONITOR / group-FOLLOW (~300 ms/quiet ch)
-  uint32_t scan_noise_milli = 14;          // conservative band-aware RF noise floor for fast quiet-channel skip in DISCOVER/SCAN
-  uint32_t scan_noise_hz = 0;
+  dv::RfQuiet rf_quiet;                    // noise floors for the fast RF-gated skip (dv_rf_quiet.hpp)
   uint32_t follow_group_hz[16]{};
   uint8_t follow_group_mask[16]{};
   uint8_t follow_group_n = 0;
@@ -1721,29 +1720,7 @@ void run_scanner(State& st) {
                           (now() - st.live_ctrl_since_ms >= 1500u);
   const bool fast_mon = (!st.disc_running && (st.plan_option == monitor_option(st) || (st.follow_on && st.follow_group_n > 1u)));
   const auto cur_ss = st.scanner.status();
-  if (fast_mon && cur_ss.state == dv::ScanState::sampling && rs.level_milli > 0u) {
-    if (!rs.candidate && rs.verified_ms == 0u && rs.level_milli < 60u) {
-      st.mon_noise_milli = (st.mon_noise_milli * 15u + rs.level_milli) / 16u;
-      if (st.mon_noise_milli < 8u) st.mon_noise_milli = 8u;
-    }
-    in.rf_quiet = (rs.level_milli <= st.mon_noise_milli + 6u);
-  } else if (!fast_mon && st.disc_phase == 0 && cur_ss.kind == dv::PlanKind::range &&
-             cur_ss.state == dv::ScanState::sampling && rs.level_milli > 0u) {
-    // Plain range sweep only (98% empty channels): never apply rf_quiet in wideband DISCOVER Phase 2,
-    // where every channel was already FFT-confirmed occupied and needs the full 3-protocol rotation!
-    const uint32_t hz = cur_ss.frequency_hz;
-    const uint32_t d_hz = (hz > st.scan_noise_hz) ? (hz - st.scan_noise_hz) : (st.scan_noise_hz - hz);
-    if (st.scan_noise_hz == 0u || d_hz > 10000000u) {
-      st.scan_noise_milli = 12u;
-      st.scan_noise_hz = hz;
-    }
-    if (!rs.candidate && rs.verified_ms == 0u && rs.level_milli < 35u) {
-      st.scan_noise_milli = (st.scan_noise_milli * 15u + rs.level_milli) / 16u;
-      if (st.scan_noise_milli < 6u) st.scan_noise_milli = 6u;
-      st.scan_noise_hz = hz;
-    }
-    in.rf_quiet = (rs.level_milli <= st.scan_noise_milli + 3u);
-  }
+  in.rf_quiet = st.rf_quiet.judge(cur_ss, rs, fast_mon, st.disc_phase == 0);
   const dv::ScanStep step = st.scanner.service(now(), in);
   if (step.tune) {
     if (st.disc_phase == 2 && st.last_disc_hz != 0) note_disc_leave(st, st.last_disc_hz, st.visit_had_dv);

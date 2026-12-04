@@ -11,6 +11,7 @@
 
 #include "dv_channelizer.hpp"
 #include "dv_radio.hpp"
+#include "dv_rf_quiet.hpp"
 #include "dv_scanner.hpp"
 
 std::vector<float> dv_test_dmr_iq48();
@@ -495,6 +496,93 @@ void test_discover_quick_ms_and_control_ready() {
     CHECK(fm.status().index == 1 && fm.status().quick_skips == 1);
   }
 }
+// The app's scan loop with the real radio, scanner and quiet judgement: a 34 ms IQ block (16 KB at 240 kS/s) from the
+// tuned channel, the loop serviced every 10 ms. Quiet channels carry a few LSB of noise; `loud_hz` carries a strong one.
+struct SweepRun {
+  uint32_t visits = 0, unheard = 0, longest_ms = 0, shortest_ms = 0xffffffffu, total_ms = 0, passes = 0;
+  uint32_t loud_visits = 0, loud_shortest_ms = 0xffffffffu, quiet_level = 0;
+};
+SweepRun run_sweep(dv::Scanner& scan, bool monitor, uint32_t run_ms, uint32_t loud_hz) {
+  install_hooks(); g_ready = true; g_accept = true; g_lost = 0; g_now = 100000;
+  CHECK(dv_radio::start());
+  std::mt19937 rng(7);
+  std::vector<uint8_t> quiet(16384), loud(16384);
+  for (auto& v : quiet) v = static_cast<uint8_t>(125 + rng() % 6);
+  for (size_t n = 0; n < loud.size() / 2; ++n) {   // a tone at the channel offset
+    const double ph = 2 * M_PI * 61000.0 * static_cast<double>(n) / 240000.0;
+    loud[2 * n] = static_cast<uint8_t>(std::lround(127.5 + 60 * std::cos(ph)));
+    loud[2 * n + 1] = static_cast<uint8_t>(std::lround(127.5 + 60 * std::sin(ph)));
+  }
+  dv::RfQuiet judge;
+  SweepRun r;
+  dv::ScanInputs in;
+  in.receiver_ready = true;
+  CHECK(scan.start(g_now));
+  uint32_t tuned_at = 0, blocks_at_tune = 0, hz = 0;
+  const uint32_t from = g_now;
+  while (g_now - from < run_ms) {
+    ++g_now;
+    if (g_now % 34 == 0 && hz != 0) {
+      dv_radio::offer_iq((hz == loud_hz ? loud : quiet).data(), quiet.size(), 240000);
+      const auto s = dv_radio::status();
+      if (hz != loud_hz && s.blocks > blocks_at_tune) r.quiet_level = s.level_milli;
+    }
+    if (g_now % 10 != 0) continue;
+    const auto rs = dv_radio::status();
+    in.verified_ms = rs.verified_ms; in.identity_ms = rs.identity_ms; in.candidate = rs.candidate;
+    in.rf_quiet = judge.judge(scan.status(), rs, monitor, true);
+    const dv::ScanStep step = scan.service(g_now, in);
+    if (!step.tune) continue;
+    if (hz != 0) {
+      const uint32_t ms = g_now - tuned_at;
+      ++r.visits; r.total_ms += ms;
+      if (rs.blocks == blocks_at_tune) ++r.unheard;
+      if (ms > r.longest_ms) r.longest_ms = ms;
+      if (ms < r.shortest_ms) r.shortest_ms = ms;
+      if (hz == loud_hz) { ++r.loud_visits; if (ms < r.loud_shortest_ms) r.loud_shortest_ms = ms; }
+    }
+    const bool ok = dv_radio::tune_channel(step.tune_hz);
+    scan.retune_result(ok, g_now);
+    CHECK(ok);
+    hz = step.tune_hz; tuned_at = g_now; blocks_at_tune = dv_radio::status().blocks;
+  }
+  r.passes = scan.status().passes;
+  drain();
+  dv_radio::stop();
+  return r;
+}
+
+// A quiet channel may only be judged quiet from its own IQ: the radio discards every block for 600 ms after a tune, longer
+// than the scanner's 250 ms (range) or 200 ms (MONITOR) settle, so the level on hand then belongs to an earlier channel.
+void test_quiet_skip_needs_this_channels_iq() {
+  constexpr uint32_t kBase = 915000000u, kStep = 25000u, kChannels = 8;
+  for (const bool monitor : {false, true}) {
+    for (const uint32_t loud_hz : {0u, kBase + 3 * kStep}) {
+      dv::Scanner s;
+      if (monitor) {
+        uint32_t plan[kChannels];
+        for (uint32_t i = 0; i < kChannels; ++i) plan[i] = kBase + i * kStep;
+        CHECK(s.set_plan(plan, kChannels));
+        s.set_settle_ms(200); s.set_quick_lists(true); s.set_quick_ms(600);   // as apply_plan_option() sets MONITOR
+      } else {
+        CHECK(s.set_range(kBase, kStep, kChannels));
+        s.set_settle_ms(250); s.set_quick_ms(950);                            // as apply_plan_option() sets a range
+      }
+      s.set_dwell_ms(1500);
+      const SweepRun r = run_sweep(s, monitor, 30000, loud_hz);
+      std::printf("quiet skip (%s%s): level=%u visits=%u unheard=%u passes=%u per_channel_ms avg=%u min=%u max=%u loud_min=%u\n",
+                  monitor ? "monitor" : "range", loud_hz ? ", one carrier" : ", all quiet", r.quiet_level, r.visits, r.unheard,
+                  r.passes, r.visits ? r.total_ms / r.visits : 0, r.shortest_ms, r.longest_ms, r.loud_visits ? r.loud_shortest_ms : 0);
+      CHECK(r.visits >= kChannels);
+      CHECK(r.unheard == 0);                       // no channel is left before one of its blocks was processed
+      CHECK(r.quiet_level > 0 && r.passes >= 3);
+      // Still a fast skip: once the radio has settled (600 ms) the first block decides (34 ms) at the next service (10 ms).
+      CHECK(r.total_ms / r.visits < 750);
+      if (loud_hz) CHECK(r.loud_visits >= 3 && r.loud_shortest_ms >= (monitor ? 800u : 1200u));   // a carrier gets its listening time
+      else CHECK(r.longest_ms < 750);
+    }
+  }
+}
 }  // namespace
 
 int main() {
@@ -511,6 +599,7 @@ int main() {
   test_nxdn_end_to_end(true);
   test_noise_no_false_identity();
   test_no_receiver_and_restart();
+  test_quiet_skip_needs_this_channels_iq();
   std::puts("PASS digital voice live chain (synthetic IQ)");
   return 0;
 }
