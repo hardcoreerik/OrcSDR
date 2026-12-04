@@ -4,10 +4,13 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
-### D-STAR on the Tab5 (not yet proven over a cable or the air)
+### D-STAR on the Tab5
 - The Digital Voice dashboard has a D-STAR path: decoder mask 32 and plan token `dstar`, radio header callsigns and voice (new `ui/dv_dstar.cpp`, state and voice ring in PSRAM). CALL/IDENTITY, MY CALL / UR CALL and LAST HEARD show the header callsigns. Automatic detection does not include D-STAR. A transmission joined in the middle plays voice but shows no callsigns; slow data is not decoded.
 - Host: new `dv_dstar_tests`; `dv_replay` takes mask 32. Two externally encoded speech clips, resampled to the Tab5 stream layout, went through the Tab5 receive chain with no voice bit errors (267 of 267 and 388 of 388 frames).
-- Dev Tab5: built (about 212 KiB of the app partition free with the NXDN bench voice option, below the 256 KiB release guard) and flashed. Listening on noise the D-STAR receiver used about 34 % of one core. The first cabled transmission did not reach the receiver (level at noise throughout), cause not yet established, so no D-STAR reception on the device is claimed.
+- Dev Tab5: built (about 212 KiB of the app partition free with the NXDN bench voice option, below the 256 KiB release guard) and flashed.
+- Dev Tab5, cabled (Pluto, 915 MHz, 60 dB plus a 30 dB pad into the Tab5's dongle, about -77 dBm estimated, external-encoder speech), 20 s: 4 headers of 4 transmissions, callsigns on screen, 864 voice frames to the speaker with no FEC corrections in the vocoder and none dropped; 41 of them were muted as noise where the transmitter stopped inside the fourth call, which ended as a loss of signal. The D-STAR receiver used about 34 % of one core; the slowest voice frame took 7.7 ms to synthesize.
+- `tools/dmr_pluto/pluto_tx.py` now pads the transmit buffer to a multiple of 8 samples. Two D-STAR runs with other lengths put nothing on the cable while the board reported success; the padded run was received. The System Fusion buffer had been a multiple of 8 by chance.
+- **Not proven:** no live RF from a D-STAR radio, no sensitivity figure, one unit and one dongle, no slow-data decoding.
 
 ### D-STAR receiver and voice (host)
 - New `dstar::Receiver` in `components/orcsdr_digital_voice_rx`: 48 kS/s complex IQ to the CRC-checked radio header, on-air voice and slow-data bits, end of transmission, late entry from a data sync, and loss of signal; fixed memory (about 4.7 KB), no allocation. New offline tool `orcsdr_dstar_iq_cli`.

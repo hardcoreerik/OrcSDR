@@ -35,6 +35,8 @@ def build_buffer(baseband48, offset_hz, gap_s=1.0, level=0.5, fs=FS):
     n = np.arange(len(x))
     x = x * np.exp(2j * np.pi * offset_hz * n / fs).astype(np.complex64)
     x = np.concatenate([x, np.zeros(int(gap_s * fs), np.complex64)])     # a quiet gap between calls
+    # A length that is not a multiple of 8 samples played nothing on the lab board while reporting success; pad the gap.
+    x = np.concatenate([x, np.zeros(-len(x) % 8, np.complex64)])
     iq = np.empty(2 * len(x), np.int16)
     iq[0::2] = np.round(x.real * level * 32767); iq[1::2] = np.round(x.imag * level * 32767)   # TX full scale is +-32767
     return iq
