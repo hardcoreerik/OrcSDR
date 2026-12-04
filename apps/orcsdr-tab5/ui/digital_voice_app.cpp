@@ -199,6 +199,9 @@ void free_state() {
 void start_voice_service() {
   dv_voice_service::Hooks h;
   h.audio_out = g_hooks.audio_out;
+#if ORCSDR_NXDN_BENCH_VOICE
+  h.discard_speaker_audio = g_hooks.discard_speaker_audio;
+#endif
   h.audio_allowed = g_hooks.audio_allowed;
   h.audio_path_ready = g_hooks.audio_path_ready;
   h.set_exclusive = g_hooks.audio_exclusive;

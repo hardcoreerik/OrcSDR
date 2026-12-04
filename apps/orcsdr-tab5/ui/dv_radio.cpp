@@ -12,6 +12,9 @@
 #include "orcsdr_dmr/d1_call.hpp"
 #include "orcsdr_nxdn/decoder.hpp"
 #include "dv_p25.hpp"
+#if ORCSDR_NXDN_BENCH_VOICE
+#include "voice_gate.hpp"
+#endif
 #include "orcsdr_nxdn/frontend.hpp"
 
 #if defined(ESP_PLATFORM)
@@ -42,6 +45,10 @@ static_assert((kSampleRing & (kSampleRing - 1)) == 0, "ring size must be a power
 // after measuring again.
 constexpr bool kDecodersInInternalRam = false;
 struct Decoders {
+#if ORCSDR_NXDN_BENCH_VOICE
+  nxdn::voice::Gate voice_gate;
+  uint32_t stream_epoch = 0, listen_epoch = 0, gate_call = 0;
+#endif
   dmr1::Receiver dmr;
   dmr::d1::CallManager calls;   // privacy / identity / continuity gate between D1 voice groups and the voice task
   nxdn::CompactFrontend f48{nxdn::Mode::nxdn48, 24000.0};   // fed through dec2 (half rate): NXDN48 at 48 kS/s exceeds one core
@@ -112,6 +119,12 @@ std::atomic<bool> g_voice_queue_on{false};
 std::atomic<uint32_t> g_voice_readers{0};      // pop_voice() calls in flight: stop() waits for them before freeing the queue
 std::atomic<bool> g_state_stopping{false};
 uint32_t g_call_serial = 0;
+#if ORCSDR_NXDN_BENCH_VOICE
+// The DSP publishes the stream epoch with its ring discard position. A worker
+// finishing an older chunk cannot relabel it with a newly selected channel.
+std::atomic<uint32_t> g_reset_epoch{0}, g_nx_call{0}, g_nx_listen{0};
+std::atomic<uint32_t> g_nx_qualified{0}, g_nx_queued{0}, g_nx_dropped{0};
+#endif
 // Snapshot of decoder-owned voice counters, published by the decode side (the worker) for any reader thread.
 std::atomic<uint32_t> g_vs[16];
 std::atomic<uint8_t> g_vpriv[3], g_vactive[3];
@@ -184,6 +197,9 @@ void push_voice(const VoiceMsg& m) {
   const uint32_t tail = g_vring_tail.load(std::memory_order_acquire);
   if (head - tail >= kVoiceRing) {
     g_voice_dropped.fetch_add(1, std::memory_order_relaxed);
+#if ORCSDR_NXDN_BENCH_VOICE
+    if (m.nxdn_words) { g_nx_dropped += m.nxdn_words; return; }
+#endif
     if (m.kind == VoiceKind::group) g_voice_pending_lost.fetch_add(1u + m.lost_superframes, std::memory_order_relaxed);
     return;
   }
@@ -191,6 +207,10 @@ void push_voice(const VoiceMsg& m) {
   slot = m;
   slot.t_ms = now();
   slot.frequency_hz = g_channel_hz.load(std::memory_order_relaxed);
+#if ORCSDR_NXDN_BENCH_VOICE
+  if (m.nxdn_words) g_nx_queued += m.nxdn_words;
+  else
+#endif
   if (m.kind == VoiceKind::group) {
     const uint32_t extra = g_voice_pending_lost.exchange(0, std::memory_order_relaxed);
     slot.lost_superframes = static_cast<uint16_t>(slot.lost_superframes + extra);
@@ -289,13 +309,43 @@ void on_nxdn_event(const nxdn::Event& ev, void*) noexcept {
   (is96 ? g_n96_valid : g_n48_valid).fetch_add(1, std::memory_order_relaxed);
   push(e);
 }
-void on_nxdn_frame_48(const nxdn::FrameObservation&, void*) noexcept { g_n48_frames.fetch_add(1, std::memory_order_relaxed); }
-void on_nxdn_frame_96(const nxdn::FrameObservation&, void*) noexcept { g_n96_frames.fetch_add(1, std::memory_order_relaxed); }
+void on_nxdn_frame(const nxdn::FrameObservation& obs, void*) noexcept {
+  const bool wide = obs.mode == nxdn::Mode::nxdn96;
+  (wide ? g_n96_frames : g_n48_frames).fetch_add(1, std::memory_order_relaxed);
+#if ORCSDR_NXDN_BENCH_VOICE
+  auto& dec = *g_state->dec;
+  if (g_mask.load() != (wide ? kMaskNxdn96 : kMaskNxdn48) ||
+      dec.stream_epoch != g_epoch.load() || g_apply_pending.load()) return;
+  const auto listen = g_nx_listen.load();
+  if (listen != dec.listen_epoch) {
+    dec.voice_gate.reset();
+    dec.listen_epoch = listen;
+  }
+  const auto q = dec.voice_gate.consume(obs, dec.stream_epoch);
+  if (q.call_epoch != dec.gate_call) {
+    dec.gate_call = q.call_epoch;
+    ++g_nx_call;
+  }
+  if (!q.count || q.call.privacy != nxdn::voice::Privacy::clear) return;
+  g_nx_qualified += q.count;
+  VoiceMsg m;
+  m.kind = VoiceKind::group;
+  m.slot = 1;
+  m.nxdn_words = q.count;
+  m.stream_epoch = dec.stream_epoch;
+  m.listen_epoch = listen;
+  m.call_serial = g_nx_call.load();
+  static_assert(sizeof(q.frames) <= sizeof(m.payload));
+  for (unsigned i = 0; i < q.count; ++i)
+    std::copy(q.frames[i].begin(), q.frames[i].end(), m.payload + 9 * i);
+  push_voice(m);
+#endif
+}
 void on_dibit_48(std::uint8_t d, void*) noexcept {
-  (void)g_state->dec->d48.feed(&d, 1, on_nxdn_event, nullptr, on_nxdn_frame_48, nullptr);
+  (void)g_state->dec->d48.feed(&d, 1, on_nxdn_event, nullptr, on_nxdn_frame, nullptr);
 }
 void on_dibit_96(std::uint8_t d, void*) noexcept {
-  (void)g_state->dec->d96.feed(&d, 1, on_nxdn_event, nullptr, on_nxdn_frame_96, nullptr);
+  (void)g_state->dec->d96.feed(&d, 1, on_nxdn_event, nullptr, on_nxdn_frame, nullptr);
 }
 
 void publish_diag(const SignalDiag& d) {
@@ -307,6 +357,11 @@ void publish_diag(const SignalDiag& d) {
 
 void reset_channelizer() { g_state->channelizer.reset(); }
 void reset_decoders() {
+#if ORCSDR_NXDN_BENCH_VOICE
+  g_state->dec->voice_gate.reset();
+  g_state->dec->stream_epoch = g_reset_epoch.load();
+  ++g_nx_call;
+#endif
   dv_p25::reset(now());                            // idle unless the P25 decoder is in the mask
   g_state->dec->dmr.reset();
   g_state->dec->calls.reset();
@@ -690,6 +745,9 @@ void stop() {
 bool running() { return g_running.load(std::memory_order_acquire); }
 void request_decoder_reset() {
   if (!g_state) return;
+#if ORCSDR_NXDN_BENCH_VOICE
+  g_reset_epoch.store(++g_epoch);
+#endif
   if (g_worker_on.load(std::memory_order_relaxed)) {
     g_reset_pos.store(g_ring_w.load(std::memory_order_relaxed), std::memory_order_release);
     g_reset_gen.fetch_add(1, std::memory_order_acq_rel);
@@ -697,7 +755,18 @@ void request_decoder_reset() {
     reset_decoders();
   }
 }
-void set_protocol_mask(uint8_t mask) { g_mask.store(mask & kMaskAll, std::memory_order_relaxed); }
+void set_protocol_mask(uint8_t mask) {
+  mask &= kMaskAll;
+  const auto previous = g_mask.exchange(mask);
+#if ORCSDR_NXDN_BENCH_VOICE
+  if (previous != mask && ((mask | previous) & (kMaskNxdn48 | kMaskNxdn96))) {
+    ++g_epoch;
+    g_apply_pending.store(true);
+  }
+#else
+  (void)previous;
+#endif
+}
 P25Stats p25_stats() { return {g_us_p25.load(std::memory_order_relaxed), g_smp_p25.load(std::memory_order_relaxed)}; }
 
 bool tune_channel(uint32_t channel_hz) {
@@ -721,6 +790,15 @@ bool tune_channel(uint32_t channel_hz) {
 }
 
 void service() {}
+
+#if ORCSDR_NXDN_BENCH_VOICE
+bool nxdn_current(const VoiceMsg& m) {
+  return running() && m.stream_epoch == g_epoch.load() && m.call_serial == g_nx_call.load() &&
+         m.listen_epoch == g_nx_listen.load() && !g_apply_pending.load();
+}
+void fence_nxdn_listening() { ++g_nx_listen; }
+NxdnCounts nxdn_counts() { return {g_nx_qualified.load(), g_nx_queued.load(), g_nx_dropped.load()}; }
+#endif
 
 bool pop_voice(VoiceMsg* out) {
   // The voice task may call this while the UI task stops the receiver and frees the state: register as a reader first.
@@ -804,6 +882,9 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
   if (gap) g_gaps.fetch_add(1, std::memory_order_relaxed);
   const bool worker = g_worker_on.load(std::memory_order_relaxed);
   auto request_decoder_reset = [&]() {
+#if ORCSDR_NXDN_BENCH_VOICE
+    g_reset_epoch.store(g_epoch.load());
+#endif
     if (worker) {
       g_reset_pos.store(g_ring_w.load(std::memory_order_relaxed), std::memory_order_release);   // drop everything queued
       g_reset_gen.fetch_add(1, std::memory_order_acq_rel);
@@ -835,8 +916,8 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
       const uint32_t used = w - g_ring_r.load(std::memory_order_acquire);
       if (used + n > kSampleRing) {                 // the worker fell behind: drop, never wait, never decode stale data
         g_ring_drops.fetch_add(1, std::memory_order_relaxed);
-        request_decoder_reset();
         g_epoch.fetch_add(1, std::memory_order_relaxed);
+        request_decoder_reset();
       } else {
         for (size_t i = 0; i < n; ++i) g_ring[(w + i) & (kSampleRing - 1)] = st.out[i];
         g_ring_w.store(w + static_cast<uint32_t>(n), std::memory_order_release);

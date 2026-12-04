@@ -122,6 +122,9 @@ public:
   // Synthesize up to max_frames of the pending group. Returns the frames done. busy() is true while a group is pending.
   size_t service(uint32_t now_ms, size_t max_frames);
   bool busy() const { return pending_active_; }
+#if ORCSDR_NXDN_BENCH_VOICE
+  const dv_radio::VoiceMsg* nxdn_playout() const { return pending_.nxdn_words ? &pending_ : nullptr; }
+#endif
   // P25 (and any other single stream decoded outside the engine): one frame of 8 kHz speech from a vocoder that is not ours. It goes through
   // the same leveler (speech AGC, user gain), resampler and playout ring as DMR speech, voiced on slot 1. call identifies the call: a new
   // value resets the speech filters and the AGC. note_protected_stream() records withheld audio (encrypted P25).

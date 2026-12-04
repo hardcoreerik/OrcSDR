@@ -42,6 +42,22 @@ dv_speech_rec::Recorder* g_rec = nullptr;
 uint32_t g_last_pull_ms = 0, g_pumps = 0, g_max_pump_us = 0, g_last_anchor_ms = 0, g_last_qualified_ms = 0;
 uint32_t g_prev_anchors = 0, g_prev_qualified = 0;
 bool g_exclusive = false;
+#if ORCSDR_NXDN_BENCH_VOICE
+std::atomic<uint32_t> g_nx_synth{0}, g_nx_pcm{0}, g_nx_fenced_pcm{0};
+bool g_last_allowed = false, g_nx_at_speaker = false;
+void discard_nxdn_speaker() {
+  if (g_nx_at_speaker && g_hooks.discard_speaker_audio) g_hooks.discard_speaker_audio();
+  g_nx_at_speaker = false;
+}
+void discard_stale_nxdn(Engine& e) {
+  const auto* batch = e.nxdn_playout();
+  if (batch && !dv_radio::nxdn_current(*batch)) {
+    g_nx_fenced_pcm += e.buffered_samples();
+    discard_nxdn_speaker();
+    e.reset_stream();
+  }
+}
+#endif
 
 // Seqlock: one writer (the pump), any number of readers.
 std::atomic<uint32_t> g_seq{0};
@@ -141,13 +157,29 @@ void task_main(void*) {
 void install(const Hooks& hooks) { g_hooks = hooks; }
 bool running() { return g_running.load(std::memory_order_acquire); }
 bool enabled() { return g_enabled.load(std::memory_order_relaxed); }
-void set_enabled(bool on) { g_enabled.store(on, std::memory_order_relaxed); }
-void set_listen(dv_voice::Listen l) { g_listen_req.store(static_cast<uint8_t>(l), std::memory_order_release); }
+void set_enabled(bool on) {
+#if ORCSDR_NXDN_BENCH_VOICE
+  if (g_enabled.exchange(on) != on) dv_radio::fence_nxdn_listening();
+#else
+  g_enabled.store(on, std::memory_order_relaxed);
+#endif
+}
+void set_listen(dv_voice::Listen l) {
+#if ORCSDR_NXDN_BENCH_VOICE
+  dv_radio::fence_nxdn_listening();
+#endif
+  g_listen_req.store(static_cast<uint8_t>(l), std::memory_order_release);
+}
 void set_agc(bool on) { g_agc_on.store(on, std::memory_order_relaxed); g_agc_req.store(on ? 1 : 0, std::memory_order_release); }
 bool agc() { return g_agc_on.load(std::memory_order_relaxed); }
 void set_gain(float g) { const uint32_t x = static_cast<uint32_t>((g < 0.25f ? 0.25f : g > 16.0f ? 16.0f : g) * 100.0f + 0.5f); g_gain_x100.store(x, std::memory_order_relaxed); g_gain_req.store(x, std::memory_order_release); }
 float gain() { return static_cast<float>(g_gain_x100.load(std::memory_order_relaxed)) / 100.0f; }
-void reset() { g_reset_req.store(true, std::memory_order_release); }
+void reset() {
+#if ORCSDR_NXDN_BENCH_VOICE
+  dv_radio::fence_nxdn_listening();
+#endif
+  g_reset_req.store(true, std::memory_order_release);
+}
 void note_p25_call(uint32_t tg, uint32_t src) { g_p25_tg.store(tg, std::memory_order_relaxed); g_p25_src.store(src, std::memory_order_relaxed); }
 void set_buffer_ms(uint32_t ms) { g_buffer_req.store(ms, std::memory_order_release); }
 bool play_tone(uint32_t ms) {
@@ -194,6 +226,10 @@ bool start() {
   g_listen_req.store(0xff);
   g_reset_req.store(false);
   g_tone_ms.store(0);
+#if ORCSDR_NXDN_BENCH_VOICE
+  dv_radio::fence_nxdn_listening();
+  g_last_allowed = g_hooks.audio_allowed ? g_hooks.audio_allowed() : true;
+#endif
   dv_radio::set_voice_queue_enabled(true);
   if (g_hooks.set_exclusive) { g_hooks.set_exclusive(true); g_exclusive = true; }
   g_running.store(true, std::memory_order_release);
@@ -213,6 +249,9 @@ void stop() {
     if (g_hooks.join) g_hooks.join();
     g_task_on.store(false);
   }
+#if ORCSDR_NXDN_BENCH_VOICE
+  discard_nxdn_speaker();
+#endif
   dv_radio::set_voice_queue_enabled(false);
   if (g_exclusive && g_hooks.set_exclusive) g_hooks.set_exclusive(false);
   g_exclusive = false;
@@ -282,6 +321,9 @@ void pump() {
   const uint32_t t0 = micros();
   const uint32_t now = now_ms();
   Engine& e = *g_engine;
+#if ORCSDR_NXDN_BENCH_VOICE
+  discard_stale_nxdn(e);
+#endif
   const uint8_t lr = g_listen_req.exchange(0xff, std::memory_order_acq_rel);
   if (lr <= 3) e.set_listen(static_cast<dv_voice::Listen>(lr));
   if (g_reset_req.exchange(false, std::memory_order_acq_rel)) e.reset_stream();
@@ -302,6 +344,13 @@ void pump() {
     g_rec->service(now);
   }
   const bool allowed = g_hooks.audio_allowed ? g_hooks.audio_allowed() : true;
+#if ORCSDR_NXDN_BENCH_VOICE
+  if (allowed != g_last_allowed) {
+    dv_radio::fence_nxdn_listening();
+    g_last_allowed = allowed;
+  }
+  discard_stale_nxdn(e);
+#endif
   e.set_muted(!allowed);
   const uint32_t tone_ms = g_tone_ms.exchange(0, std::memory_order_acq_rel);
   if (tone_ms) {
@@ -313,13 +362,28 @@ void pump() {
     }
   }
   dv_radio::VoiceMsg m;
-  for (int n = 0; n < 8 && dv_radio::pop_voice(&m); ++n) e.handle(m, now, true);
+  for (int n = 0; n < 8; ++n) {
+#if ORCSDR_NXDN_BENCH_VOICE
+    if (e.busy() && e.nxdn_playout()) break;   // preserve the tail for the next codec slice
+#endif
+    if (!dv_radio::pop_voice(&m)) break;
+#if ORCSDR_NXDN_BENCH_VOICE
+    if (m.nxdn_words && !dv_radio::nxdn_current(m)) continue;
+#endif
+    e.handle(m, now, true);
+  }
   if (g_p25) {
     dv_p25::VoiceMsg pm;
     for (int n = 0; n < 6 && dv_p25::pop_voice(&pm); ++n) p25_frame(*g_p25, e, pm, now);
     p25_housekeeping(*g_p25, e, now);
   }
-  (void)e.service(now, 3);                    // about 20 ms of codec work per step: the speaker keeps being fed in between
+#if ORCSDR_NXDN_BENCH_VOICE
+  discard_stale_nxdn(e);
+  const auto synthesized = e.service(now, 3);
+  if (e.nxdn_playout()) g_nx_synth += synthesized;
+#else
+  (void)e.service(now, 3);
+#endif
   // Real-time playout: ask for exactly the samples that elapsed since the last step (no catch-up burst after a stall).
   uint32_t dt = now - g_last_pull_ms;
   g_last_pull_ms = now;
@@ -330,7 +394,23 @@ void pump() {
     int16_t buf[960];
     const size_t want = due < 960 ? due : 960;
     const size_t got = e.pull(buf, want, now);
-    if (got && allowed && ready && g_hooks.audio_out) g_hooks.audio_out(buf, got);
+    if (got && allowed && ready && g_hooks.audio_out) {
+#if ORCSDR_NXDN_BENCH_VOICE
+      if (const auto* batch = e.nxdn_playout()) {
+        if (!dv_radio::nxdn_current(*batch)) {
+          g_nx_fenced_pcm += got + e.buffered_samples();
+          discard_nxdn_speaker();
+          e.reset_stream();
+          break;
+        }
+        g_nx_pcm += got;
+        g_nx_at_speaker = true;
+      } else {
+        g_nx_at_speaker = false;
+      }
+#endif
+      g_hooks.audio_out(buf, got);
+    }
     if (got < want) break;
     due -= got;
   }
@@ -351,6 +431,10 @@ Published snapshot() {
   out.running = running();
   return out;
 }
+
+#if ORCSDR_NXDN_BENCH_VOICE
+uint32_t nxdn_fenced_samples() { return g_nx_fenced_pcm.load(); }
+#endif
 
 void format_status(char* out, size_t size) {
   auto U = [](uint32_t v) { return static_cast<unsigned>(v); };
@@ -484,6 +568,13 @@ bool handle_command(const char* arg, bool authenticated, void (*write_line)(cons
   if (!*op || std::strcmp(op, "STATUS") == 0) {
     format_status(line, sizeof(line));
     write_line(line);
+#if ORCSDR_NXDN_BENCH_VOICE
+    const auto nx = dv_radio::nxdn_counts();
+    std::snprintf(line, sizeof(line), "RTL_DV_NXDN_AUDIO qualified=%u queued=%u dropped=%u synth=%u sink_samples=%u fenced_samples=%u",
+                  unsigned(nx.qualified), unsigned(nx.queued), unsigned(nx.dropped),
+                  unsigned(g_nx_synth.load()), unsigned(g_nx_pcm.load()), unsigned(g_nx_fenced_pcm.load()));
+    write_line(line);
+#endif
     return true;
   }
   if (!authenticated) { write_line("RTL_DV_AUDIO_ERROR auth_required"); return true; }

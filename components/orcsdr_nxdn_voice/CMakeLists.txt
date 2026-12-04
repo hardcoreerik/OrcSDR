@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-# Host-only until the phase gates are passed. Never pull this into firmware.
+# The Tab5 main component selects these sources only for NXDN bench builds.
 if(COMMAND idf_component_register)
     idf_component_register()
     return()

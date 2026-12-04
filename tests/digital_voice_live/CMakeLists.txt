@@ -14,7 +14,11 @@ add_library(dv_live STATIC
   ${DMR}/d1_integration/src/d1_bridge.cpp ${DMR}/d1_frontend/src/frontend.cpp
   ${DMR}/d1_protocol/src/d1.cpp ${DMR}/d1_protocol/src/d1_call.cpp ${DMR}/src/d0.cpp
   ${NXDN}/src/decoder.cpp ${NXDN}/src/frontend.cpp)
-target_include_directories(dv_live PUBLIC ${UI}
+target_compile_definitions(dv_live PUBLIC ORCSDR_NXDN_BENCH_VOICE=1)
+target_sources(dv_live PRIVATE
+  ${ROOT}/components/orcsdr_nxdn_voice/src/voice_gate.cpp
+  ${ROOT}/components/orcsdr_nxdn_voice/src/facch1.cpp)
+target_include_directories(dv_live PUBLIC ${ROOT}/components/orcsdr_nxdn_voice/include ${UI}
   ${DMR}/d1_integration/include ${DMR}/d1_frontend/include ${DMR}/d1_protocol/include ${DMR}/include
   ${NXDN}/include)
 # ... and the test TUs (the synth adapters include the decoder suites wholesale, so unused helpers are expected there).

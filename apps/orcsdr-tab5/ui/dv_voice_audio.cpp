@@ -192,6 +192,9 @@ bool Engine::selected(uint8_t slot) const {
 }
 
 void Engine::drop_playout() {
+#if ORCSDR_NXDN_BENCH_VOICE
+  pending_.nxdn_words = 0;
+#endif
   pending_active_ = false;       // a group being synthesized belongs to the audio just dropped
   rd_ = wr_;
   playing_ = false;
@@ -224,6 +227,9 @@ size_t Engine::buffered_samples() const { return static_cast<size_t>(wr_ - rd_);
 
 void Engine::push_frame(uint8_t slot, const int16_t pcm[160], bool silent, bool freeze_agc) {
   Slot& s = slots_[slot];
+#if ORCSDR_NXDN_BENCH_VOICE
+  if (!pending_.nxdn_words)    // the SD speech recorder labels its files as DMR
+#endif
   if (speech_sink_ && slot >= 1 && slot <= 2) speech_sink_(slot, s.serial, src_, dst_, pcm, silent, pending_now_ms_, speech_user_);
   if (ring_cap_ - static_cast<size_t>(wr_ - rd_) < kFrameSamples8k * kUp) { ++stats_.overruns; return; }
   float buf[kTapsPerPhase - 1 + kFrameSamples8k];
@@ -360,7 +366,11 @@ size_t Engine::service(uint32_t now_ms, size_t max_frames) {
   const dv_radio::VoiceMsg& m = pending_;
   Slot& s = slots_[m.slot];
   size_t done = 0;
-  while (done < max_frames && pending_next_ < kFramesPerGroup) {
+  size_t words = kFramesPerGroup;
+#if ORCSDR_NXDN_BENCH_VOICE
+  if (m.nxdn_words) words = m.nxdn_words;
+#endif
+  while (done < max_frames && pending_next_ < words) {
     const size_t b = pending_next_ / 3, f = pending_next_ % 3;
     const uint8_t* wire = m.payload + b * 27 + f * 9;
     int16_t pcm[kFrameSamples8k];
@@ -410,7 +420,7 @@ size_t Engine::service(uint32_t now_ms, size_t max_frames) {
     ++done;
   }
   pending_us_ += micros() - t0;
-  if (pending_next_ >= kFramesPerGroup) {
+  if (pending_next_ >= words) {
     (void)now_ms;
     finish_group();
   }
@@ -451,6 +461,9 @@ void Engine::finish_group() {
 
 void Engine::handle(const dv_radio::VoiceMsg& m, uint32_t now_ms, bool defer) {
   if (!running()) return;
+#if ORCSDR_NXDN_BENCH_VOICE
+  if (m.nxdn_words && ((m.nxdn_words != 4 && m.nxdn_words != 16) || listen_ != Listen::automatic)) return;
+#endif
   if (pending_active_ && m.kind != dv_radio::VoiceKind::flush) (void)service(now_ms, kFramesPerGroup);   // finish the previous group first, in order
   using K = dv_radio::VoiceKind;
   switch (m.kind) {

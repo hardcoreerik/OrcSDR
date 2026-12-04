@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Experimental host-only NXDN EHR gate. Not a firmware playback authorization.
+// Experimental NXDN EHR clear-call gate for host and development bench builds.
 #pragma once
 #include "orcsdr_nxdn/decoder.hpp"
 #include <array>
