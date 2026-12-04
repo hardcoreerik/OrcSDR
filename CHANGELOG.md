@@ -4,6 +4,10 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Larger app partition
+- Tab5 partition table: the app partition grows from 6 MiB to 6.25 MiB (6400K) and the 256 KiB core-dump partition moves from 0x610000 to 0x750000, after the world map. NVS, PHY data, the app offset and the world map (0x650000) do not move. The default image had grown past the release guard (6,047,952 bytes in CI against a 6,029,312 limit); the 256 KiB reserve is unchanged. Local default build: 6,067,744 bytes, 223,712 under the new limit.
+- Flashing a build with this change must write the partition table; a crash dump saved under the old layout is no longer read. The theorc.dev release sync stops on a changed partition layout and needs a matching site edit before the next release.
+
 ### D-STAR on the Tab5
 - The Digital Voice dashboard has a D-STAR path: decoder mask 32 and plan token `dstar`, radio header callsigns and voice (new `ui/dv_dstar.cpp`, state and voice ring in PSRAM). CALL/IDENTITY, MY CALL / UR CALL and LAST HEARD show the header callsigns. Automatic detection does not include D-STAR. A transmission joined in the middle plays voice but shows no callsigns; slow data is not decoded.
 - Host: new `dv_dstar_tests`; `dv_replay` takes mask 32. Two externally encoded speech clips, resampled to the Tab5 stream layout, went through the Tab5 receive chain with no voice bit errors (267 of 267 and 388 of 388 frames).
