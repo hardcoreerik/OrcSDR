@@ -11,6 +11,8 @@ This is the **project-level release and current-source index**. It links the aut
 - Bench tools: baseband files load without pickle; replay and check tools refuse an output that is the input, and report read, write and truncation failures; `verify.py` tries both polarities and handles an empty signal; `dv_modes.py --invert` applies to DMR; a one-shot Pluto run that does not complete exits with an error. Documentation and one test build command corrected.
 - Known limit, now stated in `main.cpp`: stopping the speaker does not clear the roughly 43 ms already in the I2S DMA queue.
 - The Tab5 UI smoke test opens Digital Voice where it still expected the removed P25 screen.
+- Opening Digital Voice now leaves the band view it was opened from (FM, AM, ADS-B, LoRa and the others); before, that view stayed marked active behind it until Home.
+- Taking the speaker for voice now waits (up to 100 ms) for an analogue audio write already in progress, so it cannot collide with the voice task's buffer reset. Host test.
 - A retune that lands while an IQ block is being admitted no longer gives that block the new channel's name: the block keeps the retune it was admitted under and its results are dropped. Host test that retunes inside admission.
 - System Fusion: callsigns stay through a transmission's terminators and no longer carry into the next one; FICH decisions use the front end's own dibits; a carried FICH now ages on missed-sync frames too; the replay tool reports output write errors.
 - System Fusion and D-STAR front ends take the phase of very small samples (to 1e-25) instead of reading it as zero.

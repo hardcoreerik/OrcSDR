@@ -70,6 +70,7 @@
 #include "digital_voice_app.hpp"
 #include "dv_radio.hpp"
 #include "dv_voice_service.hpp"
+#include "demod_audio_gate.hpp"
 #include "ais_radio.hpp"
 #include "ft8_tuning.hpp"
 #include "ft8_heard_db.hpp"
@@ -1903,7 +1904,7 @@ std::atomic<uint8_t> rtl_live_volume{kRtlVolumeDefault};
 std::atomic<bool> rtl_audio_user_enabled{true};
 std::atomic<bool> rtl_audio_enabled{false};
 // Digital Voice owns the speaker while its audio service runs: the analogue NFM demod audio of a digital channel is noise.
-std::atomic<bool> g_dv_audio_exclusive{false};
+orcsdr::DemodAudioGate g_demod_audio_gate;
 // Set while a receiver app (Digital Voice, ACARS, AIS) performs its OWN tune or release. Anything else that retunes the receiver
 // while Digital Voice listens in the background (Home tuning, a band change) ends that listening first, the way changing the
 // frequency ends a P25 call.
@@ -6741,6 +6742,21 @@ void service_headphone_speaker_route() {
   }
 }
 
+// Leaves every band's receiver view except `keep`'s own.
+void leave_band_views(RtlBand keep) {
+  if (keep != RtlBand::fm) orcsdr::fm::leave();
+  if (keep != RtlBand::am) orcsdr::am::leave();
+  if (keep != RtlBand::shortwave) orcsdr::shortwave::leave();
+  if (keep != RtlBand::airband) orcsdr::airband::leave();
+  if (keep != RtlBand::cb) {
+    orcsdr::cb::leave();
+    cb_scanner.stop();
+  }
+  if (keep != RtlBand::adsb) orcsdr::adsb::leave();
+  if (keep != RtlBand::pocsag) orcsdr::pocsag::leave();
+  if (keep != RtlBand::lora) orcsdr::lora::leave();
+}
+
 void draw_sdr_screen(RtlBand band, uint32_t frequency_hz, uint8_t volume) {
   // Home is the common receiver workspace until a band has its own dashboard.
   // Dedicated dashboards (including Airband) never fall through to legacy Browse UI.
@@ -6763,17 +6779,7 @@ void draw_sdr_screen(RtlBand band, uint32_t frequency_hz, uint8_t volume) {
   orcsdr::digital_voice_app::close();
   orcsdr::dead_air_app::close();
   orcsdr::settings::leave();
-  if (band != RtlBand::fm) orcsdr::fm::leave();
-  if (band != RtlBand::am) orcsdr::am::leave();
-  if (band != RtlBand::shortwave) orcsdr::shortwave::leave();
-  if (band != RtlBand::airband) orcsdr::airband::leave();
-  if (band != RtlBand::cb) {
-    orcsdr::cb::leave();
-    cb_scanner.stop();
-  }
-  if (band != RtlBand::adsb) orcsdr::adsb::leave();
-  if (band != RtlBand::pocsag) orcsdr::pocsag::leave();
-  if (band != RtlBand::lora) orcsdr::lora::leave();
+  leave_band_views(band);
   if (band == RtlBand::adsb) {
     draw_adsb_dashboard(true);
     orcsdr::screens::finish_transition();
@@ -7264,11 +7270,12 @@ int16_t shape_audio_sample(float demodulated, float base_scale) {
 
 // Every producer except the Digital Voice vocoder goes through this gate (DSP demod, visualizer, P25, tones).
 void queue_audio_samples(int16_t* audio, size_t audio_count) {
-  if (g_dv_audio_exclusive.load(std::memory_order_acquire)) {
+  if (!g_demod_audio_gate.enter()) {
     orcsdr::dv_voice_service::note_nfm_blocked();
     return;
   }
   queue_audio_samples_unfiltered(audio, audio_count);
+  g_demod_audio_gate.leave();
 }
 
 // Audio written by the demodulators. A 2.56 MS/s stream is demodulated at 256 kS/s, so its audio is 51.2 kHz: bring it to
@@ -13315,6 +13322,7 @@ void open_digital_voice_dashboard() {
   orcsdr::sstv_app::close();
   orcsdr::acars_app::close();
   orcsdr::ais_app::close();
+  leave_band_views(RtlBand::p25);   // Digital Voice is the P25 band's screen: no other band view stays behind it
   orcsdr::digital_voice_app::Hooks app = {};
   // Shared header chrome for this dashboard: the Orc badge and the dashboard name (as every other dashboard shows), then the controls.
   app.header_controls = [] {
@@ -13335,7 +13343,9 @@ void open_digital_voice_dashboard() {
 #endif
   app.audio_allowed = [] { return rtl_audio_user_enabled.load(std::memory_order_acquire); };
   app.audio_path_ready = [] { return rtl_audio_enabled.load(std::memory_order_acquire) && rtl_device_ready(); };
-  app.audio_exclusive = [](bool on) { g_dv_audio_exclusive.store(on, std::memory_order_release); };
+  app.audio_exclusive = [](bool on) {
+    if (!g_demod_audio_gate.set(on, [] { delay(1); })) Serial.println("RTL_AUDIO_GATE writer_still_inside=1");
+  };
   const orcsdr::acars_receiver::Hooks shared = acars_receiver_hooks();   // the one receiver owner's tune / release rules
   app.tune = shared.tune;
   app.release = shared.release;

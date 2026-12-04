@@ -63,7 +63,9 @@ Tried on the board, neither plays a long call:
 
 `--chip-fir` **plays the whole call** (2026-12-03). It runs the board at 600 kS/s through the AD9361's own FIR (loaded by
 pyadi-iio), where the 6.4 s test clip with a 0.5 s gap is a 16.48 MB repeating buffer, under the limit; the longest cycle that fits is about
-6.9 s. The carrier sits 100 kHz above the LO. Rate and filter are put back afterwards.
+6.9 s. The carrier sits 100 kHz above the LO. `pluto_tx.py` then tries to put the rate and
+filter back. That is best effort: if it fails, it prints `WARNING: rate/filter not restored` and still exits normally, leaving the board at 600 kS/s
+with the FIR on. Look for that warning, and restore the settings by hand or reboot the Pluto.
 
 Cabled run at 40 dB with a 30 dB pad into the COM17 Tab5, one pass (6.6 s): the Tab5 channel level held for the whole call and it counted
 **15 more voice groups and 270 more voice frames, the whole clip, with 0 errors**; no DMA underflows. The level read half that of the
