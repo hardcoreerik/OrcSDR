@@ -26,9 +26,15 @@ bool settings_hit(int32_t, int32_t) { return false; }
 bool self_check() { return true; }
 }
 namespace orcsdr::freq_keypad {
-void draw(int, uint16_t, const char*, const char*, const char*, const char*) {}
+char last_entry[24]{};
+void draw(int, uint16_t, const char*, const char*, const char*, const char* entry) {
+  std::snprintf(last_entry, sizeof(last_entry), "%s", entry);
+}
 void show_title(const char*, uint16_t) {}
-Result handle_touch(int32_t, int32_t, char*, size_t) { return Result::none; }
+Result handle_touch(int32_t x, int32_t y, char*, size_t) {
+  if (x == 840 && y == 666) return Result::submitted;
+  return Result::none;
+}
 bool self_check() { return true; }
 }
 
@@ -204,6 +210,35 @@ int main() {
   enter(settings);
   set_live_snapshot(make(500));
   CHECK(host::full_clears == 1);
+  // An unset or out-of-band Home dial cannot inject a value in the shared keypad.
+  for (const uint32_t unavailable : {0u, 7100000u, 2000000000u}) {
+    leave();
+    settings.home_vfo_frequency_hz = unavailable;
+    enter(settings);
+    set_live_snapshot(make(501));
+    host::reset();
+    CHECK(handle_touch(270, 120) == Action::none && keypad_open());
+    CHECK(!host::drew("USE HOME VFO"));
+    CHECK(handle_touch(1150, 310) == Action::none && keypad_open());
+    CHECK(orcsdr::freq_keypad::last_entry[0] == '\0');
+  }
+  leave();
+  settings.home_vfo_frequency_hz = 152007501;
+  enter(settings);
+  auto scanning = make(502);
+  scanning.scanning = true;
+  set_live_snapshot(scanning);
+  CHECK(handle_touch(270, 120) == Action::none && !keypad_open());
+  set_live_snapshot(make(503));
+  host::reset();
+  CHECK(handle_touch(270, 120) == Action::none && keypad_open());
+  CHECK(host::drew("USE HOME VFO"));
+  CHECK(handle_touch(1150, 310) == Action::none && keypad_open());
+  CHECK(std::strcmp(orcsdr::freq_keypad::last_entry, "152.007501") == 0);
+  CHECK(orcsdr::pocsag::settings().frequency_hz == 152007500);
+  CHECK(handle_touch(840, 666) == Action::tune_requested && !keypad_open());
+  CHECK(orcsdr::pocsag::settings().frequency_hz == 152007501);
+  leave();
   std::puts("pocsag dashboard render tests passed");
   return 0;
 }
