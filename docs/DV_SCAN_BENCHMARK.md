@@ -1,0 +1,65 @@
+# Digital Voice scanning: baseline and comparison (2026-12-04)
+
+Goal set by the owner: verified, measured improvements to scanning, to be the best available against third-party software.
+**That goal is not met and not yet shown.** This page records where scanning stands, how good each number is, and what to
+measure next.
+
+## Our numbers
+
+| What | Figure | Evidence |
+|---|---|---|
+| Range or MONITOR sweep, quiet channel, before the 2026-12-04 stall fix | 313 to 383 ms, 77 of 78 range and 94 of 95 MONITOR visits processed no IQ | host test, synthetic IQ |
+| Same, after the fix | 623 ms average (610 to 640), every visit heard; about 1.6 channels/s | host test, synthetic IQ; not run on a Tab5 |
+| DISCOVER wideband pre-screen | about 0.27 s per window at 2.56 MS/s, loss-free | measured on a Tab5 2026-11-25, older firmware |
+
+DISCOVER steps its window by 0.96 MHz (0.375 x 2.56 MS/s), so 0.27 s per window is about 280 channels of 12.5 kHz per
+second. It only finds occupied channels; each one found is then decoded one at a time.
+
+## Time for one pass over empty spectrum, 12.5 kHz channels (calculated from the figures above)
+
+| Span | Channels | Our sequential sweep | Our DISCOVER pre-screen | A scanner at 85 channels/s |
+|---|---|---|---|---|
+| 1 MHz | 80 | 50 s | 0.8 s | 0.9 s |
+| 10 MHz | 800 | 498 s | 3.2 s | 9.4 s |
+| 24 MHz | 1920 | 1196 s | 7.3 s | 22.6 s |
+
+For a transmission of length D on a channel visited once every pass of length T, the chance of being on it while it is up
+is at most about D / T (when D < T). A 3 s call in a 10 MHz sequential sweep: under 1 %.
+
+## Third-party figures (reported by others, none measured by us)
+
+| Product | Reported figure | Source and caveat |
+|---|---|---|
+| Uniden BCD436HP (hardware) | 85 channels/s | [manual page listing](https://www.manualowl.com/m/Uniden/BCD536HP/Manual/403134?page=96), seen through a search summary |
+| SDR# Frequency Manager + Scanner v1.31 | 161 channels/s average | [rtl-sdr.com](https://www.rtl-sdr.com/sdrsharp-frequency-manager-scanner-v1-31-update/), the author's PC, old release |
+| rfscan (PC, R828D, 2.4 MS/s) | about 20 MHz/s; 28 MHz/s on a Raspberry Pi 4 | [project page](https://rfscan.sq1kw.info/), energy detection, author's figure |
+| RTLSDR-Airband scan mode | 5 frequencies/s | [project issue 39](https://github.com/szpajder/RTLSDR-Airband/issues/39) |
+| SDRTrunk, trunk-recorder | no scan inside the captured bandwidth: channels there are processed at the same time | [SDRTrunk tuners wiki](https://github.com/DSheirer/sdrtrunk/wiki/Tuners), [trunk-recorder](https://github.com/robotastic/trunk-recorder/); needs a PC, wider spans need more tuners |
+
+These are different jobs (energy search, stored-channel scan, continuous multichannel decode) on different hardware. Compare
+rows only after running the same test signal into each.
+
+## Where that leaves us
+
+- The sequential sweep is far behind every figure above.
+- The DISCOVER pre-screen is in the range of those products for finding occupied channels in empty spectrum, on one old
+  measurement. Detection probability and false hits against them are unmeasured.
+- Decoding is one channel at a time. Software that decodes every channel in its bandwidth at once will miss fewer calls.
+
+## Ways to improve, largest first (all unproven)
+
+1. **Neighbour channels without retuning.** One settled 240 kS/s window holds about 14 channels of 12.5 kHz. Judge their
+   energy from the same blocks and retune only past the window. Up to about 10 times fewer retunes on contiguous ranges.
+   Can be built and measured on the host.
+2. **Shorter discard after a tune.** The radio drops 600 ms of IQ after every retune; the pre-screen allows 120 ms. Needs a
+   Tab5 measurement of how long old-centre IQ really arrives.
+3. **Range scans use the pre-screen first.** The largest gain in the table, and a change in how RANGE behaves: owner's decision.
+4. **Decoder rotation inside the discard window** (separate work in progress).
+5. **Pre-screen time per window.** 0.27 s measured, of which 120 ms is settle. The rest needs a timing breakdown on a Tab5.
+
+## Measurements still needed on a Tab5 (owner approval required)
+
+- Pass time and window time of the current build, sequential and DISCOVER, on a fixed span.
+- Time from an accepted retune to the first block that belongs to the new centre.
+- Cabled detection test: bursts of known length and level (30 dB pad confirmed first), counting catches for our two modes
+  and for a PC scanner fed the same signal.

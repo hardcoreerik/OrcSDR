@@ -5,6 +5,7 @@ This is the **project-level release and current-source index**. It links the aut
 ## Unreleased
 
 ### Digital voice range sweep stall
+- Documentation: `docs/DV_SCAN_BENCHMARK.md` records the scanning baseline, third-party figures as reported, and what is still unmeasured.
 - A Digital Voice range sweep or MONITOR scan could stop decoding: the fast quiet-channel skip judged a channel from the newest IQ level, which after a tune belongs to an earlier channel until the radio's 600 ms discard window ends. With a quiet level on hand the scanner left each channel about 370 ms (range) or 300 ms (MONITOR) after the tune, before one block was processed, so the level never changed. The skip and its noise floors now use only a level measured on a block received since the last tune (`dv_radio::Status::visit_level_milli`; the judgement moved to new `ui/dv_rf_quiet.hpp`). The level meter is unchanged.
 - Cost: a quiet channel now takes about 610 to 640 ms (the 600 ms discard window plus the first block) instead of the intended 370 ms range and 300 ms MONITOR, which were never long enough to hear it.
 - Host test in `tests/digital_voice_live` (synthetic IQ, 8 channels, 30 s). Before: 77 of 78 range visits and 94 of 95 MONITOR visits processed no block (average 383 and 313 ms), and a channel with a strong carrier was left just as fast. After: none unheard, quiet channels average 623 ms, the carrier channel gets at least 1210 ms (range) and 810 ms (MONITOR).
