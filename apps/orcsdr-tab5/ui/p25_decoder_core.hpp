@@ -91,6 +91,11 @@ struct Snapshot {
   uint32_t phase2_control_bursts = 0;
   uint32_t phase2_unknown_bursts = 0;
   bool phase2_reverse_polarity = false;
+  // Only continuity-confirmed Phase II frames contribute to these counters.
+  uint32_t phase2_aligned_bursts = 0;
+  uint8_t phase2_last_burst_index = 0xff;
+  uint8_t phase2_last_rf_slot = 0xff;
+  uint8_t phase2_last_lch = 0xff;
   uint32_t voice_ldus = 0;
   uint32_t voice_frames = 0;
   uint32_t voice_queue_drops = 0;

@@ -262,6 +262,7 @@ idf_component_register(
         "../ui/p25_config.cpp"
         "../ui/p25_decoder.cpp"
         "../ui/p25_decoder_core.cpp"
+        "../ui/p25_phase2_framing.cpp"
         "../ui/p25_voice.cpp"
         "../ui/acars_app.cpp"
         "../ui/acars_archive.cpp"

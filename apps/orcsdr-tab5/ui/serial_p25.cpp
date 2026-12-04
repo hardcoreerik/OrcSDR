@@ -45,7 +45,8 @@ void print_status(const Hooks& hooks) {
       "p2_truncated_bursts=%lu p2_duid_codeword=%02X p2_duid_valid=%d "
       "p2_duid=%u p2_duid_errors=%u p2_voice_bursts=%lu p2_control_bursts=%lu "
       "p2_unknown_bursts=%lu p2_reverse=%d "
-      "p2_best_sync_errors=%u "
+      "p2_best_sync_errors=%u p2_aligned_bursts=%lu "
+      "p2_aligned_index=%d p2_aligned_rf_slot=%d p2_aligned_lch=%d "
       "ber_percent=%.2f grants=%d grant_events=%lu follow=%s control_hz=%lu voice_hz=%lu "
       "voice_ldus=%lu voice_frames=%lu voice_queue_drops=%lu voice_unrouted=%lu "
       "enc_sync_good=%lu "
@@ -96,6 +97,10 @@ void print_status(const Hooks& hooks) {
       static_cast<unsigned long>(decoded.phase2_unknown_bursts),
       decoded.phase2_reverse_polarity ? 1 : 0,
       decoded.phase2_best_sync_errors,
+      static_cast<unsigned long>(decoded.phase2_aligned_bursts),
+      decoded.phase2_last_burst_index == 0xff ? -1 : static_cast<int>(decoded.phase2_last_burst_index),
+      decoded.phase2_last_rf_slot == 0xff ? -1 : static_cast<int>(decoded.phase2_last_rf_slot),
+      decoded.phase2_last_lch == 0xff ? -1 : static_cast<int>(decoded.phase2_last_lch),
       static_cast<double>(decoded.estimated_ber_percent),
       grant_count,
       static_cast<unsigned long>(status.grant_events),
@@ -146,7 +151,8 @@ void print_phase2_status(const Hooks& hooks) {
       "sync_words=%lu complete_bursts=%lu truncated_bursts=%lu duid_codeword=%02X "
       "duid_valid=%d duid=%u duid_errors=%u voice_bursts=%lu control_bursts=%lu "
       "unknown_bursts=%lu reverse=%d best_sync_errors=%u last_sync_ms=%lu "
-      "last_burst_ms=%lu\n",
+      "last_burst_ms=%lu aligned_bursts=%lu aligned_index=%d "
+      "aligned_rf_slot=%d aligned_lch=%d\n",
       events.trace ? 1 : 0,
       decoded.phase2_acquisition ? 1 : 0,
       static_cast<unsigned long>(events.grants),
@@ -171,7 +177,11 @@ void print_phase2_status(const Hooks& hooks) {
       decoded.phase2_reverse_polarity ? 1 : 0,
       decoded.phase2_best_sync_errors,
       static_cast<unsigned long>(decoded.phase2_last_sync_ms),
-      static_cast<unsigned long>(decoded.phase2_last_burst_ms));
+      static_cast<unsigned long>(decoded.phase2_last_burst_ms),
+      static_cast<unsigned long>(decoded.phase2_aligned_bursts),
+      decoded.phase2_last_burst_index == 0xff ? -1 : static_cast<int>(decoded.phase2_last_burst_index),
+      decoded.phase2_last_rf_slot == 0xff ? -1 : static_cast<int>(decoded.phase2_last_rf_slot),
+      decoded.phase2_last_lch == 0xff ? -1 : static_cast<int>(decoded.phase2_last_lch));
 }
 
 }  // namespace

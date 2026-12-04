@@ -116,6 +116,8 @@ void test_phase2_complete_and_truncated_bursts() {
   CHECK(state.phase2_control_bursts == 0);
   CHECK(state.phase2_unknown_bursts == 0);
   CHECK(!state.phase2_reverse_polarity);
+  CHECK(state.phase2_aligned_bursts == 0);
+  CHECK(state.phase2_last_burst_index == 0xff);
 
   // A one-bit error is corrected by the same table-free decoder.
   burst[179] ^= 1u;
@@ -136,6 +138,45 @@ void test_phase2_complete_and_truncated_bursts() {
   CHECK(state.phase2_complete_bursts == 0);
   CHECK(state.phase2_truncated_bursts == 1);
   CHECK(state.phase2_reverse_polarity);
+}
+
+void test_phase2_aligned_diagnostics() {
+  using namespace orcsdr::p25core;
+  // TIA-102.BBAC-A §5.5: exact S-ISCH; the first two I-ISCH
+  // location-zero codewords independently identify RF positions 0 and 1.
+  constexpr uint64_t sync = 0x575D57F7FFULL;
+  constexpr uint64_t index0 = 0x184229D461ULL;
+  constexpr uint64_t index1 = 0x1442F705EFULL;
+  const auto feed = [](uint64_t header, bool inverted, uint32_t time) {
+    for (unsigned i = 0; i < 180; ++i) {
+      const uint8_t dibit = i < 20 ? (header >> ((19 - i) * 2)) & 3u : 0u;
+      process_phase2_dibit(dibit ^ (inverted ? 2u : 0u), time);
+    }
+  };
+  for (bool inverted : {false, true}) {
+    set_phase2_acquisition(true, 100);
+    // Positions 10, 11, 0, 1, 2. The first I-ISCH matches the predicted
+    // timeline and the next header confirms continuity across the boundary.
+    feed(sync, inverted, 100);
+    feed(sync, inverted, 130);
+    feed(index0, inverted, 160);
+    feed(index1, inverted, 190);
+    feed(sync, inverted, 220);
+    auto state = snapshot();
+    CHECK(state.phase2_aligned_bursts >= 2);
+    CHECK(state.phase2_last_burst_index == 1);
+    CHECK(state.phase2_last_rf_slot == 1);
+    CHECK(state.phase2_last_lch == 1);
+    const auto aligned = state.phase2_aligned_bursts;
+    process_phase2_dibit(0xff, 250);   // erasure invalidates slot provenance immediately
+    feed(0, inverted, 250);
+    state = snapshot();
+    CHECK(state.phase2_aligned_bursts == aligned);
+    CHECK(state.phase2_last_burst_index == 0xff);
+    CHECK(state.phase2_last_rf_slot == 0xff);
+    CHECK(state.phase2_last_lch == 0xff);
+    set_phase2_acquisition(false, 280);
+  }
 }
 
 void test_voice_decode_bounds_and_reset() {
@@ -343,6 +384,7 @@ int main(int argc, char** argv) {
   test_phase2_channel_mapping();
   test_phase2_burst_sync();
   test_phase2_complete_and_truncated_bursts();
+  test_phase2_aligned_diagnostics();
   test_voice_decode_bounds_and_reset();
   test_encryption_sync_decode();
   test_control_fixture(argv[1]);

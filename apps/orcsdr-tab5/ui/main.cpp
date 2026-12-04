@@ -11386,7 +11386,10 @@ void service_p25_follow(uint32_t now) {
       g_iq_rec_kind.load(std::memory_order_relaxed) == IqCaptureKind::p25) return;
   const auto decoded = orcsdr::p25decoder::snapshot();
   if (p25_follow_state.load(std::memory_order_acquire) == P25FollowState::phase2_probe) {
-    const bool complete = decoded.phase2_complete_bursts != 0;
+    // A complete legacy S-ISCH window is not verified slot evidence.
+    // Slot assignments use the logical channel, not RF parity (10/11 invert).
+    const bool complete = decoded.phase2_aligned_bursts != 0 &&
+                          decoded.phase2_last_lch == p25_follow_grant.slot;
     const bool timed_out = now - p25_follow_started_ms >= kP25Phase2AcquireMs;
     if (!complete && !timed_out && p25_phase2_trace.load(std::memory_order_relaxed))
       return;
@@ -11394,7 +11397,8 @@ void service_p25_follow(uint32_t now) {
         "P25P2_CALL event=%s tg=%u src=%lu carrier_hz=%lu slot=%u symbols=%lu "
         "sync_words=%lu complete_bursts=%lu truncated_bursts=%lu duid_codeword=%02X "
         "duid_valid=%d duid=%u duid_errors=%u voice_bursts=%lu control_bursts=%lu "
-        "unknown_bursts=%lu reverse=%d best_sync_errors=%u%s\n",
+        "unknown_bursts=%lu reverse=%d best_sync_errors=%u aligned_bursts=%lu "
+        "aligned_index=%u aligned_rf_slot=%u aligned_lch=%u%s\n",
         complete ? "completion" : "rejection", p25_follow_grant.talkgroup,
         static_cast<unsigned long>(p25_follow_grant.source_id),
         static_cast<unsigned long>(p25_follow_grant.frequency_hz), p25_follow_grant.slot,
@@ -11410,7 +11414,9 @@ void service_p25_follow(uint32_t now) {
         static_cast<unsigned long>(decoded.phase2_unknown_bursts),
         decoded.phase2_reverse_polarity ? 1 : 0,
         decoded.phase2_best_sync_errors,
-        complete ? " result=burst_complete" : " reason=no_complete_burst");
+        static_cast<unsigned long>(decoded.phase2_aligned_bursts),
+        decoded.phase2_last_burst_index, decoded.phase2_last_rf_slot, decoded.phase2_last_lch,
+        complete ? " result=burst_aligned" : " reason=no_aligned_grant_slot");
     if (complete) p25_phase2_sync_events.fetch_add(1, std::memory_order_relaxed);
     else p25_phase2_rejections.fetch_add(1, std::memory_order_relaxed);
     p25_follow_state.store(P25FollowState::control, std::memory_order_release);

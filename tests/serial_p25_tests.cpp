@@ -201,6 +201,10 @@ void script_state() {
   d.encryption_sync_failed = 120;
   d.phase2_last_sync_ms = 121;
   d.phase2_last_burst_ms = 122;
+  d.phase2_aligned_bursts = 14;
+  d.phase2_last_burst_index = 10;
+  d.phase2_last_rf_slot = 0;
+  d.phase2_last_lch = 1;
   d.lock_quality_percent = 87.5f;
   d.timing_error = 0.125f;
   d.carrier_error_hz = -212.5f;
@@ -290,7 +294,7 @@ const char kStatusLine[] =
     "p2_truncated_bursts=111 p2_duid_codeword=3C p2_duid_valid=1 "
     "p2_duid=5 p2_duid_errors=2 p2_voice_bursts=112 p2_control_bursts=113 "
     "p2_unknown_bursts=114 p2_reverse=1 "
-    "p2_best_sync_errors=7 "
+    "p2_best_sync_errors=7 p2_aligned_bursts=14 p2_aligned_index=10 p2_aligned_rf_slot=0 p2_aligned_lch=1 "
     "ber_percent=1.75 grants=3 grant_events=204 follow=voice control_hz=851037500 voice_hz=852612500 "
     "voice_ldus=115 voice_frames=116 voice_queue_drops=117 voice_unrouted=118 "
     "enc_sync_good=119 "
@@ -347,7 +351,7 @@ int main() {
             "sync_words=109 complete_bursts=110 truncated_bursts=111 duid_codeword=3C "
             "duid_valid=1 duid=5 duid_errors=2 voice_bursts=112 control_bursts=113 "
             "unknown_bursts=114 reverse=1 best_sync_errors=7 last_sync_ms=121 "
-            "last_burst_ms=122\n"});
+            "last_burst_ms=122 aligned_bursts=14 aligned_index=10 aligned_rf_slot=0 aligned_lch=1\n"});
 
     g_trace = false;
     CHECK(handle_command("RTL_P25_PHASE2_TRACE", authenticated, hooks));
@@ -403,7 +407,7 @@ int main() {
           "sync_words=109 complete_bursts=110 truncated_bursts=111 duid_codeword=3C "
           "duid_valid=1 duid=5 duid_errors=2 voice_bursts=112 control_bursts=113 "
           "unknown_bursts=114 reverse=1 best_sync_errors=7 last_sync_ms=121 "
-          "last_burst_ms=122\n"});
+          "last_burst_ms=122 aligned_bursts=14 aligned_index=10 aligned_rf_slot=0 aligned_lch=1\n"});
   g_probing = false;
 
   // An empty profile store.

@@ -1,4 +1,5 @@
 #include "p25_decoder_core.hpp"
+#include "p25_phase2_framing.hpp"
 
 #include <algorithm>
 #include <array>
@@ -134,6 +135,10 @@ struct Phase2State {
   uint32_t control_bursts = 0;
   uint32_t unknown_bursts = 0;
   bool reverse_polarity = false;
+  uint32_t aligned_bursts = 0;
+  uint8_t last_burst_index = 0xff;
+  uint8_t last_rf_slot = 0xff;
+  uint8_t last_lch = 0xff;
 };
 
 class Phase2Acquirer {
@@ -146,12 +151,14 @@ class Phase2Acquirer {
     have_previous_.fill(false);
     primed_.fill(0);
     history_.fill(0);
+    reset_framing();
     collecting_ = false;
     burst_size_ = 0;
   }
 
   void finish() {
     if (collecting_) ++state_.truncated_bursts;
+    reset_framing();
     collecting_ = false;
     burst_size_ = 0;
   }
@@ -163,6 +170,10 @@ class Phase2Acquirer {
       const float cross = previous_i_[phase_index] * q - previous_q_[phase_index] * i;
       const float dot = previous_i_[phase_index] * i + previous_q_[phase_index] * q;
       const float phase = wrap_pi(atan2f(cross, dot) - kPi / 4.0f);
+      const float angle = std::fabs(phase);
+      const float error = std::min(angle, std::min(std::fabs(angle - kPi / 2.0f), kPi - angle));
+      auto& quality = phase_error_[phase_index];
+      quality += (error - quality) * (1.0f / 32.0f);
       const uint8_t quadrant = phase >= -kPi / 4.0f && phase < kPi / 4.0f ? 0
           : phase >= kPi / 4.0f && phase < 3.0f * kPi / 4.0f ? 1
           : phase >= -3.0f * kPi / 4.0f && phase < -kPi / 4.0f ? 3 : 2;
@@ -172,17 +183,110 @@ class Phase2Acquirer {
     previous_i_[phase_index] = i;
     previous_q_[phase_index] = q;
     have_previous_[phase_index] = true;
+    if (pending_ && sample_index_ - pending_at_ >= kVoteSamples) publish_pending();
   }
 
   void process_dibit(uint8_t dibit, uint32_t now_ms) {
-    accept_dibit(0, dibit & 3u, now_ms);
+    if (dibit > 3u) {
+      finish();
+      history_.fill(0);
+      primed_.fill(0);
+      return;
+    }
+    accept_dibit(0, dibit, now_ms);
+    // Only one phase exists on the hard-dibit replay seam.
+    if (pending_) publish_pending();
   }
 
   const Phase2State& state() const { return state_; }
 
  private:
+  struct Candidate {
+    ::p25::phase2::Framer framing{};
+    unsigned unlocked_dibits = 0;
+    bool seeded = false;
+    bool reverse = false;
+  };
+  static constexpr size_t kNoPhase = kPhase2SamplesPerSymbol;
+  static constexpr uint32_t kVoteSamples = 3 * kPhase2SamplesPerSymbol;
+
+  void clear_aligned_provenance() {
+    state_.last_burst_index = state_.last_rf_slot = state_.last_lch = 0xff;
+  }
+
+  void reset_framing() {
+    for (auto& candidate : candidates_) candidate = {};
+    phase_error_.fill(0.0f);
+    pending_ = false;
+    framed_phase_ = kNoPhase;
+    clear_aligned_provenance();
+  }
+
+  void publish_pending() {
+    if (!pending_) return;
+    pending_ = false;
+    if (!candidates_[pending_phase_].framing.locked()) return;
+    framed_phase_ = pending_phase_;
+    framed_burst_ = pending_burst_;
+    ++state_.aligned_bursts;
+    state_.last_burst_index = framed_burst_.index;
+    state_.last_rf_slot = framed_burst_.slot;
+    state_.last_lch = framed_burst_.lch;
+  }
+
+  void offer_burst(size_t phase) {
+    // Compare only independently corroborated candidates for the same
+    // physical burst. No payload or expected voice bits participate.
+    if (!pending_) {
+      pending_ = true;
+      pending_at_ = sample_index_;
+    } else {
+      if (pending_burst_.index != framed_burst_.index ||
+          pending_burst_.lch != framed_burst_.lch ||
+          phase_error_[phase] >= pending_error_) return;
+    }
+    pending_burst_ = framed_burst_;
+    pending_phase_ = phase;
+    pending_error_ = phase_error_[phase];
+  }
+
+  void track_framing(size_t phase, uint8_t dibit) {
+    // Every sampling phase gets independent protocol corroboration. An
+    // S-ISCH on an eye edge cannot claim the only tracker until validated
+    // informational headers and cadence produce a complete burst.
+    auto& c = candidates_[phase];
+    if (!c.seeded) {
+      if (primed_[phase] < 20) return;
+      constexpr uint64_t sync = 0x575D57F7FFULL;
+      const unsigned normal = bit_errors_40(history_[phase] ^ sync);
+      const unsigned reverse = bit_errors_40(history_[phase] ^ sync ^ 0xAAAAAAAAAAULL);
+      if (std::min(normal, reverse) > 2) return;
+      c.seeded = true;
+      c.reverse = reverse < normal;
+      const auto word = history_[phase] ^ (c.reverse ? 0xAAAAAAAAAAULL : 0);
+      for (int shift = 38; shift >= 0; shift -= 2)
+        (void)c.framing.push(static_cast<uint8_t>((word >> shift) & 3u), framed_burst_);
+      return;
+    }
+
+    const bool was_locked = c.framing.locked();
+    if (c.framing.push(c.reverse ? dibit ^ 2u : dibit, framed_burst_)) offer_burst(phase);
+    if (c.framing.locked()) {
+      c.unlocked_dibits = 0;
+    } else if (was_locked || ++c.unlocked_dibits >= 12 * kPhase2BurstDibits) {
+      if (framed_phase_ == phase) {
+        framed_phase_ = kNoPhase;
+        clear_aligned_provenance();
+      }
+      c = {};
+    }
+  }
+
   void accept_dibit(size_t phase_index, uint8_t dibit, uint32_t now_ms) {
     if (phase_index == 0) ++state_.symbols;
+    history_[phase_index] = ((history_[phase_index] << 2) | dibit) & 0xFFFFFFFFFFULL;
+    if (primed_[phase_index] < 20) ++primed_[phase_index];
+    track_framing(phase_index, dibit);
     if (collecting_) {
       if (phase_index != active_phase_) return;
       burst_[burst_size_++] = state_.reverse_polarity ? dibit ^ 2u : dibit;
@@ -212,8 +316,6 @@ class Phase2Acquirer {
       return;
     }
 
-    history_[phase_index] = ((history_[phase_index] << 2) | dibit) & 0xFFFFFFFFFFULL;
-    if (primed_[phase_index] < 20) ++primed_[phase_index];
     if (primed_[phase_index] < 20) return;
     constexpr uint64_t kSync = 0x575D57F7FFULL;
     constexpr uint64_t kReverse = kSync ^ 0xAAAAAAAAAAULL;
@@ -234,8 +336,18 @@ class Phase2Acquirer {
                                                   : history_[phase_index];
     for (size_t index = 0; index < 20; ++index)
       burst_[19 - index] = static_cast<uint8_t>((normalized >> (index * 2)) & 3u);
+
   }
 
+  std::array<Candidate, kPhase2SamplesPerSymbol> candidates_{};
+  std::array<float, kPhase2SamplesPerSymbol> phase_error_{};
+  ::p25::phase2::Burst framed_burst_{};
+  ::p25::phase2::Burst pending_burst_{};
+  uint32_t pending_at_ = 0;
+  size_t pending_phase_ = 0;
+  float pending_error_ = 0.0f;
+  bool pending_ = false;
+  size_t framed_phase_ = kNoPhase;
   Phase2State state_{};
   uint32_t now_ms_ = 0;
   uint32_t sample_index_ = 0;
@@ -1415,6 +1527,10 @@ class Receiver {
     result.phase2_control_bursts = phase2.control_bursts;
     result.phase2_unknown_bursts = phase2.unknown_bursts;
     result.phase2_reverse_polarity = phase2.reverse_polarity;
+    result.phase2_aligned_bursts = phase2.aligned_bursts;
+    result.phase2_last_burst_index = phase2.last_burst_index;
+    result.phase2_last_rf_slot = phase2.last_rf_slot;
+    result.phase2_last_lch = phase2.last_lch;
     return result;
   }
 
