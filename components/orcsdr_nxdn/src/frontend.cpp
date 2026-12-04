@@ -54,22 +54,28 @@ void BasicFrontend<MaxSps>::build_taps() noexcept {
     for(std::size_t i=0;i<channel_n_;++i)
         channel_taps_[i]=static_cast<float>(channel_taps_[i]/sum);
 
-    constexpr double a=0.20;
+    // TS 1-A v2.0 section 3.5: RRC multiplied by inverse sinc.
+    // Numerical cosine integral at construction only, using the existing
+    // FIR length and storage. No extra per-sample operations or heap.
+    constexpr unsigned bins=256;
+    const double baud=mode_==Mode::nxdn48?2400.0:4800.0;
     double energy=0;
-    for(std::size_t k=0;k<rrc_n_;++k) {
-        const double t=(static_cast<double>(k)-static_cast<double>(rrc_n_-1U)/2)/static_cast<double>(sps_);
-        double h;
-        if(std::abs(t)<1e-9) h=1.0+a*(4.0/kPi-1.0);
-        else if(std::abs(std::abs(t)-1.0/(4*a))<1e-9)
-            h=a/std::sqrt(2.0)*((1.0+2.0/kPi)*std::sin(kPi/(4*a))+
-                                 (1.0-2.0/kPi)*std::cos(kPi/(4*a)));
-        else h=(std::sin(kPi*t*(1-a))+4*a*t*std::cos(kPi*t*(1+a)))/
-               (kPi*t*(1-16*a*a*t*t));
+    for(std::size_t k=0;k<rrc_n_;++k){
+        const double t=(static_cast<double>(k)-static_cast<double>(rrc_n_-1U)/2)/fs_;
+        double h=0;
+        for(unsigned j=0;j<=bins;++j){
+            const double f=0.6*baud*j/bins;
+            const double x=kPi*f/baud;
+            const double inv=j?x/std::sin(x):1;
+            const double r=f<=0.4*baud?1:std::cos(kPi*(f-0.4*baud)/(0.4*baud));
+            h+=(j==0||j==bins?0.5:1)*r*inv*std::cos(2*kPi*f*t);
+        }
         rrc_taps_[k]=static_cast<float>(h);
         energy+=h*h;
     }
     for(std::size_t i=0;i<rrc_n_;++i)
         rrc_taps_[i]=static_cast<float>(rrc_taps_[i]/std::sqrt(energy));
+
 }
 
 template<std::size_t MaxSps>
@@ -183,10 +189,11 @@ bool BasicFrontend<MaxSps>::feed(const IQSample* iq,std::size_t count,
                 prev_sym_=sym;
                 // Residual symbol-domain center/level tracking. Threshold is
                 // relative to the recovered four-level eye, not raw volts.
-                symbol_dc_+=0.004*(sym-symbol_dc_);
+                // Slower tracking avoids chasing short imbalances in symbol population.
+                symbol_dc_+=0.001*(sym-symbol_dc_);
                 const double centered=sym-symbol_dc_,a=std::abs(centered);
                 if(symbol_abs_==0) symbol_abs_=a;
-                else symbol_abs_+=0.015*(a-symbol_abs_);
+                else symbol_abs_+=0.005*(a-symbol_abs_);
                 const std::uint8_t d=centered>=0 ?
                      (a>symbol_abs_?1U:0U) : (a>symbol_abs_?3U:2U);
                 if(sink) sink(d,user);

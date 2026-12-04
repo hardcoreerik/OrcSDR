@@ -4,6 +4,11 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### NXDN voice research
+- Expose complete descrambled information and same-frame CRC-checked SACCH in frame observations; preserve metadata events.
+- Port experimental receive-only EHR gate and FACCH1 into host-only modules, and share AMBE72 FEC-only parameter extraction with the existing vocoder. Firmware playback remains disabled.
+- Document historical NXDN96 PCM proof and subsequent NXDN48 acquisition improvement, known-speech host replay, privacy gate tests, Pluto dry-run validation and host audio-engine contract. See docs/nxdn/NATIVE_VOICE_PROGRESS_2026-12-03.md and docs/nxdn/PLUTO_KNOWN_SPEECH_CHECKPOINT_2026-12-03.md. Device playback, complete conformance and RF validation remain outstanding.
+
 ### POCSAG
 - Second review pass: a tap on a row not yet painted selects nothing (and rows are not selectable if their record cannot be allocated), a Signal page that moved below the list is still the one shown, entering a frequency on the numpad retunes whenever the receiver is not on it, and the scan list boot line reports a file that was cut or short read (`truncated`, `using`). Known limits of the codeword rules are now written down in `docs/POCSAG_DECODER_VALIDATION.md`. The scan list is now read in a loop, so a short read no longer drops the channels after it.
 - Digital Voice SIGNAL: waterfall rows measured around another tuner centre stay dimmed so they are not read against the new frequency labels, the waterfall is dimmed during a retune hold, and closing an overlay during a hold no longer replaces the symbol and I/Q plots with empty ones. Where the plots have no sprite, a forced redraw during a hold draws them again from a kept copy of their data.

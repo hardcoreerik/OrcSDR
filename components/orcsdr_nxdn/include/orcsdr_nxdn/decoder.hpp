@@ -24,6 +24,14 @@ struct FrameObservation {
     std::uint8_t direction = 0;
     std::uint8_t voice_mask = 0; // four raw, UNVALIDATED vocoder codeword positions
     std::array<std::array<std::uint8_t,36>,4> voice_dibits{};
+    // Complete descrambled information field; no voice or privacy qualification.
+    std::array<std::uint8_t,144> information_dibits{};
+    // SACCH belongs to this exact frame; false for non-SACCH and CRC failures.
+    bool sacch_crc_valid = false;
+    std::uint8_t structure = 0;
+    std::uint8_t ran = 0;
+    std::array<std::uint8_t,18> sacch_fragment_bits{};
+    std::uint8_t sacch_viterbi_distance = 0;
 };
 using FrameSink = void (*)(const FrameObservation&, void*) noexcept;
 

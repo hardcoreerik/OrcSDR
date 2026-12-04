@@ -767,7 +767,29 @@ static void service_tests() {
   dv_radio::stop();
 }
 
+// Public ETSI null codeword already documented by the existing vocoder.
+// Synthetic/standard vector: not a radio capture.
+static void ambe_parameter_tests() {
+  const uint8_t null_wire[9]={0xac,0xaa,0x40,0x20,0x00,0x44,0x40,0x80,0x80};
+  uint8_t bits[49];
+  int c0=-1,total=-1;
+  CHECK(orc_vocoder_ambe72_parameters(null_wire,ORC_PRIVACY_CLEAR,bits,&c0,&total)==1);
+  CHECK(c0==0&&total==0);
+  unsigned b0=(unsigned(bits[0])<<6)|(unsigned(bits[1])<<5)|(unsigned(bits[2])<<4)|
+              (unsigned(bits[3])<<3)|(unsigned(bits[37])<<2)|(unsigned(bits[38])<<1)|bits[39];
+  CHECK(b0==120);
+  CHECK(std::all_of(bits,bits+49,[](uint8_t bit){return bit<=1;}));
+  for (auto privacy : {ORC_PRIVACY_UNKNOWN,ORC_PRIVACY_PROTECTED}) {
+    std::memset(bits,0xff,sizeof(bits));c0=total=-1;
+    CHECK(orc_vocoder_ambe72_parameters(null_wire,privacy,bits,&c0,&total)==0);
+    CHECK(c0==0&&total==0&&std::all_of(bits,bits+49,[](uint8_t bit){return bit==0;}));
+  }
+  CHECK(orc_vocoder_ambe72_parameters(nullptr,ORC_PRIVACY_CLEAR,bits,nullptr,nullptr)==0);
+  CHECK(orc_vocoder_ambe72_parameters(null_wire,ORC_PRIVACY_CLEAR,nullptr,nullptr,nullptr)==0);
+}
+
 int main(int argc, char** argv) {
+  ambe_parameter_tests();
   gate_tests();
   engine_tests();
   service_tests();
