@@ -3,6 +3,7 @@
 import unittest
 import numpy as np
 import cu8_to_cf32
+import disc_wav_to_cf32
 import dv_modes as m
 
 def slice4(f, outer):
@@ -56,6 +57,18 @@ class Modes(unittest.TestCase):
         for key in ('seconds', 'src', 'dst', 'cc', 'slot', 'frames_sent'):
             self.assertIn(key, label)
         self.assertTrue(np.allclose(np.abs(bb), 1.0, atol=1e-5))
+
+class DiscriminatorWav(unittest.TestCase):
+    def test_tone_returns_as_fm_deviation(self):
+        t = np.arange(44100) / 44100
+        pcm = np.round((0.01 + 0.2 * np.sin(2 * np.pi * 300 * t)) * (2 ** 23 - 1)).astype(np.int32)
+        y = disc_wav_to_cf32.convert(disc_wav_to_cf32.pcm24(pcm.astype('<i4').view(np.uint8).reshape(-1, 4)[:, :3].tobytes()), 44100)
+        hz = np.angle(y[1:] * np.conj(y[:-1])) * 48000 / (2 * np.pi)
+        hz = hz[1000:-1000]
+        self.assertEqual(len(y), 48000)
+        self.assertLess(abs(np.mean(hz)), 20)  # the DC offset is removed
+        self.assertAlmostEqual(np.percentile(np.abs(hz), 95), 2700, delta=40)
+
 
 if __name__ == '__main__':
     unittest.main()

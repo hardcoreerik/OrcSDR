@@ -61,6 +61,42 @@ build/dv-rx-release/orcsdr_ysf_iq_cli call.cf32
 
 One run at one strong level on one dongle: no sensitivity figure, no real Fusion radio, no Tab5.
 
+### Weaker-signal ladder, cabled (2026-12-03)
+
+Same wiring and 10-frame call, 915.000 MHz, dongle gain fixed at 49.6 dB, one 20 s transmission (12 calls, 120 frames) per step. Below the transmitter's 89.75 dB attenuation floor the baseband itself was scaled down. SNR is measured from each capture (12.5 kHz, signal on against off); absolute levels are not measured.
+
+| attenuation + digital back-off (dB) | measured SNR (dB) | FICH of 120 | dibit errors | dsdcc syncs |
+|---|---|---|---|---|
+| 70 + 0 | 44.1 | 120 | 12 / 57600 | 115 |
+| 80 + 0 | 34.0 | 120 | 12 / 57600 | 122 |
+| 89.75 + 0 | 24.7 | 120 | 12 / 57600 | 121 |
+| 89.75 + 6 | 18.7 | 120 | 12 / 57600 | 120 |
+| 89.75 + 12 | 12.7 | 120 | 12 / 57600 | 118 |
+| 89.75 + 14 | 10.5 | 120 | 12 / 57600 | 102 |
+| 89.75 + 16 | 8.6 | 120 | 80 / 57600 | 97 |
+| 89.75 + 18 | 6.7 | 115 | 992 / 56160 | 72 |
+| 89.75 + 20 | 4.7 | 81 | 4941 / 53280 | 55 |
+
+No wrong FICH at any step; 9 of the 81 at 4.7 dB came from coasted frames. Dibit errors are counted over the frames the front end emitted. One run per step on one dongle over one cable: this is where decoding fell off in this setup, not a sensitivity specification.
+
+The last column is dsdcc 1.9.3 (Ubuntu package, run as an outside program; none of its code is here) fed a plain FM discriminator of the same captures through a 7.5 kHz channel filter, with the 230 Hz carrier offset removed for it. **A sync count is not a CRC-valid FICH count** (counts above 120 show that), dsdcc was not tuned, and our discriminator feeds it, so the columns are not a like-for-like ranking.
+
+### Real Yaesu radio recordings, third party (2026-12-03)
+
+KB9MWR's [YSF directory](https://qsl.net/kb9mwr/projects/dv/yaesu/) has two recordings by PY2DZA of an FTM-400D, taken from a Motorola GM300's discriminator (44.1 kHz, 24-bit, no stated licence; kept outside the repository). `tools/dv_pluto/disc_wav_to_cf32.py` FM-modulates the audio back to IQ.
+
+| file | front end, CRC-valid FICH | locks | coasted | dsdcc syncs |
+|---|---|---|---|---|
+| DN mode, 22.1 s | 203 of 203 consecutive frames: 1 header, 201 communication, 1 terminator; data type 2 | 1 | 0 | 203 |
+| VW mode, 25.4 s | 240 of 240 consecutive frames: 1 header, 238 communication, 1 terminator; data type 3 | 1 | 0 | 239 |
+
+dsdcc's display shows the same header / communication / terminator sequence and the matching V/D mode 2 and voice full-rate types. Scaling the assumed deviation by 0.8 or 1.25 gave the same frame counts (9 coasted frames in DN at 0.8). This is the first test against a genuine Fusion transmitter and shows the sync, symbol mapping and FICH coding match it. The recordings are strong and arrive as discriminator audio, so they say nothing about RF reception, and only the FICH is decoded (no callsigns or voice).
+
+```bash
+python tools/dv_pluto/disc_wav_to_cf32.py SystemFusion_DN_PY2DZA_DiscrOut.wav dn.cf32
+build/dv-rx-release/orcsdr_ysf_iq_cli dn.cf32
+```
+
 ### Why not an existing front end
 
 `cmake ... -DORC_YSF_COMPARE=ON` builds `orcsdr_ysf_compare`, which runs the unchanged NXDN96 and DMR D1 front ends on the same signals.
@@ -74,14 +110,14 @@ With the same front-end bits over 200 frames, `FrameDecoder` against `Scanner` g
 
 ### Next steps (not done)
 
-1. Validate against genuine Fusion transmissions or independently sourced IQ; a cabled attenuation ladder for sensitivity.
+1. Validate against independently sourced receiver IQ and a live Fusion radio; repeat the ladder on more dongles and with a measured level.
 2. Cross-build into the firmware, measure CPU and memory on the ESP32-P4, then Tab5 wiring and a dashboard.
 3. Voice (needs the vocoder and licensing decision) and the rest of the frame payload.
 4. D-STAR GMSK front end.
 
 ## Current limits, and how this becomes true on-air OrcSDR support
 
-1. **IQ front ends.** Fusion has the host-only front end above, tested on synthetic signals only. D-STAR still needs a binary GMSK front end with carrier/timing tracking and correct signal polarity. Never inject these protocols into the current DMR radio owner.
+1. **IQ front ends.** Fusion has the host-only front end above, tested on synthetic signals, a cabled Pluto and two third-party discriminator recordings. D-STAR still needs a binary GMSK front end with carrier/timing tracking and correct signal polarity. Never inject these protocols into the current DMR radio owner.
 2. **Real-air validation missing.** Obtain independently licensed, source-pinned receiver-side complex IQ with ground-truth on-air FICH / D-STAR headers; verify bytes/hashes, test all bit polarities, multiple RF devices, channel impairments, chunk-invariance and zero unsupported identities. A synthetic frame constructed by an independent transmitter-like test oracle is not proof of an RF decoder.
 3. **Tab5 firmware integration missing.** Cross-compile for ESP-IDF / ESP32-P4, benchmark memory/CPU, then add an optional read-only subscription to approved channelized IQ behind existing receiver ownership. Avoid USB callbacks, SDR driver duplication, blocking, or main.cpp growth.
 4. **Voice is out of scope.** AMBE and AMBE+2 clear voice need separate technical/licensing qualification; metadata comes first.

@@ -10,6 +10,7 @@ never connect an antenna to the Pluto TX port. Only DMR has been sent over a cab
 | `dv_modes.py` | Encoded voice (from the external encoder) to 48 kS/s complex baseband: DMR (through `../dmr_pluto/dmr_gen.py`), D-STAR (own header encoder + GMSK), YSF and P25 (C4FM). Writes the `.npz` that `../dmr_pluto/pluto_tx.py` transmits. |
 | `verify.py` | No-RF check of D-STAR and YSF: ideal discriminator and slicer, then `orcsdr_dv_rx_cli`. `--front-end` (YSF) sends the baseband to `orcsdr_ysf_iq_cli` instead. |
 | `cu8_to_cf32.py` | RTL-SDR capture to 48 kS/s baseband for `orcsdr_ysf_iq_cli`. |
+| `disc_wav_to_cf32.py` | 24-bit FM discriminator WAV, FM-modulated back to the same baseband. |
 | `p25_check.cpp` | No-RF check of P25: the unchanged OrcSDR P25 receiver and IMBE adapter, writes the decoded speech. |
 | `test_dv_modes.py` | Host tests for the modulator module. |
 
