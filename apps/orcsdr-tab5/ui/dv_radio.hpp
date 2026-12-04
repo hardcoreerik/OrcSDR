@@ -97,6 +97,7 @@ struct Status {
   uint32_t nxdn48_frames = 0, nxdn48_sacch_valid = 0, nxdn96_frames = 0, nxdn96_sacch_valid = 0;
   uint32_t max_block_us = 0, avg_block_us = 0;
   uint32_t level_milli = 0;          // relative channel level x1000; NOT calibrated. Newest processed block, so after a tune it is an earlier channel's until visit_level_milli is set
+  uint32_t visit_listen_ms = 0;      // IQ time of the blocks processed since the last tune; the 600 ms discard window and gaps do not count
   uint32_t visit_level_milli = 0;    // the same level, only once a block received since the last tune has been processed; 0 until then
   uint64_t samples_in = 0;
   uint32_t state_bytes = 0, alloc_failed_bytes = 0;
