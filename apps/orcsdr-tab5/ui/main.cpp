@@ -13704,7 +13704,7 @@ void open_dashboard(orcsdr::dashboards::Id id) {
   if (id == Id::pocsag) {
     // Paint the dashboard before committing this shortcut to flash.
     pocsag_home_vfo.save_if_changed([](uint32_t hz) {
-      return preferences.putUInt("pg_vfo", hz) == sizeof(hz);
+      return preferences.putUInt("pg_vfo", hz);
     });
   }
 }
