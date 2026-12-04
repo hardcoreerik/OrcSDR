@@ -1434,6 +1434,7 @@ void fm_preset_offer(uint32_t freq_hz, float level_dbfs) {
   }
 }
 static uint32_t pocsag_config_frequency_hz = kPocsagFallbackHz;
+static uint32_t pocsag_home_vfo_hz = 0;
 static std::atomic<uint16_t> pocsag_baud_bps{0};  // 0 = AUTO
 static std::atomic<uint8_t> pocsag_polarity_mode{0};  // 0=AUTO,1=NORMAL,2=INVERTED
 // Set whenever RTL_POCSAG_SET_BAUD/_SET_POLARITY changes either atomic above;
@@ -6219,6 +6220,7 @@ void draw_pocsag_dashboard(bool static_panel) {
   pocsag_dashboard_settings.frequency_hz = pocsag_config_frequency_hz;
   pocsag_dashboard_settings.min_frequency_hz = kRtlBrowseMinHz;
   pocsag_dashboard_settings.max_frequency_hz = kRtlBrowseMaxHz;
+  pocsag_dashboard_settings.home_vfo_frequency_hz = pocsag_home_vfo_hz;
   pocsag_dashboard_settings.baud_bps = pocsag_baud_bps.load(std::memory_order_relaxed);
   pocsag_dashboard_settings.polarity_mode = pocsag_polarity_mode.load(std::memory_order_relaxed);
   publish_pocsag_snapshot(millis());
@@ -13590,6 +13592,12 @@ const orcsdr::sstv_diag::Hooks kSstvDiagHooks = {
     [](char* out, size_t size) { orcsdr::sstv_app::tune_summary(out, size); }};
 void open_dashboard(orcsdr::dashboards::Id id) {
   using Id = orcsdr::dashboards::Id;
+  if (id == Id::pocsag && orcsdr::screens::status().active == orcsdr::screens::Id::home &&
+      home_full_range() && rtl_ui_frequency_hz >= kRtlBrowseMinHz &&
+      rtl_ui_frequency_hz <= kRtlBrowseMaxHz && rtl_ui_frequency_hz != pocsag_home_vfo_hz) {
+    pocsag_home_vfo_hz = rtl_ui_frequency_hz;
+    (void)preferences.putUInt("pg_vfo", pocsag_home_vfo_hz);
+  }
   if (id == Id::p25) id = Id::digital_voice;   // P25 lives in Digital Voice (the old standalone screen is gone): the Home tile and a saved last dashboard land there
   if (id != Id::settings && orcsdr::settings::active()) close_global_settings();
   // Settings opened from AIS keeps AIS (and its receiver) alive, as the header Settings button does, so closing
@@ -14516,6 +14524,7 @@ static constexpr orcsdr::session_journal::Hooks kSessionJournalHooks{
 
 __attribute__((noinline)) void load_state() {  // 576-byte frame; kept out of setup_boot_to_home(): main-task stack
   preferences.begin("orclink", false);
+  pocsag_home_vfo_hz = preferences.getUInt("pg_vfo", 0);
   orcsdr::map_screen::load(preferences);
   orcsdr::time_service::initialize(preferences.getBool("rtc_est", false));
   orcsdr::time_service::load_config(preferences);
@@ -17242,6 +17251,7 @@ __attribute__((noinline)) bool ui_doc_render(const char* screen_id, bool demo) {
     pocsag_dashboard_settings.frequency_hz = pocsag_config_frequency_hz;
     pocsag_dashboard_settings.min_frequency_hz = kRtlBrowseMinHz;
     pocsag_dashboard_settings.max_frequency_hz = kRtlBrowseMaxHz;
+    pocsag_dashboard_settings.home_vfo_frequency_hz = pocsag_home_vfo_hz;
     pocsag_dashboard_settings.baud_bps = pocsag_baud_bps.load(std::memory_order_relaxed);
     pocsag_dashboard_settings.polarity_mode = pocsag_polarity_mode.load(std::memory_order_relaxed);
     publish_pocsag_snapshot(millis());
