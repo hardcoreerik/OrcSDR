@@ -361,6 +361,30 @@ bool Frontend::feed(const IQSample* iq, std::size_t count, SymbolSink sink, void
 }
 
 void FrameDecoder::reset() noexcept { *this = FrameDecoder{}; }
-bool FrameDecoder::push(const FrontendSymbol&, FramedFich&) noexcept { return false; } // stub
+
+bool FrameDecoder::push(const FrontendSymbol& symbol, FramedFich& out) noexcept {
+    constexpr std::uint16_t first = kSyncSymbols, end = kSyncSymbols + kFichBits / 2;
+    if (symbol.acquired || symbol.frame_symbol == 0) {
+        collecting_ = symbol.frame_symbol == 0;
+        expected_ = 0;
+        start_sample_ = symbol.sample_index;
+    }
+    if (!collecting_) return false;
+    if (symbol.frame_symbol != expected_ || symbol.dibit > 3) { // a gap: not one frame
+        collecting_ = false;
+        return false;
+    }
+    if (expected_ >= first) {
+        const std::size_t at = 2U * (expected_ - first);
+        bits_[at] = static_cast<std::uint8_t>(symbol.dibit >> 1U);
+        bits_[at + 1] = static_cast<std::uint8_t>(symbol.dibit & 1U);
+    }
+    if (++expected_ != end) return false;
+    collecting_ = false;
+    if (!decode_fich(bits_.data(), out.fich)) return false;
+    out.sample_index = start_sample_;
+    out.sync_matched = symbol.sync_matched;
+    return true;
+}
 
 } // namespace orcsdr::digital_voice_rx::ysf

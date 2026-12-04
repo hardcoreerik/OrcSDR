@@ -6,7 +6,7 @@ This is the **project-level release and current-source index**. It links the aut
 
 ### Yaesu System Fusion front end (host only)
 - New `ysf::Frontend` in `components/orcsdr_digital_voice_rx`: 48 kS/s complex IQ to the hard bits the YSF FICH receiver takes, with frame-sync based offset, deviation, polarity and symbol-clock recovery, fixed memory (4,456 bytes on the host) and no allocation. New host tests go from IQ to CRC-valid FICH and cover carrier offset, level, polarity, symbol clock error, noise, chunk-size invariance and no events on noise; they pass in Release and ASan/UBSan. New replay tool `orcsdr_ysf_iq_cli`, `tools/dv_pluto/verify.py --front-end`, and an optional comparison with the unchanged NXDN96 and DMR front ends.
-- On synthetic signals: all FICH decoded at 9 dB SNR (12.5 kHz) and above, 88 % at 7 dB; host timing about 200 times real time, **not** measured on the ESP32-P4. On the six local kit basebands every call lost only its first frame (a cut-off first symbol). The existing exact-sync scanner costs frames below about 8 dB.
+- `ysf::FrameDecoder` takes the FICH from the front end's frame position instead of requiring all 40 sync bits exact. On synthetic signals: all FICH decoded at 7 dB SNR (12.5 kHz) and above and 94 % at 6 dB (exact-sync `Scanner`: 9 dB and 61 %); every frame of the six local kit basebands, where the `Scanner` path loses the first. `decode_fich()` accepted 1 of 1,000,000 random blocks. Host timing about 200 times real time, **not** measured on the ESP32-P4.
 - **Not proven:** the test signals and the receiver share our reading of the specification, so this is not on-air compatibility. No RF, no device run, no Tab5 wiring, no voice, no D-STAR front end.
 
 ### Digital voice test kit

@@ -10,27 +10,22 @@
 using namespace orcsdr::digital_voice_rx;
 namespace {
 struct Replay {
-    ysf::Scanner scanner;
+    ysf::FrameDecoder frames;
     std::FILE* bits = nullptr;
-    std::array<std::uint64_t, ysf::kFrameBits> sample_of_bit{}; // recent bits
-    std::uint64_t count = 0;                                    // since the last acquisition
     unsigned events = 0;
     static void symbol(const ysf::FrontendSymbol& s, void* user) noexcept {
         auto& r = *static_cast<Replay*>(user);
-        if (s.acquired) { r.scanner.reset(); r.count = 0; }
-        for (int shift = 1; shift >= 0; --shift) {
-            const auto bit = static_cast<std::uint8_t>((s.dibit >> shift) & 1U);
-            if (r.bits) std::fputc(bit, r.bits);
-            r.sample_of_bit[r.count++ % r.sample_of_bit.size()] = s.sample_index;
-            ysf::Fich f{};
-            std::uint64_t at = 0;
-            if (!r.scanner.push(bit, f, at)) continue;
+        if (r.bits)
+            for (int shift = 1; shift >= 0; --shift) std::fputc((s.dibit >> shift) & 1, r.bits);
+        ysf::FramedFich found{};
+        if (r.frames.push(s, found)) {
+            const ysf::Fich& f = found.fich;
             ++r.events;
             std::printf("{\"schema\":\"orcsdr-dv-rx-v1\",\"protocol\":\"ysf\",\"proof\":\"crc16_fec_valid\","
                         "\"sample_offset\":%llu,\"frame_type\":%u,\"call_mode\":%u,\"data_type\":%u,\"frame_number\":%u,"
-                        "\"fich_raw\":%u}\n",
-                        static_cast<unsigned long long>(r.sample_of_bit[at % r.sample_of_bit.size()]), f.frame_type,
-                        f.call_mode, f.data_type, f.frame_number, f.raw);
+                        "\"sync_matched\":%s,\"fich_raw\":%u}\n",
+                        static_cast<unsigned long long>(found.sample_index), f.frame_type, f.call_mode, f.data_type,
+                        f.frame_number, found.sync_matched ? "true" : "false", f.raw);
         }
     }
 };

@@ -17,12 +17,12 @@ This module is an independently implemented C++17, fixed-memory metadata receive
 
 - Chain: 63-tap channel low pass (7.5 kHz cutoff) -> phase discriminator -> 81-tap root-raised-cosine (roll-off 0.2) -> fit of the 20-symbol frame sync (carrier offset, deviation, polarity, symbol timing) -> four-level slicer. The sync recurs every 100 ms and corrects offset, deviation and symbol clock; slow decision-directed loops follow between.
 - Nothing is emitted until a sync correlates. The 20 sync symbols are then replayed from measured samples; no bit is filled in from the known sync word. A lock coasts over 3 missed syncs and drops at the fourth, so up to about 0.3 s of noise symbols follow the end of an over.
-- Consumer contract: bits are `dibit >> 1` then `dibit & 1`. On `acquired`, reset the `ysf::Scanner` (its offsets then restart). `reset()` the front end on every retune or gap in IQ. A lock is **not** evidence; only a CRC-valid FICH is.
+- Consumer contract: feed every symbol to `ysf::FrameDecoder`, which takes the FICH from the front end's frame position and calls the unchanged `decode_fich()`. For the hard-bit path, bits are `dibit >> 1` then `dibit & 1`; reset the `ysf::Scanner` on `acquired` (its offsets then restart). `reset()` the front end and decoder on every retune or gap in IQ. A lock is **not** evidence; only a CRC-valid FICH is.
 - Replay: `orcsdr_ysf_iq_cli iq.cf32 [--bits-out bits.bin]` (interleaved little-endian float32) prints one JSON line per CRC-valid FICH.
 
 ### Host results on synthetic signals (2026-12-03)
 
-`tests/test_ysf_frontend.cpp` goes from IQ to CRC-valid FICH through the unchanged `Scanner`, with its own transmitter (`tests/ysf_modulator.hpp`). Every decoded FICH is compared with the one sent; none was wrong in any run.
+`tests/test_ysf_frontend.cpp` goes from IQ to CRC-valid FICH through both `FrameDecoder` and the unchanged `Scanner`, with its own transmitter (`tests/ysf_modulator.hpp`). Every decoded FICH is compared with the one sent; none was wrong in any run.
 
 | Condition | Result |
 |---|---|
@@ -30,7 +30,8 @@ This module is an independently implemented C++17, fixed-memory metadata receive
 | Spectrum inverted, with offset | detected and undone, all FICH |
 | Symbol clock +/-30, 100, 200 ppm over 6 s | all FICH, 0 symbol errors, one lock |
 | Receiver DC offset 0.2 with 8 % I/Q imbalance; full raised-cosine transmit shaping | all FICH |
-| White noise, SNR in 12.5 kHz, 100 frames per level, +900 Hz and 20 ppm | 100 % at 9 dB and above; 98 % at 8, 88 % at 7, 61 % at 6, 31 % at 5 dB |
+| White noise, SNR in 12.5 kHz, 100 frames per level, +900 Hz and 20 ppm: `FrameDecoder` | 100 % at 7 dB and above; 94 % at 6, 78 % at 5 dB |
+| Same bits through the exact-sync `Scanner` | 100 % at 9 dB and above; 98 % at 8, 88 % at 7, 61 % at 6, 31 % at 5 dB |
 | Unshaped 4FSK neighbour 12.5 kHz up | all FICH up to +10 dB relative; none at +20 dB |
 | Chunks of 1, 7, 333, 480, 4801 samples | identical symbols, bit for bit |
 | 120 s noise, 20 s weak noise, zeros, 10 s carrier, 20 s C4FM without sync | no FICH; the 120 s noise run made 2 false locks |
@@ -43,26 +44,25 @@ All suites pass in GCC 13 Release and Debug ASan/UBSan (WSL Ubuntu, no sanitizer
 
 `python tools/dv_pluto/verify.py ysf call.npz path/to/orcsdr_ysf_iq_cli --front-end`
 
-On the six local `dv_modes.py` YSF calls (voice from the external encoder, kept outside the repository) the front end decoded 52/53, 170/171, 129/130, 76/77, 101/102 and 133/134 FICH with exactly one wrong dibit per call: the first one. Those files start with a hard edge from unmodulated carrier that cuts off the first pulse, the wrong dibit falls in the first sync, and `Scanner` needs all 40 sync bits exact, so the first frame is lost. The ideal-slicer path decodes all frames. Offset +2,500 Hz at amplitude 0.002, -3,000 Hz inverted and +100 ppm gave the same counts; 12 dB SNR was no worse; at 9 dB, 0 to 2 further frames were lost per call.
+On the six local `dv_modes.py` YSF calls (voice from the external encoder, kept outside the repository) the front end and `FrameDecoder` decoded every frame: 53, 171, 130, 77, 102 and 134. Offset +2,500 Hz at amplitude 0.002, -3,000 Hz inverted, +100 ppm, and 12 and 9 dB SNR gave the same. Each call has one wrong dibit even when clean, the first: the file starts with a hard edge from unmodulated carrier that cuts off the first pulse. It falls in the first sync, so the exact-sync `Scanner` path loses that one frame.
 
 ### Why not an existing front end
 
 `cmake ... -DORC_YSF_COMPARE=ON` builds `orcsdr_ysf_compare`, which runs the unchanged NXDN96 and DMR D1 front ends on the same signals.
 
 - **DMR D1** emits no symbols: it locks only on DMR sync words.
-- **NXDN96** (same symbol rate and dibit mapping) mostly works: 39 of 40 clean frames against 40, 37 at +3,500 Hz, 34 against 37 at 8 dB. It loses the first frame while its loops settle, needs a second `Scanner` for inverted signals, gives no frame position, and measured about 150 to 180 ns per sample against 90 on the host. It stays a usable cross-check. No code is shared or changed; only the approach of a sync fit follows the DMR front end.
+- **NXDN96** (same symbol rate and dibit mapping) mostly works: through `Scanner`, 39 of 40 clean frames against 40, 37 at +3,500 Hz, 34 against 37 at 8 dB (40 with `FrameDecoder`). It loses the first frame while its loops settle, needs a second `Scanner` for inverted signals, gives no frame position, and measured about 150 to 180 ns per sample against 90 on the host. It stays a usable cross-check. No code is shared or changed; only the approach of a sync fit follows the DMR front end.
 
-### Known cost of exact sync matching
+### Frame position against exact sync
 
-With the same front-end bits, decoding the FICH at the front end's own frame position instead of through `Scanner` gave 200 against 194 of 200 frames at 8 dB, 200/175 at 7, 191/143 at 6 and 158/79 at 5 dB. The hard-bit receiver is unchanged here.
+With the same front-end bits over 200 frames, `FrameDecoder` against `Scanner` gave 200/194 at 8 dB, 200/175 at 7, 191/143 at 6 and 158/79 at 5 dB, with no wrong FICH. It also tries frames the lock coasted into after a missed sync (reported as `sync_matched` false; 9 of the 158 at 5 dB). Trying more frames means more chances to accept noise: `decode_fich()` accepted 1 of 1,000,000 random 200-bit blocks. At most 10 blocks per second are tried, only while locked, and a false lock on noise offers about 4. D-STAR and `Scanner` are unchanged.
 
 ### Next steps (not done)
 
-1. Let the YSF scanner accept the front end's frame position, or a few sync bit errors.
-2. Validate against genuine Fusion transmissions or independently sourced IQ, then a cabled Pluto test.
-3. Cross-build into the firmware, measure CPU and memory on the ESP32-P4, then Tab5 wiring and a dashboard.
-4. Voice (needs the vocoder and licensing decision) and the rest of the frame payload.
-5. D-STAR GMSK front end.
+1. Validate against genuine Fusion transmissions or independently sourced IQ, then a cabled Pluto test.
+2. Cross-build into the firmware, measure CPU and memory on the ESP32-P4, then Tab5 wiring and a dashboard.
+3. Voice (needs the vocoder and licensing decision) and the rest of the frame payload.
+4. D-STAR GMSK front end.
 
 ## Current limits, and how this becomes true on-air OrcSDR support
 

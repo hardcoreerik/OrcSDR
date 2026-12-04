@@ -50,15 +50,15 @@ void row(const char* label, const Params& p) {
         symbols += r.produced;
     }
     // Raw values repeat after 8 frames or 128; the rows use 40 distinct ones.
-    std::printf("| %-22s | %2zu/%zu | %2zu/%zu | %zu |\n", label, mine.frames_decoded, s.info.size(), good, s.info.size(),
-                symbols);
+    std::printf("| %-22s | %2zu/%zu | %2zu/%zu | %2zu/%zu | %zu |\n", label, mine.framed_decoded, s.info.size(),
+                mine.frames_decoded, s.info.size(), good, s.info.size(), symbols);
 }
 } // namespace
 
 int main() {
     Params base;
     base.frames = 40;
-    std::puts("| case | this front end | NXDN96 unchanged | DMR D1 symbols |");
+    std::puts("| case | front end, frame position | front end, Scanner | NXDN96, Scanner | DMR D1 symbols |");
     row("clean", base);
     for (double cfo : {1000.0, 2000.0, 3000.0, 3500.0}) {
         auto p = base; p.cfo_hz = cfo; char label[32]; std::snprintf(label, sizeof label, "offset %+.0f Hz", cfo);
@@ -77,31 +77,26 @@ int main() {
         auto p = base; p.snr_db = snr; char label[32]; std::snprintf(label, sizeof label, "SNR %.0f dB", snr);
         row(label, p);
     }
-    // What the Scanner's exact 40-bit sync costs: the same front end bits, with
-    // the FICH instead taken by the front end's frame position.
+    // What the Scanner's exact 40-bit sync costs, on the same front end bits.
     for (double snr : {8.0, 7.0, 6.0, 5.0}) {
         auto q = base;
         q.frames = 200;
         q.snr_db = snr;
-        const auto t = make(q);
-        const auto r = receive(t);
-        std::array<std::uint8_t, ysf::kFichBits> bits{};
-        std::set<std::size_t> frames;
-        for (std::size_t i = 0; i < r.symbols.size(); ++i) {
-            const auto& x = r.symbols[i];
-            if (x.frame_symbol < 20 || x.frame_symbol >= 120) continue;
-            const std::size_t at = 2U * (x.frame_symbol - 20U);
-            bits[at] = static_cast<std::uint8_t>(x.dibit >> 1);
-            bits[at + 1] = static_cast<std::uint8_t>(x.dibit & 1);
-            ysf::Fich fich{};
-            const auto n = (x.sample_index - q.lead) / 4800;
-            if (x.frame_symbol == 119 && ysf::decode_fich(bits.data(), fich) && n < t.info.size() &&
-                fich.raw == t.info[n])
-                frames.insert(n);
-        }
-        std::printf("SNR %.0f dB FICH by exact sync %zu/%zu, by frame position %zu/%zu\n", snr, r.frames_decoded,
-                    t.info.size(), frames.size(), t.info.size());
+        const auto r = receive(make(q));
+        std::printf("SNR %.0f dB FICH by exact sync %zu/200, by frame position %zu/200 (coasting %zu), wrong %zu\n", snr,
+                    r.frames_decoded, r.framed_decoded, r.framed_coasting, r.false_events);
     }
+    // How often decode_fich() accepts random bits: the exposure of trying every frame.
+    std::mt19937 gen(1234);
+    std::array<std::uint8_t, ysf::kFichBits> noise{};
+    constexpr unsigned tries = 1000000;
+    unsigned accepted = 0;
+    for (unsigned n = 0; n < tries; ++n) {
+        for (auto& bit : noise) bit = static_cast<std::uint8_t>(gen() & 1U);
+        ysf::Fich fich{};
+        if (ysf::decode_fich(noise.data(), fich)) ++accepted;
+    }
+    std::printf("random bits accepted as FICH: %u of %u\n", accepted, tries);
     auto p = base;
     p.frames = 300;
     p.snr_db = 20.0;
