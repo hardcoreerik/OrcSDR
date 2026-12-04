@@ -8,6 +8,7 @@ param(
   [switch]$WithoutC6,
   # Test build with the Stage-1 DSP A/B harness (RTL_DSP AB ...). Never ship.
   [switch]$DspAb,
+  [switch]$NxdnBenchVoice,
   # Compile out per-stage DSP timing (profiler observer-effect runs).
   [switch]$NoDspStageTiming,
   # Test build with the Stage-2 frontend benchmark lab (RTL_DSP LAB ...). Never ship.
@@ -53,6 +54,7 @@ $configureArgs = @('-B', $buildDir, '-D', "SDKCONFIG=$buildDir/sdkconfig",
                    '-D', "ORCSDR_MAP_CATALOG_BASE_URL=$MapCatalogBaseUrl",
                    '-D', "ORCSDR_MAP_CATALOG_PUBLIC_KEY_FILE=$MapCatalogPublicKeyFile",
                    '-D', 'SDKCONFIG_DEFAULTS=sdkconfig.defaults',
+                   '-D', "ORCSDR_NXDN_BENCH_VOICE=$(if ($NxdnBenchVoice) { 1 } else { 0 })",
                    '-D', "ORCSDR_DSP_AB=$(if ($DspAb) { 1 } else { 0 })",
                    '-D', "ORCSDR_DSP_STAGE_TIMING=$(if ($NoDspStageTiming) { 0 } else { 1 })",
                    '-D', "ORCSDR_DSP_LAB=$(if ($DspLab) { 1 } else { 0 })",

@@ -157,6 +157,7 @@ struct Snapshot {
   bool dstar_header_valid = false;
   uint32_t ysf_fich_raw = 0;
   bool ysf_fich_valid = false;
+  char ysf_source[11]{}, ysf_destination[11]{};   // from CRC-valid data-channel blocks; empty = not received
   uint32_t sync_count = 0, integrity_frames = 0, fec_corrected = 0;
   uint32_t crc_failures = 0, iq_drops = 0;
   bool diagnostics_valid = false;

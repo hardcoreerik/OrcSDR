@@ -49,6 +49,9 @@ struct ScanInputs {
   bool candidate = false;
   // Monotonic time of the newest identity-validated event or qualified voice group on the current channel, 0 = none since tune.
   uint32_t identity_ms = 0;
+  // Monotonic time of the newest voice that nothing verifies (a D-STAR transmission joined without its header), 0 = none.
+  // It keeps the scan on the channel like a call, and verifies nothing.
+  uint32_t voice_ms = 0;
   // True when DISCOVER has already classified the channel as CTRL-only with SYScode and allowed time for neighbor MBCs.
   bool control_only_ready = false;
   // True when the receiver reports no RF carrier above the noise floor on a fast MONITOR / group-FOLLOW check.

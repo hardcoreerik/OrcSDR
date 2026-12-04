@@ -1,6 +1,14 @@
 #include "dv_scanner.hpp"
 
 namespace orcsdr::dv {
+namespace {
+// The newest sign that a call is on the channel: a verified event, or voice that nothing verifies (D-STAR late entry).
+uint32_t newest_activity(const ScanInputs& in) noexcept {
+  if (in.voice_ms == 0) return in.verified_ms;
+  if (in.verified_ms == 0 || static_cast<int32_t>(in.voice_ms - in.verified_ms) > 0) return in.voice_ms;
+  return in.verified_ms;
+}
+}  // namespace
 
 bool Scanner::set_range(uint32_t start_hz, uint32_t step_hz, size_t count) noexcept {
   const Segment seg{start_hz, step_hz, static_cast<uint32_t>(count)};
@@ -158,11 +166,11 @@ ScanStep Scanner::service(uint32_t now_ms, const ScanInputs& in) noexcept {
       }
       break;
     case ScanState::sampling:
-      if (in.verified_ms != 0 && static_cast<int32_t>(in.verified_ms - tune_ms_) >= 0) {
+      if (const uint32_t activity = newest_activity(in); activity != 0 && static_cast<int32_t>(activity - tune_ms_) >= 0) {
         state_ = ScanState::holding;
         hold_begin_ms_ = now_ms;
-        hold_reason_ms_ = in.verified_ms;
-        hold_until_ms_ = in.verified_ms + config_.hold_ms;
+        hold_reason_ms_ = activity;
+        hold_until_ms_ = activity + config_.hold_ms;
         ++holds_;
         break;
       }
@@ -185,9 +193,9 @@ ScanStep Scanner::service(uint32_t now_ms, const ScanInputs& in) noexcept {
       }
       break;
     case ScanState::holding:
-      if (in.verified_ms != 0 && in.verified_ms > hold_reason_ms_) {   // newer verified frame extends the hold
-        hold_reason_ms_ = in.verified_ms;
-        hold_until_ms_ = in.verified_ms + config_.hold_ms;
+      if (const uint32_t activity = newest_activity(in); activity != 0 && activity > hold_reason_ms_) {   // newer activity extends the hold
+        hold_reason_ms_ = activity;
+        hold_until_ms_ = activity + config_.hold_ms;
       }
       if (!manual_hold_ && static_cast<int32_t>(now_ms - hold_until_ms_) >= 0) {     // the activity stopped on its own: a call, not a control channel
         if (index_ < kMaxScanChannels) { ctrl_streak_[index_] = 0; demote_wait_[index_] = 0; }
@@ -196,6 +204,7 @@ ScanStep Scanner::service(uint32_t now_ms, const ScanInputs& in) noexcept {
       // Control-only channel: verified events keep renewing the hold, but no identity and no voice ever arrived. Move on.
       if (!manual_hold_ && count_ > 1 &&
           (in.identity_ms == 0 || static_cast<int32_t>(in.identity_ms - hold_begin_ms_) < 0) &&
+          (in.voice_ms == 0 || static_cast<int32_t>(in.voice_ms - hold_begin_ms_) < 0) &&
           (in.control_only_ready ||
            (config_.control_hold_max_ms && static_cast<int32_t>(now_ms - hold_begin_ms_) >= static_cast<int32_t>(config_.control_hold_max_ms)))) {
         ++control_releases_;

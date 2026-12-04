@@ -9,7 +9,7 @@ python3 "$H/cu8_loopback.py" "$D/call.npz" "$D/call.cu8" $SNR >/dev/null
 python3 - "$D" <<'PY'
 import sys, json, numpy as np
 d = sys.argv[1]
-sent = json.loads(str(np.load(d + '/call.npz', allow_pickle=True)['label']))['frames_sent']
+sent = json.loads(str(np.load(d + '/call.npz', allow_pickle=False)['label']))['frames_sent']
 got = [x.strip().upper() for x in open(d + '/lb_ts1_call1.frames.txt') if x.strip()]
 print('frames sent', len(sent), 'decoded', len(got), 'EXACT' if got == sent else 'MISMATCH')
 sys.exit(0 if got == sent else 1)

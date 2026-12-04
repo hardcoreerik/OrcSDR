@@ -16,6 +16,9 @@ namespace orcsdr::dv_voice_service {
 
 struct Hooks {
   void (*audio_out)(const int16_t* mono48k, size_t samples) = nullptr;   // the existing speaker sink
+#if ORCSDR_NXDN_BENCH_VOICE
+  void (*discard_speaker_audio)() = nullptr;
+#endif
   bool (*audio_allowed)() = nullptr;      // user sound switch / volume path: false = muted by the user
   bool (*audio_path_ready)() = nullptr;   // speaker path can accept audio (receiver present, sink enabled)
   void (*set_exclusive)(bool on) = nullptr;   // block / unblock the analogue NFM demod audio
@@ -69,6 +72,9 @@ uint32_t nfm_blocked_blocks();
 // RTL_DV AUDIO ... commands. `write_line` receives each response line. True when the command was an AUDIO command.
 bool handle_command(const char* arg, bool authenticated, void (*write_line)(const char*));
 void format_status(char* out, size_t size);
+#if ORCSDR_NXDN_BENCH_VOICE
+uint32_t nxdn_fenced_samples();
+#endif
 // One short ORC_SUPPORT_DV_AUDIO line for RTL_SUPPORT REPORT. Writes an empty string when the service is not running.
 void format_support(char* out, size_t size);
 // Built-in self test (vocoder known frames, resampler, selection / mute logic). Returns failures; writes a report line.

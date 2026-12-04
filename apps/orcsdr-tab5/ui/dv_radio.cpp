@@ -12,6 +12,11 @@
 #include "orcsdr_dmr/d1_call.hpp"
 #include "orcsdr_nxdn/decoder.hpp"
 #include "dv_p25.hpp"
+#include "dv_dstar.hpp"
+#include "dv_ysf.hpp"
+#if ORCSDR_NXDN_BENCH_VOICE
+#include "voice_gate.hpp"
+#endif
 #include "orcsdr_nxdn/frontend.hpp"
 
 #if defined(ESP_PLATFORM)
@@ -42,6 +47,10 @@ static_assert((kSampleRing & (kSampleRing - 1)) == 0, "ring size must be a power
 // after measuring again.
 constexpr bool kDecodersInInternalRam = false;
 struct Decoders {
+#if ORCSDR_NXDN_BENCH_VOICE
+  nxdn::voice::Gate voice_gate;
+  uint32_t stream_epoch = 0, listen_epoch = 0, gate_fence = 0, sent_call = 0;
+#endif
   dmr1::Receiver dmr;
   dmr::d1::CallManager calls;   // privacy / identity / continuity gate between D1 voice groups and the voice task
   nxdn::CompactFrontend f48{nxdn::Mode::nxdn48, 24000.0};   // fed through dec2 (half rate): NXDN48 at 48 kS/s exceeds one core
@@ -103,7 +112,21 @@ std::atomic<uint64_t> g_total_us{0}, g_samples{0}, g_us_ch{0}, g_us_dmr{0}, g_us
 // Samples actually delivered to each decoder (48 kS/s for DMR and NXDN96, 24 kS/s after the half-rate decimator for NXDN48). `pairs` counts the raw
 // 240 kS/s complex input pairs and is not comparable with these.
 std::atomic<uint64_t> g_smp_dmr{0}, g_smp_n48{0}, g_smp_n96{0}, g_us_p25{0}, g_smp_p25{0};
-std::atomic<uint32_t> g_verified_ms{0}, g_identity_ms{0};
+std::atomic<uint64_t> g_us_ysf{0}, g_smp_ysf{0};
+std::atomic<uint64_t> g_us_dstar{0}, g_smp_dstar{0};
+// Which retune samples belong to. A decode can still be running, or queued, when the channel changes: its results must
+// never take the new channel's name.
+//   g_tune_gen   two per accepted retune (UI task), odd while the new channel is being written
+//   g_stream_*   what the samples now being queued were received under (DSP task, set when it applies the retune)
+//   g_dec_*      what the decoders were last reset for (taken from g_stream_* by whoever resets them)
+std::atomic<uint32_t> g_tune_gen{0};
+std::atomic<uint32_t> g_stream_tune{0}, g_stream_channel{0}, g_stream_epoch{0};
+std::atomic<uint32_t> g_stream_seq{0};                    // odd while the DSP task publishes them with a reset request
+std::atomic<uint32_t> g_dec_tune{0}, g_dec_channel{0}, g_dec_epoch{0};
+// Activity times, tagged with the retune they were heard under (upper half): a time from an earlier one reads as none.
+std::atomic<uint64_t> g_verified_at{0}, g_identity_at{0};
+std::atomic<uint64_t> g_voice_at{0};   // newest voice that no verified event stands for (D-STAR late entry)
+std::atomic<uint32_t> g_candidate_tune{0};   // retune under which sync-level activity was seen, 0 = never
 std::atomic<uint32_t> g_dmr_acq{0}, g_dmr_id{0}, g_dmr_ev{0};
 std::atomic<uint32_t> g_n48_frames{0}, g_n48_valid{0}, g_n96_frames{0}, g_n96_valid{0};
 std::atomic<uint32_t> g_ring_head{0}, g_ring_tail{0};
@@ -112,12 +135,18 @@ std::atomic<bool> g_voice_queue_on{false};
 std::atomic<uint32_t> g_voice_readers{0};      // pop_voice() calls in flight: stop() waits for them before freeing the queue
 std::atomic<bool> g_state_stopping{false};
 uint32_t g_call_serial = 0;
+#if ORCSDR_NXDN_BENCH_VOICE
+// The DSP publishes the stream epoch with its ring discard position. A worker
+// finishing an older chunk cannot relabel it with a newly selected channel.
+std::atomic<uint32_t> g_reset_epoch{0}, g_nx_call{0}, g_nx_listen{0};
+std::atomic<uint32_t> g_nx_qualified{0}, g_nx_queued{0}, g_nx_dropped{0};
+#endif
 // Snapshot of decoder-owned voice counters, published by the decode side (the worker) for any reader thread.
 std::atomic<uint32_t> g_vs[16];
 std::atomic<uint8_t> g_vpriv[3], g_vactive[3];
 std::atomic<uint32_t> g_diag_seq{0};
 std::atomic<uint32_t> g_dmr_crc_fail{0}, g_dmr_fec_corr{0};
-std::atomic<bool> g_candidate{false}, g_replay{false};
+std::atomic<bool> g_replay{false};
 uint64_t g_last_lost = 0;
 uint32_t g_tune_calls = 0, g_tune_refused = 0, g_alloc_failed = 0;
 bool g_owns_rate = false;
@@ -125,6 +154,16 @@ uint32_t g_baseline_acq = 0, g_baseline_n48 = 0, g_baseline_n96 = 0;   // sync-l
 
 uint32_t now() { return g_hooks.now_ms ? g_hooks.now_ms() : 0u; }
 uint32_t micros32() { return g_hooks.micros ? g_hooks.micros() : 0u; }
+
+bool decoding_current() { return g_dec_tune.load(std::memory_order_acquire) == g_tune_gen.load(std::memory_order_acquire); }
+void mark(std::atomic<uint64_t>& at, uint32_t ms) {
+  at.store((static_cast<uint64_t>(g_dec_tune.load(std::memory_order_relaxed)) << 32) | (ms ? ms : 1u), std::memory_order_release);
+}
+uint32_t marked(const std::atomic<uint64_t>& at) {
+  const uint64_t v = at.load(std::memory_order_acquire);
+  return static_cast<uint32_t>(v >> 32) == g_tune_gen.load(std::memory_order_acquire) ? static_cast<uint32_t>(v) : 0u;
+}
+void mark_candidate() { g_candidate_tune.store(g_dec_tune.load(std::memory_order_relaxed), std::memory_order_relaxed); }
 
 void* alloc_fast(size_t bytes, bool* internal) {
 #if defined(ESP_PLATFORM)
@@ -152,7 +191,7 @@ void free_state(void* p) {
 }
 
 void push(const Event& base) {
-  if (!g_state) return;
+  if (!g_state || !decoding_current()) return;       // decoded from the channel before a retune: nothing to report it against
   const uint32_t head = g_ring_head.load(std::memory_order_relaxed);
   const uint32_t tail = g_ring_tail.load(std::memory_order_acquire);
   if (head - tail >= kRing) {
@@ -162,35 +201,45 @@ void push(const Event& base) {
   Event e = base;
   e.seq = g_seq.fetch_add(1, std::memory_order_relaxed) + 1;
   e.t_ms = now();
-  e.frequency_hz = g_channel_hz.load(std::memory_order_relaxed);
-  e.epoch = g_epoch.load(std::memory_order_relaxed);
+  e.frequency_hz = g_dec_channel.load(std::memory_order_relaxed);
+  e.epoch = g_dec_epoch.load(std::memory_order_relaxed);
   e.replay = g_replay.load(std::memory_order_relaxed);
   g_state->ring[head % kRing] = e;
   g_ring_head.store(head + 1, std::memory_order_release);
   g_events.fetch_add(1, std::memory_order_relaxed);
-  g_verified_ms.store(e.t_ms ? e.t_ms : 1u, std::memory_order_release);
+  mark(g_verified_at, e.t_ms);
   if (e.evidence == ui::Evidence::identity_valid) {
-    g_identity_ms.store(e.t_ms ? e.t_ms : 1u, std::memory_order_release);
+    mark(g_identity_at, e.t_ms);
     g_iq.trigger(e.t_ms, e.frequency_hz, g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0u);
   }
-  g_candidate.store(true, std::memory_order_relaxed);   // a verified event is more than a candidate
+  mark_candidate();   // a verified event is more than a candidate
 }
 
+void on_dstar_event(const Event& e) { push(e); } // dv_dstar sink: radio header events
+void on_ysf_event(const Event& e) { push(e); }   // dv_ysf sink: FICH and callsign events
 void on_p25_event(const Event& e) { push(e); }   // dv_p25 sink: P25 identity and grant events join the same ring as DMR and NXDN
 
 void push_voice(const VoiceMsg& m) {
   if (!g_state || !g_voice_queue_on.load(std::memory_order_relaxed)) return;
+  if (m.kind != VoiceKind::flush && !decoding_current()) return;
   const uint32_t head = g_vring_head.load(std::memory_order_relaxed);
   const uint32_t tail = g_vring_tail.load(std::memory_order_acquire);
   if (head - tail >= kVoiceRing) {
     g_voice_dropped.fetch_add(1, std::memory_order_relaxed);
+#if ORCSDR_NXDN_BENCH_VOICE
+    if (m.nxdn_words) { g_nx_dropped += m.nxdn_words; return; }
+#endif
     if (m.kind == VoiceKind::group) g_voice_pending_lost.fetch_add(1u + m.lost_superframes, std::memory_order_relaxed);
     return;
   }
   VoiceMsg& slot = g_state->vring[head % kVoiceRing];
   slot = m;
   slot.t_ms = now();
-  slot.frequency_hz = g_channel_hz.load(std::memory_order_relaxed);
+  slot.frequency_hz = g_dec_channel.load(std::memory_order_relaxed);
+#if ORCSDR_NXDN_BENCH_VOICE
+  if (m.nxdn_words) g_nx_queued += m.nxdn_words;
+  else
+#endif
   if (m.kind == VoiceKind::group) {
     const uint32_t extra = g_voice_pending_lost.exchange(0, std::memory_order_relaxed);
     slot.lost_superframes = static_cast<uint16_t>(slot.lost_superframes + extra);
@@ -212,10 +261,11 @@ void on_qualified(const dmr::d1::QualifiedGroup& q, void*) noexcept {
     for (size_t i = 0; i < kVoiceC0SoftBytes; ++i) m.c0_soft[i] = q.group->c0_soft[i];
   }
   // A qualified voice group is verified activity: it extends the scanner's hold for as long as the call lasts.
-  g_verified_ms.store(now() ? now() : 1u, std::memory_order_release);
-  g_identity_ms.store(now() ? now() : 1u, std::memory_order_release);   // a qualified call is the strongest evidence there is
-  g_iq.trigger(now(), g_channel_hz.load(std::memory_order_relaxed), g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0u);
-  g_candidate.store(true, std::memory_order_relaxed);
+  if (!decoding_current()) return;
+  mark(g_verified_at, now());
+  mark(g_identity_at, now());   // a qualified call is the strongest evidence there is
+  g_iq.trigger(now(), g_dec_channel.load(std::memory_order_relaxed), g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0u);
+  mark_candidate();
   push_voice(m);
 }
 void on_voice_notice(const dmr::d1::Notice& n, void*) noexcept {
@@ -224,7 +274,7 @@ void on_voice_notice(const dmr::d1::Notice& n, void*) noexcept {
          : n.kind == dmr::d1::NoticeKind::protected_voice ? VoiceKind::protected_voice : VoiceKind::unqualified;
   m.slot = n.slot;
   m.call_serial = g_call_serial;
-  if (n.kind != dmr::d1::NoticeKind::call_ended) g_iq.trigger(now(), g_channel_hz.load(std::memory_order_relaxed), g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0u);   // voice we could not qualify: the cases worth keeping
+  if (n.kind != dmr::d1::NoticeKind::call_ended && decoding_current()) g_iq.trigger(now(), g_dec_channel.load(std::memory_order_relaxed), g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0u);   // voice we could not qualify: the cases worth keeping
   push_voice(m);
 }
 
@@ -289,13 +339,51 @@ void on_nxdn_event(const nxdn::Event& ev, void*) noexcept {
   (is96 ? g_n96_valid : g_n48_valid).fetch_add(1, std::memory_order_relaxed);
   push(e);
 }
-void on_nxdn_frame_48(const nxdn::FrameObservation&, void*) noexcept { g_n48_frames.fetch_add(1, std::memory_order_relaxed); }
-void on_nxdn_frame_96(const nxdn::FrameObservation&, void*) noexcept { g_n96_frames.fetch_add(1, std::memory_order_relaxed); }
+void on_nxdn_frame(const nxdn::FrameObservation& obs, void*) noexcept {
+  const bool wide = obs.mode == nxdn::Mode::nxdn96;
+  (wide ? g_n96_frames : g_n48_frames).fetch_add(1, std::memory_order_relaxed);
+#if ORCSDR_NXDN_BENCH_VOICE
+  auto& dec = *g_state->dec;
+  if (g_mask.load() != (wide ? kMaskNxdn96 : kMaskNxdn48) ||
+      dec.stream_epoch != g_epoch.load() || g_apply_pending.load()) return;
+  const auto listen = g_nx_listen.load();
+  if (listen != dec.listen_epoch) {
+    dec.voice_gate.reset();
+    dec.listen_epoch = listen;
+  }
+  const auto q = dec.voice_gate.consume(obs, dec.stream_epoch);
+  if (q.fence_epoch != dec.gate_fence) {      // released speech was revoked: stale queued and buffered audio
+    dec.gate_fence = q.fence_epoch;
+    ++g_nx_call;
+  }
+  if (q.ended) {                              // normal release: queued speech stays current and plays out
+    VoiceMsg end;
+    end.kind = VoiceKind::call_ended;
+    end.slot = 1;
+    push_voice(end);
+  }
+  if (!q.count || q.call.privacy != nxdn::voice::Privacy::clear) return;
+  g_nx_qualified += q.count;
+  VoiceMsg m;
+  m.kind = VoiceKind::group;
+  m.slot = 1;
+  m.nxdn_words = q.count;
+  m.stream_epoch = dec.stream_epoch;
+  m.listen_epoch = listen;
+  m.call_serial = g_nx_call.load();
+  m.new_call = q.call_epoch != dec.sent_call;  // fresh codec state even when the previous tail is still playing
+  dec.sent_call = q.call_epoch;
+  static_assert(sizeof(q.frames) <= sizeof(m.payload));
+  for (unsigned i = 0; i < q.count; ++i)
+    std::copy(q.frames[i].begin(), q.frames[i].end(), m.payload + 9 * i);
+  push_voice(m);
+#endif
+}
 void on_dibit_48(std::uint8_t d, void*) noexcept {
-  (void)g_state->dec->d48.feed(&d, 1, on_nxdn_event, nullptr, on_nxdn_frame_48, nullptr);
+  (void)g_state->dec->d48.feed(&d, 1, on_nxdn_event, nullptr, on_nxdn_frame, nullptr);
 }
 void on_dibit_96(std::uint8_t d, void*) noexcept {
-  (void)g_state->dec->d96.feed(&d, 1, on_nxdn_event, nullptr, on_nxdn_frame_96, nullptr);
+  (void)g_state->dec->d96.feed(&d, 1, on_nxdn_event, nullptr, on_nxdn_frame, nullptr);
 }
 
 void publish_diag(const SignalDiag& d) {
@@ -307,7 +395,14 @@ void publish_diag(const SignalDiag& d) {
 
 void reset_channelizer() { g_state->channelizer.reset(); }
 void reset_decoders() {
+#if ORCSDR_NXDN_BENCH_VOICE
+  g_state->dec->voice_gate.reset();
+  g_state->dec->stream_epoch = g_reset_epoch.load();
+  ++g_nx_call;
+#endif
   dv_p25::reset(now());                            // idle unless the P25 decoder is in the mask
+  dv_ysf::reset();
+  dv_dstar::reset();
   g_state->dec->dmr.reset();
   g_state->dec->calls.reset();
   g_state->dec->dmr.set_voice_sink(on_voice_group, nullptr);
@@ -342,6 +437,14 @@ void reset_decoders() {
   g_state->dec->d48.reset();
   g_state->dec->f96.reset();
   g_state->dec->d96.reset();
+  const uint32_t tune = g_stream_tune.load(std::memory_order_acquire);
+  g_dec_channel.store(g_stream_channel.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  g_dec_epoch.store(g_stream_epoch.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  if (g_dec_tune.exchange(tune, std::memory_order_acq_rel) != tune) {   // new channel: sync-level activity counts from here
+    g_baseline_acq = static_cast<uint32_t>(g_state->dec->dmr.stats().acquisitions);
+    g_baseline_n48 = g_n48_frames.load(std::memory_order_relaxed);
+    g_baseline_n96 = g_n96_frames.load(std::memory_order_relaxed);
+  }
 }
 
 void publish_stats() {
@@ -349,7 +452,7 @@ void publish_stats() {
     static uint64_t prev_anchors = 0;                      // a voice SYNC that never became a complete superframe also triggers
     const uint64_t a = g_state->dec->dmr.voice_stats().anchors;
     if (a < prev_anchors) prev_anchors = a;
-    if (a > prev_anchors) g_iq.trigger(now(), g_channel_hz.load(std::memory_order_relaxed), g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0u);
+    if (a > prev_anchors && decoding_current()) g_iq.trigger(now(), g_dec_channel.load(std::memory_order_relaxed), g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0u);
     prev_anchors = a;
     g_iq.service(now());
   }
@@ -372,7 +475,7 @@ void publish_stats() {
   const uint32_t acq = static_cast<uint32_t>(s.acquisitions);
   const uint32_t n48 = g_n48_frames.load(std::memory_order_relaxed);
   const uint32_t n96 = g_n96_frames.load(std::memory_order_relaxed);
-  if (acq > g_baseline_acq || n48 > g_baseline_n48 || n96 > g_baseline_n96) g_candidate.store(true, std::memory_order_relaxed);
+  if (acq > g_baseline_acq || n48 > g_baseline_n48 || n96 > g_baseline_n96) mark_candidate();
 
   {
     SignalDiag d{};
@@ -527,21 +630,42 @@ void decode_samples(const dv::Iq48* in, size_t n, uint8_t mask) {
     g_smp_p25.fetch_add(n, std::memory_order_relaxed);
     g_us_p25.fetch_add(micros32() - a, std::memory_order_relaxed);
   }
+  if (mask & kMaskDstar) {   // D-STAR: its own receiver on the shared channel stream (dv_dstar.cpp)
+    a = micros32();
+    if (dv_dstar::process(in, n, now(), on_dstar_event)) {
+      mark(g_voice_at, now());
+      mark_candidate();
+    }
+    g_smp_dstar.fetch_add(n, std::memory_order_relaxed);
+    g_us_dstar.fetch_add(micros32() - a, std::memory_order_relaxed);
+  }
+  if (mask & kMaskYsf) {   // System Fusion: its own front end on the shared channel stream (dv_ysf.cpp)
+    a = micros32();
+    dv_ysf::process(in, n, now(), on_ysf_event);
+    g_smp_ysf.fetch_add(n, std::memory_order_relaxed);
+    g_us_ysf.fetch_add(micros32() - a, std::memory_order_relaxed);
+  }
 }
 
 // Worker: drains the ring in small chunks. A reset request from the DSP task discards every sample queued before it.
 void worker_main(void*) {
-  uint32_t seen_gen = g_reset_gen.load(std::memory_order_acquire);
+  uint32_t seen_gen = 0;                      // start() zeroes it: a reset asked for before this task first ran still counts
   uint32_t last_stats = 0;
   bool work_pending_publish = false;
   while (g_worker_run.load(std::memory_order_acquire)) {
     const uint32_t gen = g_reset_gen.load(std::memory_order_acquire);
     if (gen != seen_gen) {
-      seen_gen = gen;
+      const uint32_t seq = g_stream_seq.load(std::memory_order_acquire);
+      if (seq & 1u) {
+        if (g_hooks.sleep_ms) g_hooks.sleep_ms(1);
+        continue;
+      }
       const uint32_t pos = g_reset_pos.load(std::memory_order_acquire);
       if (static_cast<int32_t>(pos - g_ring_r.load(std::memory_order_relaxed)) > 0) g_ring_r.store(pos, std::memory_order_release);
       reset_decoders();
       work_pending_publish = false;
+      if (g_stream_seq.load(std::memory_order_acquire) != seq) continue;   // a new stream was published meanwhile: reset again
+      seen_gen = gen;
     }
     const uint32_t r = g_ring_r.load(std::memory_order_relaxed);
     const uint32_t w = g_ring_w.load(std::memory_order_acquire);
@@ -611,6 +735,8 @@ bool start() {
       return false;
     }
     (void)dv_p25::init();                       // P25 voice ring; without it P25 still decodes events, just no audio
+    (void)dv_dstar::init();                     // without it D-STAR entries decode nothing
+    (void)dv_ysf::init();                       // without it System Fusion entries decode nothing
     g_state->dec = new (dm) Decoders();
     g_state->dec_internal = internal;
     g_dec_internal_bytes.store(internal ? static_cast<uint32_t>(sizeof(Decoders)) : 0u);
@@ -626,6 +752,9 @@ bool start() {
       return false;
     }
   }
+  g_tune_gen = g_stream_tune = g_stream_channel = g_stream_epoch = g_dec_tune = g_dec_channel = g_dec_epoch = 0;
+  g_stream_seq = 0;
+  g_verified_at = 0; g_identity_at = 0; g_voice_at = 0; g_candidate_tune = 0;
   reset_channelizer();
   reset_decoders();
   g_ring_w = g_ring_r = 0; g_reset_gen = g_reset_pos = 0; g_ring_drops = g_ring_fill_max = 0; g_worker_busy_us = 0;
@@ -637,12 +766,12 @@ bool start() {
   g_state->dmr_sym_total = 0; g_state->dmr_sym_published = 0; g_state->dmr_sym_seq = 0;
   g_state->last_stats_ms = now();
   g_state->diag = SignalDiag{};
-  g_max_us = g_level_milli = 0; g_total_us = 0; g_samples = 0; g_verified_ms = 0; g_identity_ms = 0;
+  g_max_us = g_level_milli = 0; g_total_us = 0; g_samples = 0;
   g_us_ch = g_us_dmr = g_us_n48 = g_us_n96 = 0;
-  g_smp_dmr = g_smp_n48 = g_smp_n96 = g_us_p25 = g_smp_p25 = 0;
+  g_smp_dmr = g_smp_n48 = g_smp_n96 = g_us_p25 = g_smp_p25 = g_us_ysf = g_smp_ysf = g_us_dstar = g_smp_dstar = 0;
   g_dmr_acq = g_dmr_id = g_dmr_ev = 0;
   g_n48_frames = g_n48_valid = g_n96_frames = g_n96_valid = 0;
-  g_replay = false; g_candidate = false; g_channel_hz = 0; g_epoch = 0; g_settle_until = 0; g_last_block_ms = 0;
+  g_replay = false; g_channel_hz = 0; g_epoch = 0; g_settle_until = 0; g_last_block_ms = 0;
   g_baseline_acq = g_baseline_n48 = g_baseline_n96 = 0;
   g_last_lost = g_hooks.lost_samples ? g_hooks.lost_samples() : 0;
   g_tune_calls = g_tune_refused = 0;
@@ -678,6 +807,8 @@ void stop() {
   if (g_owns_rate && g_hooks.release) g_hooks.release();
   g_owns_rate = false;
   dv_p25::release();
+  dv_ysf::release();
+  dv_dstar::release();
   if (g_ring) { free_state(g_ring); g_ring = nullptr; }
   if (g_state->dec) { g_state->dec->~Decoders(); free_state(g_state->dec); g_state->dec = nullptr; }
   g_state->~State();
@@ -690,6 +821,10 @@ void stop() {
 bool running() { return g_running.load(std::memory_order_acquire); }
 void request_decoder_reset() {
   if (!g_state) return;
+#if ORCSDR_NXDN_BENCH_VOICE
+  g_reset_epoch.store(++g_epoch);
+  g_stream_epoch.store(g_reset_epoch.load());
+#endif
   if (g_worker_on.load(std::memory_order_relaxed)) {
     g_reset_pos.store(g_ring_w.load(std::memory_order_relaxed), std::memory_order_release);
     g_reset_gen.fetch_add(1, std::memory_order_acq_rel);
@@ -697,7 +832,20 @@ void request_decoder_reset() {
     reset_decoders();
   }
 }
-void set_protocol_mask(uint8_t mask) { g_mask.store(mask & kMaskAll, std::memory_order_relaxed); }
+void set_protocol_mask(uint8_t mask) {
+  mask &= kMaskAll;
+  const auto previous = g_mask.exchange(mask);
+#if ORCSDR_NXDN_BENCH_VOICE
+  if (previous != mask && ((mask | previous) & (kMaskNxdn48 | kMaskNxdn96))) {
+    ++g_epoch;
+    g_apply_pending.store(true);
+  }
+#else
+  (void)previous;
+#endif
+}
+P25Stats dstar_stats_time() { return {g_us_dstar.load(std::memory_order_relaxed), g_smp_dstar.load(std::memory_order_relaxed)}; }
+P25Stats ysf_stats_time() { return {g_us_ysf.load(std::memory_order_relaxed), g_smp_ysf.load(std::memory_order_relaxed)}; }
 P25Stats p25_stats() { return {g_us_p25.load(std::memory_order_relaxed), g_smp_p25.load(std::memory_order_relaxed)}; }
 
 bool tune_channel(uint32_t channel_hz) {
@@ -709,18 +857,25 @@ bool tune_channel(uint32_t channel_hz) {
     return false;
   }
   g_owns_rate = true;
+  g_tune_gen.fetch_add(1, std::memory_order_acq_rel);   // first: from here on, results of the old channel are stale
   g_channel_hz.store(channel_hz, std::memory_order_relaxed);
   g_settle_until.store(now() + kSettleMs, std::memory_order_release);
-  g_verified_ms.store(0, std::memory_order_release);
-  g_identity_ms.store(0, std::memory_order_release);
-  g_candidate.store(false, std::memory_order_relaxed);
-  g_baseline_acq = g_dmr_acq.load(); g_baseline_n48 = g_n48_frames.load(); g_baseline_n96 = g_n96_frames.load();
   g_epoch.fetch_add(1, std::memory_order_relaxed);
   g_apply_pending.store(true, std::memory_order_release);   // the DSP task resets every decoder before the next block
+  g_tune_gen.fetch_add(1, std::memory_order_acq_rel);   // last: blocks may be admitted again
   return true;
 }
 
 void service() {}
+
+#if ORCSDR_NXDN_BENCH_VOICE
+bool nxdn_current(const VoiceMsg& m) {
+  return running() && m.stream_epoch == g_epoch.load() && m.call_serial == g_nx_call.load() &&
+         m.listen_epoch == g_nx_listen.load() && !g_apply_pending.load();
+}
+void fence_nxdn_listening() { ++g_nx_listen; }
+NxdnCounts nxdn_counts() { return {g_nx_qualified.load(), g_nx_queued.load(), g_nx_dropped.load()}; }
+#endif
 
 bool pop_voice(VoiceMsg* out) {
   // The voice task may call this while the UI task stops the receiver and frees the state: register as a reader first.
@@ -744,7 +899,7 @@ void iq_saving() { g_iq.saving(); }
 void iq_snap() { g_iq.trigger(now(), g_channel_hz.load(std::memory_order_relaxed), g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0u); }
 void iq_release(bool saved) { g_iq.release(saved, now()); }
 dv_iq_rec::Stats iq_stats() { return g_iq.stats(); }
-void set_voice_queue_enabled(bool enabled) { g_voice_queue_on.store(enabled, std::memory_order_release); dv_p25::set_voice_enabled(enabled); }
+void set_voice_queue_enabled(bool enabled) { g_voice_queue_on.store(enabled, std::memory_order_release); dv_p25::set_voice_enabled(enabled); dv_ysf::set_voice_enabled(enabled); dv_dstar::set_voice_enabled(enabled); }
 VoiceStatus voice_status() {
   VoiceStatus v;
   v.anchors = g_vs[0].load(std::memory_order_relaxed); v.groups_seen = g_vs[1].load(std::memory_order_relaxed);
@@ -785,13 +940,24 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
   }
   const uint32_t t0 = micros32();
   const uint32_t t = now();
-  if (g_channel_hz.load(std::memory_order_relaxed) == 0) return;        // no channel asked for yet
+  const uint32_t tune = g_tune_gen.load(std::memory_order_acquire);   // the retune this block is admitted under, and no later one
+  if (tune & 1u) { g_settle_skipped.fetch_add(1, std::memory_order_relaxed); return; }   // a retune is being written
+  const bool retune_pending = g_apply_pending.load(std::memory_order_acquire);   // before the settle time: see below
+  const uint32_t channel_hz = g_channel_hz.load(std::memory_order_acquire);
+  if (channel_hz == 0) return;                                           // no channel asked for yet
   if (static_cast<int32_t>(t - g_settle_until.load(std::memory_order_acquire)) < 0) {
     g_settle_skipped.fetch_add(1, std::memory_order_relaxed);
     return;
   }
   const uint32_t last = g_last_block_ms.load(std::memory_order_relaxed);
-  bool reset = g_apply_pending.exchange(false, std::memory_order_acq_rel);
+  // A retune that arrives after this block passed the settle check is not taken now: this block predates it.
+  bool reset = retune_pending && g_apply_pending.exchange(false, std::memory_order_acq_rel);
+  if (g_tune_gen.load(std::memory_order_acquire) != tune) {   // retuned during admission: the flag just taken may be the newer one
+    if (reset) g_apply_pending.store(true, std::memory_order_release);
+    g_settle_skipped.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  const bool retuned = reset;
   const bool gap = !reset && last != 0 && t - last > kGapResetMs;
   if (g_hooks.lost_samples && !from_replay) {
     const uint64_t lost = g_hooks.lost_samples();
@@ -804,6 +970,9 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
   if (gap) g_gaps.fetch_add(1, std::memory_order_relaxed);
   const bool worker = g_worker_on.load(std::memory_order_relaxed);
   auto request_decoder_reset = [&]() {
+#if ORCSDR_NXDN_BENCH_VOICE
+    g_reset_epoch.store(g_epoch.load());
+#endif
     if (worker) {
       g_reset_pos.store(g_ring_w.load(std::memory_order_relaxed), std::memory_order_release);   // drop everything queued
       g_reset_gen.fetch_add(1, std::memory_order_acq_rel);
@@ -814,12 +983,19 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
   if (reset || gap) {
     reset_channelizer();
     if (!g_apply_pending.load()) g_epoch.fetch_add(1, std::memory_order_relaxed);
+    g_stream_seq.fetch_add(1, std::memory_order_acq_rel);
+    if (retuned) {                             // samples queued from here on belong to the new channel
+      g_stream_tune.store(tune, std::memory_order_release);   // a later retune makes this block's results stale
+      g_stream_channel.store(channel_hz, std::memory_order_relaxed);
+    }
+    g_stream_epoch.store(g_epoch.load(std::memory_order_relaxed), std::memory_order_relaxed);
     request_decoder_reset();
+    g_stream_seq.fetch_add(1, std::memory_order_acq_rel);
   }
   if (reset || gap) g_iq.reset();
   g_last_block_ms.store(t, std::memory_order_release);
   if (!from_replay) g_iq.feed(cu8, bytes);
-  if (!from_replay && g_hooks.raw_iq_tap) g_hooks.raw_iq_tap(cu8, bytes, g_epoch.load(std::memory_order_relaxed), g_channel_hz.load(std::memory_order_relaxed));
+  if (!from_replay && g_hooks.raw_iq_tap) g_hooks.raw_iq_tap(cu8, bytes, g_epoch.load(std::memory_order_relaxed), channel_hz);
   g_blocks.fetch_add(1, std::memory_order_relaxed);
   const size_t pairs_total = bytes / 2;
   g_samples.fetch_add(pairs_total, std::memory_order_relaxed);
@@ -835,8 +1011,9 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
       const uint32_t used = w - g_ring_r.load(std::memory_order_acquire);
       if (used + n > kSampleRing) {                 // the worker fell behind: drop, never wait, never decode stale data
         g_ring_drops.fetch_add(1, std::memory_order_relaxed);
-        request_decoder_reset();
         g_epoch.fetch_add(1, std::memory_order_relaxed);
+        g_stream_epoch.store(g_epoch.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        request_decoder_reset();
       } else {
         for (size_t i = 0; i < n; ++i) g_ring[(w + i) & (kSampleRing - 1)] = st.out[i];
         g_ring_w.store(w + static_cast<uint32_t>(n), std::memory_order_release);
@@ -868,12 +1045,12 @@ void feed_replay(const uint8_t* cu8, size_t bytes) { offer_internal(cu8, bytes, 
 bool begin_replay(uint32_t channel_hz) {
   if (!g_running.load() || !g_state || channel_hz == 0) return false;
   g_replay.store(true, std::memory_order_release);
+  g_tune_gen.fetch_add(1, std::memory_order_acq_rel);
   g_channel_hz.store(channel_hz, std::memory_order_relaxed);
   g_settle_until.store(now(), std::memory_order_release);           // a file has no settle time
-  g_verified_ms.store(0, std::memory_order_release);
-  g_candidate.store(false, std::memory_order_relaxed);
   g_epoch.fetch_add(1, std::memory_order_relaxed);
   g_apply_pending.store(true, std::memory_order_release);
+  g_tune_gen.fetch_add(1, std::memory_order_acq_rel);
   return true;
 }
 
@@ -912,9 +1089,10 @@ Status status() {
   s.samples_in = g_samples.load();
   s.state_bytes = g_state ? static_cast<uint32_t>(sizeof(State) + sizeof(Decoders)) : 0;
   s.alloc_failed_bytes = g_alloc_failed;
-  s.verified_ms = g_verified_ms.load();
-  s.identity_ms = g_identity_ms.load();
-  s.candidate = g_candidate.load();
+  s.verified_ms = marked(g_verified_at);
+  s.identity_ms = marked(g_identity_at);
+  s.voice_ms = marked(g_voice_at);
+  { const uint32_t tune = g_candidate_tune.load(); s.candidate = tune != 0 && tune == g_tune_gen.load(); }
   if (!s.running) s.link = g_alloc_failed && !g_state ? Link::no_memory : Link::stopped;
   else if (!g_hooks.device_ready || !g_hooks.device_ready()) s.link = Link::no_receiver;
   else if (s.channel_hz == 0 || (s.blocks == 0 && s.wrong_rate_blocks == 0)) s.link = Link::tuning;

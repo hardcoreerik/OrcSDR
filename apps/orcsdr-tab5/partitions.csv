@@ -2,7 +2,9 @@
 # Preserve the ESP-IDF single-app NVS/PHY offsets; use otherwise-idle flash for OrcSDR.
 nvs,      data, nvs,     ,        0x6000,
 phy_init, data, phy,     ,        0x1000,
-factory,  app,  factory, ,        6M,
-coredump, data, coredump, ,       256K,
-# Add after coredump; existing NVS, PHY, application and crash data stay put.
+# The application ends where the world map starts (0x650000).
+factory,  app,  factory, ,        6400K,
+# The world map keeps its offset, so installed maps stay put. NVS and PHY do not move either.
 orcmaps_world, data, 0x40, 0x650000, 1M, readonly
+# Crash data follows the map (0x750000); it moved from 0x610000 when the application grew.
+coredump, data, coredump, ,       256K,

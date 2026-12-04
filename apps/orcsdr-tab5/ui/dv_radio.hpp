@@ -24,8 +24,12 @@ constexpr uint32_t kStreamRate = 240000;
 constexpr int32_t kChannelOffsetHz = 60000;
 constexpr uint8_t kMaskDmr = 1, kMaskNxdn48 = 2, kMaskNxdn96 = 4, kMaskAuto = 7;
 constexpr uint8_t kMaskP25 = 8;        // P25 (the shared p25core receiver, see dv_p25.hpp). Not part of kMaskAuto: a scan entry or the user asks for it
-constexpr uint8_t kMaskAll = 15;       // every decoder
+constexpr uint8_t kMaskYsf = 16;       // System Fusion (dv_ysf.hpp). Not part of kMaskAuto: a plan entry or the user asks for it
+constexpr uint8_t kMaskDstar = 32;     // D-STAR DV (dv_dstar.hpp). Not part of kMaskAuto: a plan entry or the user asks for it
+constexpr uint8_t kMaskAll = 63;       // every decoder
 struct P25Stats { uint64_t us = 0, samples = 0; };
+P25Stats ysf_stats_time();             // time and 48 kS/s samples the System Fusion decoder has consumed since the stream started
+P25Stats dstar_stats_time();           // the same for the D-STAR decoder
 P25Stats p25_stats();                  // time and 48 kS/s samples the P25 decoder has consumed since the stream started
 #if defined(ESP_PLATFORM)
 uint32_t worker_stack_free_min();      // dv_radio_task.cpp: smallest free stack (bytes) the decode worker has seen
@@ -73,6 +77,13 @@ struct Event {
   uint32_t wacn = 0;
   uint8_t rfss = 0, site = 0;
   uint32_t grant_hz = 0;             // a grant's voice channel (the event's frequency_hz stays the channel that was tuned)
+  // System Fusion: the frame information channel and the callsigns, each from a CRC-valid block. Empty = not received.
+  bool ysf_fich_valid = false;
+  uint32_t ysf_fich_raw = 0;
+  char ysf_source[11] = {}, ysf_destination[11] = {};
+  // D-STAR: the callsigns of a radio header that passed its CRC.
+  bool dstar_header_valid = false;
+  char dstar_my[9] = {}, dstar_ur[9] = {}, dstar_rpt1[9] = {}, dstar_rpt2[9] = {};
 };
 
 struct Status {
@@ -97,6 +108,7 @@ struct Status {
   uint32_t verified_ms = 0;          // monotonic time of the newest verified event since the last tune, 0 = none
   uint32_t identity_ms = 0;          // newest identity-validated event or qualified voice group since the last tune, 0 = none
   bool candidate = false;            // sync-level activity seen since the last tune
+  uint32_t voice_ms = 0;             // newest unverified voice (D-STAR joined without its header) since the last tune, 0 = none
   uint8_t mask = 0;
 };
 
@@ -134,6 +146,10 @@ enum class VoiceKind : uint8_t { group, flush, call_ended, protected_voice, unqu
 constexpr size_t kVoicePayloadBytes = 162;      // 6 bursts x 27 bytes of over-the-air voice bits
 constexpr size_t kVoiceC0SoftBytes = 216;       // 18 AMBE frames x 12 bytes (4-bit LLR magnitude per C0 bit)
 struct VoiceMsg {
+#if ORCSDR_NXDN_BENCH_VOICE
+  uint8_t nxdn_words = 0;    // a single gate release, in wire order
+  uint32_t stream_epoch = 0, listen_epoch = 0;
+#endif
   VoiceKind kind = VoiceKind::flush;
   uint8_t slot = 0, colour_code = 0;
   bool group_call = false, new_call = false;
@@ -154,6 +170,12 @@ struct VoiceStatus {
   uint8_t privacy[3] = {0, 0, 0};                // index = slot; 0 unknown, 1 clear, 2 protected
   bool active[3] = {false, false, false};
 };
+#if ORCSDR_NXDN_BENCH_VOICE
+bool nxdn_current(const VoiceMsg& msg);
+void fence_nxdn_listening();
+struct NxdnCounts { uint32_t qualified, queued, dropped; };
+NxdnCounts nxdn_counts();
+#endif
 bool pop_voice(VoiceMsg* out);                   // voice task: oldest queued item
 void set_voice_queue_enabled(bool enabled);      // false = qualify and count but do not queue (no audio consumer running)
 VoiceStatus voice_status();

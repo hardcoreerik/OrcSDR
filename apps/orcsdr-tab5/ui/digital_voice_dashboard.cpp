@@ -39,6 +39,18 @@ void area_text(char (&out)[16],Protocol pr,uint8_t cc,bool ccv,uint8_t ran,bool 
 void call_identity(Paint& p,const Snapshot& s,Rect card,int x,int y) {
   char v[36]{};
   p.title("CALL / IDENTITY",x,y,card);
+  if (s.protocol == Protocol::ysf && trusted_identity(s)) {          // System Fusion identifies stations by callsign, not number
+    p.fact("SOURCE",s.ysf_source[0]?s.ysf_source:"UNKNOWN",x,y+52,card,s.ysf_source[0]?kGreen:kAmber);
+    p.fact("DESTINATION",s.ysf_destination[0]?s.ysf_destination:"UNKNOWN",x,y+92,card,s.ysf_destination[0]?kGreen:kAmber);
+    p.fact("CALL TYPE","UNKNOWN",x,y+132,card);
+    return;
+  }
+  if (s.protocol == Protocol::dstar && trusted_identity(s) && s.dstar_header_valid) {   // D-STAR: callsigns from the radio header
+    p.fact("SOURCE",s.dstar_my[0]?s.dstar_my:"UNKNOWN",x,y+52,card,s.dstar_my[0]?kGreen:kAmber);
+    p.fact("DESTINATION",s.dstar_ur[0]?s.dstar_ur:"UNKNOWN",x,y+92,card,s.dstar_ur[0]?kGreen:kAmber);
+    p.fact("CALL TYPE","UNKNOWN",x,y+132,card);
+    return;
+  }
   if (!trusted_identity(s) || !s.has_source) {
     p.fact("SOURCE","UNKNOWN",x,y+52,card,kAmber);
   } else {
@@ -79,12 +91,12 @@ void protocol_facts(Paint& p,const Snapshot& s,Rect card,int x,int y) {
       p.fact("CHANNEL #",v,x,y+172,card,kGreen);
     }
   } else if(s.protocol==Protocol::dstar) {
-    p.fact("MY CALL",s.dstar_header_valid&&s.dstar_my[0]?s.dstar_my:"UNKNOWN",x,y+52,card,kAmber);
-    p.fact("UR CALL",s.dstar_header_valid&&s.dstar_ur[0]?s.dstar_ur:"UNKNOWN",x,y+92,card,kAmber);
+    p.fact("MY CALL",s.dstar_header_valid&&s.dstar_my[0]?s.dstar_my:"UNKNOWN",x,y+52,card,s.dstar_header_valid&&s.dstar_my[0]?kGreen:kAmber);
+    p.fact("UR CALL",s.dstar_header_valid&&s.dstar_ur[0]?s.dstar_ur:"UNKNOWN",x,y+92,card,s.dstar_header_valid&&s.dstar_ur[0]?kGreen:kAmber);
   } else if (s.protocol==Protocol::ysf) {
     if (s.ysf_fich_valid){std::snprintf(v,sizeof(v),"%08lX",static_cast<unsigned long>(s.ysf_fich_raw));p.fact("FICH RAW",v,x,y+52,card,kGreen);}
     else p.fact("FICH RAW","UNKNOWN",x,y+52,card,kAmber);
-    p.fact("CALLSIGN","NOT DECODED",x,y+92,card,kAmber);
+    p.fact("CALLSIGN",s.ysf_source[0]?s.ysf_source:"NOT RECEIVED",x,y+92,card,s.ysf_source[0]?kGreen:kAmber);
   } else {
     p.fact("MODE","NOT VERIFIED",x,y+52,card,kAmber);
   }
@@ -218,6 +230,7 @@ void last_heard(Paint& p,const Snapshot& s,Density mode,uint8_t offset,uint8_t s
       if(h.evidence==Evidence::identity_valid&&h.has_source&&h.has_destination)
         std::snprintf(who,sizeof(who),"%lu>%lu",static_cast<unsigned long>(h.source_id),static_cast<unsigned long>(h.destination_id));
       else if(h.evidence==Evidence::identity_valid&&h.has_source)std::snprintf(who,sizeof(who),"%lu",static_cast<unsigned long>(h.source_id));
+      else if((h.protocol==Protocol::ysf||h.protocol==Protocol::dstar)&&h.evidence==Evidence::identity_valid&&h.label[0])std::snprintf(who,sizeof(who),"%.10s",h.label);
       else std::snprintf(who,sizeof(who),"ID UNKNOWN");
       area_text(area,h.protocol,h.colour_code,h.colour_code_valid,h.ran,h.ran_valid);
       if(h.timeslot_valid&&(h.timeslot==1||h.timeslot==2))std::snprintf(slot,sizeof(slot),"TS%u",static_cast<unsigned>(h.timeslot));
@@ -237,7 +250,8 @@ void last_heard(Paint& p,const Snapshot& s,Density mode,uint8_t offset,uint8_t s
     char v[36];
     if(h.evidence==Evidence::identity_valid && h.has_source) {
       number(v,h.source_id);p.fact("SOURCE",v,b.x+18,b.y+206,b,kGreen);
-    } else p.fact("SOURCE","UNKNOWN",b.x+18,b.y+206,b,kAmber);
+    } else if((h.protocol==Protocol::ysf||h.protocol==Protocol::dstar)&&h.evidence==Evidence::identity_valid&&h.label[0]) p.fact("SOURCE",h.label,b.x+18,b.y+206,b,kGreen);
+    else p.fact("SOURCE","UNKNOWN",b.x+18,b.y+206,b,kAmber);
     if(h.evidence==Evidence::identity_valid && h.has_destination) {
       number(v,h.destination_id);
       if(h.label[0]){char w[64];std::snprintf(w,sizeof(w),"%s %.14s",v,h.label);p.fact("DEST",w,b.x+18,b.y+252,b,kGreen);}
