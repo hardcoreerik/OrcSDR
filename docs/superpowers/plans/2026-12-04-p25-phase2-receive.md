@@ -38,3 +38,16 @@ No changes to release or production branches, no off-cable transmission, and no 
 - The conducted kit starts at the traffic channel. A bounded authenticated
   bench-only acquisition entry, or an independently verified control-to-traffic
   fixture, is required before using it to validate the Tab5 firmware path.
+
+### Standalone prerequisites for the next integration checkpoint
+
+- Clear-call gate: verified PTT binding, full voice-cycle clear ESS, gap/epoch
+  invalidation, and matching call end. The gate releases only the historical
+  verified cycle, never a promise to accept future voice. The independently
+  generated positive case uses integrity-checked SACCH MAC_ACTIVE in 10/11;
+  the initial Pluto fixture's DATCH filler is not the strict production case.
+- Audio adapter: verified against PR #279 head 14a5b83beece3929194f476aec6c7948013d0be5
+  in the host build. Not wired or compiled into main. Keep conducted playback
+  speaker-only; the standard digital voice PCM tap also feeds web/recording.
+- Bench lease: host-tested frequency and slot binding, timeout, driver-confirmed
+  tuning and stop/reset. Not routed through serial or enabled in firmware.

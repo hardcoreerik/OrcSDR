@@ -200,6 +200,11 @@ class Phase2Acquirer {
 
   const Phase2State& state() const { return state_; }
 
+  void set_observer(Phase2Observer observer, void* context) {
+    observer_ = observer;
+    observer_context_ = context;
+  }
+
  private:
   struct Candidate {
     ::p25::phase2::Framer framing{};
@@ -215,6 +220,7 @@ class Phase2Acquirer {
   }
 
   void reset_framing() {
+    if (framed_phase_ != kNoPhase && observer_) observer_(nullptr, observer_context_);
     for (auto& candidate : candidates_) candidate = {};
     phase_error_.fill(0.0f);
     pending_ = false;
@@ -232,6 +238,7 @@ class Phase2Acquirer {
     state_.last_burst_index = framed_burst_.index;
     state_.last_rf_slot = framed_burst_.slot;
     state_.last_lch = framed_burst_.lch;
+    if (observer_) observer_(&framed_burst_, observer_context_);
   }
 
   void offer_burst(size_t phase) {
@@ -277,6 +284,7 @@ class Phase2Acquirer {
       if (framed_phase_ == phase) {
         framed_phase_ = kNoPhase;
         clear_aligned_provenance();
+        if (observer_) observer_(nullptr, observer_context_);
       }
       c = {};
     }
@@ -349,6 +357,8 @@ class Phase2Acquirer {
   bool pending_ = false;
   size_t framed_phase_ = kNoPhase;
   Phase2State state_{};
+  Phase2Observer observer_ = nullptr;
+  void* observer_context_ = nullptr;
   uint32_t now_ms_ = 0;
   uint32_t sample_index_ = 0;
   std::array<float, kPhase2SamplesPerSymbol> previous_i_{};
@@ -1501,6 +1511,10 @@ class Receiver {
     else process_phase1_channel(i, q);
   }
 
+  void set_phase2_observer(Phase2Observer observer, void* context) {
+    phase2_.set_observer(observer, context);
+  }
+
   void process_phase2_dibit(uint8_t dibit, uint32_t now_ms) {
     if (phase2_enabled_) phase2_.process_dibit(dibit, now_ms);
   }
@@ -1648,6 +1662,10 @@ ChannelAssignment map_channel(uint64_t base_hz, uint32_t spacing_hz,
 
 void set_phase2_acquisition(bool enabled, uint32_t now_ms) {
   g_receiver.set_phase2_acquisition(enabled, now_ms);
+}
+
+void set_phase2_observer(Phase2Observer observer, void* context) {
+  g_receiver.set_phase2_observer(observer, context);
 }
 
 void process_channel_iq(float i, float q, uint32_t now_ms) {

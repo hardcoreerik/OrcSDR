@@ -132,6 +132,10 @@ func run() {
 				mac[13] = byte(m.Sources[lg] >> 16)
 				binary.BigEndian.PutUint16(mac[14:16], uint16(m.Sources[lg]))
 				binary.BigEndian.PutUint16(mac[16:18], m.Groups[lg])
+			case phys >= 10:
+				duid = p.DUIDSACCHScrambled
+				mac = make([]byte, 21)
+				mac[0] = 4 << 5 // Empty MAC_ACTIVE is a verified neutral SACCH.
 			case sf >= voiceStart && sf < voiceStart+voiceSF[lg] && phys < 10:
 				duid = p.DUIDVoice4
 				if phys >= 8 {
@@ -146,7 +150,9 @@ func run() {
 			if mac != nil {
 				pkt, e = p.EncodeAirMACPacket(phys, duid, mac, masks, uint8(sf%4))
 				check(e)
-				m.Events = append(m.Events, event{at, phys, lg, hex.EncodeToString(mac)})
+				if duid == p.DUIDFACCHClear {
+					m.Events = append(m.Events, event{at, phys, lg, hex.EncodeToString(mac)})
+				}
 			} else {
 				pkt, e = p.EncodeAirPacket(phys, duid, voices, masks, uint8(sf%4))
 				check(e)
@@ -178,9 +184,11 @@ func run() {
 			if mac != nil {
 				decoded, ok := p.DecodeAirMAC(b, masks)
 				if !ok || hex.EncodeToString(decoded.Bytes) != hex.EncodeToString(mac) {
-					panic("FACCH verification failed")
+					panic("control verification failed")
 				}
-				if sf == pttSF {
+				if duid == p.DUIDSACCHScrambled {
+					// Exact MAC bytes were verified above.
+				} else if sf == pttSF {
 					got, ok := decoded.PTT()
 					if !ok || got.Encryption.AlgorithmID != 0x80 || got.Source != m.Sources[lg] || got.Group != m.Groups[lg] {
 						panic("PTT verification failed")

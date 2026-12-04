@@ -173,62 +173,63 @@ order	guard	match	auth	deny
 171	-	exact:"RTL_RESET CPU"	gate-first	RTL_RESET_ERROR auth_required
 172	-	exact:"RTL_USB_SAFE_MODE_STATUS"	none	-
 173	-	exact:"RTL_USB_SAFE_MODE_RESET CONFIRM"	gate-first	RTL_USB_SAFE_MODE_RESET_ERROR auth_required
-174	-	exact:"RTL_P25_IQ_START"	gate-first	RTL_P25_IQ_ERROR auth_required
-175	-	exact:"RTL_P25_IQ_STOP"	gate-first	RTL_P25_IQ_ERROR auth_required
-176	-	exact:"RTL_P25_IQ_STATUS"	none	-
-177	-	prefix[15]:"RTL_P25_REPLAY "	gate-first	RTL_P25_REPLAY_ERROR auth_required
-178	-	exact:"RTL_P25_ENCRYPTION_STATUS"	none	-
-179	-	exact:"RTL_P25_MODULATION"	none	-
-180	-	prefix[19]:"RTL_P25_MODULATION "	gate-first	RTL_P25_MODULATION_ERROR auth_required
-181	-	exact:"RTL_P25_STATUS"	none	-
-182	-	exact:"RTL_P25_PHASE2_STATUS"	none	-
-183	-	exact:"RTL_P25_PHASE2_TRACE"	none	-
-184	-	prefix[21]:"RTL_P25_PHASE2_TRACE "	gate-first	RTL_P25_PHASE2_TRACE_ERROR auth_required
-185	-	exact:"RTL_P25_PROFILE_LIST"	none	-
-186	-	prefix[23]:"RTL_P25_PROFILE_SELECT "	gate-first	RTL_P25_PROFILE_ERROR auth_required
-187	-	prefix[23]:"RTL_P25_PROFILE_IMPORT "	gate-first	RTL_P25_PROFILE_ERROR auth_required
-188	-	prefix[23]:"RTL_P25_PROFILE_EXPORT "	gate-first	RTL_P25_PROFILE_ERROR auth_required
-189	-	prefix[23]:"RTL_P25_PROFILE_RENAME "	gate-first	RTL_P25_PROFILE_ERROR auth_required
-190	-	prefix[23]:"RTL_P25_PROFILE_DELETE "	gate-first	RTL_P25_PROFILE_ERROR auth_required
-191	-	exact:"RTL_P25_CONFIG_RELOAD"	condition	-
-192	-	exact:"RTL_P25_SCAN"	condition	-
-193	-	prefix[9]:"RTL_TUNE "	condition	-
-194	-	exact:"RTL_FREQ"	none	-
-195	-	prefix[9]:"RTL_FREQ "	condition	-
-196	-	exact:"RTL_VOLUME"	none	-
-197	-	exact:"RTL_SOUND"	none	-
-198	-	exact:"RTL_SOUND ON" | exact:"RTL_SOUND OFF"	none	-
-199	-	exact:"RTL_WEB" | exact:"RTL_WEB_STATUS"	none	-
-200	-	exact:"RTL_WEB_AUDIO_STATUS"	none	-
-201	-	exact:"RTL_WEB ON" | exact:"RTL_WEB OFF"	condition	-
-202	-	exact:"RTL_AUDIO_TEST STATUS"	none	-
-203	-	exact:"RTL_AUDIO_TEST TONE"	none	-
-204	-	exact:"RTL_AUDIO_TEST FM"	none	-
-205	-	exact:"RTL_AUDIO_TEST STOP"	none	-
-206	-	exact:"RTL_SIGNAL"	none	-
-207	-	exact:"RTL_PRESET_SCAN"	condition	-
-208	-	exact:"RTL_POCSAG STATUS"	none	-
-209	-	exact:"RTL_POCSAG MESSAGES"	condition	-
-210	-	exact:"RTL_POCSAG_SCAN"	condition	-
-211	-	exact:"RTL_POCSAG_SCAN_STOP"	condition	-
-212	-	prefix[20]:"RTL_POCSAG_SET_BAUD "	condition	-
-213	-	prefix[24]:"RTL_POCSAG_SET_POLARITY "	condition	-
-214	-	prefix[16]:"RTL_POCSAG_TUNE "	condition	-
-215	-	exact:"RTL_PRESET_LIST"	none	-
-216	-	prefix[17]:"RTL_PRESET_TUNE "	condition	-
-217	-	exact:"RTL_RDS_CAPTURE_START"	none	-
-218	-	exact:"RTL_RDS_CAPTURE_STOP" | exact:"RTL_RDS_CAPTURE_SAVE"	none	-
-219	-	exact:"RTL_RDS_CAPTURE_STATUS"	none	-
-220	-	prefix[15]:"RTL_RDS_REPLAY "	none	-
-221	#if ORCSDR_DSP_AB	prefix[22]:"RTL_RDS_REPLAY_SAMPLE "	none	-
-222	-	exact:"RTL_RDS_STATUS"	none	-
-223	-	prefix[5]:"PAIR "	none	-
-224	-	prefix[5]:"AUTH "	inside	-
-225	-	exact:"PING"	condition	-
-226	-	prefix[14]:"PREPARE_FLASH "	condition	-
-227	-	prefix[9]:"SET_WIFI "	condition	-
-228	-	prefix[15]:"INSTALL_STATUS "	condition	-
-229	-	prefix[11]:"ROTATE_KEY "	condition	-
-230	-	exact:"TEST_PRESSURE"	condition	-
-231	-	exact:"PRESSURE_ACK"	condition	-
-232	-	prefix[4]:"ACK "	condition	-
+174	#if defined(ORCSDR_P25_PHASE2_BENCH_HZ)	if:handle_phase2_bench_command(command, authenticated)	condition	-
+175	-	exact:"RTL_P25_IQ_START"	gate-first	RTL_P25_IQ_ERROR auth_required
+176	-	exact:"RTL_P25_IQ_STOP"	gate-first	RTL_P25_IQ_ERROR auth_required
+177	-	exact:"RTL_P25_IQ_STATUS"	none	-
+178	-	prefix[15]:"RTL_P25_REPLAY "	gate-first	RTL_P25_REPLAY_ERROR auth_required
+179	-	exact:"RTL_P25_ENCRYPTION_STATUS"	none	-
+180	-	exact:"RTL_P25_MODULATION"	none	-
+181	-	prefix[19]:"RTL_P25_MODULATION "	gate-first	RTL_P25_MODULATION_ERROR auth_required
+182	-	exact:"RTL_P25_STATUS"	none	-
+183	-	exact:"RTL_P25_PHASE2_STATUS"	none	-
+184	-	exact:"RTL_P25_PHASE2_TRACE"	none	-
+185	-	prefix[21]:"RTL_P25_PHASE2_TRACE "	gate-first	RTL_P25_PHASE2_TRACE_ERROR auth_required
+186	-	exact:"RTL_P25_PROFILE_LIST"	none	-
+187	-	prefix[23]:"RTL_P25_PROFILE_SELECT "	gate-first	RTL_P25_PROFILE_ERROR auth_required
+188	-	prefix[23]:"RTL_P25_PROFILE_IMPORT "	gate-first	RTL_P25_PROFILE_ERROR auth_required
+189	-	prefix[23]:"RTL_P25_PROFILE_EXPORT "	gate-first	RTL_P25_PROFILE_ERROR auth_required
+190	-	prefix[23]:"RTL_P25_PROFILE_RENAME "	gate-first	RTL_P25_PROFILE_ERROR auth_required
+191	-	prefix[23]:"RTL_P25_PROFILE_DELETE "	gate-first	RTL_P25_PROFILE_ERROR auth_required
+192	-	exact:"RTL_P25_CONFIG_RELOAD"	condition	-
+193	-	exact:"RTL_P25_SCAN"	condition	-
+194	-	prefix[9]:"RTL_TUNE "	condition	-
+195	-	exact:"RTL_FREQ"	none	-
+196	-	prefix[9]:"RTL_FREQ "	condition	-
+197	-	exact:"RTL_VOLUME"	none	-
+198	-	exact:"RTL_SOUND"	none	-
+199	-	exact:"RTL_SOUND ON" | exact:"RTL_SOUND OFF"	none	-
+200	-	exact:"RTL_WEB" | exact:"RTL_WEB_STATUS"	none	-
+201	-	exact:"RTL_WEB_AUDIO_STATUS"	none	-
+202	-	exact:"RTL_WEB ON" | exact:"RTL_WEB OFF"	condition	-
+203	-	exact:"RTL_AUDIO_TEST STATUS"	none	-
+204	-	exact:"RTL_AUDIO_TEST TONE"	none	-
+205	-	exact:"RTL_AUDIO_TEST FM"	none	-
+206	-	exact:"RTL_AUDIO_TEST STOP"	none	-
+207	-	exact:"RTL_SIGNAL"	none	-
+208	-	exact:"RTL_PRESET_SCAN"	condition	-
+209	-	exact:"RTL_POCSAG STATUS"	none	-
+210	-	exact:"RTL_POCSAG MESSAGES"	condition	-
+211	-	exact:"RTL_POCSAG_SCAN"	condition	-
+212	-	exact:"RTL_POCSAG_SCAN_STOP"	condition	-
+213	-	prefix[20]:"RTL_POCSAG_SET_BAUD "	condition	-
+214	-	prefix[24]:"RTL_POCSAG_SET_POLARITY "	condition	-
+215	-	prefix[16]:"RTL_POCSAG_TUNE "	condition	-
+216	-	exact:"RTL_PRESET_LIST"	none	-
+217	-	prefix[17]:"RTL_PRESET_TUNE "	condition	-
+218	-	exact:"RTL_RDS_CAPTURE_START"	none	-
+219	-	exact:"RTL_RDS_CAPTURE_STOP" | exact:"RTL_RDS_CAPTURE_SAVE"	none	-
+220	-	exact:"RTL_RDS_CAPTURE_STATUS"	none	-
+221	-	prefix[15]:"RTL_RDS_REPLAY "	none	-
+222	#if ORCSDR_DSP_AB	prefix[22]:"RTL_RDS_REPLAY_SAMPLE "	none	-
+223	-	exact:"RTL_RDS_STATUS"	none	-
+224	-	prefix[5]:"PAIR "	none	-
+225	-	prefix[5]:"AUTH "	inside	-
+226	-	exact:"PING"	condition	-
+227	-	prefix[14]:"PREPARE_FLASH "	condition	-
+228	-	prefix[9]:"SET_WIFI "	condition	-
+229	-	prefix[15]:"INSTALL_STATUS "	condition	-
+230	-	prefix[11]:"ROTATE_KEY "	condition	-
+231	-	exact:"TEST_PRESSURE"	condition	-
+232	-	exact:"PRESSURE_ACK"	condition	-
+233	-	prefix[4]:"ACK "	condition	-

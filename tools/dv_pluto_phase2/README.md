@@ -54,3 +54,39 @@ physical wiring, power, receiver continuity or audio intelligibility.
 Confirm that the receiver is running a compatible Phase II diagnostics build:
 the standard Phase I follower deliberately skips TDMA grants.
 No private WAV, voice vectors, RF capture, IQ or logs belong in Git.
+
+## Confirmed-clear playback (bench builds only)
+
+The optional Tab5 build setting `-D ORCSDR_P25_PHASE2_BENCH_HZ=915000000`
+sets one exact local USB receiver centre; the default, zero, does not compile
+the speaker path or command. Tune the existing P25 receiver to that exact
+centre before starting (authenticated `RTL_TUNE P25 915000000` for this
+example). The bench command will neither tune nor transmit. With the
+conducted setup confirmed, use authenticated serial
+`RTL_P25_PHASE2_BENCH START 0 30` (or slot 1), `STATUS`, and `STOP`.
+Start requires a running local receiver with no follower, trace, recording or
+survey. The bounded run fixes the lab identity, source and talkgroup from this
+fixture. A retune, ownership loss, IQ drop or expiry ends the run. Local user
+mute still applies. The path is speaker-only; no PCM is posted to the web or
+added to a recording.
+
+The test fixture has a verified empty SACCH MAC_ACTIVE in positions 10 and
+11. Voice is buffered until the matching MAC_PTT and complete, exact
+Reed–Solomon-checked clear ESS qualify the five historical bursts. A later
+voice cycle is not automatically qualified. When the gate closes, pending
+playback is dropped. With a closely following MAC_END, the last queued frames
+may intentionally be dropped on the device. This does not enable normal
+Phase II trunk following or advertise a production decoder.
+
+The host `p25_phase2_playback_replay` target in `tests/digital_voice_live`
+accepts `dibits PRIVATE/lab.dibits SLOT` or `cs16 PRIVATE/lab.cs16 SLOT`.
+Both checked inputs emit one packed AMBE49 word per line; pass an extra
+private output filename to keep the 8 kHz PCM locally. Compare these words
+against the independently generated `expected.json` for each logical channel.
+Offline replay is not a Tab5 speaker test.
+
+`python3 tools/dv_pluto_phase2/verify_playback.py PLAYBACK_REPLAY PRIVATE/waveform`
+runs both inputs and both logical channels, checks exact AMBE49 and non-silent
+PCM, and corrupts each slot's PTT in turn to require that slot to emit no PCM
+while the other retains its exact results. PCM from this verification is
+temporary and is not published.

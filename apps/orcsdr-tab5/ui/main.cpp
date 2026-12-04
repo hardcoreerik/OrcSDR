@@ -138,6 +138,11 @@
 #include "session_identity.hpp"
 #include "session_journal.hpp"
 #include "serial_p25.hpp"
+#if defined(ORCSDR_P25_PHASE2_BENCH_HZ)
+#include "p25_phase2_audio.hpp"
+#include "p25_phase2_bench.hpp"
+#include "p25_phase2_cycle.hpp"
+#endif
 #include "serial_rtc.hpp"
 #include "serial_wifi.hpp"
 #include "serial_support.hpp"
@@ -7329,10 +7334,241 @@ void visualizer_audio_sink(const int16_t* audio, size_t audio_count) {
   queue_audio_samples(const_cast<int16_t*>(audio), audio_count);
 }
 
+#if defined(ORCSDR_P25_PHASE2_BENCH_HZ)
+namespace {
+namespace p2 = orcsdr::p25phase2;
+constexpr uint32_t kPhase2BenchCenter = ORCSDR_P25_PHASE2_BENCH_HZ;
+constexpr uint8_t kPhase2Speaker = 3;
+static_assert(kPhase2BenchCenter >= kP25MinHz && kPhase2BenchCenter <= kP25MaxHz);
+
+struct BenchRun {
+  uint32_t id = 0, owner = 0, drops = 0, started_ms = 0, duration_ms = 0;
+  uint8_t slot = 0;
+};
+portMUX_TYPE p25_bench_lock = portMUX_INITIALIZER_UNLOCKED;
+BenchRun p25_bench_run{};
+uint32_t p25_bench_next_id = 0;
+uint32_t p25_bench_audio_epoch = 1;
+p2::ClearVoiceCycle p25_bench_pending{};
+bool p25_bench_ready = false;
+std::atomic<uint32_t> p25_bench_cycles{0}, p25_bench_played{0};
+
+BenchRun phase2_bench_run() {
+  portENTER_CRITICAL(&p25_bench_lock);
+  const BenchRun run = p25_bench_run;
+  portEXIT_CRITICAL(&p25_bench_lock);
+  return run;
+}
+
+// Shared queue fields are fenced before invalidation is visible to the
+// playout worker. Only that worker ever touches the speaker channel.
+void phase2_bench_invalidate(uint32_t run, bool stop) {
+  portENTER_CRITICAL(&p25_bench_lock);
+  if (run && p25_bench_run.id == run) {
+    p25_bench_ready = false;
+    ++p25_bench_audio_epoch;
+    if (stop) {
+      p25_bench_run = {};
+      orcsdr::p25decoder::set_phase2_acquisition(false);
+    }
+  }
+  portEXIT_CRITICAL(&p25_bench_lock);
+}
+
+bool phase2_bench_eligible(const BenchRun& run, uint32_t now, bool confirm_center) {
+  const auto radio = radio_session.snapshot();
+  if (!run.id || now - run.started_ms >= run.duration_ms ||
+      radio.generation != run.owner || radio.band != orcsdr::radio::Band::p25 ||
+      radio.state != orcsdr::radio::ReceiverState::running ||
+      rtl_requested_frequency_hz.load(std::memory_order_acquire) != kPhase2BenchCenter ||
+      rtl_active_sample_rate_sps.load(std::memory_order_acquire) != 960000 ||
+      rtl_iq_pipeline_drops.load(std::memory_order_acquire) != run.drops ||
+      p25_survey_active.load(std::memory_order_acquire) ||
+      g_iq_rec_active.load(std::memory_order_acquire) || rtl_remote_active() ||
+      p25_phase2_trace.load(std::memory_order_acquire) ||
+      orcsdr::rf_lab::active() || g_rtl == nullptr ||
+      p25_follow_state.load(std::memory_order_acquire) != P25FollowState::control)
+    return false;
+  if (!confirm_center) return true;
+  uint32_t actual = 0;
+  return esp_rtl_sdr_get_center_freq(g_rtl, &actual) == ESP_OK && actual == kPhase2BenchCenter;
+}
+
+struct BenchReceiveWorker {
+  p2::CycleReceiver receiver;
+  uint32_t run = 0;
+  uint64_t binding_epoch = 0;
+  uint8_t slot = 0;
+
+  void bind() {
+    const p2::payload::ScramblerIdentity system{0xbee12, 0x345, 0x678};
+    (void)receiver.bind({++binding_epoch, system,
+        slot == 0 ? 0x123451u : 0x123452u,
+        static_cast<uint16_t>(slot == 0 ? 0x2411 : 0x2422), slot});
+  }
+};
+BenchReceiveWorker p25_bench_rx;
+
+// Runs synchronously on the IQ worker, not the speaker worker.
+void phase2_bench_burst(const ::p25::phase2::Burst* burst, void* context) {
+  auto& rx = *static_cast<BenchReceiveWorker*>(context);
+  if (!burst) {
+    phase2_bench_invalidate(rx.run, false);
+    rx.receiver.loss();
+    rx.bind();
+    return;
+  }
+  p2::ClearVoiceCycle pcm_parameters{};
+  const auto result = rx.receiver.observe(*burst, pcm_parameters);
+  if (result == p2::CycleReceiver::Result::revoked) {
+    phase2_bench_invalidate(rx.run, false);
+    return;
+  }
+  if (result != p2::CycleReceiver::Result::clear_cycle) return;
+  portENTER_CRITICAL(&p25_bench_lock);
+  if (p25_bench_run.id == rx.run) {
+    if (p25_bench_ready) {
+      // Drop the stale cycle and stop playback on a consumer overrun.
+      p25_bench_ready = false;
+      ++p25_bench_audio_epoch;
+    } else {
+      p25_bench_pending = pcm_parameters;
+      p25_bench_ready = true;
+      p25_bench_cycles.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+  portEXIT_CRITICAL(&p25_bench_lock);
+}
+
+bool phase2_bench_block(const uint8_t* iq, size_t bytes, uint32_t now) {
+  const auto run = phase2_bench_run();
+  if (!run.id) return false;
+  if (!phase2_bench_eligible(run, now, false)) {
+    phase2_bench_invalidate(run.id, true);
+    return false;
+  }
+  if (p25_bench_rx.run != run.id) {
+    orcsdr::p25decoder::reset_at(now);
+    p25_bench_rx.run = run.id;
+    p25_bench_rx.slot = run.slot;
+    p25_bench_rx.bind();
+  }
+  orcsdr::p25decoder::process_cu8_at(iq, bytes, now, phase2_bench_burst, &p25_bench_rx);
+  return true;
+}
+
+struct BenchPlayout {
+  p2::audio::Decoder decoder{};
+  p2::audio::Pcm8k pcm{};
+  p2::ClearVoiceCycle current{};
+  uint32_t epoch = 0;
+  size_t next = current.frames.size();
+  bool started = false;
+
+  bool service(uint32_t now) {
+    const auto run = phase2_bench_run();
+    const bool eligible = run.id && phase2_bench_eligible(run, now, false);
+    if (run.id && !eligible) phase2_bench_invalidate(run.id, true);
+    const bool unmuted = eligible && rtl_audio_user_enabled.load(std::memory_order_acquire);
+    portENTER_CRITICAL(&p25_bench_lock);
+    const uint32_t live_epoch = p25_bench_audio_epoch;
+    const bool valid = unmuted && p25_bench_run.id == run.id;
+    const bool changed = epoch != live_epoch;
+    if (changed || !valid) next = current.frames.size();
+    if (valid && next == current.frames.size() && p25_bench_ready) {
+      current = p25_bench_pending;
+      p25_bench_ready = false;
+      next = 0;
+    }
+    if (!valid) p25_bench_ready = false;
+    portEXIT_CRITICAL(&p25_bench_lock);
+    if (changed || !valid) {
+      decoder.update_gate(live_epoch, false);
+      if (started) M5.Speaker.stop(kPhase2Speaker);
+      started = false;
+    }
+    epoch = live_epoch;
+    if (!valid || next >= current.frames.size() || M5.Speaker.isPlaying(kPhase2Speaker))
+      return run.id != 0;
+    if (!decoder.process(current.frames[next++], epoch, epoch, true, pcm)) return true;
+    portENTER_CRITICAL(&p25_bench_lock);
+    const bool still_valid = p25_bench_run.id == run.id && p25_bench_audio_epoch == epoch;
+    portEXIT_CRITICAL(&p25_bench_lock);
+    if (!still_valid || !rtl_audio_user_enabled.load(std::memory_order_acquire)) return true;
+    const uint8_t volume = rtl_live_volume.load(std::memory_order_acquire);
+    if (!M5.Speaker.isRunning() && !ensure_speaker_running(volume)) return true;
+    M5.Speaker.setChannelVolume(kPhase2Speaker, std::min(volume, kRtlSpeakerHardwareMax));
+    if (M5.Speaker.playRaw(pcm.data(), pcm.size(), 8000, false, 1, kPhase2Speaker, false)) {
+      started = true;
+      p25_bench_played.fetch_add(1, std::memory_order_relaxed);
+    }
+    return true;
+  }
+};
+BenchPlayout p25_bench_playout;
+
+bool handle_phase2_bench_command(const char* command, bool authenticated) {
+  const char* arg = "RTL_P25_PHASE2_BENCH ";
+  if (strncmp(command, arg, strlen(arg)) != 0) return false;
+  if (!authenticated) {
+    Serial.println("RTL_P25_PHASE2_BENCH_ERROR auth_required");
+    return true;
+  }
+  command += strlen(arg);
+  if (strcmp(command, "STATUS") == 0) {
+    const auto run = phase2_bench_run();
+    Serial.printf("RTL_P25_PHASE2_BENCH active=%d hz=%lu slot=%u cycles=%lu played=%lu\n",
+                  run.id != 0, static_cast<unsigned long>(kPhase2BenchCenter), run.slot,
+                  static_cast<unsigned long>(p25_bench_cycles.load()),
+                  static_cast<unsigned long>(p25_bench_played.load()));
+    return true;
+  }
+  if (strcmp(command, "STOP") == 0) {
+    phase2_bench_invalidate(phase2_bench_run().id, true);
+    Serial.println("RTL_P25_PHASE2_BENCH_OK stopped");
+    return true;
+  }
+  unsigned slot = 2, seconds = 0;
+  char extra = '\0';
+  if (sscanf(command, "START %2u %2u %c", &slot, &seconds, &extra) != 2 ||
+      slot > 1 || !seconds || seconds > orcsdr::p25bench::Lease::kMaxLeaseMs / 1000) {
+    Serial.println("RTL_P25_PHASE2_BENCH_ERROR usage: START <0|1> <seconds 1..60> | STOP | STATUS");
+    return true;
+  }
+  const uint32_t now = millis();
+  const auto radio = radio_session.snapshot();
+  BenchRun run{1, radio.generation, rtl_iq_pipeline_drops.load(), now, seconds * 1000u,
+               static_cast<uint8_t>(slot)};
+  if (phase2_bench_run().id || !phase2_bench_eligible(run, now, true)) {
+    Serial.println("RTL_P25_PHASE2_BENCH_ERROR need_idle_local_P25_at_pinned_center");
+    return true;
+  }
+  portENTER_CRITICAL(&p25_bench_lock);
+  run.id = ++p25_bench_next_id;
+  p25_bench_ready = false;
+  ++p25_bench_audio_epoch;
+  p25_bench_cycles.store(0, std::memory_order_relaxed);
+  p25_bench_played.store(0, std::memory_order_relaxed);
+  orcsdr::p25decoder::suspend_voice();
+  orcsdr::p25decoder::set_phase2_acquisition(true);
+  p25_bench_run = run;
+  portEXIT_CRITICAL(&p25_bench_lock);
+  Serial.println("RTL_P25_PHASE2_BENCH_OK started");
+  return true;
+}
+}  // namespace
+#endif
+
 void p25_voice_task(void*) {
   int16_t pcm48k[orcsdr::p25voice::kPcmSamplesPerFrame]{};
   uint32_t session = p25_voice_session.load(std::memory_order_acquire);
   for (;;) {
+#if defined(ORCSDR_P25_PHASE2_BENCH_HZ)
+    if (p25_bench_playout.service(millis())) {
+      vTaskDelay(pdMS_TO_TICKS(2));
+      continue;
+    }
+#endif
     orcsdr::p25decoder::VoiceFrame frame;
     if (!orcsdr::p25decoder::pop_voice_frame(&frame)) {
       vTaskDelay(pdMS_TO_TICKS(2));
@@ -8422,6 +8658,9 @@ static void on_rtl_driver_event(esp_rtl_sdr_event_t event, const void *payload, 
       break;
     }
     case ESP_RTL_SDR_EVT_RETUNED: {
+#if defined(ORCSDR_P25_PHASE2_BENCH_HZ)
+      phase2_bench_invalidate(phase2_bench_run().id, true);
+#endif
       if (g_stream_band == RtlBand::p25) orcsdr::p25decoder::reset();
       const auto *hz = static_cast<const uint32_t *>(payload);
       /* FM UI owns the displayed channel; driver callbacks report hardware state. */
@@ -8529,8 +8768,12 @@ static void rtl_dsp_task(void *) {
       if (g_iq_rec_kind.load(std::memory_order_relaxed) == IqCaptureKind::pocsag)
         iq_rec_append(block.data, block.bytes);
     }
-    if (!block.custom_rate && block.band == RtlBand::p25)
-      orcsdr::p25decoder::process_cu8(block.data, block.bytes);
+    if (!block.custom_rate && block.band == RtlBand::p25) {
+#if defined(ORCSDR_P25_PHASE2_BENCH_HZ)
+      if (!phase2_bench_block(block.data, block.bytes, millis()))
+#endif
+        orcsdr::p25decoder::process_cu8(block.data, block.bytes);
+    }
     mark(dsp_stats::Stage::decoders);
     if (!block.custom_rate && block.band == RtlBand::p25 &&
         g_iq_rec_kind.load(std::memory_order_relaxed) == IqCaptureKind::p25)
@@ -11387,6 +11630,13 @@ void service_p25_entry_probe(uint32_t now) {
 }
 
 void service_p25_follow(uint32_t now) {
+#if defined(ORCSDR_P25_PHASE2_BENCH_HZ)
+  const auto bench = phase2_bench_run();
+  if (bench.id) {
+    if (!phase2_bench_eligible(bench, now, true)) phase2_bench_invalidate(bench.id, true);
+    return;
+  }
+#endif
   if (orcsdr::rf_lab::active() || g_stream_band != RtlBand::p25 ||
       p25_survey_active.load(std::memory_order_relaxed)) return;
   if (g_iq_rec_active.load(std::memory_order_relaxed) &&
@@ -20310,6 +20560,9 @@ void process_command(char* command) {
   if (orcsdr::serial_help::handle_command(command, authenticated, kSerialHelpHooks)) return;
   if (orcsdr::serial_rtc::handle_command(command, authenticated, kSerialRtcHooks)) return;
   if (orcsdr::serial_reset::handle_command(command, authenticated, kSerialResetHooks)) return;
+#if defined(ORCSDR_P25_PHASE2_BENCH_HZ)
+  if (handle_phase2_bench_command(command, authenticated)) return;
+#endif
   if (orcsdr::serial_p25::handle_command(command, authenticated, kSerialP25Hooks)) return;
   if (orcsdr::serial_tune::handle_command(command, authenticated, kSerialTuneHooks)) return;
   if (orcsdr::serial_audio::handle_command(command, authenticated, kSerialAudioHooks)) return;

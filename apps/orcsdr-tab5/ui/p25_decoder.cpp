@@ -91,7 +91,8 @@ void process_cu8(const uint8_t* iq, size_t bytes) {
   process_cu8_at(iq, bytes, millis());
 }
 
-void process_cu8_at(const uint8_t* iq, size_t bytes, uint32_t now_ms) {
+void process_cu8_at(const uint8_t* iq, size_t bytes, uint32_t now_ms,
+                    p25core::Phase2Observer observer, void* context) {
   const bool phase2 = g_phase2_acquisition.load(std::memory_order_acquire);
   if (phase2 != g_phase2_applied) {
     p25core::set_phase2_acquisition(phase2, now_ms);
@@ -100,7 +101,9 @@ void process_cu8_at(const uint8_t* iq, size_t bytes, uint32_t now_ms) {
   VoiceContext voice{
       g_voice_generation.load(std::memory_order_acquire),
       g_voice_accepting.load(std::memory_order_acquire)};
+  if (observer && phase2) p25core::set_phase2_observer(observer, context);
   p25core::process_cu8(iq, bytes, now_ms, enqueue_voice, &voice);
+  if (observer && phase2) p25core::set_phase2_observer(nullptr, nullptr);
   publish_snapshot();
 }
 

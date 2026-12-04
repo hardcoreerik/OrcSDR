@@ -411,6 +411,17 @@ if(ORCSDR_NXDN_BENCH_VOICE)
     target_include_directories(${COMPONENT_LIB} PRIVATE "../../../components/orcsdr_nxdn_voice/include")
 endif()
 
+# An explicit nonzero, fixed conducted center is required; default builds
+# have neither the serial command nor the Phase II speaker adapter.
+set(ORCSDR_P25_PHASE2_BENCH_HZ 0 CACHE STRING "Fixed local P25 II bench center in Hz (0 disables)")
+if(NOT ORCSDR_P25_PHASE2_BENCH_HZ STREQUAL "0")
+    if(NOT ORCSDR_P25_PHASE2_BENCH_HZ MATCHES "^[1-9][0-9]+$")
+        message(FATAL_ERROR "Invalid local P25 II bench center")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE ORCSDR_P25_PHASE2_BENCH_HZ=${ORCSDR_P25_PHASE2_BENCH_HZ})
+    target_sources(${COMPONENT_LIB} PRIVATE "../ui/p25_phase2_audio.cpp" "../ui/p25_phase2_vch.cpp")
+endif()
+
 target_compile_features(${COMPONENT_LIB} PRIVATE cxx_std_17)
 option(ORCSDR_MAP_STARTUP_DIAG "Measure pre-app DMA reservation; test builds only" OFF)
 if(ORCSDR_MAP_STARTUP_DIAG)

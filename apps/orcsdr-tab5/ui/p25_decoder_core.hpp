@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace p25::phase2 { struct Burst; }
+
 namespace orcsdr::p25core {
 
 constexpr size_t kRecentGrantCount = 8;
@@ -132,6 +134,10 @@ const char* modulation_name(Modulation modulation);
 void process_cu8(const uint8_t* iq, size_t bytes, uint32_t now_ms,
                  VoiceSink voice_sink = nullptr, void* voice_context = nullptr);
 void set_phase2_acquisition(bool enabled, uint32_t now_ms);
+// Serialized receive-worker observer. A null burst revokes the previous lock.
+// The callback must consume the pointer in place and must not reenter the core.
+using Phase2Observer = void (*)(const ::p25::phase2::Burst* burst, void* context);
+void set_phase2_observer(Phase2Observer observer, void* context);
 // Test/replay seam for the shared 48 kS/s complex channel stream.
 void process_channel_iq(float i, float q, uint32_t now_ms);
 // Deterministic replay/test seam for already-sliced Phase II dibits.
