@@ -441,6 +441,7 @@ size_t parse_plan(const char* csv, uint32_t* out, uint8_t* masks, size_t capacit
       else if (std::strncmp(p, "nxdn48", 6) == 0) { mask = dv_radio::kMaskNxdn48; p += 6; }
       else if (std::strncmp(p, "nxdn96", 6) == 0) { mask = dv_radio::kMaskNxdn96; p += 6; }
       else if (std::strncmp(p, "p25", 3) == 0) { mask = dv_radio::kMaskP25; p += 3; }
+      else if (std::strncmp(p, "ysf", 3) == 0) { mask = dv_radio::kMaskYsf; p += 3; }
       else if (std::strncmp(p, "auto", 4) == 0) { mask = 0; p += 4; }
       else return 0;
     }
@@ -459,6 +460,7 @@ uint8_t mask_for_protocol(Protocol p) {
     case Protocol::nxdn48: return dv_radio::kMaskNxdn48;
     case Protocol::nxdn96: return dv_radio::kMaskNxdn96;
     case Protocol::p25_phase1: case Protocol::p25_phase2: return dv_radio::kMaskP25;
+    case Protocol::ysf: return dv_radio::kMaskYsf;
     default: return 0;
   }
 }
@@ -467,6 +469,7 @@ Protocol protocol_for_mask(uint8_t m) {
   if (m == dv_radio::kMaskNxdn48) return Protocol::nxdn48;
   if (m == dv_radio::kMaskNxdn96) return Protocol::nxdn96;
   if (m == dv_radio::kMaskP25) return Protocol::p25_phase1;
+  if (m == dv_radio::kMaskYsf) return Protocol::ysf;
   return Protocol::unknown;
 }
 size_t monitor_option(const State& st) { return 2 + dv::kBandPresetCount + (st.custom_start ? 1 : 0); }     // the last plan option
@@ -585,7 +588,7 @@ void save_list(State& st) {
   csv[0] = 0;
   for (size_t i = 0; i < st.saved_n && w + 28 < kCsv; ++i) {
     const uint8_t m = st.saved_mask[i];
-    const char* tok = m == dv_radio::kMaskDmr ? "dmr" : m == dv_radio::kMaskNxdn48 ? "nxdn48" : m == dv_radio::kMaskNxdn96 ? "nxdn96" : m == dv_radio::kMaskP25 ? "p25" : "auto";
+    const char* tok = m == dv_radio::kMaskDmr ? "dmr" : m == dv_radio::kMaskNxdn48 ? "nxdn48" : m == dv_radio::kMaskNxdn96 ? "nxdn96" : m == dv_radio::kMaskP25 ? "p25" : m == dv_radio::kMaskYsf ? "ysf" : "auto";
     w += static_cast<size_t>(std::snprintf(csv + w, kCsv - w, "%s%lu.%06lu:%s", i ? "," : "", static_cast<unsigned long>(st.saved_hz[i] / 1000000u),
                                            static_cast<unsigned long>(st.saved_hz[i] % 1000000u), tok));
   }
@@ -629,7 +632,8 @@ NxdnChannel nxdn_channel(uint8_t rfct) {
 
 bool same_activity(const Heard& h, const dv_radio::Event& e) {
   return h.protocol == e.protocol && h.frequency_hz == e.frequency_hz && h.source_id == e.source_id &&
-         h.destination_id == e.destination_id && h.has_source == e.has_source && h.ran == e.ran;
+         h.destination_id == e.destination_id && h.has_source == e.has_source && h.ran == e.ran &&
+         (e.protocol != Protocol::ysf || !h.label[0] || std::strcmp(h.label, e.ysf_source) == 0);
 }
 
 uint8_t entry_mask(const State& st) {
@@ -1047,6 +1051,9 @@ void note_event(State& st, const dv_radio::Event& e) {
     const char* nm = (e.protocol == Protocol::p25_phase1 || e.protocol == Protocol::p25_phase2) && e.has_destination ? dv_names::find(e.destination_id) : nullptr;
     std::snprintf(s.destination_label, sizeof(s.destination_label), "%s", nm ? nm : "");
   }
+  s.ysf_fich_valid = e.ysf_fich_valid; s.ysf_fich_raw = e.ysf_fich_raw;
+  std::snprintf(s.ysf_source, sizeof(s.ysf_source), "%s", e.ysf_source);
+  std::snprintf(s.ysf_destination, sizeof(s.ysf_destination), "%s", e.ysf_destination);
   s.nac = e.nac; s.nac_valid = e.nac_valid ? 1u : 0u;                      // P25 network access code (valid once a NID passed its check)
   s.is_encrypted = e.encrypted; s.encryption_known = e.protocol == Protocol::p25_phase1 || e.protocol == Protocol::p25_phase2 ? identity : false;
   s.nxdn = {};
@@ -1069,7 +1076,7 @@ void note_event(State& st, const dv_radio::Event& e) {
   h.protocol = e.protocol; h.evidence = e.evidence; h.origin = e.replay ? Origin::real_iq_replay : Origin::live; h.frequency_hz = e.frequency_hz;
   h.source_id = e.source_id; h.destination_id = e.destination_id;
   h.has_source = e.has_source; h.has_destination = e.has_destination;
-  std::snprintf(h.label, sizeof(h.label), "%s", s.destination_label);
+  std::snprintf(h.label, sizeof(h.label), "%s", e.protocol == Protocol::ysf ? e.ysf_source : s.destination_label);
   h.ran = e.ran; h.ran_valid = e.ran_valid;
   h.colour_code = e.colour_code; h.colour_code_valid = e.colour_code_valid;
   h.timeslot = e.slot; h.timeslot_valid = e.slot_valid; h.group_call = e.group_call;
@@ -1084,6 +1091,7 @@ void clear_call(State& st) {
   s.source_id = s.destination_id = 0; s.has_source = s.has_destination = s.group_call = false;
   s.colour_code = s.timeslot = s.ran = 0; s.colour_code_valid = s.timeslot_valid = s.ran_valid = false;
   s.destination_label[0] = '\0';
+  s.ysf_fich_valid = false; s.ysf_fich_raw = 0; s.ysf_source[0] = '\0'; s.ysf_destination[0] = '\0';
   s.nxdn = {};
   st.mbc_tracker.reset();
   st.live_role_flags = 0; st.live_has_sys = false; st.live_sys_model = 0; st.live_net_id = 0; st.live_site_id = 0; st.live_ctrl_since_ms = 0;
@@ -2496,6 +2504,12 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
     write_line(line);
     dv_radio::format_status(line, sizeof(line));
     write_line(line);
+    {
+      const auto y = dv_radio::ysf_stats_time();       // cost of the System Fusion decoder on the worker
+      std::snprintf(line, sizeof(line), "RTL_DV_YSF_CPU us=%llu samples=%llu core_permille=%llu", static_cast<unsigned long long>(y.us),
+                    static_cast<unsigned long long>(y.samples), static_cast<unsigned long long>(y.samples ? y.us * 48ull / y.samples : 0ull));
+      write_line(line);
+    }
     return true;
   }
   if (!authenticated) {
@@ -2681,7 +2695,7 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
     uint8_t masks[dv::kMaxScanChannels];
     const size_t n = parse_plan(arg + 5, plan, masks, dv::kMaxScanChannels);
     if (n == 0 || st.scanner.active() || !st.scanner.set_plan(plan, n)) {
-      write_line("RTL_DV_PLAN_INVALID use RTL_DV PLAN <MHz[:dmr|nxdn48|nxdn96|auto],... 1-16 entries, 24 MHz..1.766 GHz, scan stopped>");
+      write_line("RTL_DV_PLAN_INVALID use RTL_DV PLAN <MHz[:dmr|nxdn48|nxdn96|p25|ysf|auto],... 1-16 entries, 24 MHz..1.766 GHz, scan stopped>");
       return true;
     }
     std::memcpy(st.plan_mask, masks, sizeof(masks));
@@ -2776,7 +2790,7 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
   }
   if (std::strncmp(arg, "MASK ", 5) == 0) {
     const int m = std::atoi(arg + 5);
-    if (m < 1 || m > 15) { write_line("RTL_DV_MASK_INVALID 1..15 (1=DMR 2=NXDN48 4=NXDN96 8=P25 measurement)"); return true; }
+    if (m < 1 || m > 31) { write_line("RTL_DV_MASK_INVALID 1..31 (1=DMR 2=NXDN48 4=NXDN96 8=P25 16=YSF measurement)"); return true; }
     st.mask_override = static_cast<uint8_t>(m);
     dv_radio::set_protocol_mask(static_cast<uint8_t>(m));
     dv_radio::request_decoder_reset();

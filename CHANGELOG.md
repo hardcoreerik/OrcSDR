@@ -4,6 +4,13 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Yaesu System Fusion on the Tab5
+- The Digital Voice dashboard receives System Fusion: new decoder mask 16 and plan token `ysf`, FICH, source and destination callsigns, and V/D mode 2 (DN) voice through the in-house vocoder (new `ui/dv_ysf.cpp`, decoder state and voice ring in PSRAM). The CALL/IDENTITY, CALLSIGN and LAST HEARD fields show the callsigns once a CRC-checked one is received. Automatic detection does not include YSF; a channel has to be set to it.
+- Host: new `dv_ysf_tests` runs synthetic IQ through the Tab5 receive chain and voice service (70 voice frames bit-exact, no YSF work under the DMR mask). A replay of the earlier cabled capture through that chain gave 120 of 120 FICH and 600 voice frames.
+- Dev Tab5, cabled (Pluto, 915 MHz, 60 dB plus a 30 dB pad into the Tab5's dongle, about -77 dBm estimated, external-encoder speech), 25 s: 212 of 212 FICH, 1,060 voice frames played, no repeated-bit errors, none dropped, 4 underruns in 4 calls. The decoder used 39 to 40 % of one core; the slowest voice frame took 18.1 ms to synthesize. The owner heard clear audio from the Tab5 and saw System Fusion on screen.
+- The app image (with the NXDN bench voice option) leaves about 242 KiB of the partition free, below the 256 KiB release guard.
+- **Not proven:** no live RF from a Fusion radio, no sensitivity figure on the Tab5, one unit and one dongle, no VW or V/D mode 1 voice.
+
 ### Yaesu System Fusion front end (host only)
 - New `ysf::Frontend` in `components/orcsdr_digital_voice_rx`: 48 kS/s complex IQ to the hard bits the YSF FICH receiver takes, with frame-sync based offset, deviation, polarity and symbol-clock recovery, fixed memory (4,456 bytes on the host) and no allocation. New host tests go from IQ to CRC-valid FICH and cover carrier offset, level, polarity, symbol clock error, noise, chunk-size invariance and no events on noise; they pass in Release and ASan/UBSan. New replay tool `orcsdr_ysf_iq_cli`, `tools/dv_pluto/verify.py --front-end`, and an optional comparison with the unchanged NXDN96 and DMR front ends.
 - `ysf::FrameDecoder` takes the FICH from the front end's frame position instead of requiring all 40 sync bits exact. On synthetic signals: all FICH decoded at 7 dB SNR (12.5 kHz) and above and 94 % at 6 dB (exact-sync `Scanner`: 9 dB and 61 %); every frame of the six local kit basebands, where the `Scanner` path loses the first. `decode_fich()` accepted 1 of 1,000,000 random blocks. Host timing about 200 times real time, **not** measured on the ESP32-P4.

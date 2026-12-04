@@ -8,19 +8,21 @@ set(ROOT ${CMAKE_CURRENT_LIST_DIR}/../..)
 set(UI ${ROOT}/apps/orcsdr-tab5/ui)
 set(DMR ${ROOT}/components/orcsdr_dmr)
 set(NXDN ${ROOT}/components/orcsdr_nxdn)
+set(DVRX ${ROOT}/components/orcsdr_digital_voice_rx)
 # The production sources under test (strict flags) ...
 add_library(dv_live STATIC
-  ${UI}/dv_iq_rec.cpp ${UI}/dv_channelizer.cpp ${UI}/dv_scanner.cpp ${UI}/dv_radio.cpp ${UI}/p25_decoder_core.cpp ${UI}/dv_p25.cpp ${UI}/dv_discovery.cpp ${UI}/dv_survey.cpp ${UI}/dv_capture.cpp ${UI}/dv_event_log.cpp
+  ${UI}/dv_iq_rec.cpp ${UI}/dv_channelizer.cpp ${UI}/dv_scanner.cpp ${UI}/dv_radio.cpp ${UI}/p25_decoder_core.cpp ${UI}/dv_p25.cpp ${UI}/dv_ysf.cpp ${UI}/dv_discovery.cpp ${UI}/dv_survey.cpp ${UI}/dv_capture.cpp ${UI}/dv_event_log.cpp
   ${DMR}/d1_integration/src/d1_bridge.cpp ${DMR}/d1_frontend/src/frontend.cpp
   ${DMR}/d1_protocol/src/d1.cpp ${DMR}/d1_protocol/src/d1_call.cpp ${DMR}/src/d0.cpp
-  ${NXDN}/src/decoder.cpp ${NXDN}/src/frontend.cpp)
+  ${NXDN}/src/decoder.cpp ${NXDN}/src/frontend.cpp
+  ${DVRX}/src/metadata.cpp ${DVRX}/src/ysf_frontend.cpp ${DVRX}/src/ysf_payload.cpp)
 target_compile_definitions(dv_live PUBLIC ORCSDR_NXDN_BENCH_VOICE=1)
 target_sources(dv_live PRIVATE
   ${ROOT}/components/orcsdr_nxdn_voice/src/voice_gate.cpp
   ${ROOT}/components/orcsdr_nxdn_voice/src/facch1.cpp)
 target_include_directories(dv_live PUBLIC ${ROOT}/components/orcsdr_nxdn_voice/include ${UI}
   ${DMR}/d1_integration/include ${DMR}/d1_frontend/include ${DMR}/d1_protocol/include ${DMR}/include
-  ${NXDN}/include)
+  ${NXDN}/include ${DVRX}/include)
 # ... and the test TUs (the synth adapters include the decoder suites wholesale, so unused helpers are expected there).
 add_executable(dv_live_tests dv_live_tests.cpp dmr_synth.cpp nxdn_synth.cpp)
 target_link_libraries(dv_live_tests PRIVATE dv_live)
@@ -127,3 +129,13 @@ if(ORC_DV_LIVE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_link_options(nxdn_call_end_tests PRIVATE -fsanitize=address,undefined)
 endif()
 add_test(NAME nxdn_call_end COMMAND nxdn_call_end_tests)
+
+# System Fusion through the production receiver and voice service (synthetic IQ).
+add_executable(dv_ysf_tests dv_ysf_tests.cpp ${UI}/p25_voice.cpp ${UI}/dv_voice_audio.cpp ${UI}/dv_voice_service.cpp ${UI}/dv_speech_rec.cpp)
+target_include_directories(dv_ysf_tests PRIVATE ${DVRX}/tests)
+target_link_libraries(dv_ysf_tests PRIVATE dv_live dv_vocoder m)
+if(ORC_DV_LIVE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(dv_ysf_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+  target_link_options(dv_ysf_tests PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME digital_voice_system_fusion COMMAND dv_ysf_tests)

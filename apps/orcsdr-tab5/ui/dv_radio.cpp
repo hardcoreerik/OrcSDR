@@ -12,6 +12,7 @@
 #include "orcsdr_dmr/d1_call.hpp"
 #include "orcsdr_nxdn/decoder.hpp"
 #include "dv_p25.hpp"
+#include "dv_ysf.hpp"
 #if ORCSDR_NXDN_BENCH_VOICE
 #include "voice_gate.hpp"
 #endif
@@ -110,6 +111,7 @@ std::atomic<uint64_t> g_total_us{0}, g_samples{0}, g_us_ch{0}, g_us_dmr{0}, g_us
 // Samples actually delivered to each decoder (48 kS/s for DMR and NXDN96, 24 kS/s after the half-rate decimator for NXDN48). `pairs` counts the raw
 // 240 kS/s complex input pairs and is not comparable with these.
 std::atomic<uint64_t> g_smp_dmr{0}, g_smp_n48{0}, g_smp_n96{0}, g_us_p25{0}, g_smp_p25{0};
+std::atomic<uint64_t> g_us_ysf{0}, g_smp_ysf{0};
 std::atomic<uint32_t> g_verified_ms{0}, g_identity_ms{0};
 std::atomic<uint32_t> g_dmr_acq{0}, g_dmr_id{0}, g_dmr_ev{0};
 std::atomic<uint32_t> g_n48_frames{0}, g_n48_valid{0}, g_n96_frames{0}, g_n96_valid{0};
@@ -189,6 +191,7 @@ void push(const Event& base) {
   g_candidate.store(true, std::memory_order_relaxed);   // a verified event is more than a candidate
 }
 
+void on_ysf_event(const Event& e) { push(e); }   // dv_ysf sink: FICH and callsign events
 void on_p25_event(const Event& e) { push(e); }   // dv_p25 sink: P25 identity and grant events join the same ring as DMR and NXDN
 
 void push_voice(const VoiceMsg& m) {
@@ -371,6 +374,7 @@ void reset_decoders() {
   ++g_nx_call;
 #endif
   dv_p25::reset(now());                            // idle unless the P25 decoder is in the mask
+  dv_ysf::reset();
   g_state->dec->dmr.reset();
   g_state->dec->calls.reset();
   g_state->dec->dmr.set_voice_sink(on_voice_group, nullptr);
@@ -590,6 +594,12 @@ void decode_samples(const dv::Iq48* in, size_t n, uint8_t mask) {
     g_smp_p25.fetch_add(n, std::memory_order_relaxed);
     g_us_p25.fetch_add(micros32() - a, std::memory_order_relaxed);
   }
+  if (mask & kMaskYsf) {   // System Fusion: its own front end on the shared channel stream (dv_ysf.cpp)
+    a = micros32();
+    dv_ysf::process(in, n, now(), on_ysf_event);
+    g_smp_ysf.fetch_add(n, std::memory_order_relaxed);
+    g_us_ysf.fetch_add(micros32() - a, std::memory_order_relaxed);
+  }
 }
 
 // Worker: drains the ring in small chunks. A reset request from the DSP task discards every sample queued before it.
@@ -674,6 +684,7 @@ bool start() {
       return false;
     }
     (void)dv_p25::init();                       // P25 voice ring; without it P25 still decodes events, just no audio
+    (void)dv_ysf::init();                       // without it System Fusion entries decode nothing
     g_state->dec = new (dm) Decoders();
     g_state->dec_internal = internal;
     g_dec_internal_bytes.store(internal ? static_cast<uint32_t>(sizeof(Decoders)) : 0u);
@@ -702,7 +713,7 @@ bool start() {
   g_state->diag = SignalDiag{};
   g_max_us = g_level_milli = 0; g_total_us = 0; g_samples = 0; g_verified_ms = 0; g_identity_ms = 0;
   g_us_ch = g_us_dmr = g_us_n48 = g_us_n96 = 0;
-  g_smp_dmr = g_smp_n48 = g_smp_n96 = g_us_p25 = g_smp_p25 = 0;
+  g_smp_dmr = g_smp_n48 = g_smp_n96 = g_us_p25 = g_smp_p25 = g_us_ysf = g_smp_ysf = 0;
   g_dmr_acq = g_dmr_id = g_dmr_ev = 0;
   g_n48_frames = g_n48_valid = g_n96_frames = g_n96_valid = 0;
   g_replay = false; g_candidate = false; g_channel_hz = 0; g_epoch = 0; g_settle_until = 0; g_last_block_ms = 0;
@@ -741,6 +752,7 @@ void stop() {
   if (g_owns_rate && g_hooks.release) g_hooks.release();
   g_owns_rate = false;
   dv_p25::release();
+  dv_ysf::release();
   if (g_ring) { free_state(g_ring); g_ring = nullptr; }
   if (g_state->dec) { g_state->dec->~Decoders(); free_state(g_state->dec); g_state->dec = nullptr; }
   g_state->~State();
@@ -775,6 +787,7 @@ void set_protocol_mask(uint8_t mask) {
   (void)previous;
 #endif
 }
+P25Stats ysf_stats_time() { return {g_us_ysf.load(std::memory_order_relaxed), g_smp_ysf.load(std::memory_order_relaxed)}; }
 P25Stats p25_stats() { return {g_us_p25.load(std::memory_order_relaxed), g_smp_p25.load(std::memory_order_relaxed)}; }
 
 bool tune_channel(uint32_t channel_hz) {
@@ -830,7 +843,7 @@ void iq_saving() { g_iq.saving(); }
 void iq_snap() { g_iq.trigger(now(), g_channel_hz.load(std::memory_order_relaxed), g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0u); }
 void iq_release(bool saved) { g_iq.release(saved, now()); }
 dv_iq_rec::Stats iq_stats() { return g_iq.stats(); }
-void set_voice_queue_enabled(bool enabled) { g_voice_queue_on.store(enabled, std::memory_order_release); dv_p25::set_voice_enabled(enabled); }
+void set_voice_queue_enabled(bool enabled) { g_voice_queue_on.store(enabled, std::memory_order_release); dv_p25::set_voice_enabled(enabled); dv_ysf::set_voice_enabled(enabled); }
 VoiceStatus voice_status() {
   VoiceStatus v;
   v.anchors = g_vs[0].load(std::memory_order_relaxed); v.groups_seen = g_vs[1].load(std::memory_order_relaxed);

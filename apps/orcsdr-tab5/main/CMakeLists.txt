@@ -208,6 +208,7 @@ idf_component_register(
         "../ui/dv_capture.cpp"
         "../ui/dv_radio.cpp"
         "../ui/dv_p25.cpp"
+        "../ui/dv_ysf.cpp"
         "../ui/dv_names.cpp"
         "../ui/dv_radio_task.cpp"
         "../ui/dv_spectrum.cpp"
@@ -225,6 +226,9 @@ idf_component_register(
         "../../../components/orcsdr_dmr/d1_integration/src/d1_bridge.cpp"
         "../../../components/orcsdr_nxdn/src/decoder.cpp"
         "../../../components/orcsdr_nxdn/src/frontend.cpp"
+        "../../../components/orcsdr_digital_voice_rx/src/metadata.cpp"
+        "../../../components/orcsdr_digital_voice_rx/src/ysf_frontend.cpp"
+        "../../../components/orcsdr_digital_voice_rx/src/ysf_payload.cpp"
         "../ui/digital_voice_dashboard.cpp"
         "../ui/digital_voice_scan_view.cpp"
         "../ui/digital_voice_dashboard_model.cpp"
@@ -349,6 +353,7 @@ idf_component_register(
         "../../../components/orcsdr_dmr/include" "../../../components/orcsdr_dmr/d1_protocol/include"
         "../../../components/orcsdr_dmr/d1_frontend/include" "../../../components/orcsdr_dmr/d1_integration/include"
         "../../../components/orcsdr_nxdn/include"
+        "../../../components/orcsdr_digital_voice_rx/include"
     REQUIRES
         bootloader_support
         mbedtls

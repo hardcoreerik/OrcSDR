@@ -1,11 +1,12 @@
 // Host replay: CU8 240 kS/s file (channel 60 kHz above the capture centre, as the Tab5 stream is laid out) through the
 // production dv_radio chain. Prints every verified event and the final counters. Real captures: no synthetic data.
-// usage: dv_replay <file.cu8> <channel_hz> [mask 1..7]
+// usage: dv_replay <file.cu8> <channel_hz> [mask 1..31]
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
 
 #include "dv_radio.hpp"
+#include "dv_ysf.hpp"
 
 using namespace orcsdr;
 static uint32_t g_now = 1000;
@@ -23,6 +24,7 @@ int main(int argc, char** argv) {
   dv_radio::Hooks h; h.device_ready = ready; h.tune = tune; h.release = release; h.now_ms = now; h.micros = us; h.lost_samples = lost;
   dv_radio::install(h);
   if (!dv_radio::start()) return 3;
+  dv_radio::set_voice_queue_enabled(true);
   if (argc > 3) dv_radio::set_protocol_mask(static_cast<uint8_t>(std::atoi(argv[3])));
   dv_radio::tune_channel(static_cast<uint32_t>(std::strtoul(argv[2], nullptr, 10)));
   g_now += 700;
@@ -41,8 +43,13 @@ int main(int argc, char** argv) {
                     e.ran_valid ? "(v)" : "", e.colour_code, e.colour_code_valid ? "(v)" : "", e.slot, e.slot_valid ? "(v)" : "(unk)",
                     e.source_id, e.has_source ? "(v)" : "", e.destination_id, e.has_destination ? "(v)" : "", e.group_call,
                     e.nxdn_rf_channel);
+      if (e.ysf_fich_valid && shown <= 40) std::printf("      fich=%08X source='%s' destination='%s'\n", unsigned(e.ysf_fich_raw), e.ysf_source, e.ysf_destination);
     }
+    dv_ysf::VoiceMsg vm;
+    while (dv_ysf::pop_voice(&vm)) {}
   }
+  const auto y = dv_ysf::stats();
+  std::printf("ysf acq=%u frames=%u fich=%u calls=%u voice=%u dropped=%u\n", y.acquisitions, y.frames, y.fich_frames, y.calls, y.voice_frames, y.voice_dropped);
   char line[700]; dv_radio::format_status(line, sizeof(line));
   std::printf("%s\nshown %u events (first 40 printed)\n", line, shown);
   dv_radio::stop();

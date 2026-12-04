@@ -24,8 +24,10 @@ constexpr uint32_t kStreamRate = 240000;
 constexpr int32_t kChannelOffsetHz = 60000;
 constexpr uint8_t kMaskDmr = 1, kMaskNxdn48 = 2, kMaskNxdn96 = 4, kMaskAuto = 7;
 constexpr uint8_t kMaskP25 = 8;        // P25 (the shared p25core receiver, see dv_p25.hpp). Not part of kMaskAuto: a scan entry or the user asks for it
-constexpr uint8_t kMaskAll = 15;       // every decoder
+constexpr uint8_t kMaskYsf = 16;       // System Fusion (dv_ysf.hpp). Not part of kMaskAuto: a plan entry or the user asks for it
+constexpr uint8_t kMaskAll = 31;       // every decoder
 struct P25Stats { uint64_t us = 0, samples = 0; };
+P25Stats ysf_stats_time();             // time and 48 kS/s samples the System Fusion decoder has consumed since the stream started
 P25Stats p25_stats();                  // time and 48 kS/s samples the P25 decoder has consumed since the stream started
 #if defined(ESP_PLATFORM)
 uint32_t worker_stack_free_min();      // dv_radio_task.cpp: smallest free stack (bytes) the decode worker has seen
@@ -73,6 +75,10 @@ struct Event {
   uint32_t wacn = 0;
   uint8_t rfss = 0, site = 0;
   uint32_t grant_hz = 0;             // a grant's voice channel (the event's frequency_hz stays the channel that was tuned)
+  // System Fusion: the frame information channel and the callsigns, each from a CRC-valid block. Empty = not received.
+  bool ysf_fich_valid = false;
+  uint32_t ysf_fich_raw = 0;
+  char ysf_source[11] = {}, ysf_destination[11] = {};
 };
 
 struct Status {

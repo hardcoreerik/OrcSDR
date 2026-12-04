@@ -8,6 +8,8 @@
 #include <new>
 
 #include "dv_p25.hpp"
+#include "dv_ysf.hpp"
+#include "orcsdr_vocoder.h"
 #include "p25_voice.hpp"
 
 #if defined(ESP_PLATFORM)
@@ -78,6 +80,19 @@ struct P25Rx {
   uint32_t frames_played = 0, frames_withheld = 0, errors = 0, synth_us_max = 0;
 };
 P25Rx* g_p25 = nullptr;
+// System Fusion DN voice: 49-bit AMBE+2 parameter sets from dv_ysf, synthesized here by the OrcSDR vocoder (mbelib is not
+// reentrant, so all synthesis stays on this thread). State is in PSRAM (allocated by start()).
+constexpr unsigned kYsfFramesPerPump = 3;
+struct YsfRx {
+  orc_vocoder vocoder;
+  dv_ysf::VoiceMsg msg;
+  uint8_t next = 0;                  // next frame of msg to synthesize
+  bool pending = false, active = false;
+  uint32_t call = 0, last_frame_ms = 0;
+  uint32_t frames_played = 0, repeated_bit_errors = 0, synth_us_max = 0;
+};
+YsfRx* g_ysf = nullptr;
+std::atomic<uint32_t> g_ysf_frames{0}, g_ysf_errors{0}, g_ysf_synth_us{0};
 std::atomic<uint32_t> g_p25_tg{0}, g_p25_src{0};      // the talkgroup and source the scanner is following (from the grant): labels the voiced call
 
 uint32_t now_ms() { return g_hooks.now_ms ? g_hooks.now_ms() : 0u; }
@@ -216,6 +231,8 @@ bool start() {
   g_rec = new (alloc(sizeof(dv_speech_rec::Recorder))) dv_speech_rec::Recorder();
   g_engine->set_speech_sink(speech_sink, nullptr);
   g_p25 = new (alloc(sizeof(P25Rx))) P25Rx();
+  if (void* y = alloc(sizeof(YsfRx))) g_ysf = new (y) YsfRx();
+  g_ysf_frames = g_ysf_errors = g_ysf_synth_us = 0;
   if (g_save_on.load() && g_rec->begin()) g_rec->set_enabled(true);
   g_last_pull_ms = now_ms();
   g_pumps = g_max_pump_us = 0;
@@ -262,6 +279,7 @@ void stop() {
     g_engine = nullptr;
   }
   if (g_p25) { g_p25->~P25Rx(); release(g_p25); g_p25 = nullptr; }
+  if (g_ysf) { g_ysf->~YsfRx(); release(g_ysf); g_ysf = nullptr; }
   if (g_rec) { g_rec->~Recorder(); release(g_rec); g_rec = nullptr; }
   if (g_pub) { release(g_pub); g_pub = nullptr; g_last_sig = nullptr; }   // g_last_sig shares g_pub's block
 }
@@ -314,6 +332,43 @@ void p25_housekeeping(P25Rx& r, Engine& e, uint32_t now) {
     e.end_pcm8k_call(now);
     r.active = false; r.held = 0;
   }
+}
+
+// One step: at most a few 20 ms frames, so the speaker keeps being fed between slices.
+void ysf_step(YsfRx& r, Engine& e, uint32_t now) {
+  if (!r.pending) {
+    if (!dv_ysf::pop_voice(&r.msg)) {
+      if (r.active && now - r.last_frame_ms > dv_ysf::kCallGapMs) { e.end_pcm8k_call(now); r.active = false; }
+      return;
+    }
+    r.next = 0;
+    r.pending = true;
+    if (r.msg.end) {
+      if (r.active) e.end_pcm8k_call(now);
+      r.active = false;
+      r.pending = false;
+      return;
+    }
+    if (!r.active || r.msg.call != r.call) {         // a new transmission: no predictor state carries over
+      if (r.active) e.end_pcm8k_call(now);
+      orc_vocoder_reset(&r.vocoder);
+      r.call = r.msg.call;
+      r.active = true;
+    }
+  }
+  for (unsigned n = 0; n < kYsfFramesPerPump && r.next < r.msg.count; ++n, ++r.next) {
+    int16_t pcm[160];
+    const uint32_t t0 = micros();
+    if (!orc_vocoder_params49(&r.vocoder, r.msg.bits[r.next], r.msg.disagreements[r.next], pcm)) continue;
+    const uint32_t us = micros() - t0;
+    if (us > g_ysf_synth_us.load(std::memory_order_relaxed)) g_ysf_synth_us.store(us, std::memory_order_relaxed);
+    // The call serial space is shared with P25 on this path; the top bit keeps them apart.
+    e.handle_pcm8k(pcm, 0x80000000u | r.call, 0, 0, true, now);
+    g_ysf_frames.fetch_add(1, std::memory_order_relaxed);
+    g_ysf_errors.fetch_add(r.msg.disagreements[r.next], std::memory_order_relaxed);
+  }
+  r.last_frame_ms = now;
+  if (r.next >= r.msg.count) r.pending = false;
 }
 
 void pump() {
@@ -377,6 +432,7 @@ void pump() {
     for (int n = 0; n < 6 && dv_p25::pop_voice(&pm); ++n) p25_frame(*g_p25, e, pm, now);
     p25_housekeeping(*g_p25, e, now);
   }
+  if (g_ysf) ysf_step(*g_ysf, e, now);
 #if ORCSDR_NXDN_BENCH_VOICE
   discard_stale_nxdn(e);
   const auto synthesized = e.service(now, 3);
@@ -568,6 +624,13 @@ bool handle_command(const char* arg, bool authenticated, void (*write_line)(cons
   if (!*op || std::strcmp(op, "STATUS") == 0) {
     format_status(line, sizeof(line));
     write_line(line);
+    {
+      const auto y = dv_ysf::stats();
+      std::snprintf(line, sizeof(line), "RTL_DV_YSF_AUDIO played=%u repeated_bit_errors=%u synth_us_max=%u acq=%u frames=%u fich=%u calls=%u events=%u voice=%u dropped=%u",
+                    unsigned(g_ysf_frames.load()), unsigned(g_ysf_errors.load()), unsigned(g_ysf_synth_us.load()), unsigned(y.acquisitions),
+                    unsigned(y.frames), unsigned(y.fich_frames), unsigned(y.calls), unsigned(y.events), unsigned(y.voice_frames), unsigned(y.voice_dropped));
+      write_line(line);
+    }
 #if ORCSDR_NXDN_BENCH_VOICE
     const auto nx = dv_radio::nxdn_counts();
     std::snprintf(line, sizeof(line), "RTL_DV_NXDN_AUDIO qualified=%u queued=%u dropped=%u synth=%u sink_samples=%u fenced_samples=%u",
