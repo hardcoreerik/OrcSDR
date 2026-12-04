@@ -14,7 +14,11 @@ add_library(dv_live STATIC
   ${DMR}/d1_integration/src/d1_bridge.cpp ${DMR}/d1_frontend/src/frontend.cpp
   ${DMR}/d1_protocol/src/d1.cpp ${DMR}/d1_protocol/src/d1_call.cpp ${DMR}/src/d0.cpp
   ${NXDN}/src/decoder.cpp ${NXDN}/src/frontend.cpp)
-target_include_directories(dv_live PUBLIC ${UI}
+target_compile_definitions(dv_live PUBLIC ORCSDR_NXDN_BENCH_VOICE=1)
+target_sources(dv_live PRIVATE
+  ${ROOT}/components/orcsdr_nxdn_voice/src/voice_gate.cpp
+  ${ROOT}/components/orcsdr_nxdn_voice/src/facch1.cpp)
+target_include_directories(dv_live PUBLIC ${ROOT}/components/orcsdr_nxdn_voice/include ${UI}
   ${DMR}/d1_integration/include ${DMR}/d1_frontend/include ${DMR}/d1_protocol/include ${DMR}/include
   ${NXDN}/include)
 # ... and the test TUs (the synth adapters include the decoder suites wholesale, so unused helpers are expected there).
@@ -86,3 +90,40 @@ add_test(NAME digital_voice_sites_csv COMMAND dv_sites_csv_tests)
 add_test(NAME digital_voice_event_log COMMAND dv_event_log_tests)
 add_test(NAME digital_voice_capture COMMAND dv_capture_tests)
 add_test(NAME digital_voice_native_voice COMMAND dv_voice_tests ${ROOT}/tests/digital_voice_corpus)
+
+# Host-only NXDN playout contract. No IDF sources or production queue changes.
+set(NXDN_VOICE ${ROOT}/components/orcsdr_nxdn_voice)
+add_executable(nxdn_playout_tests nxdn_playout_tests.cpp ${UI}/dv_voice_audio.cpp
+  ${NXDN_VOICE}/src/voice_gate.cpp ${NXDN_VOICE}/src/facch1.cpp)
+target_include_directories(nxdn_playout_tests PRIVATE ${NXDN_VOICE}/include)
+target_link_libraries(nxdn_playout_tests PRIVATE dv_live dv_vocoder m)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(nxdn_playout_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  if(ORC_DV_LIVE_SANITIZERS)
+    target_compile_options(nxdn_playout_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(nxdn_playout_tests PRIVATE -fsanitize=address,undefined)
+  endif()
+endif()
+add_test(NAME nxdn_host_playout_contract COMMAND nxdn_playout_tests)
+
+# Standalone known-clear lab IQ replay (private inputs; not a corpus CTest).
+add_executable(nxdn_lab_replay ${ROOT}/tools/dv_pluto/nxdn_replay.cpp
+  ${NXDN_VOICE}/src/voice_gate.cpp ${NXDN_VOICE}/src/facch1.cpp)
+target_include_directories(nxdn_lab_replay PRIVATE ${NXDN_VOICE}/include)
+target_link_libraries(nxdn_lab_replay PRIVATE dv_live dv_vocoder m)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(nxdn_lab_replay PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  if(ORC_DV_LIVE_SANITIZERS)
+    target_compile_options(nxdn_lab_replay PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(nxdn_lab_replay PRIVATE -fsanitize=address,undefined)
+  endif()
+endif()
+
+# NXDN call end through the production receive and playout path (synthetic IQ).
+add_executable(nxdn_call_end_tests nxdn_call_end_tests.cpp nxdn_synth.cpp ${UI}/p25_voice.cpp ${UI}/dv_voice_audio.cpp ${UI}/dv_voice_service.cpp ${UI}/dv_speech_rec.cpp)
+target_link_libraries(nxdn_call_end_tests PRIVATE dv_live dv_vocoder m)
+if(ORC_DV_LIVE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(nxdn_call_end_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+  target_link_options(nxdn_call_end_tests PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME nxdn_call_end COMMAND nxdn_call_end_tests)

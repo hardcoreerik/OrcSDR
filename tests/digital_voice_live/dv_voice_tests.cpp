@@ -767,10 +767,128 @@ static void service_tests() {
   dv_radio::stop();
 }
 
+static void nxdn_engine_tests() {
+  dv_voice::Engine engine;
+  CHECK(engine.begin());
+  engine.set_enabled(true);
+  for (uint8_t count : {4, 16}) {
+    dv_radio::VoiceMsg batch;
+    batch.kind = dv_radio::VoiceKind::group;
+    batch.nxdn_words = count;
+    batch.slot = 1;
+    batch.new_call = true;
+    const uint8_t silence[] = {0xac,0xaa,0x40,0x20,0x00,0x44,0x40,0x80,0x80};
+    for (unsigned i = 0; i < count; ++i) std::memcpy(batch.payload + i * 9, silence, 9);
+    engine.handle(batch, 1000, true);
+    unsigned frames = 0;
+    while (engine.busy()) frames += engine.service(1000, 3);
+    CHECK(frames == count && engine.buffered_samples() == frames * 960);
+    engine.reset_stream();
+    engine.handle(batch, 2000, true);
+    CHECK(engine.service(2000, 3) == 3);
+    engine.set_muted(true);
+    engine.set_muted(false);
+    CHECK(!engine.busy() && engine.buffered_samples() == 0);
+  }
+}
+
+static void nxdn_iq_service(const char* path, bool wide) {
+  auto* file = std::fopen(path, "rb");
+  CHECK(file != nullptr);
+  if (!file) return;
+  // Reuse the same radio/service hooks as the normal service test. Feed exactly
+  // five milliseconds of 240 kS/s per pump, including the channelizer.
+  namespace svc = dv_voice_service;
+  CHECK(dv_radio::start() && svc::start());
+  svc::set_listen(dv_voice::Listen::automatic);
+  svc::set_buffer_ms(250);
+  g_sink.clear();
+  dv_radio::set_protocol_mask(wide ? dv_radio::kMaskNxdn96 : dv_radio::kMaskNxdn48);
+  CHECK(dv_radio::tune_channel(915000000));
+  g_now += 700;
+  const auto before = dv_radio::nxdn_counts();
+  const auto before_fenced = svc::nxdn_fenced_samples();
+  uint8_t iq[2400];
+  while (const auto n = std::fread(iq, 1, sizeof(iq), file)) {
+    dv_radio::offer_iq(iq, n, 240000);
+    g_svc_now += 5;
+    g_now += 5;
+    svc::pump();
+  }
+  for (unsigned i = 0; i < 150; ++i) { g_svc_now += 5; svc::pump(); }
+  const auto rx = dv_radio::nxdn_counts();
+  const auto frames = svc::snapshot().engine.stats.frames;
+  std::printf("NXDN%u IQ -> service qualified=%u queued=%u drops=%u frames=%llu sink=%zu\n",
+              wide ? 96 : 48, rx.qualified-before.qualified, rx.queued-before.queued,
+              rx.dropped-before.dropped, (unsigned long long)frames, g_sink.size());
+  // CU8 conversion and the 240 kS/s channel filter precede qualification.
+  // Only released words enter the queue. A subsequent invalidation cancels buffered PCM.
+  const auto qualified = rx.qualified - before.qualified;
+  CHECK(qualified >= (wide ? 296u : 272u) && qualified <= 304);
+  CHECK(rx.queued - before.queued == qualified && rx.dropped == before.dropped && frames == qualified);
+  CHECK(!g_sink.empty() && g_sink.size() + svc::nxdn_fenced_samples() - before_fenced == frames * 960);
+  CHECK(std::any_of(g_sink.begin(), g_sink.end(), [](int16_t s) { return s != 0; }));
+
+  // Leave a real gate release in the mailbox. Changing the receiver or the
+  // listener before the next pump must prevent any of that batch reaching PCM.
+  for (unsigned boundary = 0; boundary < 4; ++boundary) {
+    std::rewind(file);
+    dv_radio::set_protocol_mask(wide ? dv_radio::kMaskNxdn96 : dv_radio::kMaskNxdn48);
+    CHECK(dv_radio::tune_channel(915000000));
+    g_now += 700;
+    const auto queued = dv_radio::nxdn_counts().queued;
+    while (dv_radio::nxdn_counts().queued == queued) {
+      const auto n = std::fread(iq, 1, sizeof(iq), file);
+      if (!n) break;
+      dv_radio::offer_iq(iq, n, 240000);
+      g_now += 5;
+    }
+    CHECK(dv_radio::nxdn_counts().queued > queued);
+    if (boundary == 0) { svc::set_listen(dv_voice::Listen::mute); svc::set_listen(dv_voice::Listen::automatic); }
+    if (boundary == 1) CHECK(dv_radio::tune_channel(915012500));
+    if (boundary == 2) dv_radio::set_protocol_mask(wide ? dv_radio::kMaskNxdn48 : dv_radio::kMaskNxdn96);
+    if (boundary == 3) dv_radio::stop();
+    const auto delivered = g_sink.size();
+    for (unsigned i = 0; i < 80; ++i) { g_svc_now += 5; svc::pump(); }
+    CHECK(g_sink.size() == delivered && svc::snapshot().engine.stats.frames == frames);
+  }
+  std::fclose(file);
+  svc::stop();
+  dv_radio::stop();
+}
+
+// Public ETSI null codeword already documented by the existing vocoder.
+// Synthetic/standard vector: not a radio capture.
+static void ambe_parameter_tests() {
+  const uint8_t null_wire[9]={0xac,0xaa,0x40,0x20,0x00,0x44,0x40,0x80,0x80};
+  uint8_t bits[49];
+  int c0=-1,total=-1;
+  CHECK(orc_vocoder_ambe72_parameters(null_wire,ORC_PRIVACY_CLEAR,bits,&c0,&total)==1);
+  CHECK(c0==0&&total==0);
+  unsigned b0=(unsigned(bits[0])<<6)|(unsigned(bits[1])<<5)|(unsigned(bits[2])<<4)|
+              (unsigned(bits[3])<<3)|(unsigned(bits[37])<<2)|(unsigned(bits[38])<<1)|bits[39];
+  CHECK(b0==120);
+  CHECK(std::all_of(bits,bits+49,[](uint8_t bit){return bit<=1;}));
+  for (auto privacy : {ORC_PRIVACY_UNKNOWN,ORC_PRIVACY_PROTECTED}) {
+    std::memset(bits,0xff,sizeof(bits));c0=total=-1;
+    CHECK(orc_vocoder_ambe72_parameters(null_wire,privacy,bits,&c0,&total)==0);
+    CHECK(c0==0&&total==0&&std::all_of(bits,bits+49,[](uint8_t bit){return bit==0;}));
+  }
+  CHECK(orc_vocoder_ambe72_parameters(nullptr,ORC_PRIVACY_CLEAR,bits,nullptr,nullptr)==0);
+  CHECK(orc_vocoder_ambe72_parameters(null_wire,ORC_PRIVACY_CLEAR,nullptr,nullptr,nullptr)==0);
+}
+
 int main(int argc, char** argv) {
+  ambe_parameter_tests();
   gate_tests();
   engine_tests();
   service_tests();
+  nxdn_engine_tests();
+  if (argc == 4 && std::strcmp(argv[1], "--nxdn-iq") == 0) {
+    nxdn_iq_service(argv[2], false);
+    nxdn_iq_service(argv[3], true);
+    return g_fail ? 1 : 0;
+  }
   speech_tests();
   scanner_tests();
   iq_tests();

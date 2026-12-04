@@ -170,15 +170,16 @@ void Decoder::inspect_window(EventSink callback, void* user,
         lfsr = static_cast<std::uint16_t>((lfsr >> 1U) | (feedback << 8U));
         const std::size_t v = (i-38) / 36;
         const std::size_t n = (i-38) % 36;
-        if (observation.voice_mask & (1U << v)) {
-            observation.voice_dibits[v][n] = static_cast<std::uint8_t>(
-                at(start+10+i) ^ (scramble ? 2U : 0U));
-        }
+        const auto dibit = static_cast<std::uint8_t>(at(start+10+i) ^ (scramble ? 2U : 0U));
+        observation.information_dibits[i-38] = dibit;
+        if (observation.voice_mask & (1U << v)) observation.voice_dibits[v][n] = dibit;
     }
     for (unsigned i=0;i<4;i++)
         if (observation.voice_mask & (1U<<i)) ++counters_.voice_codeword_candidates;
-    if (frame_callback) frame_callback(observation, frame_user);
-    if (rf_channel == 0 || !(functional == 0U || functional == 2U)) return;
+    if (rf_channel == 0 || !(functional == 0U || functional == 2U)) {
+        if (frame_callback) frame_callback(observation, frame_user);
+        return;
+    }
 
     std::array<std::uint8_t, kSacchCodeBits> wire{};
     for (std::size_t i = 0; i < 30; ++i) {
@@ -189,6 +190,7 @@ void Decoder::inspect_window(EventSink callback, void* user,
     std::uint8_t distance = 0;
     if (!decode_sacch(wire, decoded, distance)) {
         ++counters_.sacch_rejected;
+        if (frame_callback) frame_callback(observation, frame_user);
         return;
     }
     ++counters_.sacch_valid;
@@ -205,6 +207,12 @@ void Decoder::inspect_window(EventSink callback, void* user,
     for (std::size_t i = 0; i < event.sacch_fragment_bits.size(); ++i)
         event.sacch_fragment_bits[i] = decoded[8+i];
     event.sacch_viterbi_distance = distance;
+    observation.sacch_crc_valid = true;
+    observation.structure = event.structure;
+    observation.ran = event.ran;
+    observation.sacch_fragment_bits = event.sacch_fragment_bits;
+    observation.sacch_viterbi_distance = event.sacch_viterbi_distance;
+    if (frame_callback) frame_callback(observation, frame_user);
     if (callback) callback(event, user);
 }
 } // namespace orcsdr::nxdn

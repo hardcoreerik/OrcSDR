@@ -394,6 +394,15 @@ idf_component_register(
 target_compile_definitions(${COMPONENT_LIB} PRIVATE ORCSDR_ORCDIAL=1)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE "ORCSDR_BUILD_ID=\"${ORCSDR_BUILD_ID}\"")
 
+option(ORCSDR_NXDN_BENCH_VOICE "Enable experimental clear NXDN voice on the conducted bench" OFF)
+if(ORCSDR_NXDN_BENCH_VOICE)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE ORCSDR_NXDN_BENCH_VOICE=1)
+    target_sources(${COMPONENT_LIB} PRIVATE
+        "../../../components/orcsdr_nxdn_voice/src/voice_gate.cpp"
+        "../../../components/orcsdr_nxdn_voice/src/facch1.cpp")
+    target_include_directories(${COMPONENT_LIB} PRIVATE "../../../components/orcsdr_nxdn_voice/include")
+endif()
+
 target_compile_features(${COMPONENT_LIB} PRIVATE cxx_std_17)
 option(ORCSDR_MAP_STARTUP_DIAG "Measure pre-app DMA reservation; test builds only" OFF)
 if(ORCSDR_MAP_STARTUP_DIAG)

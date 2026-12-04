@@ -65,18 +65,13 @@ static int try_soft_c0(unsigned c0wire, const uint8_t c0_soft[12], unsigned *out
     }
     return 0;
 }
-void orc_vocoder_reset(orc_vocoder *v) {
-    if (v) { memset(v,0,sizeof(*v)); mbe_initMbeParms(&v->current,&v->previous,&v->enhanced); }
-}
-int orc_vocoder_dmr(orc_vocoder *v,const uint8_t wire[9],enum orc_privacy privacy,int16_t pcm[160],orc_vocoder_result *result) {
-    return orc_vocoder_dmr_soft(v, wire, NULL, privacy, pcm, result);
-}
-int orc_vocoder_dmr_soft(orc_vocoder *v,const uint8_t wire[9],const uint8_t c0_soft[12],enum orc_privacy privacy,int16_t pcm[160],orc_vocoder_result *result) {
-    if (result) memset(result,0,sizeof(*result));
-    if (!pcm) return 0;
-    memset(pcm,0,160*sizeof(*pcm));
-    if (!v || !wire || privacy!=ORC_PRIVACY_CLEAR) { orc_vocoder_reset(v); return 0; }
-    char matrix[4][24]={{0}}, raw_matrix[4][24]={{0}}, data[49]={0}, errors[64]={0};
+// Shared hard/soft AMBE+2 channel-code extraction. DMR wire ordering is
+// historical; reuse for NXDN remains subject to independent conformance tests.
+static void decode_ambe72(const uint8_t wire[9], const uint8_t c0_soft[12],
+                          char data[49], int *out_c0, int *out_c1, int *out_total,
+                          int *out_soft_rescued) {
+    char matrix[4][24]={{0}}, raw_matrix[4][24]={{0}};
+    memset(data,0,49);
     int c0=0,total=0,c1_errs=0,soft_rescued=0;
     for (unsigned i=0;i<36;i++) {
         unsigned d=(wire[i/4]>>(6-2*(i%4)))&3;
@@ -109,6 +104,42 @@ int orc_vocoder_dmr_soft(orc_vocoder *v,const uint8_t wire[9],const uint8_t c0_s
             soft_rescued = 1;
         }
     }
+    *out_c0=c0;
+    *out_c1=c1_errs;
+    *out_total=total;
+    *out_soft_rescued=soft_rescued;
+}
+
+int orc_vocoder_ambe72_parameters(const uint8_t wire[9], enum orc_privacy privacy,
+                                 uint8_t bits[49], int *corrected, int *total) {
+    if (corrected) *corrected=0;
+    if (total) *total=0;
+    if (!bits) return 0;
+    memset(bits,0,49);
+    if (!wire || privacy!=ORC_PRIVACY_CLEAR) return 0;
+    char data[49]={0};
+    int c0=0,c1=0,sum=0,rescued=0;
+    decode_ambe72(wire,NULL,data,&c0,&c1,&sum,&rescued);
+    if (corrected) *corrected=c0;
+    if (total) *total=sum;
+    if (c0>3) return 0;
+    for (unsigned i=0;i<49;++i) bits[i]=(uint8_t)data[i];
+    return 1;
+}
+void orc_vocoder_reset(orc_vocoder *v) {
+    if (v) { memset(v,0,sizeof(*v)); mbe_initMbeParms(&v->current,&v->previous,&v->enhanced); }
+}
+int orc_vocoder_dmr(orc_vocoder *v,const uint8_t wire[9],enum orc_privacy privacy,int16_t pcm[160],orc_vocoder_result *result) {
+    return orc_vocoder_dmr_soft(v, wire, NULL, privacy, pcm, result);
+}
+int orc_vocoder_dmr_soft(orc_vocoder *v,const uint8_t wire[9],const uint8_t c0_soft[12],enum orc_privacy privacy,int16_t pcm[160],orc_vocoder_result *result) {
+    if (result) memset(result,0,sizeof(*result));
+    if (!pcm) return 0;
+    memset(pcm,0,160*sizeof(*pcm));
+    if (!v || !wire || privacy!=ORC_PRIVACY_CLEAR) { orc_vocoder_reset(v); return 0; }
+    char data[49]={0}, errors[64]={0};
+    int c0=0,total=0,c1_errs=0,soft_rescued=0;
+    decode_ambe72(wire,c0_soft,data,&c0,&c1_errs,&total,&soft_rescued);
     // Extended Golay C0 detects a fourth error; conceal 1-2 bad frames during active speech before resetting.
     if (c0 > 3 && !soft_rescued) {
         if (v->has_speech && v->bad_streak < 2) {

@@ -17,6 +17,9 @@ struct Hooks {
   uint32_t (*now_ms)() = nullptr;
   // Voice audio (the existing speaker sink and the user's sound switch; see dv_voice_service.hpp).
   void (*audio_out)(const int16_t* mono48k, size_t samples) = nullptr;
+#if ORCSDR_NXDN_BENCH_VOICE
+  void (*discard_speaker_audio)() = nullptr;
+#endif
   bool (*audio_allowed)() = nullptr;
   bool (*audio_path_ready)() = nullptr;
   void (*audio_exclusive)(bool on) = nullptr;

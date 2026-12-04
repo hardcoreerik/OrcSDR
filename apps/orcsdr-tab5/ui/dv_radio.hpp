@@ -134,6 +134,10 @@ enum class VoiceKind : uint8_t { group, flush, call_ended, protected_voice, unqu
 constexpr size_t kVoicePayloadBytes = 162;      // 6 bursts x 27 bytes of over-the-air voice bits
 constexpr size_t kVoiceC0SoftBytes = 216;       // 18 AMBE frames x 12 bytes (4-bit LLR magnitude per C0 bit)
 struct VoiceMsg {
+#if ORCSDR_NXDN_BENCH_VOICE
+  uint8_t nxdn_words = 0;    // a single gate release, in wire order
+  uint32_t stream_epoch = 0, listen_epoch = 0;
+#endif
   VoiceKind kind = VoiceKind::flush;
   uint8_t slot = 0, colour_code = 0;
   bool group_call = false, new_call = false;
@@ -154,6 +158,12 @@ struct VoiceStatus {
   uint8_t privacy[3] = {0, 0, 0};                // index = slot; 0 unknown, 1 clear, 2 protected
   bool active[3] = {false, false, false};
 };
+#if ORCSDR_NXDN_BENCH_VOICE
+bool nxdn_current(const VoiceMsg& msg);
+void fence_nxdn_listening();
+struct NxdnCounts { uint32_t qualified, queued, dropped; };
+NxdnCounts nxdn_counts();
+#endif
 bool pop_voice(VoiceMsg* out);                   // voice task: oldest queued item
 void set_voice_queue_enabled(bool enabled);      // false = qualify and count but do not queue (no audio consumer running)
 VoiceStatus voice_status();

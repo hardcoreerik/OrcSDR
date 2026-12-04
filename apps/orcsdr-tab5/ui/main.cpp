@@ -13327,6 +13327,12 @@ void open_digital_voice_dashboard() {
   app.now_ms = [] { return static_cast<uint32_t>(millis()); };
   // Voice audio: speech leaves only through the existing speaker sink; the user's sound switch stays the master mute.
   app.audio_out = [](const int16_t* pcm, size_t n) { queue_audio_samples_unfiltered(const_cast<int16_t*>(pcm), n); };
+#if ORCSDR_NXDN_BENCH_VOICE
+  app.discard_speaker_audio = [] {
+    rtl_audio_play_count = 0;
+    M5.Speaker.stop(0);   // voice owns channel 0, including already submitted stereo blocks
+  };
+#endif
   app.audio_allowed = [] { return rtl_audio_user_enabled.load(std::memory_order_acquire); };
   app.audio_path_ready = [] { return rtl_audio_enabled.load(std::memory_order_acquire) && rtl_device_ready(); };
   app.audio_exclusive = [](bool on) { g_dv_audio_exclusive.store(on, std::memory_order_release); };
