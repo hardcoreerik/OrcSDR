@@ -2,6 +2,7 @@
 """Host checks for dv_modes.py (no radio, no external encoder). Run: python tools/dv_pluto/test_dv_modes.py"""
 import unittest
 import numpy as np
+import cu8_to_cf32
 import dv_modes as m
 
 def slice4(f, outer):
@@ -9,6 +10,16 @@ def slice4(f, outer):
     return np.where(s >= 0, np.where(s > 2 / 3, 1, 0), np.where(s < -2 / 3, 3, 2))
 
 class Modes(unittest.TestCase):
+    def test_capture_conversion_moves_the_carrier_to_zero(self):
+        n = np.arange(96000)
+        tone = 60 * np.exp(2j * np.pi * 251000 * n / 960000)      # 1 kHz above the stated offset
+        raw = np.empty(2 * len(n), np.uint8)
+        raw[0::2] = np.round(tone.real + 127.4); raw[1::2] = np.round(tone.imag + 127.4)
+        y = cu8_to_cf32.convert(raw, 960000, 250000)[100:-100]
+        self.assertEqual(len(y), 4800 - 200)
+        step = np.angle(y[1:] * np.conj(y[:-1])) * 48000 / (2 * np.pi)
+        self.assertAlmostEqual(float(np.median(step)), 1000.0, delta=20.0)
+
     def test_x25_check_value(self):
         self.assertEqual(m.x25(b'123456789'), 0x906E)
 

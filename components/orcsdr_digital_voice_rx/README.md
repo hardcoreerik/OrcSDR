@@ -46,6 +46,21 @@ All suites pass in GCC 13 Release and Debug ASan/UBSan (WSL Ubuntu, no sanitizer
 
 On the six local `dv_modes.py` YSF calls (voice from the external encoder, kept outside the repository) the front end and `FrameDecoder` decoded every frame: 53, 171, 130, 77, 102 and 134. Offset +2,500 Hz at amplitude 0.002, -3,000 Hz inverted, +100 ppm, and 12 and 9 dB SNR gave the same. Each call has one wrong dibit even when clean, the first: the file starts with a hard edge from unmodulated carrier that cuts off the first pulse. It falls in the first sync, so the exact-sync `Scanner` path loses that one frame.
 
+### First cabled run (2026-12-03)
+
+Pluto TX1 -> 30 dB pad -> cable -> RTL-SDR Blog V4L on the PC, 915.000 MHz, 60 dB programmed attenuation (about -77 dBm, an estimate, not measured), 960 kS/s capture at fixed gain 28 dB, decoded offline on the PC. The call was 10 frames of external-encoder (OP25) YSF dibits, so FICH coding came from an encoder independent of ours; the C4FM shaping and deviation are `dv_modes.py`'s.
+
+- **120 of 120 FICH** in 12 consecutive repeats over 20 s, each call in the order sent, none wrong. The lock restarted for each call.
+- 12 dibit errors in 57,600, all the first dibit of a call (the file's hard edge, as in the host check). The exact-sync `Scanner` on the same bits gave 108.
+- Measured carrier offset -215 Hz, outer deviation 2,728 Hz. The only clipped samples (about 0.06 s) were just before the calls began.
+
+```bash
+python tools/dv_pluto/cu8_to_cf32.py capture.cu8 call.cf32 --rate 960000 --offset-hz 250000
+build/dv-rx-release/orcsdr_ysf_iq_cli call.cf32
+```
+
+One run at one strong level on one dongle: no sensitivity figure, no real Fusion radio, no Tab5.
+
 ### Why not an existing front end
 
 `cmake ... -DORC_YSF_COMPARE=ON` builds `orcsdr_ysf_compare`, which runs the unchanged NXDN96 and DMR D1 front ends on the same signals.
@@ -59,7 +74,7 @@ With the same front-end bits over 200 frames, `FrameDecoder` against `Scanner` g
 
 ### Next steps (not done)
 
-1. Validate against genuine Fusion transmissions or independently sourced IQ, then a cabled Pluto test.
+1. Validate against genuine Fusion transmissions or independently sourced IQ; a cabled attenuation ladder for sensitivity.
 2. Cross-build into the firmware, measure CPU and memory on the ESP32-P4, then Tab5 wiring and a dashboard.
 3. Voice (needs the vocoder and licensing decision) and the rest of the frame payload.
 4. D-STAR GMSK front end.
@@ -114,4 +129,4 @@ OrcSDR implementation is AGPL-3.0-or-later; license compatibility and vocoder ri
 
 ## Delivery boundary
 
-**Host protocol metadata and a host-only YSF IQ front end; D-STAR front end and device integration NOT IMPLEMENTED.** The front-end tests build their signals from the same reading of the Yaesu specification as the receiver (sync word, dibit levels, 2,700 Hz outer deviation, roll-off 0.2, FICH coding), as does `dv_modes.py`. Their agreement does **not** show that any real Fusion radio can be received. No hardware, RF, voice or Tab5 behaviour is claimed. Do not label the Tab5 application D-STAR/YSF-capable until recorded-IQ and device qualification pass. See `docs/digital-voice/CONSOLIDATION_2026-11-15.md`.
+**Host protocol metadata and a host-only YSF IQ front end; D-STAR front end and device integration NOT IMPLEMENTED.** The front-end tests build their signals from the same reading of the Yaesu specification as the receiver (sync word, dibit levels, 2,700 Hz outer deviation, roll-off 0.2, FICH coding), as does `dv_modes.py`. Their agreement does **not** show that any real Fusion radio can be received. Apart from the one cabled run above, no RF, hardware, voice or Tab5 behaviour is claimed. Do not label the Tab5 application D-STAR/YSF-capable until recorded-IQ and device qualification pass. See `docs/digital-voice/CONSOLIDATION_2026-11-15.md`.

@@ -9,6 +9,7 @@ never connect an antenna to the Pluto TX port. Only DMR has been sent over a cab
 |---|---|
 | `dv_modes.py` | Encoded voice (from the external encoder) to 48 kS/s complex baseband: DMR (through `../dmr_pluto/dmr_gen.py`), D-STAR (own header encoder + GMSK), YSF and P25 (C4FM). Writes the `.npz` that `../dmr_pluto/pluto_tx.py` transmits. |
 | `verify.py` | No-RF check of D-STAR and YSF: ideal discriminator and slicer, then `orcsdr_dv_rx_cli`. `--front-end` (YSF) sends the baseband to `orcsdr_ysf_iq_cli` instead. |
+| `cu8_to_cf32.py` | RTL-SDR capture to 48 kS/s baseband for `orcsdr_ysf_iq_cli`. |
 | `p25_check.cpp` | No-RF check of P25: the unchanged OrcSDR P25 receiver and IMBE adapter, writes the decoded speech. |
 | `test_dv_modes.py` | Host tests for the modulator module. |
 
@@ -88,4 +89,7 @@ call: 270 voice frames decoded on the Tab5, 0 errors.
 - The D-STAR header encoder here follows the same reading of the standard as OrcSDR's parser, so their agreement is not proof of on-air
   compatibility. D-STAR polarity follows OP25 (`--invert` if a real radio disagrees). No commercial radio has received any of these.
 - **NXDN voice is not covered** (OP25 has no NXDN transmitter; channel coding would have to be written).
-- D-STAR, YSF and P25 have not been transmitted.
+- D-STAR and P25 have not been transmitted. YSF has had one cabled run, into a PC dongle and decoded on the PC (2026-12-03, 120 of 120 FICH):
+  [details](../../components/orcsdr_digital_voice_rx/README.md#first-cabled-run-2026-12-03).
+- On the development PC the system-wide `rtlsdr.dll` does not tune the Blog V4L (the capture is silent, with no error beyond one PLL warning). The
+  lab copy in `C:\Tools\esp-rtl-sdr-lab\v4l-driver-1.4.0\x64` does.
