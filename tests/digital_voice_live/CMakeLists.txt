@@ -48,7 +48,7 @@ endif()
 # Native voice engine (OrcSDR AMBE+2 vocoder over the pinned mbelib) for the Stage B replay harness.
 set(MBE ${ROOT}/components/mbelib)
 set(VOC ${ROOT}/components/orcsdr_vocoder)
-add_library(dv_vocoder STATIC ${MBE}/mbelib.c ${MBE}/imbe7200x4400.c ${MBE}/ambe3600x2450.c ${MBE}/ecc.c ${VOC}/orcsdr_vocoder.c)
+add_library(dv_vocoder STATIC ${MBE}/mbelib.c ${MBE}/imbe7200x4400.c ${MBE}/ambe3600x2450.c ${MBE}/ambe3600x2400.c ${MBE}/ecc.c ${VOC}/orcsdr_vocoder.c)
 target_include_directories(dv_vocoder PUBLIC ${MBE} ${VOC})
 set_target_properties(dv_vocoder PROPERTIES C_STANDARD 99)
 add_executable(dv_voice_replay dv_voice_replay.cpp ${UI}/dv_voice_audio.cpp)

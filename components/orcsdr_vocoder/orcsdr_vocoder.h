@@ -36,6 +36,11 @@ int orc_vocoder_dmr_soft(orc_vocoder *v, const uint8_t wire[9], const uint8_t c0
 // previous parameters are repeated, and after 3 repeats the output is silence.
 // Returns 0 (silence in pcm) on a null pointer or a value other than 0/1.
 int orc_vocoder_params49(orc_vocoder *v, const uint8_t bits[49], int unreliable, int16_t pcm[160]);
+// One D-STAR voice frame: the 72 on-air bits (0/1), AMBE 3600x2400 with its own
+// FEC and scrambling. Bad frames repeat the previous parameters, then go silent.
+// result may be null. Returns 0 (silence in pcm) on a null pointer or a value
+// other than 0/1.
+int orc_vocoder_dstar(orc_vocoder *v, const uint8_t bits[72], int16_t pcm[160], orc_vocoder_result *result);
 #ifdef __cplusplus
 }
 #endif

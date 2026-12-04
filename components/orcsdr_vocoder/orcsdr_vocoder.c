@@ -7,6 +7,12 @@ static const unsigned char rw[36]={0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0
 static const unsigned char rx[36]={23,10,22,9,21,8,20,7,19,6,18,5,17,4,16,3,15,2,14,1,13,0,12,10,11,9,10,8,9,7,8,6,7,5,6,4};
 static const unsigned char ry[36]={0,2,0,2,0,2,0,2,0,3,0,3,1,3,1,3,1,3,1,3,1,3,1,3,1,3,1,3,1,3,1,3,1,3,1,3};
 static const unsigned char rz[36]={5,3,4,2,3,1,2,0,1,13,0,12,22,11,21,10,20,9,19,8,18,7,17,6,16,5,15,4,14,3,13,2,12,1,11,0};
+// D-STAR AMBE interleave, from szechyjs/dsd include/dstar_const.h (59423fa).
+// Copyright (C) 2010 DSD Author. ISC notice in THIRD_PARTY.md.
+static const unsigned char dstar_w[72]={0,0,3,2,1,1,0,0,1,1,0,0,3,2,1,1,3,2,1,1,0,0,3,2,0,0,3,2,1,1,0,0,1,1,0,0,
+    3,2,1,1,3,2,1,1,0,0,3,2,0,0,3,2,1,1,0,0,1,1,0,0,3,2,1,1,3,3,2,1,0,0,3,3};
+static const unsigned char dstar_x[72]={10,22,11,9,10,22,11,23,8,20,9,21,10,8,9,21,8,6,7,19,8,20,9,7,6,18,7,5,6,18,7,19,4,16,5,17,
+    6,4,5,17,4,2,3,15,4,16,5,3,2,14,3,1,2,14,3,15,0,12,1,13,2,0,1,13,0,12,10,11,0,12,1,13};
 // Use the existing pinned mbelib Golay generator, not another table copy.
 extern const int golayGenerator[12];
 static unsigned weight(unsigned v) { unsigned n=0; while(v){n+=v&1u;v>>=1;} return n; }
@@ -238,6 +244,29 @@ int orc_vocoder_params49(orc_vocoder *v, const uint8_t bits[49], int unreliable,
     float buf[160] = {0};
     /* Unvoiced quality 1 and gain 4: see tools/orcsdr_vocoder/README.md, YSF measurements. */
     mbe_processAmbe2450Dataf(buf, &corrected, &total, errors, data, &v->current, &v->previous, &v->enhanced, 1);
+    float peak = 0.0f;
+    for (unsigned i = 0; i < 160; ++i) {
+        if (!isfinite(buf[i])) { orc_vocoder_reset(v); return 1; }
+        if (fabsf(buf[i]) > peak) peak = fabsf(buf[i]);
+    }
+    const float gain = peak * 4.0f > 30000.0f ? 30000.0f / peak : 4.0f;
+    for (unsigned i = 0; i < 160; ++i) pcm[i] = (int16_t)(buf[i] * gain);
+    return 1;
+}
+int orc_vocoder_dstar(orc_vocoder *v, const uint8_t bits[72], int16_t pcm[160], orc_vocoder_result *result) {
+    if (result) memset(result, 0, sizeof(*result));
+    if (!pcm) return 0;
+    memset(pcm, 0, 160 * sizeof(*pcm));
+    if (!v || !bits) return 0;
+    char matrix[4][24] = {{0}}, data[49] = {0}, errors[64] = {0};
+    for (unsigned i = 0; i < 72; ++i) {
+        if (bits[i] > 1) return 0;
+        matrix[dstar_w[i]][dstar_x[i]] = (char)bits[i];
+    }
+    int c0 = 0, total = 0;
+    float buf[160] = {0};
+    mbe_processAmbe3600x2400Framef(buf, &c0, &total, errors, matrix, data, &v->current, &v->previous, &v->enhanced, 1);
+    if (result) { result->corrected = c0; result->total = total; memcpy(result->flags, errors, sizeof(errors)); }
     float peak = 0.0f;
     for (unsigned i = 0; i < 160; ++i) {
         if (!isfinite(buf[i])) { orc_vocoder_reset(v); return 1; }

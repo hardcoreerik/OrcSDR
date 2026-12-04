@@ -4,6 +4,12 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### D-STAR receiver and voice (host)
+- New `dstar::Receiver` in `components/orcsdr_digital_voice_rx`: 48 kS/s complex IQ to the CRC-checked radio header, on-air voice and slow-data bits, end of transmission, late entry from a data sync, and loss of signal; fixed memory (about 4.7 KB), no allocation. New offline tool `orcsdr_dstar_iq_cli`.
+- Host tests with the test's own modulator: offset to +/-2.5 kHz, 0.75 to 1.3 of nominal deviation, inverted polarity, +/-150 ppm bit clock, fractional timing and any chunk size decode without error; at 12 dB SNR (12.5 kHz) and above no voice bit errors, 24 in 250 frames at 8 dB; nothing from 60 s of noise. Pass in Release and ASan/UBSan.
+- D-STAR voice: new `orc_vocoder_dstar()` using mbelib's AMBE 3600x2400 files (ISC, unmodified, added to `components/mbelib`) with the interleave tables from dsd (ISC notice kept; none of dsd's GPL code). On six externally encoded speech clips (3,343 frames) the receiver returned every bit as sent, the vocoder saw no FEC errors, and the speech match with the original audio was 0.88 to 0.95 (the external encoder's own decoder: 0.87 to 0.94).
+- **Not proven:** no live RF from a D-STAR radio, no slow-data (text, GPS) decoding, DD mode not handled. The AMBE patent and distribution review is separate from the source licence.
+
 ### Yaesu System Fusion on the Tab5
 - The Digital Voice dashboard receives System Fusion: new decoder mask 16 and plan token `ysf`, FICH, source and destination callsigns, and V/D mode 2 (DN) voice through the in-house vocoder (new `ui/dv_ysf.cpp`, decoder state and voice ring in PSRAM). The CALL/IDENTITY, CALLSIGN and LAST HEARD fields show the callsigns once a CRC-checked one is received. Automatic detection does not include YSF; a channel has to be set to it.
 - Host: new `dv_ysf_tests` runs synthetic IQ through the Tab5 receive chain and voice service (70 voice frames bit-exact, no YSF work under the DMR mask). A replay of the earlier cabled capture through that chain gave 120 of 120 FICH and 600 voice frames.
