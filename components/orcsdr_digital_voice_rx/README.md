@@ -108,7 +108,7 @@ params49_cli call.v49 > speech.s16     # tools/orcsdr_vocoder/params49_cli.c, 8 
 
 - **Real radio (the KB9MWR recordings above):** both give a CRC-valid destination (`**********`) and source (`PY2DZA`), the same as dsdcc shows. The DN recording gives 1,005 voice frames in which all three copies of every repeated bit agree. On those frames our parameters equal a plain majority vote of the same bits.
 - **Cabled captures:** the source callsign decodes at every ladder step re-run (70 dB, and 89.75 dB with 12 to 20 dB back-off), with no wrong callsign.
-- **A block without a valid FICH** still yields voice for up to 4 frames, only if its sync matched. A first version also did this while coasting and played two frames of noise after a transmission ended; `test_end_of_signal` covers it.
+- **A block without a valid FICH** still yields voice for up to 4 frames, only if its sync matched. The tool marks such lines with a last column of 0 in `--voice-out` and counts them as `carried_voice_frames`. A first version also did this while coasting and played two frames of noise after a transmission ended; `test_end_of_signal` covers it.
 
 **Voice against OP25** (`boatbod/op25`, GPL, run as an outside program on the same front-end symbols; so this compares voice FEC and synthesis, not demodulation). Six speech clips encoded by OP25's encoder, 3,335 voice frames, noise added to the baseband (SNR in 12.5 kHz, three seeds per noisy level). "Speech match" is the best-lag correlation of loudness envelopes with the original recording; it shows the words are there, not how pleasant they sound.
 

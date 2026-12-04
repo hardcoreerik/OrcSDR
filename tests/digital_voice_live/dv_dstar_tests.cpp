@@ -9,9 +9,11 @@
 #include "dv_voice_service.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 using namespace orcsdr;
@@ -183,6 +185,55 @@ void test_reset_drops_queued_voice(const Fixture& f) {
   dv_radio::stop();
 }
 
+// A decode worker that the test starts by hand, so samples can be left queued across a retune.
+void (*g_worker_fn)(void*) = nullptr;
+void* g_worker_arg = nullptr;
+std::thread g_worker;
+
+void test_retune_leaves_old_results_behind(const Fixture& f, bool retune) {
+  dv_radio::Hooks h = radio_hooks();
+  h.spawn_worker = [](void (*fn)(void*), void* arg) { g_worker_fn = fn; g_worker_arg = arg; return true; };
+  h.join_worker = [] { if (g_worker.joinable()) g_worker.join(); };
+  h.sleep_ms = [](uint32_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+  dv_radio::install(h);
+  REQUIRE(dv_radio::start());
+  dv_radio::set_protocol_mask(dv_radio::kMaskDstar);
+  dv_radio::set_voice_queue_enabled(true);
+  REQUIRE(dv_radio::begin_replay(915000000u));
+  const size_t queued = 288000;                              // 0.6 s: the header and some voice, all still undecoded
+  for (size_t at = 0; at < queued; at += 9600) {
+    dv_radio::feed_replay(f.cu8.data() + at, 9600);
+    g_now += 20;
+  }
+  REQUIRE(dv_radio::status().ring_pending > 20000 && dv_radio::status().ring_drops == 0);
+  if (retune) REQUIRE(dv_radio::tune_channel(916000000u));
+  g_worker = std::thread(g_worker_fn, g_worker_arg);
+  const auto drain = [] {
+    for (int i = 0; i < 5000 && dv_radio::status().ring_pending; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    REQUIRE(dv_radio::status().ring_pending == 0);
+  };
+  drain();
+  dv_radio::Event e;
+  unsigned events = 0;
+  while (dv_radio::pop_event(&e)) { ++events; REQUIRE(e.frequency_hz == 915000000u); }
+  const auto s = dv_radio::status();
+  if (!retune) {                                             // control: the same queued samples do report
+    REQUIRE(events > 0 && s.verified_ms != 0 && s.candidate);
+  } else {
+    REQUIRE(events == 0 && s.verified_ms == 0 && s.identity_ms == 0 && s.voice_ms == 0 && !s.candidate);
+    g_now += 700;                                            // past the settle time: the new channel reports as itself
+    for (size_t at = 0; at < queued; at += 9600) {
+      dv_radio::feed_replay(f.cu8.data() + at, 9600);
+      g_now += 20;
+      drain();
+    }
+    while (dv_radio::pop_event(&e)) { ++events; REQUIRE(e.frequency_hz == 916000000u && e.epoch == dv_radio::status().epoch); }
+    REQUIRE(events > 0 && dv_radio::status().verified_ms != 0);
+  }
+  dv_radio::stop();
+}
+
 void test_scanner_holds_for_unverified_voice() {
   dv::Scanner s;
   const uint32_t plan[] = {460000000u, 461000000u};
@@ -239,6 +290,8 @@ int main() {
   test_late_entry(f);
   test_reset_drops_queued_voice(f);
   test_scanner_holds_for_unverified_voice();
+  test_retune_leaves_old_results_behind(f, false);
+  test_retune_leaves_old_results_behind(f, true);
   test_speaker(f);
   std::puts("D-STAR receiver wiring tests passed");
   return 0;

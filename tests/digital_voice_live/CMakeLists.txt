@@ -143,7 +143,7 @@ add_test(NAME digital_voice_system_fusion COMMAND dv_ysf_tests)
 # D-STAR through the production receiver and voice service (synthetic IQ).
 add_executable(dv_dstar_tests dv_dstar_tests.cpp ${UI}/p25_voice.cpp ${UI}/dv_voice_audio.cpp ${UI}/dv_voice_service.cpp ${UI}/dv_speech_rec.cpp)
 target_include_directories(dv_dstar_tests PRIVATE ${DVRX}/tests)
-target_link_libraries(dv_dstar_tests PRIVATE dv_live dv_vocoder m)
+target_link_libraries(dv_dstar_tests PRIVATE dv_live dv_vocoder m Threads::Threads)
 if(ORC_DV_LIVE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(dv_dstar_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
   target_link_options(dv_dstar_tests PRIVATE -fsanitize=address,undefined)

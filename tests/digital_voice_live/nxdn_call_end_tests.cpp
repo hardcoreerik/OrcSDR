@@ -17,6 +17,17 @@ int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { ++g_fail; std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); } } while (0)
 uint32_t g_now = 1000, g_svc_now = 5000;
 size_t g_sink = 0;
+// A speaker that, like the real one, still holds the last 50 ms it was given: only the discard hook can take that back.
+constexpr size_t kSpeakerHeld = 2400, kSpeakerPerStep = 240;
+size_t g_queued = 0, g_played = 0, g_discarded = 0, g_sink_seen = 0;
+void speaker_step() {
+  g_queued += g_sink - g_sink_seen;
+  const bool fed = g_sink != g_sink_seen;
+  g_sink_seen = g_sink;
+  size_t out = fed ? (g_queued > kSpeakerHeld ? g_queued - kSpeakerHeld : 0) : (g_queued < kSpeakerPerStep ? g_queued : kSpeakerPerStep);
+  g_queued -= out;
+  g_played += out;
+}
 
 std::vector<uint8_t> to_cu8_240k(const std::vector<float>& x48) {   // channel at +60 kHz
   const size_t n = x48.size() / 2;
@@ -45,17 +56,24 @@ Result run(bool wide, int ending, int then, bool retune_after_feed = false) {
   CHECK(dv_radio::tune_channel(915000000));
   g_now += 700;
   g_sink = 0;
+  g_queued = g_played = g_discarded = g_sink_seen = 0;
   const auto q0 = dv_radio::nxdn_counts().qualified;
   const auto f0 = svc::nxdn_fenced_samples();
   const auto iq = to_cu8_240k(dv_test_nxdn_call_iq48(wide, ending, then));
   for (size_t off = 0; off < iq.size(); off += 2400) {       // 5 ms of IQ per service step: real time
     dv_radio::offer_iq(iq.data() + off, iq.size() - off < 2400 ? iq.size() - off : 2400, 240000);
-    g_now += 5; g_svc_now += 5; svc::pump();
+    g_now += 5; g_svc_now += 5; svc::pump(); speaker_step();
   }
   const size_t before_retune = g_sink;
-  if (retune_after_feed) CHECK(dv_radio::tune_channel(915012500));
-  for (int i = 0; i < 600; ++i) { g_now += 5; g_svc_now += 5; svc::pump(); }
+  if (retune_after_feed) {
+    CHECK(g_queued > 0);                                     // speech of the old channel is waiting in the speaker
+    CHECK(dv_radio::tune_channel(915012500));
+    g_now += 5; g_svc_now += 5; svc::pump(); speaker_step();
+    CHECK(g_queued == 0 && g_discarded > 0);
+  }
+  for (int i = 0; i < 600; ++i) { g_now += 5; g_svc_now += 5; svc::pump(); speaker_step(); }
   if (retune_after_feed) CHECK(g_sink == before_retune);
+  CHECK(g_queued == 0 && g_played + g_discarded == g_sink);
   const auto s = svc::snapshot().engine.stats;
   const Result r{dv_radio::nxdn_counts().qualified - q0, svc::nxdn_fenced_samples() - f0,
                  static_cast<uint32_t>(s.calls), static_cast<uint32_t>(s.underruns), g_sink};
@@ -71,6 +89,7 @@ int main() {
   svc::Hooks h;
   h.audio_out = [](const int16_t*, size_t n) { g_sink += n; };
   h.audio_allowed = [] { return true; };
+  h.discard_speaker_audio = [] { g_discarded += g_queued; g_queued = 0; };
   h.audio_path_ready = [] { return true; };
   h.set_exclusive = [](bool) {};
   h.now_ms = [] { return g_svc_now; };
@@ -86,7 +105,7 @@ int main() {
   for (bool wide : {false, true}) {
     const auto clean = run(wide, 0, 0);                       // matching release: every qualified word reaches the speaker
     CHECK(clean.qualified >= 32 && clean.fenced == 0 && clean.sink == clean.qualified * 960u);
-    CHECK(clean.underruns == 0);
+    CHECK(clean.underruns == 0 && g_discarded == 0 && g_played == clean.sink);
     const auto twice = run(wide, 0, 1);                       // the next call must not cut the previous tail
     CHECK(twice.qualified >= clean.qualified + 32 && twice.fenced == 0 && twice.sink == twice.qualified * 960u && twice.calls == 2);
     for (const auto& r : {run(wide, 1, 0), run(wide, 2, 0), run(wide, 3, 0), run(wide, 0, 2)}) {

@@ -10,6 +10,8 @@ This is the **project-level release and current-source index**. It links the aut
 - System Fusion: callsigns no longer carry into a transmission whose header was missed; cleared callsigns count as a change; carried FICH can no longer resume voice after a long run of bad frames. D-STAR: an accepted data sync clears earlier missed syncs.
 - Bench tools: baseband files load without pickle; replay and check tools refuse an output that is the input, and report read, write and truncation failures; `verify.py` tries both polarities and handles an empty signal; `dv_modes.py --invert` applies to DMR; a one-shot Pluto run that does not complete exits with an error. Documentation and one test build command corrected.
 - Known limit, now stated in `main.cpp`: stopping the speaker does not clear the roughly 43 ms already in the I2S DMA queue.
+- A decode still running or queued across a retune no longer reports under the new channel: events and DMR/NXDN voice carry the channel their samples were received on and are dropped after a retune, and activity heard before it no longer holds or marks the new channel. Host test with a decode worker started by hand.
+- `orcsdr_ysf_iq_cli` marks voice played on a carried-over FICH; the NXDN call-end test now models speech still held by the speaker.
 - Host tests only; the Tab5 has not been reflashed with these changes.
 
 ### Larger app partition

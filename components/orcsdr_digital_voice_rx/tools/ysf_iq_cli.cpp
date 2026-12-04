@@ -23,8 +23,8 @@ struct Replay {
     ysf::PayloadDecoder payload;
     ysf::Callsigns calls;
     std::FILE* bits = nullptr;
-    std::FILE* voice = nullptr; // per 20 ms voice frame: 49 x 0/1, frame sample, index 0..4
-    unsigned voice_frames = 0;
+    std::FILE* voice = nullptr; // per 20 ms voice frame: 49 x 0/1, frame sample, index 0..4, disagreements, own FICH 1/0
+    unsigned voice_frames = 0, carried_frames = 0;
     unsigned events = 0;
     static void symbol(const ysf::FrontendSymbol& s, void* user) noexcept {
         auto& r = *static_cast<Replay*>(user);
@@ -43,10 +43,11 @@ struct Replay {
             }
             for (unsigned n = 0; n < frame.voice_count; ++n) {
                 ++r.voice_frames;
+                if (!frame.fich_valid) ++r.carried_frames;     // played on the last valid FICH, not this frame's own
                 if (!r.voice) continue;
                 for (auto bit : frame.voice[n].bits) std::fputc('0' + bit, r.voice);
-                std::fprintf(r.voice, " %llu %u %u\n", static_cast<unsigned long long>(frame.sample_index), n,
-                             static_cast<unsigned>(frame.voice[n].disagreements));
+                std::fprintf(r.voice, " %llu %u %u %u\n", static_cast<unsigned long long>(frame.sample_index), n,
+                             static_cast<unsigned>(frame.voice[n].disagreements), frame.fich_valid ? 1U : 0U);
             }
         }
         ysf::FramedFich found{};
@@ -112,10 +113,10 @@ int main(int argc, char** argv) {
     const auto& s = frontend.stats();
     std::fprintf(stderr,
                  "samples=%llu symbols=%llu acquisitions=%llu losses=%llu inverted=%d carrier_offset_hz=%.0f "
-                 "outer_deviation_hz=%.0f validated_metadata_events=%u voice_frames=%u\n",
+                 "outer_deviation_hz=%.0f validated_metadata_events=%u voice_frames=%u carried_voice_frames=%u\n",
                  static_cast<unsigned long long>(s.samples), static_cast<unsigned long long>(s.symbols),
                  static_cast<unsigned long long>(s.acquisitions), static_cast<unsigned long long>(s.losses),
                  s.inverted ? 1 : 0, static_cast<double>(s.carrier_offset_hz),
-                 static_cast<double>(s.outer_deviation_hz), replay.events, replay.voice_frames);
+                 static_cast<double>(s.outer_deviation_hz), replay.events, replay.voice_frames, replay.carried_frames);
     return status;
 }
