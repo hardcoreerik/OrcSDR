@@ -145,8 +145,8 @@ const char* integration_name(Protocol p) {
     case Protocol::p25_phase1:return "NATIVE RECEIVE / VOICE";
     case Protocol::p25_phase2:return "PARTIAL / NO VOICE";
     case Protocol::dmr:return "IQ METADATA / RF UNVERIFIED";
-    case Protocol::dstar:return "HOST HEADER / NO IQ FRONTEND";
-    case Protocol::ysf:return "HOST FICH / NO IQ FRONTEND";
+    case Protocol::dstar:return "HEADER / CALLSIGN / VOICE";
+    case Protocol::ysf:return "FICH / CALLSIGN / DN VOICE";
     case Protocol::nxdn48:case Protocol::nxdn96:return "IQ RAN ONLY / RF UNVERIFIED";
     default:return "NO VERIFIED PROTOCOL";
   }

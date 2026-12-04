@@ -317,6 +317,7 @@ function Test-ExclusiveScreen($State, [string]$Screen) {
     'FM' { @(0,1,0,0,0,0,0) }
     'AM' { @(0,0,1,0,0,0,0) }
     'P25' { @(0,0,0,1,0,0,0) }
+    'DIGITAL_VOICE' { @(0,0,0,0,0,0,0) }
     'ADSB' { @(0,0,0,0,1,0,0) }
     'LORA' { @(0,0,0,0,0,1,0) }
     'SETTINGS' { @(1,0,0,0,0,0,0) }
@@ -2339,10 +2340,11 @@ try {
       $targets = @(
         [pscustomobject]@{ Screen = 'ADSB'; Band = 'ADSB' },
         [pscustomobject]@{ Screen = 'LORA'; Band = 'LORA' },
-        [pscustomobject]@{ Screen = 'P25'; Band = 'P25' }
+        [pscustomobject]@{ Screen = 'DIGITAL_VOICE'; Band = '' }   # P25 lives here now; opening it keeps the current band
       )
       if ($Profile -in @('Stress', 'Overnight')) { $targets = $targets | Sort-Object { $random.Next() } }
       foreach ($target in $targets) {
+        if ($target.Screen -eq 'DIGITAL_VOICE') { $script:serial.WriteLine('PING'); $target.Band = (Get-UiState).Band }
         [void](Open-Ui $target.Screen $target.Band)
         Watch-Responsive $DwellSeconds $target.Screen $target.Band
         [void](Open-Ui 'HOME' $target.Band)

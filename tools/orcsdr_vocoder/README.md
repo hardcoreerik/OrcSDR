@@ -8,8 +8,8 @@ From the repository root, with GCC, Python, NumPy and SciPy:
 
 ```sh
 mkdir -p output
-gcc -O2 -Icomponents/mbelib -Icomponents/orcsdr_vocoder components/mbelib/{mbelib,ambe3600x2450,ecc}.c components/orcsdr_vocoder/orcsdr_vocoder.c tools/orcsdr_vocoder/voice_cli.c -lm -o output/voice_cli
-gcc -O2 -fPIC -shared -Icomponents/mbelib -Icomponents/orcsdr_vocoder components/mbelib/{mbelib,ambe3600x2450,ecc}.c components/orcsdr_vocoder/orcsdr_vocoder.c -lm -o output/liborcsdr_vocoder.so
+gcc -O2 -Icomponents/mbelib -Icomponents/orcsdr_vocoder components/mbelib/{mbelib,ambe3600x2450,ambe3600x2400,ecc}.c components/orcsdr_vocoder/orcsdr_vocoder.c tools/orcsdr_vocoder/voice_cli.c -lm -o output/voice_cli
+gcc -O2 -fPIC -shared -Icomponents/mbelib -Icomponents/orcsdr_vocoder components/mbelib/{mbelib,ambe3600x2450,ambe3600x2400,ecc}.c components/orcsdr_vocoder/orcsdr_vocoder.c -lm -o output/liborcsdr_vocoder.so
 set -o pipefail
 python tools/orcsdr_vocoder/replay_v2.py tests/digital_voice_corpus/iq output output/voice_cli output/liborcsdr_vocoder.so 2>&1 | tee output/voice-proof.log
 ```
@@ -26,6 +26,12 @@ Optional comparison only: append `--reference /path/to/vocoder_reference_pack.zi
 | terra_152p1575_control_only.cu8 | 0 | not compared | not compared |
 
 Primary call: 378 frames, 7.56 s, radio 4106011, TS2. Other qualified audio epochs: 90, 162, 36 and 18 frames. Exact matching uses SequenceMatcher and is not proof of bit accuracy, especially for repeated silence vectors. The 45 additional frames in the second capture are not independently validated; no claim of superiority or intelligibility. Results are on four uploaded files; CI covers the repository corpus. Reference labels are not supplied to extraction.
+
+## YSF DN parameters (2026-12-03)
+
+`orc_vocoder_params49()` synthesizes from the 49 already error-corrected parameter bits that YSF V/D mode 2 carries (decoded by `components/orcsdr_digital_voice_rx`). It uses unvoiced quality 1 and gain 4 with a 30,000 peak limit; measurements against OP25 are in [that component's README](../../components/orcsdr_digital_voice_rx/README.md#callsigns-and-vd-mode-2-dn-voice-host-only-2026-12-03). `test_params49.c` is its host test, `params49_cli.c` the replay tool.
+
+**DMR path: measured, kept at 3 (owner, 2026-12-03):** on the six kit clips encoded as DMR, `orc_vocoder_dmr` with unvoiced quality 1 instead of 3 raised the mean level-matched speech match from 0.960 to 0.976 (one clip 0.878 to 0.940). The owner was given level-matched before/after audio, including real calls, and chose to keep the current setting. Do not change it on this measurement alone.
 
 ## Integration requirements
 

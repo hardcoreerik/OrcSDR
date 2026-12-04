@@ -37,17 +37,46 @@ Default test channel is **915.000 MHz** so any stray leakage stays inside an unl
 python tools/dmr_pluto/dmr_gen.py --frames tools/dmr_pluto/test_frames_18.txt --src 4106008 --dst 6011885 --cc 8 --slot 1 --superframes 8 --out call.npz
 sh tools/dmr_pluto/loopback_test.sh build/dv-voice/dv_voice_replay          # expect EXACT
 # 2. dry run the transmit plan (prints level, SHA, refusals; sends nothing)
-python tools/dmr_pluto/pluto_tx.py call.npz --dry-run --atten-db 60 --physical-pad-db 30
+python tools/dmr_pluto/pluto_tx.py call.npz --chip-fir --dry-run --atten-db 60 --physical-pad-db 30
 # 3. one real conducted call, strong, to prove the chain end to end
-python tools/dmr_pluto/pluto_tx.py call.npz --atten-db 60 --physical-pad-db 30 --wiring "TX1 -> 30 dB pad -> SMA cable -> V4L" --seconds 20 --uri ip:<pluto> --yes-conducted-no-antenna
+python tools/dmr_pluto/pluto_tx.py call.npz --chip-fir --atten-db 60 --physical-pad-db 30 --wiring "TX1 -> 30 dB pad -> SMA cable -> V4L" --seconds 20 --uri ip:<pluto> --yes-conducted-no-antenna
 #    (second terminal, started first)   python tools/dmr_pluto/tab5_loop_test.py --channel-mhz 915.0 --seconds 40 --expect-calls 4
-# 4. only then the ladder
-python tools/dmr_pluto/sweep.py call.npz --wiring "TX1 -> 30 dB pad -> SMA cable -> V4L" --physical-pad-db 30 --ladder 60,66,72,78,84,89 --seconds 30 --uri ip:<pluto> --yes-conducted-no-antenna
+# 4. only then the ladder. sweep.py does not pass --chip-fir, so pluto_tx.py refuses it with this 8-superframe call (over 16 MiB):
+#    until it does, repeat step 3 per attenuation, or give the ladder a call short enough to fit
+#    python tools/dmr_pluto/sweep.py short_call.npz --wiring "TX1 -> 30 dB pad -> SMA cable -> V4L" --physical-pad-db 30 --ladder 60,66,72,78,84,89 --seconds 30 --uri ip:<pluto> --yes-conducted-no-antenna
 ```
+
+## Long calls: `--chip-fir`
+
+The lab board (firmware v2.3) plays only the **first 16 MiB (1.75 s at 2.4 MS/s)** of a longer repeating buffer, then goes quiet while attenuation
+and the transmit oscillator still read as on. Found 2026-12-03: a Tab5 decoded exactly the first 54 voice frames of every long call, and a PC replay
+of the call cut at 16 MiB gives the same 54. `pluto_tx.py` refuses a repeating buffer over that size, so the default 8-superframe call used by
+`sweep.py` and `tab5_loop_test.py` is refused too.
+
+Tried on the board, neither plays a long call:
+
+- `--once` streams the call a single time in 109 ms blocks. Signal reached the Tab5 for under a second, then the attenuation read muted and the push
+  timed out. The cause is not established; the 250 ms starve watchdog muting a late stream is the likely one.
+- Feeding 300 kS/s through the FPGA's 8x transmit interpolator: nothing reached the Tab5. The devkit already documents that this interpolator does
+  not work on this board and must not be engaged (`fishball-devit/docs/block-design.md`). The mode was removed, and `pluto_tx.py` now refuses to
+  transmit if the DAC core is left at that rate.
+
+`--chip-fir` **plays the whole call** (2026-12-03). It runs the board at 600 kS/s through the AD9361's own FIR (loaded by
+pyadi-iio), where the 6.4 s test clip with a 0.5 s gap is a 16.48 MB repeating buffer, under the limit; the longest cycle that fits is about
+6.9 s. The carrier sits 100 kHz above the LO. `pluto_tx.py` then tries to put the rate and
+filter back. That is best effort: if it fails, it prints `WARNING: rate/filter not restored` and still exits normally, leaving the board at 600 kS/s
+with the FIR on. Look for that warning, and restore the settings by hand or reboot the Pluto.
+
+Cabled run at 40 dB with a 30 dB pad into the COM17 Tab5, one pass (6.6 s): the Tab5 channel level held for the whole call and it counted
+**15 more voice groups and 270 more voice frames, the whole clip, with 0 errors**; no DMA underflows. The level read half that of the
+2.4 MS/s runs, so expect about 6 dB below the printed estimate. That run's filter restore failed (`EINVAL`) and was finished by hand; the code
+now uses the combined switch, **which has not been run on the board from the script**. While the rate was being changed, before and after the
+transmission, the Tab5 level rose from 1 to as much as 9 (the signal read 127): the chip's recalibration puts a little out of TX1 even with
+the transmitter muted. Keep the cable and pad in place for the whole run. Tests: `test_chip_fir.py`, `test_stream_tx.py`.
 
 ## Not done / unverified
 
-- No transmission has ever been made with this harness. The Pluto path (`pluto_tx.py` real mode, OrcAnomaly import, buffer size on firmware v2.3,
-  sample-rate behaviour) is untested; only its refusals and the dry-run plan were exercised.
+- Cabled transmissions have been made with `pluto_tx.py` (above). Not run on the board from the script: the combined-switch rate and filter
+  restore. `--once` has not played a long call.
 - The expected levels are estimates; no power measurement has been taken. The DMR slot timing of a real BS (guard times, CACH short LC) is simplified.
 - Voice content is recorded frames, not new speech (no AMBE+2 encoder).
