@@ -13330,7 +13330,7 @@ void open_digital_voice_dashboard() {
 #if ORCSDR_NXDN_BENCH_VOICE
   app.discard_speaker_audio = [] {
     rtl_audio_play_count = 0;
-    M5.Speaker.stop(0);   // voice owns channel 0, including already submitted stereo blocks
+    M5.Speaker.stop(0);   // voice owns channel 0; samples already in the I2S DMA queue (up to about 43 ms) still play
   };
 #endif
   app.audio_allowed = [] { return rtl_audio_user_enabled.load(std::memory_order_acquire); };

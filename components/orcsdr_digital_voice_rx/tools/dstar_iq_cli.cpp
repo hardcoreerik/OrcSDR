@@ -40,14 +40,37 @@ int main(int argc, char** argv) {
     }
     static dstar::Receiver receiver;
     std::array<dstar::IQSample, 4800> block{};
-    bool ok = true;
-    for (std::size_t n; ok && (n = std::fread(block.data(), sizeof(block[0]), block.size(), in)) > 0;)
-        ok = receiver.feed(block.data(), n, sink, out);
+    static_assert(sizeof(dstar::IQSample) == 2 * sizeof(float), "interleaved CF32");
+    int status = 0;
+    for (;;) {
+        const std::size_t bytes = std::fread(block.data(), 1, sizeof block, in);
+        if (!receiver.feed(block.data(), bytes / sizeof(dstar::IQSample), sink, out)) {
+            std::fputs("non-finite IQ\n", stderr);
+            status = 3;
+            break;
+        }
+        if (bytes % sizeof(dstar::IQSample) != 0) {
+            std::fputs("truncated IQ sample\n", stderr);
+            status = 3;
+            break;
+        }
+        if (bytes < sizeof block) break;
+    }
+    if (std::ferror(in)) {
+        std::fputs("read error\n", stderr);
+        status = 3;
+    }
     const auto& s = receiver.stats();
     std::fprintf(stderr, "samples=%llu headers=%u header_failures=%u late=%u voice=%u ends=%u losses=%u sync=%u/%u offset=%.0f Hz\n",
                  static_cast<unsigned long long>(s.samples), s.headers, s.header_failures, s.late_entries, s.voice_frames, s.ends,
                  s.losses, s.syncs_matched, s.syncs_matched + s.syncs_missed, static_cast<double>(s.carrier_offset_hz));
     std::fclose(in);
-    if (out) std::fclose(out);
-    return ok ? 0 : 1;
+    if (out) {
+        const bool failed = std::ferror(out) != 0;
+        if (std::fclose(out) != 0 || failed) {
+            std::fputs("cannot write the frames file\n", stderr);
+            status = 3;
+        }
+    }
+    return status;
 }

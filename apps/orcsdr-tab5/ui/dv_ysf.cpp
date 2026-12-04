@@ -36,8 +36,10 @@ struct State {
 
 State* g_state = nullptr;
 std::atomic<uint32_t> g_head{0}, g_tail{0};
+std::atomic<uint32_t> g_flush{0};          // queue position of the newest reset: older messages are stale
 std::atomic<uint32_t> g_readers{0};
 std::atomic<bool> g_releasing{false}, g_voice_on{false};
+std::atomic<uint32_t> g_stream{0};         // counts resets
 std::atomic<uint32_t> g_acquisitions{0}, g_frames{0}, g_fich{0}, g_events{0}, g_calls{0}, g_voice{0}, g_dropped{0};
 
 void queue_voice(const VoiceMsg& m) {
@@ -48,6 +50,7 @@ void queue_voice(const VoiceMsg& m) {
     return;
   }
   g_state->ring[head % kVoiceRing] = m;
+  g_state->ring[head % kVoiceRing].stream = g_stream.load(std::memory_order_relaxed);
   g_head.store(head + 1, std::memory_order_release);
 }
 
@@ -70,6 +73,7 @@ void on_frame(State& s, const rx::FramePayload& f) {
     g_calls.fetch_add(1, std::memory_order_relaxed);
     s.in_call = true;
   }
+  if ((new_call && !terminator) || stale) s.calls = rx::Callsigns{};      // identity never carries into another transmission
   s.last_frame_ms = s.now_ms;
   const bool changed = rx::update_callsigns(f, s.calls);
 
@@ -134,7 +138,7 @@ bool init() {
 #endif
   if (!mem) return false;
   g_state = new (mem) State();
-  g_head = g_tail = 0;
+  g_head = g_tail = g_flush = 0;
   g_acquisitions = g_frames = g_fich = g_events = g_calls = g_voice = g_dropped = 0;
   g_releasing.store(false, std::memory_order_release);
   return true;
@@ -157,9 +161,10 @@ void release() {
 void reset() {
   if (!g_state) return;
   clear_state(*g_state);
-  // Queued speech belongs to the stream that just ended. The consumer owns the tail, so it is only moved forward here,
-  // after the producer (the caller) has stopped adding.
-  g_tail.store(g_head.load(std::memory_order_relaxed), std::memory_order_release);
+  g_stream.fetch_add(1, std::memory_order_relaxed);
+  // Queued speech belongs to the stream that just ended. Only the consumer moves the tail (it may be copying a slot
+  // right now), so the producer (the caller) just marks how far the stale messages reach.
+  g_flush.store(g_head.load(std::memory_order_relaxed), std::memory_order_release);
 }
 
 void set_voice_enabled(bool enabled) { g_voice_on.store(enabled, std::memory_order_relaxed); }
@@ -179,15 +184,23 @@ void process(const dv::Iq48* in, size_t n, uint32_t now_ms, EventSink sink) {
   s.sink = nullptr;
 }
 
+uint32_t stream() { return g_stream.load(std::memory_order_relaxed); }
+
 bool pop_voice(VoiceMsg* out) {
   g_readers.fetch_add(1, std::memory_order_acq_rel);
   bool ok = false;
   if (out && !g_releasing.load(std::memory_order_acquire) && g_state) {
     uint32_t tail = g_tail.load(std::memory_order_relaxed);
+    const uint32_t flush = g_flush.load(std::memory_order_acquire);
+    if (static_cast<int32_t>(flush - tail) > 0) {
+      tail = flush;
+      g_tail.store(tail, std::memory_order_release);
+    }
     if (tail != g_head.load(std::memory_order_acquire)) {
-      *out = g_state->ring[tail % kVoiceRing];
-      // A reset may have moved the tail while the message was copied: then it is stale.
-      ok = g_tail.compare_exchange_strong(tail, tail + 1, std::memory_order_acq_rel);
+      *out = g_state->ring[tail % kVoiceRing];          // the slot stays reserved until the tail moves
+      // A reset during the copy makes the message stale; the next call discards it.
+      ok = static_cast<int32_t>(g_flush.load(std::memory_order_acquire) - tail) <= 0;
+      if (ok) g_tail.store(tail + 1, std::memory_order_release);
     }
   }
   g_readers.fetch_sub(1, std::memory_order_acq_rel);

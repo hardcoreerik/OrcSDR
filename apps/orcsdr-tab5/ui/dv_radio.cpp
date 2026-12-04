@@ -115,6 +115,7 @@ std::atomic<uint64_t> g_smp_dmr{0}, g_smp_n48{0}, g_smp_n96{0}, g_us_p25{0}, g_s
 std::atomic<uint64_t> g_us_ysf{0}, g_smp_ysf{0};
 std::atomic<uint64_t> g_us_dstar{0}, g_smp_dstar{0};
 std::atomic<uint32_t> g_verified_ms{0}, g_identity_ms{0};
+std::atomic<uint32_t> g_voice_ms{0};   // newest voice that no verified event stands for (D-STAR late entry)
 std::atomic<uint32_t> g_dmr_acq{0}, g_dmr_id{0}, g_dmr_ev{0};
 std::atomic<uint32_t> g_n48_frames{0}, g_n48_valid{0}, g_n96_frames{0}, g_n96_valid{0};
 std::atomic<uint32_t> g_ring_head{0}, g_ring_tail{0};
@@ -600,7 +601,10 @@ void decode_samples(const dv::Iq48* in, size_t n, uint8_t mask) {
   }
   if (mask & kMaskDstar) {   // D-STAR: its own receiver on the shared channel stream (dv_dstar.cpp)
     a = micros32();
-    dv_dstar::process(in, n, now(), on_dstar_event);
+    if (dv_dstar::process(in, n, now(), on_dstar_event)) {
+      g_voice_ms.store(now() ? now() : 1u, std::memory_order_release);
+      g_candidate.store(true, std::memory_order_relaxed);
+    }
     g_smp_dstar.fetch_add(n, std::memory_order_relaxed);
     g_us_dstar.fetch_add(micros32() - a, std::memory_order_relaxed);
   }
@@ -722,7 +726,7 @@ bool start() {
   g_state->dmr_sym_total = 0; g_state->dmr_sym_published = 0; g_state->dmr_sym_seq = 0;
   g_state->last_stats_ms = now();
   g_state->diag = SignalDiag{};
-  g_max_us = g_level_milli = 0; g_total_us = 0; g_samples = 0; g_verified_ms = 0; g_identity_ms = 0;
+  g_max_us = g_level_milli = 0; g_total_us = 0; g_samples = 0; g_verified_ms = 0; g_identity_ms = 0; g_voice_ms = 0;
   g_us_ch = g_us_dmr = g_us_n48 = g_us_n96 = 0;
   g_smp_dmr = g_smp_n48 = g_smp_n96 = g_us_p25 = g_smp_p25 = g_us_ysf = g_smp_ysf = g_us_dstar = g_smp_dstar = 0;
   g_dmr_acq = g_dmr_id = g_dmr_ev = 0;
@@ -816,6 +820,7 @@ bool tune_channel(uint32_t channel_hz) {
   g_settle_until.store(now() + kSettleMs, std::memory_order_release);
   g_verified_ms.store(0, std::memory_order_release);
   g_identity_ms.store(0, std::memory_order_release);
+  g_voice_ms.store(0, std::memory_order_release);
   g_candidate.store(false, std::memory_order_relaxed);
   g_baseline_acq = g_dmr_acq.load(); g_baseline_n48 = g_n48_frames.load(); g_baseline_n96 = g_n96_frames.load();
   g_epoch.fetch_add(1, std::memory_order_relaxed);
@@ -1029,6 +1034,7 @@ Status status() {
   s.alloc_failed_bytes = g_alloc_failed;
   s.verified_ms = g_verified_ms.load();
   s.identity_ms = g_identity_ms.load();
+  s.voice_ms = g_voice_ms.load();
   s.candidate = g_candidate.load();
   if (!s.running) s.link = g_alloc_failed && !g_state ? Link::no_memory : Link::stopped;
   else if (!g_hooks.device_ready || !g_hooks.device_ready()) s.link = Link::no_receiver;

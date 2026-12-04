@@ -108,6 +108,7 @@ struct Status {
   uint32_t verified_ms = 0;          // monotonic time of the newest verified event since the last tune, 0 = none
   uint32_t identity_ms = 0;          // newest identity-validated event or qualified voice group since the last tune, 0 = none
   bool candidate = false;            // sync-level activity seen since the last tune
+  uint32_t voice_ms = 0;             // newest unverified voice (D-STAR joined without its header) since the last tune, 0 = none
   uint8_t mask = 0;
 };
 

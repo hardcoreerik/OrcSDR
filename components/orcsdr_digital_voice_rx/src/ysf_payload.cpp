@@ -162,7 +162,12 @@ bool PayloadDecoder::push(const FrontendSymbol& symbol, FramePayload& out) noexc
     } else {
         // Only in a frame whose sync matched: a coasting front end may be reading noise.
         const bool voice = symbol.sync_matched && have_fich_ && last_.frame_type == 1 && last_.data_type == 2;
-        if (!voice || ++unconfirmed_ > kMaxUnconfirmed) return false;
+        if (!voice) return false;
+        if (unconfirmed_ >= kMaxUnconfirmed) { // carried long enough: only a new valid FICH brings voice back
+            have_fich_ = false;
+            return false;
+        }
+        ++unconfirmed_;
         frame.fich = last_;
     }
     if (frame.fich.frame_type == 0 || frame.fich.frame_type == 2) {
@@ -192,23 +197,24 @@ bool PayloadDecoder::push(const FrontendSymbol& symbol, FramePayload& out) noexc
 
 bool update_callsigns(const FramePayload& payload, Callsigns& calls) noexcept {
     const bool header = payload.fich_valid && payload.fich.frame_type == 0;
+    const Callsigns before = calls;
     if (payload.new_lock || header) calls = Callsigns{};
-    bool changed = false;
     const std::uint8_t frame_type = payload.fich.frame_type;
     if (frame_type == 0 || frame_type == 2) {
         if (payload.data_valid[0]) {
-            changed |= take(payload.data[0].data(), calls.destination);
-            changed |= take(payload.data[0].data() + kCallsignBytes, calls.source);
+            take(payload.data[0].data(), calls.destination);
+            take(payload.data[0].data() + kCallsignBytes, calls.source);
         }
         if (payload.data_valid[1]) {
-            changed |= take(payload.data[1].data(), calls.downlink);
-            changed |= take(payload.data[1].data() + kCallsignBytes, calls.uplink);
+            take(payload.data[1].data(), calls.downlink);
+            take(payload.data[1].data() + kCallsignBytes, calls.uplink);
         }
     } else if (payload.data_valid[0] && payload.fich_valid) {
         // Table 4-4: frame numbers 0..3 carry destination, source, downlink, uplink.
         std::array<char, kCallsignBytes + 1>* fields[] = {&calls.destination, &calls.source, &calls.downlink, &calls.uplink};
-        if (payload.fich.frame_number < 4) changed |= take(payload.data[0].data(), *fields[payload.fich.frame_number]);
+        if (payload.fich.frame_number < 4) take(payload.data[0].data(), *fields[payload.fich.frame_number]);
     }
-    return changed;
+    return calls.destination != before.destination || calls.source != before.source || calls.downlink != before.downlink ||
+           calls.uplink != before.uplink;
 }
 } // namespace orcsdr::digital_voice_rx::ysf

@@ -21,7 +21,10 @@ def convert(audio, rate, p95_hz=2700.0):
     g = math.gcd(OUT_RATE, rate)
     y = resample_poly(audio, OUT_RATE // g, rate // g)
     y -= np.median(y)
-    hz = y * (p95_hz / np.percentile(np.abs(y), 95))
+    scale = np.percentile(np.abs(y), 95)
+    if not np.isfinite(scale) or scale <= 0:
+        raise SystemExit('the recording holds no signal (95th percentile is zero or not finite)')
+    hz = y * (p95_hz / scale)
     return np.exp(2j * np.pi * np.cumsum(hz) / OUT_RATE).astype(np.complex64)
 
 def main():

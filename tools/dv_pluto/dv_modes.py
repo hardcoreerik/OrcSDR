@@ -100,6 +100,7 @@ def build(mode, text, a):
         fr += [DMR_SILENCE] * (sf * 18 - len(fr))
         dib, lab = dmr_gen.build_call([bytes.fromhex(x) for x in fr], a.src, a.dst, a.cc, a.slot, sf)
         bb = dmr_gen.modulate48(dib)
+        if a.invert: bb = np.conj(bb)
         label.update(frames_sent=lab['frames_sent'], symbols=len(dib))
     elif mode == 'dstar':
         bits = dstar_stream(text.split(), a.my, a.ur)

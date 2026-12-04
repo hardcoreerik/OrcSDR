@@ -1,5 +1,5 @@
 // Host test for orc_vocoder_params49().
-//   gcc -std=c11 -Wall -Icomponents/mbelib -Icomponents/orcsdr_vocoder components/mbelib/{mbelib,ambe3600x2450,ecc}.c
+//   gcc -std=gnu11 -Wall -Icomponents/mbelib -Icomponents/orcsdr_vocoder components/mbelib/{mbelib,ambe3600x2450,ambe3600x2400,ecc}.c
 //       components/orcsdr_vocoder/orcsdr_vocoder.c tools/orcsdr_vocoder/test_params49.c -lm -o t && ./t
 #include "orcsdr_vocoder.h"
 #include <stdio.h>

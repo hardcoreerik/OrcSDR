@@ -30,6 +30,7 @@ struct VoiceMsg {
   uint8_t disagreements[kFramesPerMsg] = {};   // repeated bits whose copies differ, per frame
   uint8_t bits[kFramesPerMsg][kParamBits] = {};
   uint32_t call = 0;                       // increments for each new transmission
+  uint32_t stream = 0;                     // stream() when queued; a different value now means the message is stale
   uint32_t t_ms = 0;
 };
 
@@ -47,6 +48,7 @@ void set_voice_enabled(bool enabled);  // false = decode and count but do not qu
 // Decode worker: one chunk of the 48 kS/s channel stream. Emits events through sink (may be null in tests).
 void process(const dv::Iq48* in, size_t n, uint32_t now_ms, EventSink sink);
 bool pop_voice(VoiceMsg* out);         // voice service: oldest queued message
+uint32_t stream();                     // counts reset(): voice held across one must not be played
 Stats stats();
 
 }  // namespace orcsdr::dv_ysf

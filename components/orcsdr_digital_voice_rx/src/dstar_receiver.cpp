@@ -300,7 +300,7 @@ void Receiver::voice_bit(std::uint8_t bit, float soft, Sink sink, void* user) no
         check_sync();
         // A sync with few wrong bits counts even if the waveform fit is poor.
         if (missed_ != 0 && errors <= 2) {
-            --missed_;
+            missed_ = 0;
             --stats_.syncs_missed;
             ++stats_.syncs_matched;
         }

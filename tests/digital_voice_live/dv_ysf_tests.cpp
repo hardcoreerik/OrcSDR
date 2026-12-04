@@ -135,6 +135,44 @@ void test_events_and_voice_bits(const Call& call) {
   dv_radio::stop();
 }
 
+// A second transmission whose header is missed, right after the first one's terminator, must not wear its callsigns.
+void test_no_callsign_carried_over() {
+  std::mt19937 gen(33);
+  std::vector<Bits> frames;
+  const auto voice = [&] {
+    std::vector<Bits> v;
+    for (int i = 0; i < 5; ++i) v.push_back(ysf_test::random_bits(gen, 49));
+    return v;
+  };
+  frames.push_back(ysf_test::long_frame(0, "**********N0CALL    ", "RPTDOWN   RPTUP     "));
+  for (unsigned n = 0; n < 4; ++n) frames.push_back(ysf_test::vd2_frame(n, n == 1 ? "N0CALL    " : "**********", voice()));
+  frames.push_back(ysf_test::long_frame(2, "**********N0CALL    ", "RPTDOWN   RPTUP     "));
+  for (unsigned n = 0; n < 8; ++n) frames.push_back(ysf_test::vd2_frame(4 + n % 3, "          ", voice()));   // no callsign fields
+  ysf_test::Params p;
+  p.frame_bits = &frames;
+  p.snr_db = 20.0;
+  p.lead = 4800;
+  p.tail = 48000;
+  Call call;
+  call.cu8 = to_cu8(ysf_test::make(p).iq);
+  dv_radio::install(radio_hooks());
+  REQUIRE(dv_radio::start());
+  dv_radio::set_protocol_mask(dv_radio::kMaskYsf);
+  REQUIRE(dv_radio::begin_replay(915000000u));
+  bool ended = false;
+  unsigned after = 0;
+  run(call, [&] {
+    dv_radio::Event e;
+    while (dv_radio::pop_event(&e)) {
+      const bool terminator = ((e.ysf_fich_raw >> 30) & 3u) == 2u;
+      if (ended && !terminator) { ++after; REQUIRE(e.ysf_source[0] == 0 && e.evidence != digital_voice_ui::Evidence::identity_valid); }
+      ended = ended || terminator;
+    }
+  });
+  REQUIRE(ended && after > 0);
+  dv_radio::stop();
+}
+
 void test_other_modes_do_not_run_it(const Call& call) {
   dv_radio::install(radio_hooks());
   REQUIRE(dv_radio::start());
@@ -181,6 +219,7 @@ void test_speaker(const Call& call) {
 int main() {
   const Call call = make_call();
   test_events_and_voice_bits(call);
+  test_no_callsign_carried_over();
   test_other_modes_do_not_run_it(call);
   test_speaker(call);
   std::puts("System Fusion receiver tests passed");

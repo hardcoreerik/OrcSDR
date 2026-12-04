@@ -20,7 +20,10 @@ int main(int argc, char **argv) {
         if (fwrite(pcm, sizeof pcm[0], 160, stdout) != 160) { fclose(in); return 3; }
         ++frames;
     }
+    const int read_failed = ferror(in);
     fclose(in);
+    if (read_failed) { fprintf(stderr, "read error after %u frames\n", frames); return 3; }
+    if (fflush(stdout) != 0 || ferror(stdout)) { fprintf(stderr, "cannot write the speech\n"); return 3; }
     fprintf(stderr, "%u voice frames\n", frames);
     return 0;
 }

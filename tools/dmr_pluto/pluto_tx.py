@@ -59,7 +59,7 @@ def main():
     if a.gap_s is None: a.gap_s = chip_fir.DEFAULT_GAP_S if a.chip_fir else 1.0
     if a.chip_fir and abs(a.offset_hz) > 120e3: sys.exit('refused: with --chip-fir the offset must be within 120 kHz')
     if not 0.0 <= a.gap_s <= 5.0: sys.exit('refused: --gap-s must be 0..5')
-    d = np.load(a.call, allow_pickle=True)
+    d = np.load(a.call, allow_pickle=False)
     label = json.loads(str(d['label']))
     lo = a.channel_hz - a.offset_hz
     if not (BAND[0] <= lo <= BAND[1] and BAND[0] <= a.channel_hz <= BAND[1]):
@@ -126,6 +126,8 @@ def main():
     rec = dict(plan, result=res, wiring=a.wiring, started=t0, ended=time.time(), uri=a.uri, call_file=str(a.call))
     if a.log:
         with open(a.log, 'a') as f: f.write(json.dumps(rec) + '\n')
+    if a.once and not res.get('completed'):
+        sys.exit('the one-shot transmission did not complete')
 
 if __name__ == '__main__':
     main()

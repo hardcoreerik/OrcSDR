@@ -350,6 +350,10 @@ void p25_housekeeping(P25Rx& r, Engine& e, uint32_t now) {
 
 // One step: at most a few 20 ms frames, so the speaker keeps being fed between slices.
 void ysf_step(YsfRx& r, Engine& e, uint32_t now) {
+  if (r.pending && r.msg.stream != dv_ysf::stream()) {   // the stream was reset: the rest of this message is stale
+    if (r.active) e.end_pcm8k_call(now);
+    r.active = r.pending = false;
+  }
   if (!r.pending) {
     if (!dv_ysf::pop_voice(&r.msg)) {
       if (r.active && now - r.last_frame_ms > dv_ysf::kCallGapMs) { e.end_pcm8k_call(now); r.active = false; }

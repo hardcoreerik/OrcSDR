@@ -4,6 +4,14 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Digital voice review fixes
+- A System Fusion or D-STAR stream reset no longer moves the voice queue's read position under a copy in progress; a System Fusion message the voice service still holds is dropped.
+- A D-STAR transmission joined without its header now keeps a scan on its channel while usable voice arrives. Nothing is marked verified and no callsign is shown.
+- System Fusion: callsigns no longer carry into a transmission whose header was missed; cleared callsigns count as a change; carried FICH can no longer resume voice after a long run of bad frames. D-STAR: an accepted data sync clears earlier missed syncs.
+- Bench tools: baseband files load without pickle; replay and check tools refuse an output that is the input, and report read, write and truncation failures; `verify.py` tries both polarities and handles an empty signal; `dv_modes.py --invert` applies to DMR; a one-shot Pluto run that does not complete exits with an error. Documentation and one test build command corrected.
+- Known limit, now stated in `main.cpp`: stopping the speaker does not clear the roughly 43 ms already in the I2S DMA queue.
+- Host tests only; the Tab5 has not been reflashed with these changes.
+
 ### Larger app partition
 - Tab5 partition table: the app partition grows from 6 MiB to 6.25 MiB (6400K) and the 256 KiB core-dump partition moves from 0x610000 to 0x750000, after the world map. NVS, PHY data, the app offset and the world map (0x650000) do not move. The default image had grown past the release guard (6,047,952 bytes in CI against a 6,029,312 limit); the 256 KiB reserve is unchanged. Local default build: 6,067,744 bytes, 223,712 under the new limit.
 - Flashing a build with this change must write the partition table; a crash dump saved under the old layout is no longer read. The theorc.dev release sync stops on a changed partition layout and needs a matching site edit before the next release.

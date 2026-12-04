@@ -97,12 +97,12 @@ int main(int argc, char** argv) {
     int status = 0;
     for (;;) {
         const std::size_t bytes = std::fread(block.data(), 1, sizeof block, in);
-        if (bytes % sizeof(ysf::IQSample) != 0) { std::fprintf(stderr, "truncated IQ sample\n"); status = 3; break; }
         if (!frontend.feed(block.data(), bytes / sizeof(ysf::IQSample), &Replay::symbol, &replay)) {
             std::fprintf(stderr, "non-finite IQ\n");
             status = 3;
             break;
         }
+        if (bytes % sizeof(ysf::IQSample) != 0) { std::fprintf(stderr, "truncated IQ sample\n"); status = 3; break; }
         if (bytes < sizeof block) break;
     }
     if (std::ferror(in)) status = 3;

@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <system_error>
 using namespace orcsdr::nxdn;
 struct Replay {
     explicit Replay(Mode m):decoder(m){}
@@ -55,6 +57,13 @@ float sample(const unsigned char* p){
     unsigned u=p[0]|(unsigned(p[1])<<8);
     return float(u>=32768?int(u)-65536:int(u))/32768.0f;
 }
+bool same_file(const char* a,const char* b){
+    std::error_code ec;
+    if(std::filesystem::equivalent(a,b,ec))return true;
+    const auto x=std::filesystem::weakly_canonical(a,ec);
+    const auto y=std::filesystem::weakly_canonical(b,ec);
+    return !x.empty()&&x==y;
+}
 int main(int argc,char** argv){
     if(argc!=7)return 2;
     if(std::strcmp(argv[1],"48")&&std::strcmp(argv[1],"96"))return 2;
@@ -63,6 +72,7 @@ int main(int argc,char** argv){
     const bool compact=!std::strcmp(argv[6],"compact");
     if(!chunk||chunk>4096||(!compact&&std::strcmp(argv[6],"full")))return 2;
     Replay r(m);orc_vocoder_reset(&r.vocoder);std::srand(1);
+    if(same_file(argv[2],argv[3])||same_file(argv[2],argv[4])||same_file(argv[3],argv[4]))return 2;
     auto* in=std::fopen(argv[2],"rb");
     r.params=std::fopen(argv[3],"wb");r.pcm=std::fopen(argv[4],"wb");
     if(!in||!r.params||!r.pcm)return 2;

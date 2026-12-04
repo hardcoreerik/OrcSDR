@@ -21,7 +21,7 @@ def to_cu8(baseband48, snr_db=None, seed=1):
     return iq
 
 if __name__ == '__main__':
-    d = np.load(sys.argv[1], allow_pickle=True)
+    d = np.load(sys.argv[1], allow_pickle=False)
     snr = float(sys.argv[3]) if len(sys.argv) > 3 else None
     to_cu8(d['baseband'], snr).tofile(sys.argv[2])
     print('wrote', sys.argv[2], 'snr_db', snr)

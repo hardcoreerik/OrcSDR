@@ -141,16 +141,14 @@ With the same front-end bits over 200 frames, `FrameDecoder` against `Scanner` g
 ### Next steps (not done)
 
 1. Validate against independently sourced receiver IQ and a live Fusion radio; repeat the ladder on more dongles and with a measured level.
-2. Cross-build into the firmware, measure CPU and memory on the ESP32-P4, then Tab5 wiring and a dashboard.
-3. VW and V/D mode 1 voice, text data, soft-decision FICH; the codec licensing decision.
-4. D-STAR GMSK front end.
+2. VW and V/D mode 1 voice, text data, soft-decision FICH; D-STAR slow data; the codec licensing decision.
 
 ## Current limits, and how this becomes true on-air OrcSDR support
 
-1. **IQ front ends.** Fusion has the host-only front end above, tested on synthetic signals, a cabled Pluto and two third-party discriminator recordings. D-STAR still needs a binary GMSK front end with carrier/timing tracking and correct signal polarity. Never inject these protocols into the current DMR radio owner.
+1. **IQ front ends.** Fusion has the front end above, tested on synthetic signals, a cabled Pluto and two third-party discriminator recordings. D-STAR has `dstar::Receiver` (48 kS/s IQ to header, voice, end and loss events), tested on synthetic signals, externally encoded speech and a cabled Pluto. Never inject these protocols into the current DMR radio owner.
 2. **Real-air validation missing.** Obtain independently licensed, source-pinned receiver-side complex IQ with ground-truth on-air FICH / D-STAR headers; verify bytes/hashes, test all bit polarities, multiple RF devices, channel impairments, chunk-invariance and zero unsupported identities. A synthetic frame constructed by an independent transmitter-like test oracle is not proof of an RF decoder.
-3. **Tab5 firmware integration missing.** Cross-compile for ESP-IDF / ESP32-P4, benchmark memory/CPU, then add an optional read-only subscription to approved channelized IQ behind existing receiver ownership. Avoid USB callbacks, SDR driver duplication, blocking, or main.cpp growth.
-4. **Voice is host-only.** YSF DN voice decodes offline (above). AMBE and AMBE+2 clear voice still need licensing qualification before any device use.
+3. **Tab5 integration is cabled-proven only.** Both receivers run behind the Digital Voice receiver on the Tab5 (`ui/dv_ysf.cpp`, `ui/dv_dstar.cpp`); the cabled results are in `CHANGELOG.md`. Neither is part of automatic detection.
+4. **Voice licensing is open.** YSF DN and D-STAR voice play on the Tab5 through the in-house vocoder. The AMBE and AMBE+2 patent and distribution review is separate from the source licences.
 5. **Standard/source differences.** Radio-header FEC/interleave and scrambler conventions must be validated against independently captured genuine D-STAR bit streams; synthetic self-consistency alone cannot establish exact wire compatibility.
 
 ## Build and test on the host
@@ -195,4 +193,4 @@ OrcSDR implementation is AGPL-3.0-or-later; license compatibility and vocoder ri
 
 ## Delivery boundary
 
-**Host protocol metadata, a host-only YSF IQ front end, callsigns and DN voice; D-STAR front end and device integration NOT IMPLEMENTED.** The front-end tests build their signals from the same reading of the Yaesu specification as the receiver (sync word, dibit levels, 2,700 Hz outer deviation, roll-off 0.2, FICH coding), as does `dv_modes.py`. Their agreement does **not** show that any real Fusion radio can be received. Beyond the cabled runs and third-party recordings above, no RF, hardware or Tab5 behaviour is claimed. Do not label the Tab5 application D-STAR/YSF-capable until recorded-IQ and device qualification pass. See `docs/digital-voice/CONSOLIDATION_2026-11-15.md`.
+**YSF (FICH, callsigns, DN voice) and D-STAR (header, voice) IQ receivers, wired into the Tab5 and tested over a cable only.** The front-end tests build their signals from the same reading of the Yaesu specification as the receiver (sync word, dibit levels, 2,700 Hz outer deviation, roll-off 0.2, FICH coding), as does `dv_modes.py`. Their agreement does **not** show that any real Fusion radio can be received. Beyond the cabled runs and third-party recordings, no RF behaviour is claimed. Do not describe either mode as proven on air until recorded-IQ and live-radio qualification pass. See `docs/digital-voice/CONSOLIDATION_2026-11-15.md`.

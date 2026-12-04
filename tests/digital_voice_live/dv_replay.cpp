@@ -3,6 +3,8 @@
 // usage: dv_replay <file.cu8> <channel_hz> [mask 1..63] [file for D-STAR voice bits, one 72-character line per frame]
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <system_error>
 #include <vector>
 
 #include "dv_dstar.hpp"
@@ -29,7 +31,12 @@ int main(int argc, char** argv) {
   if (argc > 3) dv_radio::set_protocol_mask(static_cast<uint8_t>(std::atoi(argv[3])));
   dv_radio::tune_channel(static_cast<uint32_t>(std::strtoul(argv[2], nullptr, 10)));
   g_now += 700;
-  FILE* bits = argc > 4 ? std::fopen(argv[4], "w") : nullptr;
+  FILE* bits = nullptr;
+  if (argc > 4) {
+    std::error_code ec;
+    if (std::filesystem::equivalent(argv[1], argv[4], ec)) { std::puts("the bits file is the input capture"); return 2; }
+    if (!(bits = std::fopen(argv[4], "w"))) { std::puts("cannot write the bits file"); return 2; }
+  }
   std::vector<uint8_t> buf(16384);
   size_t n, total = 0;
   unsigned shown = 0;
@@ -57,7 +64,10 @@ int main(int argc, char** argv) {
     dv_ysf::VoiceMsg vm;
     while (dv_ysf::pop_voice(&vm)) {}
   }
-  if (bits) std::fclose(bits);
+  if (bits) {
+    const bool failed = std::ferror(bits) != 0;
+    if (std::fclose(bits) != 0 || failed) { std::puts("cannot write the bits file"); return 3; }
+  }
   const auto d = dv_dstar::stats();
   std::printf("dstar headers=%u late=%u ends=%u losses=%u voice=%u noisy=%u dropped=%u\n", d.headers, d.late_entries, d.ends, d.losses, d.voice_frames, d.noisy_frames, d.voice_dropped);
   const auto y = dv_ysf::stats();

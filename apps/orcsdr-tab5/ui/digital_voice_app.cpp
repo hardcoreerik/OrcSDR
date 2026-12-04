@@ -1715,6 +1715,7 @@ void run_scanner(State& st) {
   in.verified_ms = rs.verified_ms;
   in.candidate = rs.candidate;
   in.identity_ms = rs.identity_ms;
+  in.voice_ms = rs.voice_ms;
   in.control_only_ready = (st.disc_phase == 2) && (st.live_role_flags == dv::kRoleControl) &&
                           st.live_has_sys && st.live_ctrl_since_ms != 0u &&
                           (now() - st.live_ctrl_since_ms >= 1500u);

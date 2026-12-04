@@ -42,22 +42,26 @@ def main():
     ap.add_argument('mode', choices=('dstar', 'ysf')); ap.add_argument('call'); ap.add_argument('cli'); ap.add_argument('--bits-out')
     ap.add_argument('--front-end', action='store_true')
     a = ap.parse_args()
-    d = np.load(a.call, allow_pickle=True)
+    d = np.load(a.call, allow_pickle=False)
     if a.front_end:
         if a.mode != 'ysf': ap.error('--front-end is YSF only')
         return front_end(d['baseband'], a.cli, a.bits_out)
     f = discriminate(d['baseband'])
     on = np.flatnonzero(np.abs(f) > 200)
+    if not on.size:
+        print(f'{a.mode}: no modulation found, 0 validated events')
+        return 1
     f = f[on[0]:on[-1] + 1]
     best = None
-    for phase in range(SPS):
-        bits = to_bits(slice_symbols(f, a.mode, phase), a.mode)
-        run = subprocess.run([a.cli, a.mode], input=bits.tobytes(), capture_output=True)
-        events = run.stdout.decode().splitlines()
-        eye = np.mean(np.abs(f[phase::SPS]))
-        if best is None or (len(events), eye) > (len(best[0]), best[1]): best = (events, eye, phase, bits)
-    events, _, phase, bits = best
-    print(f'{a.mode}: phase {phase}, {len(events)} validated events')
+    for polarity in (1, -1):
+        for phase in range(SPS):
+            bits = to_bits(slice_symbols(polarity * f, a.mode, phase), a.mode)
+            run = subprocess.run([a.cli, a.mode], input=bits.tobytes(), capture_output=True)
+            events = run.stdout.decode().splitlines()
+            eye = np.mean(np.abs(f[phase::SPS]))
+            if best is None or (len(events), eye) > (len(best[0]), best[1]): best = (events, eye, phase, bits, polarity)
+    events, _, phase, bits, polarity = best
+    print(f'{a.mode}: phase {phase}{", inverted" if polarity < 0 else ""}, {len(events)} validated events')
     for e in events[:3]: print(' ', e)
     if a.bits_out: bits.tofile(a.bits_out)
     return 0 if events else 1

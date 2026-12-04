@@ -73,7 +73,7 @@ the transmitter muted. Keep the cable and pad in place for the whole run. Tests:
 
 ## Not done / unverified
 
-- No transmission has ever been made with this harness. The Pluto path (`pluto_tx.py` real mode, OrcAnomaly import, buffer size on firmware v2.3,
-  sample-rate behaviour) is untested; only its refusals and the dry-run plan were exercised.
+- Cabled transmissions have been made with `pluto_tx.py` (above). Not run on the board from the script: the combined-switch rate and filter
+  restore. `--once` has not played a long call.
 - The expected levels are estimates; no power measurement has been taken. The DMR slot timing of a real BS (guard times, CACH short LC) is simplified.
 - Voice content is recorded frames, not new speech (no AMBE+2 encoder).

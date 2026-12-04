@@ -1,7 +1,7 @@
 # Digital voice conducted test kit (D-STAR, YSF, P25, DMR with real speech)
 
 Sends a chosen voice recording from a Pluto, **through a cable and attenuators**, in each digital voice format. Nothing here radiates on purpose;
-never connect an antenna to the Pluto TX port. Only DMR has been sent over a cable so far (runs below).
+never connect an antenna to the Pluto TX port. DMR and YSF cabled runs are recorded below, NXDN speaker runs in `docs/nxdn/`, and the Tab5 YSF and D-STAR runs in `CHANGELOG.md`.
 
 ## Pieces
 

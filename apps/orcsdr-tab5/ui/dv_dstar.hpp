@@ -41,8 +41,9 @@ bool init();                           // allocate. False without memory.
 void release();
 void reset();                          // receiver and voice ring back to idle
 void set_voice_enabled(bool enabled);  // false = decode and count but do not queue (no audio consumer running)
-// Decode worker: one chunk of the 48 kS/s channel stream. Emits events through sink (may be null in tests).
-void process(const dv::Iq48* in, size_t n, uint32_t now_ms, EventSink sink);
+// Decode worker: one chunk of the 48 kS/s channel stream. Emits events through sink (may be null in tests). True when
+// the chunk held usable voice of a transmission joined without its header: no event reports it, but the channel is busy.
+bool process(const dv::Iq48* in, size_t n, uint32_t now_ms, EventSink sink);
 bool pop_voice(VoiceMsg* out);         // voice service: oldest queued message
 Stats stats();
 

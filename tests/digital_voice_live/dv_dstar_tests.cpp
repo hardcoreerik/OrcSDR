@@ -5,6 +5,7 @@
 #include "dstar_modulator.hpp"
 #include "dv_dstar.hpp"
 #include "dv_radio.hpp"
+#include "dv_scanner.hpp"
 #include "dv_voice_service.hpp"
 
 #include <algorithm>
@@ -140,6 +141,70 @@ void test_other_modes_do_not_run_it(const Fixture& f) {
   dv_radio::stop();
 }
 
+// Joined after the header: no event and nothing verified, but the receiver reports voice that holds a scan.
+void test_late_entry(const Fixture& f) {
+  dv_radio::install(radio_hooks());
+  REQUIRE(dv_radio::start());
+  dv_radio::set_protocol_mask(dv_radio::kMaskDstar);
+  dv_radio::set_voice_queue_enabled(true);
+  REQUIRE(dv_radio::begin_replay(915000000u));
+  const std::vector<uint8_t> late(f.cu8.begin() + 192000, f.cu8.end());     // from 0.4 s on
+  unsigned events = 0, voice = 0;
+  uint32_t voice_ms = 0;
+  run(late, [&] {
+    dv_radio::Event e;
+    while (dv_radio::pop_event(&e)) ++events;
+    dv_dstar::VoiceMsg m;
+    while (dv_dstar::pop_voice(&m)) voice += !m.end;
+    const auto s = dv_radio::status();
+    REQUIRE(s.verified_ms == 0 && s.identity_ms == 0);
+    if (s.voice_ms) { voice_ms = s.voice_ms; REQUIRE(s.candidate); }
+  });
+  REQUIRE(events == 0 && voice > 20 && voice_ms != 0 && dv_dstar::stats().late_entries == 1);
+  dv_radio::stop();
+}
+
+// A reset drops what is queued without moving the consumer's position under it; later speech flows again.
+void test_reset_drops_queued_voice(const Fixture& f) {
+  dv_radio::install(radio_hooks());
+  REQUIRE(dv_radio::start());
+  dv_radio::set_protocol_mask(dv_radio::kMaskDstar);
+  dv_radio::set_voice_queue_enabled(true);
+  REQUIRE(dv_radio::begin_replay(915000000u));
+  run(f.cu8, [] {});                                         // nothing popped: the ring is full
+  REQUIRE(dv_dstar::stats().voice_dropped > 0);
+  dv_dstar::reset();
+  dv_dstar::VoiceMsg m;
+  REQUIRE(!dv_dstar::pop_voice(&m));
+  REQUIRE(dv_radio::begin_replay(915000000u));
+  unsigned voice = 0;
+  run(f.cu8, [&] { while (dv_dstar::pop_voice(&m)) voice += !m.end; });
+  REQUIRE(voice == kFrames);
+  dv_radio::stop();
+}
+
+void test_scanner_holds_for_unverified_voice() {
+  dv::Scanner s;
+  const uint32_t plan[] = {460000000u, 461000000u};
+  REQUIRE(s.set_plan(plan, 2) && s.start(0));
+  s.set_control_hold_max_ms(1000);
+  dv::ScanInputs in;
+  in.receiver_ready = true;
+  REQUIRE(s.service(0, in).tune);
+  s.retune_result(true, 0);
+  s.service(700, in);
+  in.voice_ms = 800;
+  s.service(800, in);
+  REQUIRE(s.status().state == dv::ScanState::holding);
+  for (uint32_t t = 900; t <= 20000; t += 100) {             // voice goes on far past the control-only limit
+    in.voice_ms = t;
+    REQUIRE(!s.service(t, in).tune);
+  }
+  bool left = false;
+  for (uint32_t t = 20100; t <= 90000 && !left; t += 100) left = s.service(t, in).tune;
+  REQUIRE(left);                                             // and the scan moves on once it stops
+}
+
 void test_speaker(const Fixture& f) {
   namespace svc = dv_voice_service;
   svc::Hooks h;
@@ -171,6 +236,9 @@ int main() {
   const Fixture f = make_fixture();
   test_events_and_voice_bits(f);
   test_other_modes_do_not_run_it(f);
+  test_late_entry(f);
+  test_reset_drops_queued_voice(f);
+  test_scanner_holds_for_unverified_voice();
   test_speaker(f);
   std::puts("D-STAR receiver wiring tests passed");
   return 0;
