@@ -46,8 +46,9 @@ struct FramePayload {
 };
 
 // Feed it every front-end symbol in order. Returns true at the end of a frame
-// that has a valid FICH, or that follows a valid V/D mode 2 communication frame
-// in the same lock (voice only, so one bad FICH does not cut the speech).
+// that has a valid FICH, or that has a matched sync and follows a valid V/D
+// mode 2 communication frame in the same lock (voice only, so one bad FICH does
+// not cut the speech).
 class PayloadDecoder final {
 public:
     void reset() noexcept;

@@ -203,6 +203,33 @@ void test_from_iq(double snr_db) {
     REQUIRE(std::string(got.calls.downlink.data()) == "RPTDOWN   ");
     REQUIRE(std::string(got.calls.uplink.data()) == "RPTUP     ");
 }
+// A transmission that stops without a terminator, followed by noise: no voice from the noise.
+void test_end_of_signal() {
+    std::mt19937 gen(33);
+    std::vector<Bits> frames;
+    for (unsigned n = 0; n < 10; ++n) {
+        std::vector<Bits> voice;
+        for (int i = 0; i < 5; ++i) voice.push_back(random_bits(gen, 49));
+        frames.push_back(vd2_frame(n % 7, "N0CALL    ", voice));
+    }
+    Params p;
+    p.frame_bits = &frames;
+    p.tail = 0;
+    const auto s = make(p);
+    for (std::uint32_t seed = 1; seed <= 5; ++seed) {
+        auto iq = s.iq;
+        const auto noise = noise_only(48000, 0.3, seed);
+        iq.insert(iq.end(), noise.begin(), noise.end());
+        struct Got { ysf::PayloadDecoder decoder; unsigned voice = 0; } got;
+        ysf::Frontend fe;
+        REQUIRE(fe.feed(iq.data(), iq.size(), [](const ysf::FrontendSymbol& symbol, void* user) noexcept {
+            auto& g = *static_cast<Got*>(user);
+            ysf::FramePayload out{};
+            if (g.decoder.push(symbol, out)) g.voice += out.voice_count;
+        }, &got));
+        REQUIRE(got.voice == 50);
+    }
+}
 } // namespace
 
 int main() {
@@ -210,6 +237,7 @@ int main() {
     test_voice_block();
     test_from_iq(1000.0);
     test_from_iq(12.0);
+    test_end_of_signal();
     std::puts("YSF payload tests passed");
     return 0;
 }

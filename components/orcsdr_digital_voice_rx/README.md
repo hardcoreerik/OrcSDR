@@ -97,6 +97,36 @@ python tools/dv_pluto/disc_wav_to_cf32.py SystemFusion_DN_PY2DZA_DiscrOut.wav dn
 build/dv-rx-release/orcsdr_ysf_iq_cli dn.cf32
 ```
 
+### Callsigns and V/D mode 2 (DN) voice (host only, 2026-12-03)
+
+`ysf::PayloadDecoder` (`ysf_payload.hpp`) takes the front end's symbols and returns, per 100 ms frame, the CRC-valid data channel (callsigns) and, for DN communication frames, five 49-bit AMBE+2 parameter sets. `ysf::update_callsigns` collects destination, source, downlink and uplink; only printable text from a CRC-valid block is kept. Speech comes from the in-house `orc_vocoder_params49()` in `components/orcsdr_vocoder` (the vendored ISC mbelib). Coding follows the Yaesu specification v1.02, sections 4.2 and 4.5.
+
+```bash
+build/dv-rx-release/orcsdr_ysf_iq_cli call.cf32 --voice-out call.v49
+params49_cli call.v49 > speech.s16     # tools/orcsdr_vocoder/params49_cli.c, 8 kHz mono; never commit audio
+```
+
+- **Real radio (the KB9MWR recordings above):** both give a CRC-valid destination (`**********`) and source (`PY2DZA`), the same as dsdcc shows. The DN recording gives 1,005 voice frames in which all three copies of every repeated bit agree. On those frames our parameters equal a plain majority vote of the same bits.
+- **Cabled captures:** the source callsign decodes at every ladder step re-run (70 dB, and 89.75 dB with 12 to 20 dB back-off), with no wrong callsign.
+- **A block without a valid FICH** still yields voice for up to 4 frames, only if its sync matched. A first version also did this while coasting and played two frames of noise after a transmission ended; `test_end_of_signal` covers it.
+
+**Voice against OP25** (`boatbod/op25`, GPL, run as an outside program on the same front-end symbols; so this compares voice FEC and synthesis, not demodulation). Six speech clips encoded by OP25's encoder, 3,335 voice frames, noise added to the baseband (SNR in 12.5 kHz, three seeds per noisy level). "Speech match" is the best-lag correlation of loudness envelopes with the original recording; it shows the words are there, not how pleasant they sound.
+
+| SNR (dB) | voice frames recovered | wrong parameter bits | speech match, ours | speech match, OP25 |
+|---|---|---|---|---|
+| clean | 3335 / 3335 | 0 | 0.974 | 0.972 |
+| 10 | 10005 / 10005 | 25 / 490,245 | 0.974 | 0.972 |
+| 8 | 10005 / 10005 | 643 / 490,245 | 0.972 | 0.971 |
+| 7 | 10005 / 10005 | 2078 / 490,245 | 0.967 | 0.967 |
+| 6 | 9975 / 10005 | 5703 / 488,775 | 0.941 | 0.948 |
+| 5 | 9815 / 10005 | 12613 / 480,935 | 0.874 | 0.884 |
+
+**We match OP25; we do not beat it.** The small differences go both ways and are within what this measure can resolve. Reliability-weighted combining of the three voice copies measured no better than a majority vote (12,613 against 12,600 wrong bits at 5 dB): the slicer value is a poor reliability measure. Weighting by signal amplitude is untested. Repeating frames when the copies disagree did not help either.
+
+Two settings were needed to get there: mbelib's unvoiced quality 1 (at 3, the DMR path's value, the mean match was 0.959 and one clip 0.878 against 0.941) and gain 4 (at the DMR path's 1.5 the speech was about 8 dB quieter than OP25's). On the real DN recording the loudness envelope against OP25 is 0.84, and 0.98 with the 269 AMBE silence frames muted: mbelib plays comfort noise there, OP25 plays digital silence.
+
+**Not done:** VW (voice full rate, IMBE) and V/D mode 1 voice (the specification does not give the vocoder bit order, and there is no test signal for mode 1), text and GPS data in the data channel, soft-decision FICH, Data FR mode, ESP32-P4 timing, Tab5 wiring. No one has judged the audio by ear. AMBE+2 patent and distribution review is the owner's.
+
 ### Why not an existing front end
 
 `cmake ... -DORC_YSF_COMPARE=ON` builds `orcsdr_ysf_compare`, which runs the unchanged NXDN96 and DMR D1 front ends on the same signals.
@@ -112,7 +142,7 @@ With the same front-end bits over 200 frames, `FrameDecoder` against `Scanner` g
 
 1. Validate against independently sourced receiver IQ and a live Fusion radio; repeat the ladder on more dongles and with a measured level.
 2. Cross-build into the firmware, measure CPU and memory on the ESP32-P4, then Tab5 wiring and a dashboard.
-3. Voice (needs the vocoder and licensing decision) and the rest of the frame payload.
+3. VW and V/D mode 1 voice, text data, soft-decision FICH; the codec licensing decision.
 4. D-STAR GMSK front end.
 
 ## Current limits, and how this becomes true on-air OrcSDR support
@@ -120,7 +150,7 @@ With the same front-end bits over 200 frames, `FrameDecoder` against `Scanner` g
 1. **IQ front ends.** Fusion has the host-only front end above, tested on synthetic signals, a cabled Pluto and two third-party discriminator recordings. D-STAR still needs a binary GMSK front end with carrier/timing tracking and correct signal polarity. Never inject these protocols into the current DMR radio owner.
 2. **Real-air validation missing.** Obtain independently licensed, source-pinned receiver-side complex IQ with ground-truth on-air FICH / D-STAR headers; verify bytes/hashes, test all bit polarities, multiple RF devices, channel impairments, chunk-invariance and zero unsupported identities. A synthetic frame constructed by an independent transmitter-like test oracle is not proof of an RF decoder.
 3. **Tab5 firmware integration missing.** Cross-compile for ESP-IDF / ESP32-P4, benchmark memory/CPU, then add an optional read-only subscription to approved channelized IQ behind existing receiver ownership. Avoid USB callbacks, SDR driver duplication, blocking, or main.cpp growth.
-4. **Voice is out of scope.** AMBE and AMBE+2 clear voice need separate technical/licensing qualification; metadata comes first.
+4. **Voice is host-only.** YSF DN voice decodes offline (above). AMBE and AMBE+2 clear voice still need licensing qualification before any device use.
 5. **Standard/source differences.** Radio-header FEC/interleave and scrambler conventions must be validated against independently captured genuine D-STAR bit streams; synthetic self-consistency alone cannot establish exact wire compatibility.
 
 ## Build and test on the host
@@ -165,4 +195,4 @@ OrcSDR implementation is AGPL-3.0-or-later; license compatibility and vocoder ri
 
 ## Delivery boundary
 
-**Host protocol metadata and a host-only YSF IQ front end; D-STAR front end and device integration NOT IMPLEMENTED.** The front-end tests build their signals from the same reading of the Yaesu specification as the receiver (sync word, dibit levels, 2,700 Hz outer deviation, roll-off 0.2, FICH coding), as does `dv_modes.py`. Their agreement does **not** show that any real Fusion radio can be received. Apart from the one cabled run above, no RF, hardware, voice or Tab5 behaviour is claimed. Do not label the Tab5 application D-STAR/YSF-capable until recorded-IQ and device qualification pass. See `docs/digital-voice/CONSOLIDATION_2026-11-15.md`.
+**Host protocol metadata, a host-only YSF IQ front end, callsigns and DN voice; D-STAR front end and device integration NOT IMPLEMENTED.** The front-end tests build their signals from the same reading of the Yaesu specification as the receiver (sync word, dibit levels, 2,700 Hz outer deviation, roll-off 0.2, FICH coding), as does `dv_modes.py`. Their agreement does **not** show that any real Fusion radio can be received. Beyond the cabled runs and third-party recordings above, no RF, hardware or Tab5 behaviour is claimed. Do not label the Tab5 application D-STAR/YSF-capable until recorded-IQ and device qualification pass. See `docs/digital-voice/CONSOLIDATION_2026-11-15.md`.

@@ -23,6 +23,11 @@ int orc_vocoder_dmr(orc_vocoder *v, const uint8_t wire[9], enum orc_privacy priv
 // evaluates the 24-trial Steiner-sextet soft-ML Golay candidates and rescues high-margin frames.
 int orc_vocoder_dmr_soft(orc_vocoder *v, const uint8_t wire[9], const uint8_t c0_soft[12],
                          enum orc_privacy privacy, int16_t pcm[160], orc_vocoder_result *result);
+// 49 already error-corrected AMBE+2 2450 parameter bits (0/1), as carried by YSF
+// V/D mode 2. `unreliable` is the caller's doubt count for the frame; above 3 the
+// previous parameters are repeated, and after 3 repeats the output is silence.
+// Returns 0 (silence in pcm) on a null pointer or a value other than 0/1.
+int orc_vocoder_params49(orc_vocoder *v, const uint8_t bits[49], int unreliable, int16_t pcm[160]);
 #ifdef __cplusplus
 }
 #endif

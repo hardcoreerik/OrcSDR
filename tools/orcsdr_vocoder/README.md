@@ -27,6 +27,12 @@ Optional comparison only: append `--reference /path/to/vocoder_reference_pack.zi
 
 Primary call: 378 frames, 7.56 s, radio 4106011, TS2. Other qualified audio epochs: 90, 162, 36 and 18 frames. Exact matching uses SequenceMatcher and is not proof of bit accuracy, especially for repeated silence vectors. The 45 additional frames in the second capture are not independently validated; no claim of superiority or intelligibility. Results are on four uploaded files; CI covers the repository corpus. Reference labels are not supplied to extraction.
 
+## YSF DN parameters (2026-12-03)
+
+`orc_vocoder_params49()` synthesizes from the 49 already error-corrected parameter bits that YSF V/D mode 2 carries (decoded by `components/orcsdr_digital_voice_rx`). It uses unvoiced quality 1 and gain 4 with a 30,000 peak limit; measurements against OP25 are in [that component's README](../../components/orcsdr_digital_voice_rx/README.md#callsigns-and-vd-mode-2-dn-voice-host-only-2026-12-03). `test_params49.c` is its host test, `params49_cli.c` the replay tool.
+
+**Open finding for the DMR path (not changed):** on the six kit clips encoded as DMR, `orc_vocoder_dmr` with unvoiced quality 1 instead of 3 raised the mean level-matched speech match from 0.960 to 0.976 (one clip 0.878 to 0.940). Judge by ear and on real calls before changing it.
+
 ## Integration requirements
 
 Port the voice extraction and bounded call state to the production native DMR frontend/D1 protocol decoder. Do not embed the offline Python path on ESP32-P4. Preserve single receiver ownership, existing audio ownership and P25 behavior. Validate independent slot continuity, EMB/LC integrity, clear privacy state, missing bursts, retune epochs and queue discontinuities; no protected/unknown voice playback. Correct the existing D1 embedded LC checksum-bit layout against the standard and add independent test vectors. Avoid global codec RNG concurrency (serialize synthesis). Qualify timing, CPU, heap, stack, queue bounds, IQ loss, 8-to-48 kHz PCM resampling, mute, slot selection and the actual speaker on Tab5. First target single selected slot audio with dual-slot metadata. Do not enable live audio until regression and device qualification are complete.

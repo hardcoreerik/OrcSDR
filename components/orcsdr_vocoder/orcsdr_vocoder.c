@@ -194,3 +194,25 @@ int orc_vocoder_dmr_soft(orc_vocoder *v,const uint8_t wire[9],const uint8_t c0_s
     if (result) {result->corrected=c0;result->total=total;memcpy(result->flags,errors,sizeof(errors));}
     return 1;
 }
+int orc_vocoder_params49(orc_vocoder *v, const uint8_t bits[49], int unreliable, int16_t pcm[160]) {
+    if (!pcm) return 0;
+    memset(pcm, 0, 160 * sizeof(*pcm));
+    if (!v || !bits) return 0;
+    char data[49], errors[64] = {0};
+    for (unsigned i = 0; i < 49; ++i) {
+        if (bits[i] > 1) return 0;
+        data[i] = (char)bits[i];
+    }
+    int corrected = 0, total = unreliable < 0 ? 0 : (unreliable > 27 ? 27 : unreliable);
+    float buf[160] = {0};
+    /* Unvoiced quality 1 and gain 4: see tools/orcsdr_vocoder/README.md, YSF measurements. */
+    mbe_processAmbe2450Dataf(buf, &corrected, &total, errors, data, &v->current, &v->previous, &v->enhanced, 1);
+    float peak = 0.0f;
+    for (unsigned i = 0; i < 160; ++i) {
+        if (!isfinite(buf[i])) { orc_vocoder_reset(v); return 1; }
+        if (fabsf(buf[i]) > peak) peak = fabsf(buf[i]);
+    }
+    const float gain = peak * 4.0f > 30000.0f ? 30000.0f / peak : 4.0f;
+    for (unsigned i = 0; i < 160; ++i) pcm[i] = (int16_t)(buf[i] * gain);
+    return 1;
+}
