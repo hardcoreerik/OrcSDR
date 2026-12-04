@@ -28,11 +28,53 @@ Both runs used 915.000 MHz, RTL tuner center 914.940 MHz, 240 kS/s, gain AUTO (d
 
 Erik's response after transmission was **“Intelligible words.”** With mask 2 the tablet observed 111 frames, all 111 SACCH-valid. The gate released 400 words, the queue accepted 400 and dropped zero, and the native vocoder synthesized 400 speech words with zero errors. The sink received 384,000 mono 48 kHz samples. The run recorded three audio underruns, zero audio overruns, two IQ gaps, zero reported sample-loss events and zero decoder-ring drops. No buffered PCM was discarded on a call or stream change.
 
+**Correction (added after review).** This was not a continuous run. `rf48-1-rx.jsonl` shows the RTL stream stopping three times, about 14, 18 and 35 s after the first snapshot, and restarting about 16, 26 and 40 s after it: the driver block count reset through `STARTING` and `IDLE`, and the DV receiver reported `link=stalled`. The 111 frames and 400 words are under half of what the transmission offered. The intelligibility response stands for the speech that did play; the run is not evidence of continuity or reception rate. The cause is not established; see [STREAM_STOP_REPRODUCTION.md](STREAM_STOP_REPRODUCTION.md).
+
 ### NXDN96
 
 Erik's response after transmission was **“Intelligible words.”** With mask 4 the tablet observed 469 frames, all 469 SACCH-valid. The gate released 908 words and the queue accepted all 908 with zero queue drops. The vocoder synthesized 906 speech words with zero errors. Two queued words did not reach synthesis. The sink received 840,912 mono 48 kHz samples. The stream or call validity check discarded 28,848 buffered samples, accounting for the difference from the 869,760 samples synthesized. There was one audio underrun, zero audio overruns, zero IQ gaps, zero reported sample-loss events and zero decoder-ring drops. The counters do not identify the specific validity transition.
 
+**Follow-up (host).** The loss is 14,400 + 14,448 samples. A host test with synthetic calls reproduces a discard whenever a normal call ends (matching clear TX_REL), because the gate treated the end like a refusal and fenced speech that had already qualified. This fits the two call repeats in the run; the device has no per-event counter, so that attribution is inferred.
+
 Both runs had zero RTL driver drops or overruns and zero Pluto DMA underflows or overflows. The harness restored rate and filter settings. Both Pluto TX gain readbacks were −89.75 dB after **each** run. These short demonstrations establish intelligibility with the known-clear bench waveforms. Full-call recovery, sustained performance and standards conformance remain open.
+
+### Call-end drain fix
+
+A matching clear TX_REL (same call type, source and destination as the open clear call) now closes the call without fencing, so queued and buffered speech plays out. Speech is still discarded at once on a protected or unsupported call, a change of call identity inside an open call, a bad, damaged or discontinuous frame inside an open call, a TX_REL that does not match, retune, mute, mode change and stream change. The new `nxdn_call_end` test failed before the change, discarding 23,520 (NXDN48) and 13,920 (NXDN96) samples, the same totals the private IQ replay fenced, and passes after it.
+
+Host results with the fix, Release and ASan/UBSan each: NXDN receiver 2/2, voice gate 1/1, digital voice live 12/12, DMR conformance 7/7, DMR integration 2/2, D-STAR/YSF receive 1/1, dashboard preview 5/5. The private IQ replay now sends 261,120 (NXDN48) and 284,160 (NXDN96) samples to the sink, all 272 and 296 qualified words, with nothing fenced. None of this is a Tab5 or listening result. A compile-only bench build (`-NxdnBenchVoice -WithoutC6`, ESP-IDF 5.5.4) succeeds with 22% of the app partition free; it was not flashed. The conducted Tab5 results are in the next section.
+
+### Review build on the Tab5, conducted runs after the fix
+
+Image: this change as an uncommitted tree on `53dd37de`, `build-tab5-idf.ps1 -NxdnBenchVoice` with the C6 image, ESP-IDF 5.5.4, same driver commit as the December 3 build. Image SHA-256 `7fcae1c4c4f7bdf2da49be5a6f5118e27a8d7e9c6c43414495b0dfbbe896f868`, ELF prefix `f85bad49ea`, 4% of the app partition free. Application-only flash to COM17, hash verified; the previous 6 MiB app partition was read back first. Wiring as confirmed by Erik before transmitting: Pluto TX1, 30 dB pad, cable, COM17 V4L, no antennas, unused TX terminated; 915.000 MHz, 60 dB programmed attenuation, gain AUTO, bias off, 20 s per run. One serial session kept every line.
+
+| Run | Frames / SACCH-valid | Words qualified = queued = synthesized | Sink samples | Discarded samples | Underruns | Erik heard |
+|---|---|---|---|---|---|---|
+| NXDN48 a | 235 / 235 | 896 | 860,160 | 0 | 1 | not listening |
+| NXDN48 b | 235 / 235 | 896 | 860,160 | 0 | 1 | volume was about 6% (set by this test's setup script); no verdict |
+| NXDN48 c, volume 255 | 235 / 235 | 896 | 860,160 | 0 | 1 | **Intelligible, complete** |
+| NXDN96 a, volume 255 | 468 / 468 | 908 | 871,680 | 0 | 2 | **Intelligible, complete** |
+
+Every run: sink samples equal synthesized words times 960, no queue drops, no vocoder errors, no IQ gaps, losses or ring drops, no driver drops or overruns, no stream stop, no Pluto DMA underflow or overflow, and both Pluto TX gains read -89.75 dB afterwards. This is the device confirmation of the call-end drain fix. Run a used the Pluto over the LAN; b, c and NXDN96 used USB, after a PC restart.
+
+Decoder timers on this build: NXDN48 16.1 to 16.6 us per sample during the runs (39 to 40% of a core) and 15.7 us idle over 126 s; NXDN96 15.0 us (72%), lower than the 16.4 us read on December 3 with the same frontend, which shows how much these wall-time figures move between runs.
+
+These are short demonstrations with known-clear bench waveforms. Live air, long calls, the protected-voice and lost-release paths on the device, and endurance were not tested.
+
+### Decoder CPU before and after the receive filter and symbol tracking change
+
+The change in `components/orcsdr_nxdn/src/frontend.cpp` (root raised cosine with inverse sinc, slower symbol offset and level tracking) is **not** behind the bench voice option: it affects default builds.
+
+| Measurement | Before | After |
+|---|---|---|
+| Host, ns per sample, NXDN48 / NXDN96 (median of 9, three alternated runs) | 132.8 to 135.2 / 132.1 to 133.0 | 133.8 to 137.3 / 132.7 to 135.1 |
+| Host, frontend construction | 16 to 18 us | 664 to 696 us |
+| Tab5, NXDN48, us per 24 kS/s sample (share of one core) | 14.85 to 15.20 (36%) | 16.92 (41%) |
+| Tab5, NXDN96, us per 48 kS/s sample (share of one core) | 13.65 to 15.35 (66 to 74%) | 16.39 (79%) |
+
+Host timings are from a Ryzen 5 7600X under WSL (g++ 13.3, -O2), `origin/main` against this branch, on synthetic random symbols; they are not Tab5 figures. The per-sample FIR length is unchanged and the host shows no per-sample difference. Construction builds the new taps by numerical integration in double precision, which the ESP32-P4 does in software; it runs when the DV decoders are allocated, and its time on the Tab5 has not been measured.
+
+The two Tab5 rows are **not a controlled comparison**. "Before" is the [2026-11-27 acceptance](../digital-voice/EFFICIENCY_ACCEPTANCE_2026-11-27.md) (different firmware, a 463.250 MHz channel); "after" is computed from the decoder timers in the December 3 runs (conducted synthetic speech, bench voice enabled). The figures are wall time, which preemption inflates. A like-for-like device "before" needs a flash of the earlier frontend and Erik's approval.
 
 ### Focused regressions and evidence
 

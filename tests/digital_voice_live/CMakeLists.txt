@@ -118,3 +118,12 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_link_options(nxdn_lab_replay PRIVATE -fsanitize=address,undefined)
   endif()
 endif()
+
+# NXDN call end through the production receive and playout path (synthetic IQ).
+add_executable(nxdn_call_end_tests nxdn_call_end_tests.cpp nxdn_synth.cpp ${UI}/p25_voice.cpp ${UI}/dv_voice_audio.cpp ${UI}/dv_voice_service.cpp ${UI}/dv_speech_rec.cpp)
+target_link_libraries(nxdn_call_end_tests PRIVATE dv_live dv_vocoder m)
+if(ORC_DV_LIVE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(nxdn_call_end_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+  target_link_options(nxdn_call_end_tests PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME nxdn_call_end COMMAND nxdn_call_end_tests)

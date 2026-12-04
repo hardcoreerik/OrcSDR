@@ -5,6 +5,9 @@ This is the **project-level release and current-source index**. It links the aut
 ## Unreleased
 
 ### NXDN voice research
+- A normal NXDN call end (matching clear TX_REL) now lets already qualified speech play out; protected or unsupported calls, bad frames inside a call, retune, mute, mode and stream changes still discard at once. New host test `nxdn_call_end` failed before and passes after. Conducted Tab5 runs of NXDN48 and NXDN96 then discarded nothing, and Erik judged both intelligible and complete.
+- Note for default builds: the NXDN receive filter and symbol tracking change in `components/orcsdr_nxdn/src/frontend.cpp` is not behind the bench voice option. Host per-sample time is unchanged and frontend construction grew from about 17 us to about 0.7 ms (host timings). Tab5 timers after the change read about 41% of one core for NXDN48 and 79% for NXDN96, against 36% and 66 to 74% in a 2026-11-27 record under different conditions.
+- Corrected the December 3 Tab5 report: the NXDN48 run had three receiver stream stops and received under half of the transmission. Cause open. Added `tools/dv_pluto/serial_watch.py` (read-only continuous serial log, host tests) and `docs/nxdn/STREAM_STOP_REPRODUCTION.md`.
 - Expose complete descrambled information and same-frame CRC-checked SACCH in frame observations; preserve metadata events.
 - Port experimental receive-only EHR gate and FACCH1 into host-only modules, and share AMBE72 FEC-only parameter extraction with the existing vocoder. Firmware playback remains disabled.
 - Document historical NXDN96 PCM proof and subsequent NXDN48 acquisition improvement, known-speech host replay, privacy gate tests, Pluto dry-run validation and host audio-engine contract. See docs/nxdn/NATIVE_VOICE_PROGRESS_2026-12-03.md and docs/nxdn/PLUTO_KNOWN_SPEECH_CHECKPOINT_2026-12-03.md. Device playback, complete conformance and RF validation remain outstanding.

@@ -19,6 +19,9 @@ python tools/dv_pluto/nxdn_gen.py 96 /private/original.dmr.frames /private/nxdn9
 ```
 Replay the same IQ with chunks 1, 37 and 4096; compare parameter and 8 kHz PCM output byte-for-byte. Compare 49-bit lines against the independently encoded source, not only correction counters. The playout test produces 48 kHz mono signed 16-bit LE; the IQ replay produces 8 kHz mono signed 16-bit LE. The playout test only models bounded synthesis and a simulated 5 ms pump clock. It does not attach to the live queue or measure device timing.
 
+## Device serial log
+`serial_watch.py` keeps every line a Tab5 prints during a run and sends only status queries; `python -m unittest test_serial_watch` (run in this folder) tests it without a device. Procedure: [STREAM_STOP_REPRODUCTION.md](../../docs/nxdn/STREAM_STOP_REPRODUCTION.md).
+
 ## Pluto
 Use the existing DMR/DV conducted test kit at commit ba8553bb (separate development worktree). Its chip-FIR dry-run mode accepts these NPZs without contacting hardware. For the 304-word rev3 lab waveforms, a 0.15 s repeat gap gives 16,476,000 bytes for NXDN48 and 16,278,000 bytes for NXDN96, both under 16 MiB. These dry-run buffers were verified on 2026-12-03. Attenuation was a hypothetical 30 dB physical pad and 60 dB programmed, not a physical power measurement. No real TX has occurred in this NXDN worktree.
 

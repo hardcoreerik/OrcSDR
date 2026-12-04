@@ -166,6 +166,52 @@ void test_control_mutations(){
         }
     }
 }
+// A matching release closes the call and leaves released speech alone; everything else still fences.
+void test_release(){
+    const auto release=message(true,0,8);
+    auto open=[](Gate& g){
+        begin96(g);
+        const auto out=g.consume(control(384,message(true)));
+        CHECK(out.count==4);
+        return out;
+    };
+    Gate g;
+    auto before=open(g);
+    auto out=g.consume(control(576,release));
+    CHECK(out.ended&&out.count==0&&out.fence_epoch==before.fence_epoch);
+    CHECK(out.call.privacy==Privacy::unknown&&g.stats().ends==1);
+    // A repeated release, noise or a stream jump after the end revokes nothing.
+    out=g.consume(control(768,release));
+    CHECK(!out.ended&&out.fence_epoch==before.fence_epoch&&g.stats().ends==1);
+    auto noise=base(true,5000);noise.lich_valid=false;
+    CHECK(g.consume(noise).fence_epoch==before.fence_epoch);
+    // The next clear call gets a new identity token and still no fence.
+    CHECK(g.consume(control(9000,message(true))).count==0);
+    CHECK(g.consume(base(true,9192)).count==0);
+    const auto next=g.consume(control(9384,message(true)));
+    CHECK(next.count==4&&next.fence_epoch==before.fence_epoch&&next.call_epoch!=before.call_epoch);
+    // Protected or unsupported voice after a normal end revokes at once.
+    auto unsupported=message(true);unsupported[2]=0x23;
+    for(const auto& refused:{message(true,1),unsupported}){
+        g.reset();before=open(g);
+        g.consume(control(576,release));
+        CHECK(g.consume(control(768,refused)).fence_epoch!=before.fence_epoch);
+    }
+    // A release that does not match the open call, or is damaged, fences.
+    for(unsigned byte:{1U,2U,3U,4U,5U,6U,7U,8U,9U}){
+        g.reset();before=open(g);
+        auto wrong=release;wrong[byte]^=uint8_t(byte==2?0x40:1);
+        out=g.consume(control(576,wrong));
+        CHECK(!out.ended&&out.fence_epoch!=before.fence_epoch);
+    }
+    g.reset();before=open(g);
+    out=g.consume(control(576,release,true));
+    CHECK(!out.ended&&out.fence_epoch!=before.fence_epoch);
+    // A release arriving after a gap is a broken call, not a normal end.
+    g.reset();before=open(g);
+    out=g.consume(control(768,release));
+    CHECK(!out.ended&&out.fence_epoch!=before.fence_epoch);
+}
 void test_adapter(){
     FrameObservation obs{};
     obs.mode=Mode::nxdn96;obs.sacch_crc_valid=true;obs.rf_channel=2;
@@ -180,7 +226,7 @@ void test_adapter(){
 }
 } // namespace
 int main(){
-    test_facch();test_48();test_96();test_control_mutations();test_adapter();
+    test_facch();test_48();test_96();test_control_mutations();test_release();test_adapter();
     std::puts("PASS synthetic FACCH1, all 144 single-bit channel errors, clear-call bracketing, negative gate cases and production adapter");
     return 0;
 }

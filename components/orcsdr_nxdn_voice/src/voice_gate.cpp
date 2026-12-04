@@ -59,17 +59,36 @@ Frame from_observation(const FrameObservation& observation, uint32_t epoch) noex
     }
     return f;
 }
-void Gate::invalidate() noexcept {
+void Gate::clear_call() noexcept {
     call_ = {};
     control_ = {};
     parts_ = held_n_ = 0;
     prev_voice96_ = false;
+}
+void Gate::invalidate() noexcept {
+    // Speech is only ever released for an open clear call, so only breaking one off revokes released speech.
+    if (call_.privacy == Privacy::clear) ++fence_epoch_;
+    clear_call();
     ++call_epoch_;
     ++stats_.resets;
+}
+// TX_REL (message type 8) from the same unit to the same destination in the same call type. Everything else, including
+// a release naming anybody else or carrying unexpected bits, is treated like any other unknown message.
+bool Gate::releases_call(const Payload& m) const noexcept {
+    return call_.privacy == Privacy::clear && m[0] == 8 && m[1] == 0 && (m[2] >> 5U) == call_.type &&
+           static_cast<uint16_t>((m[3] << 8U) | m[4]) == call_.source &&
+           static_cast<uint16_t>((m[5] << 8U) | m[6]) == call_.destination && !m[7] && !m[8] && !m[9];
 }
 void Gate::reset() noexcept {
     invalidate();
     have_ = false;
+}
+
+void Gate::refuse(const Call& next) noexcept {
+    // Protected or unsupported voice discards released speech at once, even after a normal end.
+    if (next.privacy == Privacy::protected_voice || next.privacy == Privacy::unsupported) ++fence_epoch_;
+    invalidate();
+    call_ = next;
 }
 
 Output Gate::consume(const Frame& f) noexcept {
@@ -77,6 +96,7 @@ Output Gate::consume(const Frame& f) noexcept {
     auto finish = [&]() {
         out.call = call_;
         out.call_epoch = call_epoch_;
+        out.fence_epoch = fence_epoch_;
         stats_.accepted += out.count;
         return out;
     };
@@ -116,10 +136,18 @@ Output Gate::consume(const Frame& f) noexcept {
             invalidate();
             return finish();
         }
+        if (releases_call(first)) {
+            // Normal end: unreleased words are dropped, released ones may finish playing. The next transmission
+            // starts a new stream, so its discontinuity does not revoke them.
+            clear_call();
+            have_ = false;
+            ++stats_.ends;
+            out.ended = true;
+            return finish();
+        }
         const auto next = parse(first.data(), f.rate96);
         if (next.privacy != Privacy::clear) {
-            invalidate();
-            call_ = next;
+            refuse(next);
             return finish();
         }
         // NXDN96 EHR: require identical clear VCALL on both sides of the
@@ -179,11 +207,11 @@ Output Gate::consume(const Frame& f) noexcept {
         message[i] = static_cast<uint8_t>(value(l3_.data()+8*i, 8));
     const auto next = parse(message.data(), false);
     if (next.privacy != Privacy::clear) {
-        invalidate();
-        call_ = next;
+        refuse(next);
         return finish();
     }
     if (!same(next, call_)) {
+        if (call_.privacy == Privacy::clear) ++fence_epoch_;    // replaced without a release
         call_ = next;
         ++call_epoch_;
         ++stats_.late_calls;

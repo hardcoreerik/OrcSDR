@@ -47,7 +47,7 @@ constexpr bool kDecodersInInternalRam = false;
 struct Decoders {
 #if ORCSDR_NXDN_BENCH_VOICE
   nxdn::voice::Gate voice_gate;
-  uint32_t stream_epoch = 0, listen_epoch = 0, gate_call = 0;
+  uint32_t stream_epoch = 0, listen_epoch = 0, gate_fence = 0, sent_call = 0;
 #endif
   dmr1::Receiver dmr;
   dmr::d1::CallManager calls;   // privacy / identity / continuity gate between D1 voice groups and the voice task
@@ -322,9 +322,15 @@ void on_nxdn_frame(const nxdn::FrameObservation& obs, void*) noexcept {
     dec.listen_epoch = listen;
   }
   const auto q = dec.voice_gate.consume(obs, dec.stream_epoch);
-  if (q.call_epoch != dec.gate_call) {
-    dec.gate_call = q.call_epoch;
+  if (q.fence_epoch != dec.gate_fence) {      // released speech was revoked: stale queued and buffered audio
+    dec.gate_fence = q.fence_epoch;
     ++g_nx_call;
+  }
+  if (q.ended) {                              // normal release: queued speech stays current and plays out
+    VoiceMsg end;
+    end.kind = VoiceKind::call_ended;
+    end.slot = 1;
+    push_voice(end);
   }
   if (!q.count || q.call.privacy != nxdn::voice::Privacy::clear) return;
   g_nx_qualified += q.count;
@@ -335,6 +341,8 @@ void on_nxdn_frame(const nxdn::FrameObservation& obs, void*) noexcept {
   m.stream_epoch = dec.stream_epoch;
   m.listen_epoch = listen;
   m.call_serial = g_nx_call.load();
+  m.new_call = q.call_epoch != dec.sent_call;  // fresh codec state even when the previous tail is still playing
+  dec.sent_call = q.call_epoch;
   static_assert(sizeof(q.frames) <= sizeof(m.payload));
   for (unsigned i = 0; i < q.count; ++i)
     std::copy(q.frames[i].begin(), q.frames[i].end(), m.payload + 9 * i);
