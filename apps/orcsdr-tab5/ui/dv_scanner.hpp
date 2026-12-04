@@ -56,7 +56,8 @@ struct ScanInputs {
   bool control_only_ready = false;
   // True when the receiver reports no RF carrier above the noise floor on a fast MONITOR / group-FOLLOW check.
   bool rf_quiet = false;
-  // True while an AUTO channel's decoder sets have not each had a whole window of processed IQ on this visit.
+  // True while an AUTO channel's decoder sets have not each had a whole window of processed IQ on this visit: the quick
+  // exit waits (never past dwell_ms; a dead-quiet channel still leaves at once).
   bool rotation_pending = false;
 };
 

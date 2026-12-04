@@ -4,6 +4,13 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Digital voice AUTO decoder rotation
+- An AUTO channel's decoders (DMR+P25, NXDN96, NXDN48) took 300 ms turns timed from the tune, but the radio discards every block for 600 ms after a tune. On a range sweep and a DISCOVER FAST batch the visit ended with NXDN96 given no IQ or a single block; on a typed FOLLOW frequency the first DMR+P25 turn got about 70 to 100 ms. A turn is now measured in IQ the radio processed on the current visit (new `ui/dv_auto_rotation.hpp`, `Status::visit_listen_ms`), and the scanner's quick exit waits until each decoder set has had one whole turn, never past the full dwell.
+- Cost: a range-sweep channel with a signal that nothing verifies, and every unverified DISCOVER FAST batch channel, now takes about 1.5 to 1.6 s instead of 1.2 s. Quiet range-sweep channels (about 610 to 640 ms), saved lists (about 1.76 s) and DISCOVER DEEP (about 2.7 s) are unchanged; in DEEP the NXDN48 share shrinks from about 800 ms to about 480 to 550 ms because the other two are now whole.
+- Not changed: MONITOR and group FOLLOW entries carry a fixed decoder mask and do not rotate; a MONITOR visit to a channel with a carrier (about 810 ms) still gives that decoder only about 200 ms of IQ.
+- Host test in `tests/digital_voice_live` (synthetic IQ, 16 KB and 32 KB blocks). Before: a continuous NXDN96 signal on one channel of a 20 s range sweep was never decoded; after: it is decoded and holds the scan.
+- Not flashed and not run on a Tab5. NXDN48 decoding costs more than one core there, so the IQ a turn is given is not proof that all of it is decoded in time.
+
 ### Digital voice range sweep stall
 - A Digital Voice range sweep or MONITOR scan could stop decoding: the fast quiet-channel skip judged a channel from the newest IQ level, which after a tune belongs to an earlier channel until the radio's 600 ms discard window ends. With a quiet level on hand the scanner left each channel about 370 ms (range) or 300 ms (MONITOR) after the tune, before one block was processed, so the level never changed. The skip and its noise floors now use only a level measured on a block received since the last tune (`dv_radio::Status::visit_level_milli`; the judgement moved to new `ui/dv_rf_quiet.hpp`). The level meter is unchanged.
 - Cost: a quiet channel now takes about 610 to 640 ms (the 600 ms discard window plus the first block) instead of the intended 370 ms range and 300 ms MONITOR, which were never long enough to hear it.
