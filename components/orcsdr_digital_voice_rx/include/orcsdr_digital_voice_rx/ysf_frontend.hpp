@@ -1,6 +1,7 @@
 // OrcSDR receive-only YSF C4FM front end: 48 kS/s complex IQ -> on-air hard dibits.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
+#include "orcsdr_digital_voice_rx/metadata.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -106,6 +107,27 @@ private:
     bool frame_matched_ = false;
     bool announce_ = false;
     FrontendStats stats_{};
+};
+
+struct FramedFich {
+    Fich fich{};                    // CRC and FEC valid
+    std::uint64_t sample_index = 0; // approximate IQ sample of the frame's first symbol
+    bool sync_matched = false;      // false: found in a frame the front end coasted into
+};
+
+// Takes the FICH from the front end's own frame position, so a wrong sync bit
+// does not cost the frame the way Scanner's exact 40-bit match does. Evidence is
+// the same: decode_fich() or nothing. Feed it every symbol in order.
+class FrameDecoder final {
+public:
+    void reset() noexcept;
+    [[nodiscard]] bool push(const FrontendSymbol& symbol, FramedFich& out) noexcept;
+
+private:
+    std::array<std::uint8_t, kFichBits> bits_{};
+    std::uint64_t start_sample_ = 0;
+    std::uint16_t expected_ = 0;
+    bool collecting_ = false;
 };
 
 } // namespace orcsdr::digital_voice_rx::ysf

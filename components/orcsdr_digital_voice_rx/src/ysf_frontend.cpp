@@ -6,7 +6,6 @@
 // The sync recurs every 100 ms and is the reference for offset, level and the
 // symbol clock; slow decision-directed loops follow offset and level between.
 #include "orcsdr_digital_voice_rx/ysf_frontend.hpp"
-#include "orcsdr_digital_voice_rx/metadata.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -360,5 +359,8 @@ bool Frontend::feed(const IQSample* iq, std::size_t count, SymbolSink sink, void
     }
     return true;
 }
+
+void FrameDecoder::reset() noexcept { *this = FrameDecoder{}; }
+bool FrameDecoder::push(const FrontendSymbol&, FramedFich&) noexcept { return false; } // stub
 
 } // namespace orcsdr::digital_voice_rx::ysf

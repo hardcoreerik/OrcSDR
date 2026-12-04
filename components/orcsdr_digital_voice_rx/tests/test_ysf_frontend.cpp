@@ -17,6 +17,7 @@ void require_clean(const char* label, const Signal& s, const Result& r) {
     print(label, s, r);
     REQUIRE(r.false_events == 0);
     REQUIRE(r.frames_decoded == s.info.size());
+    REQUIRE(r.framed_decoded == s.info.size());
     REQUIRE(r.symbols_covered == s.dibits.size());
     REQUIRE(r.symbol_errors == 0);
 }
@@ -101,7 +102,7 @@ void transmit_shaping() {
     const auto s = make(p);
     const auto r = receive(s);
     print("raised-cosine tx", s, r);
-    REQUIRE(r.false_events == 0 && r.frames_decoded == s.info.size());
+    REQUIRE(r.false_events == 0 && r.frames_decoded == s.info.size() && r.framed_decoded == s.info.size());
 }
 
 void receiver_impairments() {
@@ -131,7 +132,7 @@ void receiver_impairments() {
 
 void noise_sweep() {
     for (double snr : {20.0, 17.0, 15.0, 13.0, 12.0, 11.0, 10.0, 9.0, 8.0, 7.0, 6.0, 5.0}) {
-        std::size_t decoded = 0, sent = 0, errors = 0, covered = 0;
+        std::size_t decoded = 0, framed = 0, coasting = 0, sent = 0, errors = 0, covered = 0;
         for (std::uint32_t seed = 1; seed <= 5; ++seed) {
             Params p;
             p.frames = 20;
@@ -144,14 +145,20 @@ void noise_sweep() {
             const auto r = receive(s);
             REQUIRE(r.false_events == 0);
             decoded += r.frames_decoded;
+            framed += r.framed_decoded;
+            coasting += r.framed_coasting;
             sent += s.info.size();
             errors += r.symbol_errors;
             covered += r.symbols_covered;
         }
-        std::printf("noise SNR(12.5kHz)=%4.1f dB FICH %zu/%zu SER=%.5f covered=%zu\n", snr, decoded, sent,
+        std::printf("noise SNR(12.5kHz)=%4.1f dB FICH scanner %zu/%zu framed %zu/%zu (coasting %zu) SER=%.5f covered=%zu\n",
+                    snr, decoded, sent, framed, sent, coasting,
                     covered ? static_cast<double>(errors) / static_cast<double>(covered) : 1.0, covered);
+        REQUIRE(framed >= decoded);
         if (snr >= 12.0) REQUIRE(decoded == sent);
         if (snr >= 10.0) REQUIRE(decoded * 100 >= sent * 95);
+        if (snr >= 7.0) REQUIRE(framed * 100 >= sent * 98);
+        if (snr >= 6.0) REQUIRE(framed * 100 >= sent * 90);
     }
 }
 
@@ -175,7 +182,7 @@ void chunk_invariance() {
             REQUIRE(a.acquired == b.acquired && a.sync_matched == b.sync_matched);
             REQUIRE(std::memcmp(&a.error_hz, &b.error_hz, sizeof(float)) == 0);
         }
-        REQUIRE(r.frames_decoded == whole.frames_decoded);
+        REQUIRE(r.frames_decoded == whole.frames_decoded && r.framed_decoded == whole.framed_decoded);
     }
     std::printf("chunk invariance ok symbols=%zu FICH=%zu\n", whole.symbols.size(), whole.frames_decoded);
 }
@@ -209,6 +216,12 @@ void reacquisition() {
                     second.info.size(), static_cast<unsigned long long>(fe.stats().acquisitions));
         REQUIRE(a == first.info.size());
         REQUIRE(b + 1 >= second.info.size());
+        std::size_t fa = 0, fb = 0;
+        for (const auto& e : c.framed) {
+            if (e.sample < first.iq.size()) { REQUIRE(e.raw == first.info[fa]); ++fa; }
+            else { REQUIRE(e.sample >= boundary && e.raw == second.info[fb]); ++fb; }
+        }
+        REQUIRE(fa == first.info.size() && fb == second.info.size());
         // reset() returns to the same state as a new object.
         fe.reset();
         Collector again;
@@ -229,6 +242,8 @@ void late_entry() {
     feed(fe, c, std::vector<ysf::IQSample>(s.iq.begin() + static_cast<std::ptrdiff_t>(cut), s.iq.end()), 480);
     REQUIRE(c.events.size() == s.info.size() - 1);
     for (std::size_t i = 0; i < c.events.size(); ++i) REQUIRE(c.events[i].raw == s.info[i + 1]);
+    REQUIRE(c.framed.size() == s.info.size() - 1);
+    for (std::size_t i = 0; i < c.framed.size(); ++i) REQUIRE(c.framed[i].raw == s.info[i + 1]);
     std::printf("late entry FICH=%zu/%zu\n", c.events.size(), s.info.size() - 1);
 }
 
@@ -237,10 +252,11 @@ void no_events_from_noise() {
         ysf::Frontend fe;
         Collector c;
         feed(fe, c, iq, 960);
-        std::printf("negative %-18s seconds=%.0f locks=%llu symbols=%zu FICH=%zu\n", label,
+        std::printf("negative %-18s seconds=%.0f locks=%llu symbols=%zu FICH=%zu framed=%zu\n", label,
                     static_cast<double>(iq.size()) / 48000.0,
-                    static_cast<unsigned long long>(fe.stats().acquisitions), c.symbols.size(), c.events.size());
-        REQUIRE(c.events.empty());
+                    static_cast<unsigned long long>(fe.stats().acquisitions), c.symbols.size(), c.events.size(),
+                    c.framed.size());
+        REQUIRE(c.events.empty() && c.framed.empty());
     };
     quiet("noise", noise_only(48000 * 120, 1.0, 5));
     quiet("weak noise", noise_only(48000 * 20, 1.0e-4, 6));
@@ -257,6 +273,40 @@ void no_events_from_noise() {
     p.no_sync = true;
     p.snr_db = 25.0;
     quiet("c4fm without sync", make(p).iq);
+}
+
+// The frame decoder alone, on symbols made from known dibits.
+void frame_position() {
+    Params p;
+    p.frames = 1;
+    const auto s = make(p);
+    auto run = [&](std::size_t wrong_dibit, std::size_t dropped, std::uint32_t& raw) {
+        ysf::FrameDecoder decoder;
+        std::size_t found = 0;
+        for (std::size_t i = 0; i < s.dibits.size(); ++i) {
+            if (i == dropped) continue;
+            ysf::FrontendSymbol x{};
+            x.frame_symbol = static_cast<std::uint16_t>(i);
+            x.sample_index = 1000 + 10 * i;
+            x.dibit = static_cast<std::uint8_t>(i == wrong_dibit ? s.dibits[i] ^ 1U : s.dibits[i]);
+            x.sync_matched = true;
+            ysf::FramedFich out{};
+            if (decoder.push(x, out)) {
+                REQUIRE(i == 119 && out.sample_index == 1000 && out.sync_matched);
+                raw = out.fich.raw;
+                ++found;
+            }
+        }
+        return found;
+    };
+    std::uint32_t raw = 0;
+    constexpr std::size_t none = SIZE_MAX;
+    REQUIRE(run(none, none, raw) == 1 && raw == s.info[0]);
+    raw = 0;
+    REQUIRE(run(0, none, raw) == 1 && raw == s.info[0]); // wrong sync dibit
+    REQUIRE(run(none, 60, raw) == 0);                    // a missing symbol breaks the frame
+    REQUIRE(run(none, 0, raw) == 0);                     // never saw the frame start
+    std::puts("frame position ok");
 }
 
 void invalid_input() {
@@ -311,6 +361,7 @@ int main() {
     chunk_invariance();
     reacquisition();
     late_entry();
+    frame_position();
     no_events_from_noise();
     invalid_input();
     host_timing();

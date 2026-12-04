@@ -139,9 +139,17 @@ struct Collector {
     std::vector<ysf::FrontendSymbol> symbols;
     std::vector<std::uint64_t> bit_samples; // since the last acquisition
     std::vector<Event> events;
+    ysf::FrameDecoder frames;
+    std::vector<Event> framed;       // FICH taken at the front end's frame position
+    std::size_t framed_coasting = 0; // of those, in frames whose sync was missed
     static void sink(const ysf::FrontendSymbol& s, void* user) noexcept {
         auto& c = *static_cast<Collector*>(user);
         c.symbols.push_back(s);
+        ysf::FramedFich found{};
+        if (c.frames.push(s, found)) {
+            c.framed.push_back({found.sample_index, found.fich.raw});
+            if (!found.sync_matched) ++c.framed_coasting;
+        }
         if (s.acquired) { c.scanner.reset(); c.bit_samples.clear(); }
         for (int shift = 1; shift >= 0; --shift) {
             c.bit_samples.push_back(s.sample_index);
@@ -163,6 +171,7 @@ struct Result {
     std::vector<ysf::FrontendSymbol> symbols;
     ysf::FrontendStats stats;
     std::size_t frames_decoded = 0, false_events = 0, symbol_errors = 0, symbols_covered = 0;
+    std::size_t framed_decoded = 0, framed_coasting = 0;
 };
 
 inline Result receive(const Signal& s, std::size_t chunk = 480) {
@@ -174,7 +183,7 @@ inline Result receive(const Signal& s, std::size_t chunk = 480) {
     r.stats = fe.stats();
     const double spacing = 10.0 * (1.0 + s.params.ppm * 1e-6);
     const double origin = static_cast<double>(s.params.lead) + s.params.shift;
-    std::vector<bool> seen(s.dibits.size(), false), decoded(s.info.size(), false);
+    std::vector<bool> seen(s.dibits.size(), false);
     for (const auto& x : c.symbols) {
         const auto k = std::llround((static_cast<double>(x.sample_index) - origin) / spacing);
         if (k < 0 || static_cast<std::size_t>(k) >= s.dibits.size() || seen[static_cast<std::size_t>(k)]) continue;
@@ -182,24 +191,33 @@ inline Result receive(const Signal& s, std::size_t chunk = 480) {
         ++r.symbols_covered;
         if (x.dibit != s.dibits[static_cast<std::size_t>(k)]) ++r.symbol_errors;
     }
-    for (const auto& e : c.events) {
-        const auto n = std::llround((static_cast<double>(e.sample) - origin) / (480.0 * spacing));
-        if (n < 0 || static_cast<std::size_t>(n) >= s.info.size() || e.raw != s.info[static_cast<std::size_t>(n)] ||
-            decoded[static_cast<std::size_t>(n)]) {
-            ++r.false_events;
-            continue;
+    // Each event must be the FICH that was sent in that frame, once per path.
+    auto score = [&](const std::vector<Event>& events) {
+        std::vector<bool> decoded(s.info.size(), false);
+        std::size_t good = 0;
+        for (const auto& e : events) {
+            const auto n = std::llround((static_cast<double>(e.sample) - origin) / (480.0 * spacing));
+            if (n < 0 || static_cast<std::size_t>(n) >= s.info.size() || e.raw != s.info[static_cast<std::size_t>(n)] ||
+                decoded[static_cast<std::size_t>(n)]) {
+                ++r.false_events;
+                continue;
+            }
+            decoded[static_cast<std::size_t>(n)] = true;
+            ++good;
         }
-        decoded[static_cast<std::size_t>(n)] = true;
-        ++r.frames_decoded;
-    }
+        return good;
+    };
+    r.frames_decoded = score(c.events);
+    r.framed_decoded = score(c.framed);
+    r.framed_coasting = c.framed_coasting;
     return r;
 }
 
 inline void print(const char* label, const Signal& s, const Result& r) {
-    std::printf("%-18s cfo=%+6.0f ppm=%+4.0f shift=%.2f dev=%.2f amp=%g FICH=%zu/%zu false=%zu sym=%zu/%zu err=%zu locks=%llu "
+    std::printf("%-18s cfo=%+6.0f ppm=%+4.0f shift=%.2f dev=%.2f amp=%g FICH=%zu/%zu framed=%zu false=%zu sym=%zu/%zu err=%zu locks=%llu "
                 "est_cfo=%+.0f est_dev=%.0f period=%.5f\n",
                 label, s.params.cfo_hz, s.params.ppm, s.params.shift, s.params.deviation_scale, s.params.amplitude,
-                r.frames_decoded, s.info.size(), r.false_events, r.symbols_covered, s.dibits.size(), r.symbol_errors,
+                r.frames_decoded, s.info.size(), r.framed_decoded, r.false_events, r.symbols_covered, s.dibits.size(), r.symbol_errors,
                 static_cast<unsigned long long>(r.stats.acquisitions), static_cast<double>(r.stats.carrier_offset_hz),
                 static_cast<double>(r.stats.outer_deviation_hz), static_cast<double>(r.stats.symbol_period_samples));
 }
