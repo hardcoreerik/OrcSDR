@@ -36,16 +36,22 @@ void test_waits_for_writer_inside() {
   gate.leave();
 }
 
+int g_batch = 0;                              // stands for the samples waiting in the speaker batch
+
 void test_bounded_wait() {
-  orcsdr::DemodAudioGate gate;
+  orcsdr::DemodAudioGate gate([] { g_batch = 0; });
   REQUIRE(gate.enter());
+  g_batch = 100;                              // a demodulator write that outlasts the wait, leaving a part-batch
   int waits = 0;
   REQUIRE(!gate.set(true, [&] { ++waits; }, 7));
   REQUIRE(waits == 7 && !gate.enter());
-  REQUIRE(!gate.owned());                     // gave up waiting: still not the owner's batch
+  REQUIRE(!gate.owned() && g_batch == 100);   // gave up waiting: still not the owner's batch
   gate.leave();
-  REQUIRE(gate.owned() && !gate.enter() && gate.owned());
-  REQUIRE(gate.set(false, pause_1ms) && !gate.owned());
+  REQUIRE(gate.owned() && g_batch == 0);      // dropped before the owner writes
+  g_batch = 5;                                // the owner's own samples
+  REQUIRE(!gate.enter() && gate.owned() && g_batch == 5);
+  REQUIRE(gate.set(false, pause_1ms) && !gate.owned() && g_batch == 5);
+  REQUIRE(gate.set(true, pause_1ms) && g_batch == 0);   // and on every later take
 }
 
 // A writer that is inside never overlaps the owner after set() has returned.

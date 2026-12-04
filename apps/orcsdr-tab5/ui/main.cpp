@@ -1904,7 +1904,7 @@ std::atomic<uint8_t> rtl_live_volume{kRtlVolumeDefault};
 std::atomic<bool> rtl_audio_user_enabled{true};
 std::atomic<bool> rtl_audio_enabled{false};
 // Digital Voice owns the speaker while its audio service runs: the analogue NFM demod audio of a digital channel is noise.
-orcsdr::DemodAudioGate g_demod_audio_gate;
+orcsdr::DemodAudioGate g_demod_audio_gate([] { rtl_audio_play_count = 0; });   // voice never inherits a demod part-batch
 // Set while a receiver app (Digital Voice, ACARS, AIS) performs its OWN tune or release. Anything else that retunes the receiver
 // while Digital Voice listens in the background (Home tuning, a band change) ends that listening first, the way changing the
 // frequency ends a P25 call.

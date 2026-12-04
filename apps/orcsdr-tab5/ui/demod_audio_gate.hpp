@@ -10,6 +10,9 @@ namespace orcsdr {
 // finished, also after a wait that gave up.
 class DemodAudioGate {
  public:
+  // on_owned runs once per exclusive take, as soon as the batch is the owner's: it drops what a demodulator left half full.
+  explicit DemodAudioGate(void (*on_owned)() = nullptr) noexcept : on_owned_(on_owned) {}
+
   bool enter() noexcept {                 // a demodulator before writing; pair a true result with leave()
     writers_.fetch_add(1);                // sequentially consistent with set(): one of the two sees the other
     if (!exclusive_.load()) return true;
@@ -37,10 +40,12 @@ class DemodAudioGate {
     if (drained_.load()) return true;
     if (writers_.load() != 0) return false;
     drained_.store(true);                 // later entries are refused ones: they never touch the batch
+    if (on_owned_) on_owned_();
     return true;
   }
 
  private:
+  void (*on_owned_)();
   std::atomic<bool> exclusive_{false}, drained_{false};
   std::atomic<unsigned> writers_{0};
 };
