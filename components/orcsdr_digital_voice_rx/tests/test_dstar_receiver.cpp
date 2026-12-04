@@ -107,7 +107,7 @@ void offset_level_polarity_clock() {
         require_clean("offset", call, p, r);
         REQUIRE(std::abs(r.stats.carrier_offset_hz - static_cast<float>(cfo)) < 150.0F);
     }
-    for (double amplitude : {1.0e-4, 0.01, 1000.0}) {
+    for (double amplitude : {1.0e-25, 1.0e-4, 0.01, 1000.0}) {
         Params p;
         p.amplitude = amplitude;
         require_clean("amplitude", call, p, receive(call, p, modulate(call.bits, p)));

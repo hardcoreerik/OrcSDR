@@ -146,28 +146,30 @@ bool PayloadDecoder::push(const FrontendSymbol& symbol, FramePayload& out) noexc
     const float magnitude = std::abs(symbol.level);
     soft_[2 * expected_] = std::clamp(symbol.level, -1.0F, 1.0F);
     soft_[2 * expected_ + 1] = std::clamp(2.0F - magnitude, -1.0F, 1.0F);
+    if (expected_ >= kSyncSymbols && expected_ < kSyncSymbols + kFichBits / 2) { // FICH takes the front end's own decisions
+        fich_bits_[2 * (expected_ - kSyncSymbols)] = static_cast<std::uint8_t>((symbol.dibit >> 1U) & 1U);
+        fich_bits_[2 * (expected_ - kSyncSymbols) + 1] = static_cast<std::uint8_t>(symbol.dibit & 1U);
+    }
     if (++expected_ != kFrameSymbols) return false;
     collecting_ = false;
 
-    std::array<std::uint8_t, kFichBits> hard{};
-    for (std::size_t i = 0; i < kFichBits; ++i) hard[i] = soft_[2 * kSyncSymbols + i] < 0.0F ? 1 : 0;
     FramePayload frame{};
     frame.sample_index = start_sample_;
-    frame.fich_valid = decode_fich(hard.data(), frame.fich);
+    frame.fich_valid = decode_fich(fich_bits_.data(), frame.fich);
     const float* payload = soft_.data() + kPayloadBit;
     if (frame.fich_valid) {
         have_fich_ = true;
         unconfirmed_ = 0;
         last_ = frame.fich;
     } else {
-        // Only in a frame whose sync matched: a coasting front end may be reading noise.
-        const bool voice = symbol.sync_matched && have_fich_ && last_.frame_type == 1 && last_.data_type == 2;
-        if (!voice) return false;
+        if (!(have_fich_ && last_.frame_type == 1 && last_.data_type == 2)) return false;
         if (unconfirmed_ >= kMaxUnconfirmed) { // carried long enough: only a new valid FICH brings voice back
             have_fich_ = false;
             return false;
         }
-        ++unconfirmed_;
+        ++unconfirmed_; // every frame without a valid FICH ages the carried one, heard or not
+        // Voice only from a frame whose sync matched: a coasting front end may be reading noise.
+        if (!symbol.sync_matched) return false;
         frame.fich = last_;
     }
     if (frame.fich.frame_type == 0 || frame.fich.frame_type == 2) {
@@ -198,7 +200,9 @@ bool PayloadDecoder::push(const FrontendSymbol& symbol, FramePayload& out) noexc
 bool update_callsigns(const FramePayload& payload, Callsigns& calls) noexcept {
     const bool header = payload.fich_valid && payload.fich.frame_type == 0;
     const Callsigns before = calls;
-    if (payload.new_lock || header) calls = Callsigns{};
+    const bool terminator = payload.fich_valid && payload.fich.frame_type == 2;
+    if (payload.new_lock || header || (calls.ended && !terminator)) calls = Callsigns{};
+    if (terminator) calls.ended = true; // kept for the terminator; the next transmission starts empty
     const std::uint8_t frame_type = payload.fich.frame_type;
     if (frame_type == 0 || frame_type == 2) {
         if (payload.data_valid[0]) {

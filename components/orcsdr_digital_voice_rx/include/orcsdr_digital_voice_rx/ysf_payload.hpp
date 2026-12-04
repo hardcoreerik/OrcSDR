@@ -56,6 +56,7 @@ public:
 
 private:
     std::array<float, 960> soft_{};
+    std::array<std::uint8_t, kFichBits> fich_bits_{};
     std::uint64_t start_sample_ = 0;
     std::uint16_t expected_ = 0;
     bool collecting_ = false;
@@ -72,8 +73,9 @@ struct Callsigns {
     std::array<char, kCallsignBytes + 1> source{};
     std::array<char, kCallsignBytes + 1> downlink{};
     std::array<char, kCallsignBytes + 1> uplink{};
+    bool ended = false; // a terminator has been seen: these belong to a finished transmission
 };
-// Clears on a new lock or a header, then fills from `payload`. True if a field changed.
+// Clears on a new lock, a header, or the first frame after a terminator, then fills from `payload`. True if a field changed.
 bool update_callsigns(const FramePayload& payload, Callsigns& calls) noexcept;
 
 } // namespace orcsdr::digital_voice_rx::ysf

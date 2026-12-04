@@ -1,8 +1,8 @@
 # OrcSDR — D-STAR and Yaesu System Fusion receive-only protocol foundation
 
-**Engineering status: HOST SYNTHETIC METADATA VERIFIED; YSF IQ FRONT END HOST SYNTHETIC ONLY; NOT REAL-AIR/DEVICE VALIDATED.**
+**Engineering status: HOST SYNTHETIC TESTS; YSF AND D-STAR RECEIVERS RUN ON THE TAB5, CABLED TESTS ONLY; NOT LIVE-RADIO VALIDATED.**
 
-This module is an independently implemented C++17, fixed-memory metadata receiver for **already-demodulated bitstreams**, plus a host-only YSF IQ front end, for two important amateur-radio digital-voice formats. It deliberately does **not** transmit RF, select a tuner, own USB/IQ, create another SDR stack, play AMBE voice, decode encrypted speech, modify P25 or DMR, or wire itself into Tab5 firmware. This is a foundation, **not** complete D-STAR or Fusion reception on OrcSDR hardware.
+This module is an independently implemented C++17, fixed-memory receiver for two amateur-radio digital-voice formats: metadata from already-demodulated bitstreams, and 48 kS/s IQ receivers for System Fusion (FICH, callsigns, V/D mode 2 voice parameters) and D-STAR (header, voice). OrcSDR's Digital Voice receiver runs them on the Tab5. The module itself does **not** transmit RF, select a tuner, own USB/IQ, create another SDR stack, synthesize speech (the vocoder is a separate component), decode encrypted speech or modify P25 or DMR. Tab5 results are from cabled tests only: Tab5 per-stage timing and live-radio qualification are open.
 
 ## Implemented interfaces
 
@@ -11,7 +11,7 @@ This module is an independently implemented C++17, fixed-memory metadata receive
 - Both expose bounded streaming scanners accepting one hard bit (a byte 0/1) at a time and return events **only after** verified coding checks. No event on sync alone.
 - The portable host CLI accepts `ysf` or `dstar` and a raw stream of single-byte hard bits on standard input; output is evidence-qualified JSONL with exact **bit offsets**.
 
-## YSF C4FM front end (host only)
+## YSF C4FM front end
 
 `ysf::Frontend` (`ysf_frontend.hpp`, `src/ysf_frontend.cpp`) takes caller-owned, channelized **48 kS/s complex IQ** and emits on-air hard dibits through a callback. Fixed memory (4,456 bytes on the x86-64 host), no allocation, single-precision per-sample path.
 
@@ -38,7 +38,7 @@ This module is an independently implemented C++17, fixed-memory metadata receive
 
 All suites pass in GCC 13 Release and Debug ASan/UBSan (WSL Ubuntu, no sanitizer reports with halt-on-error).
 
-**Host timing, not ESP32-P4:** about 90 to 110 ns per IQ sample (about 200 times real time) in Release. The source also compiles with the ESP32-P4 RISC-V toolchain (about 6 KB of text; no double or 64-bit float conversion helpers in the per-sample path). It has **not** been run or timed on a P4; `atan2f` and the two FIR filters (about 10 million multiply-accumulates per second) are the expected cost.
+**Host timing, not ESP32-P4:** about 90 to 110 ns per IQ sample (about 200 times real time) in Release. The source also compiles with the ESP32-P4 RISC-V toolchain (about 6 KB of text; no double or 64-bit float conversion helpers in the per-sample path). These figures predate the Tab5 wiring; per-stage timing on the P4 has not been recorded here; `atan2f` and the two FIR filters (about 10 million multiply-accumulates per second) are the expected cost.
 
 ### Kit basebands
 
@@ -97,7 +97,7 @@ python tools/dv_pluto/disc_wav_to_cf32.py SystemFusion_DN_PY2DZA_DiscrOut.wav dn
 build/dv-rx-release/orcsdr_ysf_iq_cli dn.cf32
 ```
 
-### Callsigns and V/D mode 2 (DN) voice (host only, 2026-12-03)
+### Callsigns and V/D mode 2 (DN) voice (host results, 2026-12-03)
 
 `ysf::PayloadDecoder` (`ysf_payload.hpp`) takes the front end's symbols and returns, per 100 ms frame, the CRC-valid data channel (callsigns) and, for DN communication frames, five 49-bit AMBE+2 parameter sets. `ysf::update_callsigns` collects destination, source, downlink and uplink; only printable text from a CRC-valid block is kept. Speech comes from the in-house `orc_vocoder_params49()` in `components/orcsdr_vocoder` (the vendored ISC mbelib). Coding follows the Yaesu specification v1.02, sections 4.2 and 4.5.
 
@@ -125,7 +125,7 @@ params49_cli call.v49 > speech.s16     # tools/orcsdr_vocoder/params49_cli.c, 8 
 
 Two settings were needed to get there: mbelib's unvoiced quality 1 (at 3, the DMR path's value, the mean match was 0.959 and one clip 0.878 against 0.941) and gain 4 (at the DMR path's 1.5 the speech was about 8 dB quieter than OP25's). On the real DN recording the loudness envelope against OP25 is 0.84, and 0.98 with the 269 AMBE silence frames muted: mbelib plays comfort noise there, OP25 plays digital silence.
 
-**Not done:** VW (voice full rate, IMBE) and V/D mode 1 voice (the specification does not give the vocoder bit order, and there is no test signal for mode 1), text and GPS data in the data channel, soft-decision FICH, Data FR mode, ESP32-P4 timing, Tab5 wiring. No one has judged the audio by ear. AMBE+2 patent and distribution review is the owner's.
+**Not done:** VW (voice full rate, IMBE) and V/D mode 1 voice (the specification does not give the vocoder bit order, and there is no test signal for mode 1), text and GPS data in the data channel, soft-decision FICH, Data FR mode. These host results were recorded before the Tab5 wiring; DN voice has since played on the Tab5 over a cable, where it was listened to and heard clearly. Tab5 timing and live-radio qualification are open. AMBE+2 patent and distribution review is the owner's.
 
 ### Why not an existing front end
 

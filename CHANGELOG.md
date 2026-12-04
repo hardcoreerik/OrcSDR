@@ -10,6 +10,13 @@ This is the **project-level release and current-source index**. It links the aut
 - System Fusion: callsigns no longer carry into a transmission whose header was missed; cleared callsigns count as a change; carried FICH can no longer resume voice after a long run of bad frames. D-STAR: an accepted data sync clears earlier missed syncs.
 - Bench tools: baseband files load without pickle; replay and check tools refuse an output that is the input, and report read, write and truncation failures; `verify.py` tries both polarities and handles an empty signal; `dv_modes.py --invert` applies to DMR; a one-shot Pluto run that does not complete exits with an error. Documentation and one test build command corrected.
 - Known limit, now stated in `main.cpp`: stopping the speaker does not clear the roughly 43 ms already in the I2S DMA queue.
+- The Tab5 UI smoke test opens Digital Voice where it still expected the removed P25 screen.
+- A retune that lands while an IQ block is being admitted no longer gives that block the new channel's name: the block keeps the retune it was admitted under and its results are dropped. Host test that retunes inside admission.
+- System Fusion: callsigns stay through a transmission's terminators and no longer carry into the next one; FICH decisions use the front end's own dibits; a carried FICH now ages on missed-sync frames too; the replay tool reports output write errors.
+- System Fusion and D-STAR front ends take the phase of very small samples (to 1e-25) instead of reading it as zero.
+- Vocoder: AMBE 3600x2400 (D-STAR) and IMBE (P25) no longer read one element past the previous frame's amplitudes when it had 56 harmonics (local change to mbelib, noted in its UPSTREAM.md).
+- NXDN48 speech (bench build): a matching release in the SACCH now ends the call like the FACCH one, leaving released speech to finish; a SACCH batch cut short by a new one revokes released speech.
+- Bench tools: `p25_check` refuses to write over its input; `nxdn_replay` opens its input before creating outputs; the live replay tool reports read errors; `verify.py` ignores trials whose receiver failed. README status and Pluto transmit examples corrected.
 - A decode still running or queued across a retune no longer reports under the new channel: events and DMR/NXDN voice carry the channel their samples were received on and are dropped after a retune, and activity heard before it no longer holds or marks the new channel. Host test with a decode worker started by hand.
 - `orcsdr_ysf_iq_cli` marks voice played on a carried-over FICH; the NXDN call-end test now models speech still held by the speaker.
 - Host tests only; the Tab5 has not been reflashed with these changes.

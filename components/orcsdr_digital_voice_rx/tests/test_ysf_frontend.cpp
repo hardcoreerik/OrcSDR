@@ -50,7 +50,7 @@ void frequency_offset() {
 }
 
 void level_and_deviation() {
-    for (double amplitude : {1.0e-4, 0.01, 1000.0}) {
+    for (double amplitude : {1.0e-25, 1.0e-4, 0.01, 1000.0}) {
         Params p;
         p.amplitude = amplitude;
         p.cfo_hz = 600.0;
