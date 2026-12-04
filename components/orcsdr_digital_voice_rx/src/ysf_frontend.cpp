@@ -306,6 +306,7 @@ void Frontend::emit(SymbolSink sink, void* user) noexcept {
     const std::uint64_t centre = next_base_ + (next_offset_ >= 0.5F ? 1 : 0);
     out.sample_index = centre > kDelay ? centre - kDelay : 0;
     out.error_hz = error;
+    out.level = scaled;
     out.frame_symbol = frame_symbol_;
     out.dibit = dibit;
     out.acquired = announce_;

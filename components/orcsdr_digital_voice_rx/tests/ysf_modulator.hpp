@@ -30,6 +30,7 @@ struct Params {
     double adjacent_db = -1000.0;  // second C4FM signal 12.5 kHz up; <= -1000 off
     std::size_t lead = 2400;       // unmodulated carrier before and after
     std::size_t tail = 960;
+    const std::vector<std::vector<std::uint8_t>>* frame_bits = nullptr; // 960 bits each; replaces the built frames
 };
 
 struct Signal {
@@ -65,7 +66,11 @@ inline Signal make(const Params& p) {
     s.params = p;
     std::mt19937 gen(p.seed);
     std::uniform_int_distribution<int> coin(0, 1);
-    for (std::size_t n = 0; n < p.frames; ++n) {
+    if (p.frame_bits)
+        for (const auto& bits : *p.frame_bits)
+            for (std::size_t i = 0; i < bits.size(); i += 2)
+                s.dibits.push_back(static_cast<std::uint8_t>((bits[i] << 1) | bits[i + 1]));
+    for (std::size_t n = 0; !p.frame_bits && n < p.frames; ++n) {
         const std::uint32_t info = (1U << 30) | (2U << 28) | (3U << 16) |
                                    (static_cast<std::uint32_t>(n % 8) << 19) | (2U << 8) |
                                    static_cast<std::uint32_t>((n * 5 + p.seed) % 128);

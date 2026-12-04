@@ -20,6 +20,7 @@ struct IQSample {
 struct FrontendSymbol {
     std::uint64_t sample_index = 0; // approximate IQ sample of the symbol centre since reset()
     float error_hz = 0.0F;          // slicer residual; NOT a bit-error probability
+    float level = 0.0F;             // slicer input in symbol units, nominal -3, -1, +1, +3
     std::uint16_t frame_symbol = 0; // 0..479 within the 100 ms frame; 0..19 is the sync
     std::uint8_t dibit = 0;         // 00 +900 Hz, 01 +2700, 10 -900, 11 -2700
     bool acquired = false;          // first symbol after a new lock: reset any bit-stream consumer here
