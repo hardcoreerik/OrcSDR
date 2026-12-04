@@ -18,6 +18,10 @@ This is the **project-level release and current-source index**. It links the aut
   and 7 % to 0 %, 0 %, 40 % and 0 %; quiet channels skipped went from 99.4-100 % to 90.6-100 %. In synthetic tests a
   9 dB signal is now caught at all three noise levels (0 % before at the lowest); 0-3 dB signals the old rule held at
   higher noise levels are now skipped. MONITOR is unchanged. Not flashed or run on a Tab5.
+- Known defect, not fixed: MONITOR's quiet skip drops channels that carry signals (27-100 % of visits to busy channels
+  on six Tab5 recordings, offline; a 20 dB synthetic signal at low noise in 99 %). A judgement against the neighbouring
+  channels of the same block (`own_margin_db`, prototype, not wired; Tab5 CPU cost unmeasured) skips 0-0.9 % on five of
+  them and 27.5 % on the sixth.
 
 ### Digital voice review fixes
 - A System Fusion or D-STAR stream reset no longer moves the voice queue's read position under a copy in progress; a System Fusion message the voice service still holds is dropped.

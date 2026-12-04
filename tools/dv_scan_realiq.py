@@ -115,6 +115,22 @@ def relative_rule(level, offs, centre, ratio=2.0, warmup=4):
     return out
 
 
+def monitor_rule(level, channels):
+    """dv_rf_quiet.hpp's MONITOR rule over a stored list of channel indices, every visit idle."""
+    floor_q, out, n = 18 * 16, [], len(channels)
+    blocks = level.shape[0]
+    for visit in range(max(blocks * 4, n * 20)):
+        i, b = channels[visit % n], (visit // n * 7 + visit % n) % blocks
+        lv = int(level[b, i])
+        if lv == 0:
+            out.append((b, i, False))
+            continue
+        if lv < 60:
+            floor_q = max(floor_q - floor_q // 16 + lv, 8 * 16)
+        out.append((b, i, lv <= floor_q // 16 + 6))
+    return out
+
+
 def main(paths):
     for path in paths:
         centre, rate, offs, level, margin = analyse(path)
@@ -145,6 +161,16 @@ def main(paths):
             bv = [x[2] for x in v if busy[x[1]]]
             print("  %-18s: quiet channels skipped %s  busy channels skipped %s" % (
                 name, "%.1f%%" % (100 * np.mean(qv)) if qv else "n/a", "%.1f%%" % (100 * np.mean(bv)) if bv else "n/a"))
+        judged = ~np.isnan(margin).any(axis=0)       # channels the window cut actually covers; others compare nothing
+        lists = list(np.flatnonzero(busy & judged))
+        if lists:
+            silent = list(np.flatnonzero(quiet & judged))
+            mixed = lists + silent[::max(1, len(silent) // len(lists))][:len(lists)]
+            for label, chosen in (("busy channels only", lists), ("half quiet", mixed)):
+                v = monitor_rule(level, chosen)
+                own = [not (margin[b, i] >= 5.0) for b, i, _ in v if busy[i]]
+                print("  MONITOR list, %-18s: busy skipped by the present rule %.1f%%, by a 5 dB window rule %.1f%%" % (
+                    label, 100 * np.mean([x[2] for x in v if busy[x[1]]]), 100 * np.mean(own)))
 
 
 if __name__ == "__main__":

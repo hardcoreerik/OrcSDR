@@ -105,6 +105,34 @@ void sensitivity(double sigma) {
   }
 }
 
+// A stored-channel list on which every channel carries a signal of the same strength: MONITOR's present rule against the
+// block's own neighbours. The channel sits at +60 kHz, as the radio tunes it.
+void monitor_all_busy(double sigma) {
+  std::mt19937 rng(2000 + static_cast<unsigned>(sigma * 10));
+  auto work = std::make_unique<dv_survey::Work>();
+  dv_survey::init(*work);
+  for (const double snr : {-100.0, 6.0, 9.0, 12.0, 20.0}) {
+    const bool signal = snr > -50;
+    const int trials = 300;
+    int skipped_now = 0, skipped_own = 0;
+    dv::RfQuiet judge;
+    for (int t = 0; t < trials; ++t) {
+      const auto iq = make_iq(rng, sigma, signal ? std::vector<Carrier>{{60000.0, snr}} : std::vector<Carrier>{});
+      dv::ScanStatus s; s.state = dv::ScanState::sampling; s.kind = dv::PlanKind::list; s.visited = t;
+      dv_radio::Status r; r.visit_level_micro = channel_level_micro(iq);
+      skipped_now += judge.judge(s, r, true, false);
+      std::copy(iq.begin(), iq.end(), work->cap);
+      float margin = 0;
+      CHECK(dv_window::own_margin_db(*work, 60000, margin));
+      skipped_own += margin < 5.0f;
+    }
+    std::printf("monitor all-busy sigma=%.1f snr=%s%.0f skipped_now=%.1f%% skipped_own_window_5dB=%.1f%%\n", sigma,
+                signal ? "" : "noise ", signal ? snr : 0.0, 100.0 * skipped_now / trials, 100.0 * skipped_own / trials);
+    if (!signal) CHECK(skipped_own >= trials * 99 / 100);
+    if (signal && snr >= 9) CHECK(skipped_own <= trials / 100);
+  }
+}
+
 // Retunes for one pass: the lowest unjudged channel is placed at the lowest usable offset until all are judged.
 void retunes(uint32_t step, size_t count) {
   auto work = std::make_unique<dv_survey::Work>();
@@ -133,6 +161,7 @@ void retunes(uint32_t step, size_t count) {
 
 int main() {
   for (const double sigma : {1.0, 3.0, 8.0}) sensitivity(sigma);
+  for (const double sigma : {1.0, 3.0, 8.0}) monitor_all_busy(sigma);
   retunes(12500, 800);
   retunes(25000, 400);
   std::puts("PASS neighbour-channel sensing prototype (synthetic IQ)");

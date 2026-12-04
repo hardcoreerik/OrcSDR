@@ -109,6 +109,31 @@ supply its own floor.
 Host figures for 8 range channels of quiet synthetic noise over 30 s, including those first 4 visits: 676 ms per
 channel on average (623 ms before this change).
 
+## MONITOR skips channels that carry signals (found 2026-12-04, not fixed)
+
+MONITOR's quiet rule skips anything up to its floor plus 0.006 of full scale (0.014 at the least), and a stored list is
+mostly busy channels, so it cannot learn a relative floor from itself. Judging the tuned channel against the 12.5 kHz
+neighbours inside the same 240 kS/s block (`own_margin_db`, 5 dB) needs no floor and no history. Share of visits to busy
+channels skipped as quiet:
+
+| Capture (MONITOR list of its busy channels) | Present rule | Neighbour judgement |
+|---|---|---|
+| 152.097 MHz | 100 % | 0 % |
+| 453.000 MHz | 58.8 % | 0.9 % |
+| 454.800 MHz | 49.4 % | 0 % |
+| 460.950 MHz | 50.0 % | 0 % |
+| 463.190 MHz | 27.5 % | 27.5 % (probably not transmitting throughout) |
+| 463.250 MHz | 100 % | 0 % |
+
+With as many quiet channels added to each list the present rule still skips 1 to 100 %. The recorded-IQ neighbour figure
+uses the tool's own window cut, not a block centred 60 kHz below the channel; the host test does use that tune
+(synthetic, all-busy list): at the lowest noise level the present rule skips a 20 dB signal in 99.3 % of visits, the
+neighbour judgement finds every signal from 6 dB and reads all noise-only blocks as quiet, at all three noise levels.
+
+Not wired into the firmware: it needs an 8 x 1024-point FFT on the first block of each visit, whose cost on the Tab5 is
+not measured. The other choice is to drop the quiet skip in MONITOR: no channel is then skipped on level, and a quiet one
+takes 810 ms instead of 623 ms (host, 8 channels), about 30 % longer per round.
+
 ## Ways to improve, largest first
 
 1. **Neighbour channels without retuning.** One settled 240 kS/s window holds about 14 channels of 12.5 kHz. Judge their

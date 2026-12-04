@@ -59,4 +59,22 @@ inline size_t judge(dv_survey::Work& w, uint32_t centre_hz, uint32_t start_hz, u
   return n;
 }
 
+// The tuned channel's margin over its own window, from the block that is already being decoded: the channel at
+// `offset_hz` against the 25th percentile of the 12.5 kHz raster through it. Needs no learned floor and no list history,
+// which a stored-channel (MONITOR) list cannot supply. Returns false when too few channels are visible.
+inline bool own_margin_db(dv_survey::Work& w, int32_t offset_hz, float& margin_db) noexcept {
+  constexpr int32_t kRaster = 12500;
+  dv_survey::analyze(w, dv_survey::kFrames);
+  float sorted[kMaxChannels];
+  size_t n = 0;
+  int32_t off = offset_hz;
+  while (off - kRaster >= -kEdgeHz) off -= kRaster;
+  for (; off <= kEdgeHz && n < kMaxChannels; off += kRaster)
+    if (std::abs(off) >= kDcGuardHz) sorted[n++] = dv_survey::channel_db(w, kRate, off);
+  if (n < kMinForFloor || std::abs(offset_hz) > kEdgeHz || std::abs(offset_hz) < kDcGuardHz) return false;
+  std::sort(sorted, sorted + n);
+  margin_db = dv_survey::channel_db(w, kRate, offset_hz) - sorted[n / 4];
+  return true;
+}
+
 }  // namespace orcsdr::dv_window
