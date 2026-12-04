@@ -104,8 +104,33 @@ void transmit_shaping() {
     REQUIRE(r.false_events == 0 && r.frames_decoded == s.info.size());
 }
 
+void receiver_impairments() {
+    Params p;
+    p.dc = 0.2;
+    p.imbalance = 0.08;
+    p.cfo_hz = 1100.0;
+    p.snr_db = 22.0;
+    const auto s = make(p);
+    const auto r = receive(s);
+    print("dc + imbalance", s, r);
+    REQUIRE(r.false_events == 0 && r.frames_decoded == s.info.size());
+    // A neighbour 12.5 kHz up, relative to the wanted signal. Unshaped 4FSK, so
+    // cruder (wider) than a real C4FM neighbour.
+    for (double level : {-10.0, 0.0, 10.0, 20.0, 30.0}) {
+        Params q;
+        q.adjacent_db = level;
+        q.snr_db = 25.0;
+        const auto t = make(q);
+        const auto u = receive(t);
+        std::printf("adjacent +12.5 kHz %+3.0f dB FICH %zu/%zu SER=%.5f\n", level, u.frames_decoded, t.info.size(),
+                    u.symbols_covered ? static_cast<double>(u.symbol_errors) / static_cast<double>(u.symbols_covered) : 1.0);
+        REQUIRE(u.false_events == 0);
+        if (level <= 0.0) REQUIRE(u.frames_decoded == t.info.size());
+    }
+}
+
 void noise_sweep() {
-    for (double snr : {24.0, 20.0, 17.0, 15.0, 13.0, 12.0, 11.0, 10.0, 9.0, 8.0}) {
+    for (double snr : {20.0, 17.0, 15.0, 13.0, 12.0, 11.0, 10.0, 9.0, 8.0, 7.0, 6.0, 5.0}) {
         std::size_t decoded = 0, sent = 0, errors = 0, covered = 0;
         for (std::uint32_t seed = 1; seed <= 5; ++seed) {
             Params p;
@@ -125,8 +150,8 @@ void noise_sweep() {
         }
         std::printf("noise SNR(12.5kHz)=%4.1f dB FICH %zu/%zu SER=%.5f covered=%zu\n", snr, decoded, sent,
                     covered ? static_cast<double>(errors) / static_cast<double>(covered) : 1.0, covered);
-        if (snr >= 17.0) REQUIRE(decoded == sent);
-        if (snr >= 15.0) REQUIRE(decoded * 100 >= sent * 95);
+        if (snr >= 12.0) REQUIRE(decoded == sent);
+        if (snr >= 10.0) REQUIRE(decoded * 100 >= sent * 95);
     }
 }
 
@@ -281,6 +306,7 @@ int main() {
     polarity();
     symbol_clock();
     transmit_shaping();
+    receiver_impairments();
     noise_sweep();
     chunk_invariance();
     reacquisition();

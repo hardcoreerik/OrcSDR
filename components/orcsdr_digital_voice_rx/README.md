@@ -1,8 +1,8 @@
 # OrcSDR — D-STAR and Yaesu System Fusion receive-only protocol foundation
 
-**Engineering status: HOST SYNTHETIC METADATA VERIFIED (source-branch Release/ASan CI PASS); NOT REAL-AIR/DEVICE VALIDATED.**
+**Engineering status: HOST SYNTHETIC METADATA VERIFIED; YSF IQ FRONT END HOST SYNTHETIC ONLY; NOT REAL-AIR/DEVICE VALIDATED.**
 
-This module is an independently implemented C++17, fixed-memory **already-demodulated bitstream** metadata receiver for two important amateur-radio digital-voice formats. It deliberately does **not** transmit RF, select a tuner, own USB/IQ, create another SDR stack, play AMBE voice, decode encrypted speech, modify P25 or DMR, or wire itself into Tab5 firmware. This is a foundation, **not** complete D-STAR or Fusion reception on OrcSDR hardware.
+This module is an independently implemented C++17, fixed-memory metadata receiver for **already-demodulated bitstreams**, plus a host-only YSF IQ front end, for two important amateur-radio digital-voice formats. It deliberately does **not** transmit RF, select a tuner, own USB/IQ, create another SDR stack, play AMBE voice, decode encrypted speech, modify P25 or DMR, or wire itself into Tab5 firmware. This is a foundation, **not** complete D-STAR or Fusion reception on OrcSDR hardware.
 
 ## Implemented interfaces
 
@@ -11,9 +11,62 @@ This module is an independently implemented C++17, fixed-memory **already-demodu
 - Both expose bounded streaming scanners accepting one hard bit (a byte 0/1) at a time and return events **only after** verified coding checks. No event on sync alone.
 - The portable host CLI accepts `ysf` or `dstar` and a raw stream of single-byte hard bits on standard input; output is evidence-qualified JSONL with exact **bit offsets**.
 
+## YSF C4FM front end (host only)
+
+`ysf::Frontend` (`ysf_frontend.hpp`, `src/ysf_frontend.cpp`) takes caller-owned, channelized **48 kS/s complex IQ** and emits on-air hard dibits through a callback. Fixed memory (4,456 bytes on the x86-64 host), no allocation, single-precision per-sample path.
+
+- Chain: 63-tap channel low pass (7.5 kHz cutoff) -> phase discriminator -> 81-tap root-raised-cosine (roll-off 0.2) -> fit of the 20-symbol frame sync (carrier offset, deviation, polarity, symbol timing) -> four-level slicer. The sync recurs every 100 ms and corrects offset, deviation and symbol clock; slow decision-directed loops follow between.
+- Nothing is emitted until a sync correlates. The 20 sync symbols are then replayed from measured samples; no bit is filled in from the known sync word. A lock coasts over 3 missed syncs and drops at the fourth, so up to about 0.3 s of noise symbols follow the end of an over.
+- Consumer contract: bits are `dibit >> 1` then `dibit & 1`. On `acquired`, reset the `ysf::Scanner` (its offsets then restart). `reset()` the front end on every retune or gap in IQ. A lock is **not** evidence; only a CRC-valid FICH is.
+- Replay: `orcsdr_ysf_iq_cli iq.cf32 [--bits-out bits.bin]` (interleaved little-endian float32) prints one JSON line per CRC-valid FICH.
+
+### Host results on synthetic signals (2026-12-03)
+
+`tests/test_ysf_frontend.cpp` goes from IQ to CRC-valid FICH through the unchanged `Scanner`, with its own transmitter (`tests/ysf_modulator.hpp`). Every decoded FICH is compared with the one sent; none was wrong in any run.
+
+| Condition | Result |
+|---|---|
+| Carrier offset to +/-3,500 Hz; amplitude 0.0001 to 1000; deviation x0.75 to x1.3; sampling phase in 0.1-sample steps | all FICH, 0 symbol errors |
+| Spectrum inverted, with offset | detected and undone, all FICH |
+| Symbol clock +/-30, 100, 200 ppm over 6 s | all FICH, 0 symbol errors, one lock |
+| Receiver DC offset 0.2 with 8 % I/Q imbalance; full raised-cosine transmit shaping | all FICH |
+| White noise, SNR in 12.5 kHz, 100 frames per level, +900 Hz and 20 ppm | 100 % at 9 dB and above; 98 % at 8, 88 % at 7, 61 % at 6, 31 % at 5 dB |
+| Unshaped 4FSK neighbour 12.5 kHz up | all FICH up to +10 dB relative; none at +20 dB |
+| Chunks of 1, 7, 333, 480, 4801 samples | identical symbols, bit for bit |
+| 120 s noise, 20 s weak noise, zeros, 10 s carrier, 20 s C4FM without sync | no FICH; the 120 s noise run made 2 false locks |
+
+All suites pass in GCC 13 Release and Debug ASan/UBSan (WSL Ubuntu, no sanitizer reports with halt-on-error).
+
+**Host timing, not ESP32-P4:** about 90 to 110 ns per IQ sample (about 200 times real time) in Release. The source also compiles with the ESP32-P4 RISC-V toolchain (about 6 KB of text; no double or 64-bit float conversion helpers in the per-sample path). It has **not** been run or timed on a P4; `atan2f` and the two FIR filters (about 10 million multiply-accumulates per second) are the expected cost.
+
+### Kit basebands
+
+`python tools/dv_pluto/verify.py ysf call.npz path/to/orcsdr_ysf_iq_cli --front-end`
+
+On the six local `dv_modes.py` YSF calls (voice from the external encoder, kept outside the repository) the front end decoded 52/53, 170/171, 129/130, 76/77, 101/102 and 133/134 FICH with exactly one wrong dibit per call: the first one. Those files start with a hard edge from unmodulated carrier that cuts off the first pulse, the wrong dibit falls in the first sync, and `Scanner` needs all 40 sync bits exact, so the first frame is lost. The ideal-slicer path decodes all frames. Offset +2,500 Hz at amplitude 0.002, -3,000 Hz inverted and +100 ppm gave the same counts; 12 dB SNR was no worse; at 9 dB, 0 to 2 further frames were lost per call.
+
+### Why not an existing front end
+
+`cmake ... -DORC_YSF_COMPARE=ON` builds `orcsdr_ysf_compare`, which runs the unchanged NXDN96 and DMR D1 front ends on the same signals.
+
+- **DMR D1** emits no symbols: it locks only on DMR sync words.
+- **NXDN96** (same symbol rate and dibit mapping) mostly works: 39 of 40 clean frames against 40, 37 at +3,500 Hz, 34 against 37 at 8 dB. It loses the first frame while its loops settle, needs a second `Scanner` for inverted signals, gives no frame position, and measured about 150 to 180 ns per sample against 90 on the host. It stays a usable cross-check. No code is shared or changed; only the approach of a sync fit follows the DMR front end.
+
+### Known cost of exact sync matching
+
+With the same front-end bits, decoding the FICH at the front end's own frame position instead of through `Scanner` gave 200 against 194 of 200 frames at 8 dB, 200/175 at 7, 191/143 at 6 and 158/79 at 5 dB. The hard-bit receiver is unchanged here.
+
+### Next steps (not done)
+
+1. Let the YSF scanner accept the front end's frame position, or a few sync bit errors.
+2. Validate against genuine Fusion transmissions or independently sourced IQ, then a cabled Pluto test.
+3. Cross-build into the firmware, measure CPU and memory on the ESP32-P4, then Tab5 wiring and a dashboard.
+4. Voice (needs the vocoder and licensing decision) and the rest of the frame payload.
+5. D-STAR GMSK front end.
+
 ## Current limits, and how this becomes true on-air OrcSDR support
 
-1. **48 kS/s IQ-to-bits frontend missing.** Fusion needs an independently verified 4-level FM/C4FM demodulation path with symbol timing, polarity, CFO handling, framing. D-STAR needs a binary GMSK frontend with carrier/timing tracking and correct signal polarity. Existing P25 or DMR DSP should only be reused when parity tests prove compatibility; never inject these protocols into the current DMR radio owner.
+1. **IQ front ends.** Fusion has the host-only front end above, tested on synthetic signals only. D-STAR still needs a binary GMSK front end with carrier/timing tracking and correct signal polarity. Never inject these protocols into the current DMR radio owner.
 2. **Real-air validation missing.** Obtain independently licensed, source-pinned receiver-side complex IQ with ground-truth on-air FICH / D-STAR headers; verify bytes/hashes, test all bit polarities, multiple RF devices, channel impairments, chunk-invariance and zero unsupported identities. A synthetic frame constructed by an independent transmitter-like test oracle is not proof of an RF decoder.
 3. **Tab5 firmware integration missing.** Cross-compile for ESP-IDF / ESP32-P4, benchmark memory/CPU, then add an optional read-only subscription to approved channelized IQ behind existing receiver ownership. Avoid USB callbacks, SDR driver duplication, blocking, or main.cpp growth.
 4. **Voice is out of scope.** AMBE and AMBE+2 clear voice need separate technical/licensing qualification; metadata comes first.
@@ -61,4 +114,4 @@ OrcSDR implementation is AGPL-3.0-or-later; license compatibility and vocoder ri
 
 ## Delivery boundary
 
-**Host protocol metadata complete as an initial foundation; receive IQ frontend and device integration explicitly NOT IMPLEMENTED.** This module is integrated into the canonical receive-only digital-voice development branch, `feature/dmr-digital-voice-foundation`, from the original D-STAR/YSF branch. This is **not merged to main**. Do not label the Tab5 application D-STAR/YSF-capable until recorded-IQ and device qualification pass. See `docs/digital-voice/CONSOLIDATION_2026-11-15.md`.
+**Host protocol metadata and a host-only YSF IQ front end; D-STAR front end and device integration NOT IMPLEMENTED.** The front-end tests build their signals from the same reading of the Yaesu specification as the receiver (sync word, dibit levels, 2,700 Hz outer deviation, roll-off 0.2, FICH coding), as does `dv_modes.py`. Their agreement does **not** show that any real Fusion radio can be received. No hardware, RF, voice or Tab5 behaviour is claimed. Do not label the Tab5 application D-STAR/YSF-capable until recorded-IQ and device qualification pass. See `docs/digital-voice/CONSOLIDATION_2026-11-15.md`.

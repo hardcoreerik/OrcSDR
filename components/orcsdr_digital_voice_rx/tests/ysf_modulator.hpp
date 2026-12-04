@@ -25,6 +25,9 @@ struct Params {
     bool invert = false;
     bool full_raised_cosine = false;
     bool no_sync = false;
+    double dc = 0.0;               // receiver DC offset, relative to the carrier
+    double imbalance = 0.0;        // Q gain error and the same value as phase error (rad)
+    double adjacent_db = -1000.0;  // second C4FM signal 12.5 kHz up; <= -1000 off
     std::size_t lead = 2400;       // unmodulated carrier before and after
     std::size_t tail = 960;
 };
@@ -91,7 +94,9 @@ inline Signal make(const Params& p) {
     }
     std::normal_distribution<double> normal(0.0, 1.0);
     const double sigma = p.snr_db >= 1000.0 ? 0.0 : std::sqrt(48000.0 / (2.0 * 12500.0 * std::pow(10.0, p.snr_db / 10.0)));
-    double phase = 0.4;
+    double phase = 0.4, next_door = 0.0;
+    unsigned other = 0;
+    const double neighbour = p.adjacent_db <= -1000.0 ? 0.0 : std::pow(10.0, p.adjacent_db / 20.0);
     for (double f : hz) {
         phase = std::fmod(phase + 2.0 * kPi * (f + p.cfo_hz) / 48000.0, 2.0 * kPi);
         double re = std::cos(phase), im = std::sin(phase);
@@ -104,6 +109,15 @@ inline Signal make(const Params& p) {
             re = x * c - y * q;
             im = x * q + y * c;
         }
+        if (neighbour > 0.0) {
+            const auto n = static_cast<double>(s.iq.size());
+            next_door += 2.0 * kPi * (12500.0 + 900.0 * level_of(static_cast<std::uint8_t>(other))) / 48000.0;
+            if (static_cast<std::size_t>(n) % 10 == 0) other = static_cast<unsigned>(gen() & 3U);
+            re += neighbour * std::cos(next_door);
+            im += neighbour * std::sin(next_door);
+        }
+        im = (1.0 + p.imbalance) * (im * std::cos(p.imbalance) + re * std::sin(p.imbalance));
+        re += p.dc;
         s.iq.push_back({static_cast<float>(p.amplitude * re), static_cast<float>(p.amplitude * im)});
     }
     return s;

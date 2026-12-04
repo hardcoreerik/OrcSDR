@@ -8,7 +8,7 @@ never connect an antenna to the Pluto TX port. Only DMR has been sent over a cab
 | File | Job |
 |---|---|
 | `dv_modes.py` | Encoded voice (from the external encoder) to 48 kS/s complex baseband: DMR (through `../dmr_pluto/dmr_gen.py`), D-STAR (own header encoder + GMSK), YSF and P25 (C4FM). Writes the `.npz` that `../dmr_pluto/pluto_tx.py` transmits. |
-| `verify.py` | No-RF check of D-STAR and YSF: ideal discriminator and slicer, then `orcsdr_dv_rx_cli`. |
+| `verify.py` | No-RF check of D-STAR and YSF: ideal discriminator and slicer, then `orcsdr_dv_rx_cli`. `--front-end` (YSF) sends the baseband to `orcsdr_ysf_iq_cli` instead. |
 | `p25_check.cpp` | No-RF check of P25: the unchanged OrcSDR P25 receiver and IMBE adapter, writes the decoded speech. |
 | `test_dv_modes.py` | Host tests for the modulator module. |
 
@@ -80,7 +80,8 @@ call: 270 voice frames decoded on the Tab5, 0 errors.
 
 ## Limits
 
-- **D-STAR and YSF are not decodable on the tablet yet.** OrcSDR has their header/FICH parsers for hard bits but no IQ front end and no dashboard wiring.
+- **D-STAR and YSF are not decodable on the tablet yet.** OrcSDR has their header/FICH parsers for hard bits and a host-only YSF IQ front end
+  ([results and limits](../../components/orcsdr_digital_voice_rx/README.md#ysf-c4fm-front-end-host-only)), but no D-STAR front end and no dashboard wiring.
 - **P25 shows corrected bit errors on a clean signal** (about 0.5 per voice frame), and one LDU or so can be missed. The same waveform slices with no
   symbol errors in an ideal slicer, and the wrong bits seen were outer symbols read as inner ones, so the receiver's C4FM timing or level loop is the
   likely cause. Not fixed here.

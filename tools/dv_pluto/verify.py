@@ -3,8 +3,11 @@
 (orcsdr_dv_rx_cli). This demodulator is a test aid with ideal conditions, not the missing on-device IQ front end.
 
   verify.py dstar|ysf call.npz path/to/orcsdr_dv_rx_cli [--bits-out file]
+  verify.py ysf call.npz path/to/orcsdr_ysf_iq_cli --front-end [--bits-out file]
+
+With --front-end (YSF only) the complex baseband goes unchanged to OrcSDR's own IQ front end instead of the test discriminator.
 """
-import argparse, json, subprocess, sys
+import argparse, json, os, subprocess, sys, tempfile
 import numpy as np
 
 SPS = 10
@@ -23,11 +26,26 @@ def to_bits(sym, mode):
     b = np.empty(2 * len(sym), np.uint8); b[0::2] = sym >> 1; b[1::2] = sym & 1
     return b
 
+def front_end(bb, cli, bits_out):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, 'call.cf32')
+        np.asarray(bb, np.complex64).tofile(path)
+        run = subprocess.run([cli, path] + (['--bits-out', bits_out] if bits_out else []), capture_output=True)
+    events = run.stdout.decode().splitlines()
+    print(f'ysf front end: {len(events)} validated events')
+    for e in events[:3]: print(' ', e)
+    print(' ', run.stderr.decode().strip())
+    return 0 if run.returncode == 0 and events else 1
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('mode', choices=('dstar', 'ysf')); ap.add_argument('call'); ap.add_argument('cli'); ap.add_argument('--bits-out')
+    ap.add_argument('--front-end', action='store_true')
     a = ap.parse_args()
     d = np.load(a.call, allow_pickle=True)
+    if a.front_end:
+        if a.mode != 'ysf': ap.error('--front-end is YSF only')
+        return front_end(d['baseband'], a.cli, a.bits_out)
     f = discriminate(d['baseband'])
     on = np.flatnonzero(np.abs(f) > 200)
     f = f[on[0]:on[-1] + 1]
