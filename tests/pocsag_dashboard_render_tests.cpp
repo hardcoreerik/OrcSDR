@@ -11,8 +11,10 @@
 #include <M5Unified.h>
 
 #include "dashboard_audio_control.hpp"
+#include "focus_nav.hpp"
 #include "freq_keypad.hpp"
 #include "pocsag_dashboard.hpp"
+#include "pocsag_home_vfo.hpp"
 
 namespace orcsdr::audio_header {
 void draw_brand(const char*) {}
@@ -25,19 +27,6 @@ bool home_hit(int32_t, int32_t) { return false; }
 bool settings_hit(int32_t, int32_t) { return false; }
 bool self_check() { return true; }
 }
-namespace orcsdr::freq_keypad {
-char last_entry[24]{};
-void draw(int, uint16_t, const char*, const char*, const char*, const char* entry) {
-  std::snprintf(last_entry, sizeof(last_entry), "%s", entry);
-}
-void show_title(const char*, uint16_t) {}
-Result handle_touch(int32_t x, int32_t y, char*, size_t) {
-  if (x == 840 && y == 666) return Result::submitted;
-  return Result::none;
-}
-bool self_check() { return true; }
-}
-
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); std::exit(1); } } while (0)
 
 using namespace orcsdr::pocsag;
@@ -219,8 +208,9 @@ int main() {
     host::reset();
     CHECK(handle_touch(270, 120) == Action::none && keypad_open());
     CHECK(!host::drew("USE HOME VFO"));
+    host::reset();
     CHECK(handle_touch(1150, 310) == Action::none && keypad_open());
-    CHECK(orcsdr::freq_keypad::last_entry[0] == '\0');
+    CHECK(host::direct.empty() && host::texts.empty());
   }
   leave();
   settings.home_vfo_frequency_hz = 152007501;
@@ -233,12 +223,70 @@ int main() {
   host::reset();
   CHECK(handle_touch(270, 120) == Action::none && keypad_open());
   CHECK(host::drew("USE HOME VFO"));
+  const auto focus_count = orcsdr::focus_nav::count();
+  orcsdr::focus_nav::focus_at(840, 666);
+  // Normal prefill draws exactly the entry; it does not rebuild the keys or focus targets.
+  for (int repeat = 0; repeat < 2; ++repeat) {
+    host::reset();
+    CHECK(handle_touch(1150, 310) == Action::none && keypad_open());
+    CHECK(host::full_clears == 0 && host::pictures.empty() && host::direct.size() == 2);
+    const auto& fill = host::direct[0];
+    CHECK(!fill.text && fill.x == 250 && fill.y == 192 && fill.w == 780 && fill.h == 70);
+    CHECK(host::direct[1].text && host::direct[1].str == "152.007501 MHz");
+    CHECK(orcsdr::focus_nav::count() == focus_count);
+    orcsdr::focus_nav::Rect focused{};
+    CHECK(orcsdr::focus_nav::focused(&focused) && focused.x == 650 && focused.y == 630);
+    CHECK(orcsdr::pocsag::settings().frequency_hz == 152007500);
+  }
+  // Force a validation error, then make sure prefill restores only the entry and title.
+  int key_x = 0, key_y = 0;
+  CHECK(orcsdr::freq_keypad::key_point('\b', &key_x, &key_y));
+  for (int i = 0; i < 10; ++i) CHECK(handle_touch(key_x, key_y) == Action::none);
+  CHECK(handle_touch(840, 666) == Action::none && keypad_open());
+  CHECK(host::drew("USE 24.000"));
+  host::reset();
   CHECK(handle_touch(1150, 310) == Action::none && keypad_open());
-  CHECK(std::strcmp(orcsdr::freq_keypad::last_entry, "152.007501") == 0);
+  CHECK(host::drew("152.007501 MHz") && host::drew("ENTER POCSAG FREQUENCY"));
+  CHECK(host::full_clears == 0 && host::pictures.empty() && host::direct.size() == 4);
   CHECK(orcsdr::pocsag::settings().frequency_hz == 152007500);
   CHECK(handle_touch(840, 666) == Action::tune_requested && !keypad_open());
   CHECK(orcsdr::pocsag::settings().frequency_hz == 152007501);
   leave();
-  std::puts("pocsag dashboard render tests passed");
+  // Storage failure leaves the current Home VFO usable, retries on the next
+  // entry even if unchanged, and does not write once it is durably saved.
+  HomeVfo vfo;
+  vfo.load(152007500);
+  unsigned attempts = 0;
+  uint32_t attempted_hz = 0;
+  bool writes_work = false;
+  const auto save = [&](uint32_t hz) {
+    ++attempts;
+    attempted_hz = hz;
+    return writes_work;
+  };
+  vfo.save_if_changed(save);
+  CHECK(attempts == 0);
+  vfo.capture(152007501, 24000000, 1766000000);
+  CHECK(vfo.frequency_hz() == 152007501 && attempts == 0);
+  vfo.save_if_changed(save);
+  CHECK(attempts == 1 && attempted_hz == 152007501);
+  CHECK(vfo.frequency_hz() == 152007501);
+  vfo.capture(152007501, 24000000, 1766000000);
+  writes_work = true;
+  vfo.save_if_changed(save);
+  CHECK(attempts == 2 && attempted_hz == 152007501);
+  vfo.save_if_changed(save);
+  CHECK(attempts == 2);
+  writes_work = false;
+  vfo.capture(152007502, 24000000, 1766000000);
+  vfo.save_if_changed(save);
+  CHECK(attempts == 3 && attempted_hz == 152007502);
+  vfo.capture(7100000, 24000000, 1766000000);
+  CHECK(vfo.frequency_hz() == 152007502);
+  vfo.capture(152007503, 24000000, 1766000000);
+  writes_work = true;
+  vfo.save_if_changed(save);
+  CHECK(attempts == 4 && attempted_hz == 152007503);
+  std::puts("pocsag dashboard render and Home VFO save tests passed");
   return 0;
 }

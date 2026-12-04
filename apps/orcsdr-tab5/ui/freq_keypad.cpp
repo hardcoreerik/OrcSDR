@@ -47,6 +47,7 @@ void key(int x, int y, int w, int h, const char* value, uint16_t edge, uint16_t 
 }
 
 void draw_field(const char* entry) {
+  M5.Display.setFont(nullptr);
   M5.Display.fillRoundRect(kFieldX, kFieldY, kFieldW, kFieldH, 10, TFT_NAVY);
   char field[40];
   if (entry[0]) snprintf(field, sizeof(field), "%s %s", entry, g_unit);
@@ -103,7 +104,10 @@ void tune_point(int* x, int* y) {
   if (y) *y = kActionY + kActionH / 2;
 }
 
+void show_entry(const char* entry) { draw_field(entry ? entry : ""); }
+
 void show_title(const char* title, uint16_t color) {
+  M5.Display.setFont(nullptr);
   M5.Display.fillRect(kCardX + 10, 150, kCardW - 20, 34, kCardFill);
   label(title, kCardX + kCardW / 2, 166, color, kCardFill, 3);
 }
