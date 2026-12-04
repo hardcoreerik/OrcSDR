@@ -31,7 +31,7 @@ Primary call: 378 frames, 7.56 s, radio 4106011, TS2. Other qualified audio epoc
 
 `orc_vocoder_params49()` synthesizes from the 49 already error-corrected parameter bits that YSF V/D mode 2 carries (decoded by `components/orcsdr_digital_voice_rx`). It uses unvoiced quality 1 and gain 4 with a 30,000 peak limit; measurements against OP25 are in [that component's README](../../components/orcsdr_digital_voice_rx/README.md#callsigns-and-vd-mode-2-dn-voice-host-only-2026-12-03). `test_params49.c` is its host test, `params49_cli.c` the replay tool.
 
-**Open finding for the DMR path (not changed):** on the six kit clips encoded as DMR, `orc_vocoder_dmr` with unvoiced quality 1 instead of 3 raised the mean level-matched speech match from 0.960 to 0.976 (one clip 0.878 to 0.940). Judge by ear and on real calls before changing it.
+**DMR path: measured, kept at 3 (owner, 2026-12-03):** on the six kit clips encoded as DMR, `orc_vocoder_dmr` with unvoiced quality 1 instead of 3 raised the mean level-matched speech match from 0.960 to 0.976 (one clip 0.878 to 0.940). The owner was given level-matched before/after audio, including real calls, and chose to keep the current setting. Do not change it on this measurement alone.
 
 ## Integration requirements
 
