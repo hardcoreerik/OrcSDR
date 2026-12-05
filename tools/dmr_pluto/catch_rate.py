@@ -89,7 +89,7 @@ class Poller(threading.Thread):
 
 
 def command(tab, cmd, window=1.5):
-    if not cmd.endswith("STATUS"):
+    if not cmd.endswith("STATUS") or (cmd.startswith("RTL_DV ") and cmd != "RTL_DV STATUS"):   # only the plain status needs no sign-in
         for attempt in range(4):                       # a log line merged into the reply loses it: ask again
             try:
                 tab.serial.reset_input_buffer()
@@ -117,7 +117,7 @@ def main():
     ap.add_argument("--wiring", required=True); ap.add_argument("--yes-conducted-no-antenna", action="store_true")
     ap.add_argument("--uri", default="ip:192.168.2.1"); ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--frames", default=str(HERE / "test_frames_18.txt"))
-    ap.add_argument("--reuse", choices=("on", "off"), default="off", help="RTL_DV REUSE: sweep inside the captured window without retuning")
+    ap.add_argument("--reuse", choices=("on", "off", "judge"), default="off", help="RTL_DV REUSE: sweep inside the captured window without retuning; judge also passes quiet channels")
     a = ap.parse_args()
     if not a.yes_conducted_no_antenna:
         sys.exit("refused: pass --yes-conducted-no-antenna. TX1 goes through a cable and attenuation to the receiver, never to an antenna.")
@@ -156,9 +156,12 @@ def main():
         if preset is None:
             raise RuntimeError("could not read the scan plan to restore")
         command(tab, "RTL_DV SCAN STOP", 2); command(tab, f"RTL_DV RANGE {a.range}")
-        want = f"RTL_DV_REUSE enabled={1 if a.reuse == 'on' else 0}"
-        if not any(l.startswith(want) for l in command(tab, f"RTL_DV REUSE {a.reuse.upper()}")) and a.reuse == "on":
-            raise RuntimeError("the Tab5 did not accept RTL_DV REUSE ON (older firmware?)")
+        want = f"RTL_DV_REUSE enabled={0 if a.reuse == 'off' else 1} judge={1 if a.reuse == 'judge' else 0}"
+        if not any(l.startswith(want) for l in command(tab, f"RTL_DV REUSE {a.reuse.upper()}")) and a.reuse != "off":
+            raise RuntimeError(f"the Tab5 did not accept RTL_DV REUSE {a.reuse.upper()} (older firmware?)")
+        for line in command(tab, "RTL_DV ACQ STATUS"):      # which acquisition path and driver settings this run used
+            if line.startswith("RTL_DV_ACQ"):
+                print(line, flush=True)
         radio = Pluto(a.uri, pluto_tx.FS, pluto_tx.TUNE_RANGE, pluto_tx.MIN_ATTEN_DB, tx_buffer_bytes=max(len(c[0]) for c in calls.values()) * 2)
         radio.retune(a.channel_hz - chip_fir.DEFAULT_OFFSET_HZ)
         sdr = adi.ad9361(a.uri)

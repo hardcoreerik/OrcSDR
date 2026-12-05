@@ -167,7 +167,8 @@ ScanStep Scanner::service(uint32_t now_ms, const ScanInputs& in) noexcept {
       }
       break;
     case ScanState::settling:
-      if (static_cast<int32_t>(now_ms - state_since_ms_) >= static_cast<int32_t>(config_.settle_ms)) {
+      if (in.landing_known ? in.landed || static_cast<int32_t>(now_ms - state_since_ms_) >= static_cast<int32_t>(kLandingLimitMs)
+                           : static_cast<int32_t>(now_ms - state_since_ms_) >= static_cast<int32_t>(config_.settle_ms)) {
         state_ = ScanState::sampling;
         state_since_ms_ = now_ms;
         extended_ = false;

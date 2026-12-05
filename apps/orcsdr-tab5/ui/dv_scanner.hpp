@@ -41,8 +41,15 @@ struct ScanConfig {
   uint8_t demote_every = 3;
 };
 
+// Longest wait for a usable block after a retune when the radio reports landing; then the channel is listened to anyway
+// (nothing arrives, so it ends as an empty visit).
+constexpr uint32_t kLandingLimitMs = 1500;
+
 struct ScanInputs {
   bool receiver_ready = false;
+  // With acquisition metadata the radio knows when the retune has arrived, so the fixed settle time is not used.
+  bool landing_known = false;
+  bool landed = false;
   // Monotonic time of the newest VERIFIED event (integrity-valid or better) on the current channel, 0 = none since tune.
   uint32_t verified_ms = 0;
   // A sync-level candidate was seen on the current channel (lower confidence; extends the dwell once, never holds).

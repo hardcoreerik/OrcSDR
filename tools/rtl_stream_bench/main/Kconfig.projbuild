@@ -1,0 +1,5 @@
+menu "Retune benchmark"
+config RETUNE_BENCH_TAB5
+    bool "Enable Tab5 USB-A power using the existing smoke-test procedure"
+    default y
+endmenu

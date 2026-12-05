@@ -13,6 +13,7 @@
 // the epoch; no decoder ever bridges samples across it. Blocks at another rate are counted and refused, never resampled.
 // Memory: all decoder state lives in PSRAM (the Tab5 internal boot pool is nearly full). Receive only.
 #include <cstddef>
+#include "dv_acq_gate.hpp"
 #include <cstdint>
 
 #include "digital_voice_dashboard_model.hpp"
@@ -50,6 +51,11 @@ struct Hooks {
   // Optional read-only tap on the raw 240 kS/s CU8 block, called on the DSP task after the continuity checks and before channelizing. It must be
   // non-blocking and allocation-free (the spectrum analyser copies the block and returns). epoch and channel_hz say which stream the block belongs to.
   void (*raw_iq_tap)(const uint8_t* cu8, size_t bytes, uint32_t epoch, uint32_t channel_hz) = nullptr;
+  // Optional acquisition metadata of the block now being offered (dv_acq_gate.hpp). Where it is given, it alone decides which
+  // blocks follow a retune; without it the pause and fixed-wait rule of dv_settle.hpp applies.
+  bool (*block_info)(dv_acq::BlockInfo* out) = nullptr;
+  bool (*guard_configured)() = nullptr;
+  uint32_t (*applied_center)(uint32_t requested_hz) = nullptr;         // the centre as the receiver reports it
 };
 // ESP-IDF only (dv_radio_task.cpp): fills the three worker hooks with a PSRAM-stack FreeRTOS task pinned to core 0.
 void fill_platform_hooks(Hooks& hooks);
@@ -112,7 +118,16 @@ struct Status {
   bool candidate = false;            // sync-level activity seen since the last tune
   uint32_t voice_ms = 0;             // newest unverified voice (D-STAR joined without its header) since the last tune, 0 = none
   uint8_t mask = 0;
+  bool metadata = false;             // this stream's blocks carry acquisition metadata
+  bool landed = false;               // a usable block of the latest retune has arrived (only with metadata)
 };
+
+struct AcqStatus {
+  bool metadata = false, landed = false;
+  uint32_t expected_hz = 0, land_ms_last = 0, land_ms_avg = 0;
+  dv_acq::Counts counts;
+};
+AcqStatus acq_status();
 
 // Real DMR demodulator / FEC diagnostics published by the decode side for the LIVE monitor.
 // Fields remain invalid (false) until produced by a locked DMR stream or verified burst.

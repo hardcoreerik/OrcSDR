@@ -308,6 +308,19 @@ about 3 s instead of 17**: a calculation, not a measurement. Not known on a devi
 the centre channel), the cost in the receive path (the same FFT measured 7.7 ms per block in the probe), images, and how a strong
 neighbour reads. Weak signals below about 6 dB are passed, as the present quiet rule also leaves them.
 
+## Next-generation acquisition driver (Tab5, quiet channels, 2026-12-05)
+
+9 channels, 444.95 to 445.05 MHz, one 60 s run per row, no ring drops or losses. Full method, other measurements and
+limits: `DV_DRIVER_ACQUISITION_INTEGRATION.md`.
+
+| Setting | ms per visit, reuse off / on | Listening, reuse off / on | Request to guard passed (median) |
+|---|---|---|---|
+| previous timing rule (default) | 446 / 233 | 39 / 75 % | not available |
+| metadata, old drain, 3x32768 | 577 / 263 | 42 / 71 % | 377 / 380 ms |
+| metadata, grace 2 ms, 4x16384 | 323 / 224 | 69 / 89 % | 118 / 117 ms |
+
+Speed only: reception with the new settings has not been verified over RF.
+
 ## Third-party figures (reported by others, none measured by us)
 
 | Product | Reported figure | Source and caveat |

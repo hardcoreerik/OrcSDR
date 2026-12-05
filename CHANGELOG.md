@@ -4,6 +4,13 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Next-generation RTL-SDR acquisition driver (local integration, not yet reproducible from GitHub)
+- Built against a local merge of the esp-rtl-sdr low-latency acquisition branch (`a286998`) and the previous pin (`8fdcd4d`), plus a local driver fix that returns about 15 KB of internal RAM; neither commit is on GitHub yet. Details and measurements: `docs/DV_DRIVER_ACQUISITION_INTEGRATION.md`.
+- Digital voice scanner, with acquisition metadata on: a retune counts as finished only when the driver's sample metadata shows the requested centre past the settling guard. Delivery pauses no longer count. Old-centre, uncertain, errored and still-settling blocks are rejected. The earlier timing rule remains only for a stream without metadata.
+- Off by default. Measured on a Tab5 on quiet channels: with `grace=2` and 4x16384 transfers a range-sweep visit takes 323 ms against 446 ms before (224 against 233 ms with window reuse); with the old drain grace it is slower (577 ms). Reception with either has not been verified over RF.
+- New `RTL_DV ACQ STATUS|TIMING|RESET|SET|DEFAULT|APPLY` serial commands.
+- New `tools/rtl_stream_bench` sustained single-receiver throughput test (receive only).
+
 ### Digital voice AUTO decoder rotation
 - An AUTO channel's decoders (DMR+P25, NXDN96, NXDN48) took 300 ms turns timed from the tune, but the radio discards every block for 600 ms after a tune. On a range sweep and a DISCOVER FAST batch the visit ended with NXDN96 given no IQ or a single block; on a typed FOLLOW frequency the first DMR+P25 turn got about 70 to 100 ms. A turn is now measured in IQ the radio processed on the current visit (new `ui/dv_auto_rotation.hpp`, `Status::visit_listen_ms`), and the scanner's quick exit waits until each decoder set has had one whole turn, never past the full dwell.
 - Cost: a range-sweep channel with a signal that nothing verifies, and every unverified DISCOVER FAST batch channel, now takes about 1.5 to 1.6 s instead of 1.2 s. Quiet range-sweep channels (about 610 to 640 ms), saved lists (about 1.76 s) and DISCOVER DEEP (about 2.7 s) are unchanged; in DEEP the NXDN48 share shrinks from about 800 ms to about 480 to 550 ms because the other two are now whole.

@@ -418,6 +418,9 @@ void install_radio_hooks() {
   h.device_ready = g_hooks.receiver_ready;
   h.tune = g_hooks.tune;
   h.release = g_hooks.release;
+  h.block_info = g_hooks.block_info;
+  h.guard_configured = g_hooks.guard_configured;
+  h.applied_center = g_hooks.applied_center;
   h.now_ms = g_hooks.now_ms;
   h.micros = g_hooks.micros;
   h.lost_samples = g_hooks.lost_samples;
@@ -1721,6 +1724,8 @@ void run_scanner(State& st) {
   in.candidate = rs.candidate;
   in.identity_ms = rs.identity_ms;
   in.voice_ms = rs.voice_ms;
+  in.landing_known = rs.metadata;
+  in.landed = rs.landed;
   in.control_only_ready = (st.disc_phase == 2) && (st.live_role_flags == dv::kRoleControl) &&
                           st.live_has_sys && st.live_ctrl_since_ms != 0u &&
                           (now() - st.live_ctrl_since_ms >= 1500u);
@@ -2567,6 +2572,11 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
 #if defined(ESP_PLATFORM)
   if (std::strncmp(arg, "PROBE ", 6) == 0) { if (probe_command(arg + 6, write_line)) return true; }
 #endif
+  if (std::strncmp(arg, "ACQ", 3) == 0 && (arg[3] == ' ' || arg[3] == ' ')) {   // driver acquisition path: RTL_DV ACQ ...
+    if (g_hooks.acq_command) g_hooks.acq_command(arg + 3, write_line);
+    else write_line("RTL_DV_ACQ_ERROR not available");
+    return true;
+  }
   if (std::strncmp(arg, "REUSE", 5) == 0) {                // sweep inside the captured window: RTL_DV REUSE ON|OFF|JUDGE|STATUS
     dv_reuse::command(arg + 5, st.window_reuse, st.window_judge,
                       {dv_radio::window_moves(), st.scanner.status().window_skips, dv_judge::blocks(), dv_judge::us_avg(), dv_judge::us_max()}, write_line);

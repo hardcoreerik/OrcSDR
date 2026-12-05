@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.16)
+if(NOT SDKCONFIG)
+    set(SDKCONFIG "${CMAKE_BINARY_DIR}/sdkconfig")
+endif()
+# ESP_RTL_SDR_DIR: the driver checkout under test (its component shim gives the stable name esp_rtl_sdr).
+if(NOT DEFINED ENV{ESP_RTL_SDR_DIR})
+    message(FATAL_ERROR "set ESP_RTL_SDR_DIR to the esp-rtl-sdr checkout to test")
+endif()
+file(TO_CMAKE_PATH "$ENV{ESP_RTL_SDR_DIR}" DRIVER_DIR)
+set(EXTRA_COMPONENT_DIRS "${DRIVER_DIR}/examples/p4_serial_smoke/components/esp_rtl_sdr")
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+idf_build_set_property(MINIMAL_BUILD ON)
+project(rtl_stream_bench)
