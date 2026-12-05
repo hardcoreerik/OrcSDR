@@ -70,6 +70,7 @@
 #include "digital_voice_app.hpp"
 #include "dv_radio.hpp"
 #include "dv_voice_service.hpp"
+#include "demod_audio_gate.hpp"
 #include "ais_radio.hpp"
 #include "ft8_tuning.hpp"
 #include "ft8_heard_db.hpp"
@@ -208,6 +209,7 @@
 #include "p25_voice.hpp"
 #include "pocsag_dashboard.hpp"
 #include "pocsag_decoder_core.hpp"
+#include "pocsag_home_vfo.hpp"
 #include "pocsag_scan_list.hpp"
 #include "pocsag_store.hpp"
 #include "radio_session.hpp"
@@ -1433,6 +1435,7 @@ void fm_preset_offer(uint32_t freq_hz, float level_dbfs) {
   }
 }
 static uint32_t pocsag_config_frequency_hz = kPocsagFallbackHz;
+static orcsdr::pocsag::HomeVfo pocsag_home_vfo;
 static std::atomic<uint16_t> pocsag_baud_bps{0};  // 0 = AUTO
 static std::atomic<uint8_t> pocsag_polarity_mode{0};  // 0=AUTO,1=NORMAL,2=INVERTED
 // Set whenever RTL_POCSAG_SET_BAUD/_SET_POLARITY changes either atomic above;
@@ -1903,7 +1906,7 @@ std::atomic<uint8_t> rtl_live_volume{kRtlVolumeDefault};
 std::atomic<bool> rtl_audio_user_enabled{true};
 std::atomic<bool> rtl_audio_enabled{false};
 // Digital Voice owns the speaker while its audio service runs: the analogue NFM demod audio of a digital channel is noise.
-std::atomic<bool> g_dv_audio_exclusive{false};
+orcsdr::DemodAudioGate g_demod_audio_gate([] { rtl_audio_play_count = 0; });   // voice never inherits a demod part-batch
 // Set while a receiver app (Digital Voice, ACARS, AIS) performs its OWN tune or release. Anything else that retunes the receiver
 // while Digital Voice listens in the background (Home tuning, a band change) ends that listening first, the way changing the
 // frequency ends a P25 call.
@@ -6218,6 +6221,7 @@ void draw_pocsag_dashboard(bool static_panel) {
   pocsag_dashboard_settings.frequency_hz = pocsag_config_frequency_hz;
   pocsag_dashboard_settings.min_frequency_hz = kRtlBrowseMinHz;
   pocsag_dashboard_settings.max_frequency_hz = kRtlBrowseMaxHz;
+  pocsag_dashboard_settings.home_vfo_frequency_hz = pocsag_home_vfo.frequency_hz();
   pocsag_dashboard_settings.baud_bps = pocsag_baud_bps.load(std::memory_order_relaxed);
   pocsag_dashboard_settings.polarity_mode = pocsag_polarity_mode.load(std::memory_order_relaxed);
   publish_pocsag_snapshot(millis());
@@ -6741,6 +6745,21 @@ void service_headphone_speaker_route() {
   }
 }
 
+// Leaves every band's receiver view except `keep`'s own.
+void leave_band_views(RtlBand keep) {
+  if (keep != RtlBand::fm) orcsdr::fm::leave();
+  if (keep != RtlBand::am) orcsdr::am::leave();
+  if (keep != RtlBand::shortwave) orcsdr::shortwave::leave();
+  if (keep != RtlBand::airband) orcsdr::airband::leave();
+  if (keep != RtlBand::cb) {
+    orcsdr::cb::leave();
+    cb_scanner.stop();
+  }
+  if (keep != RtlBand::adsb) orcsdr::adsb::leave();
+  if (keep != RtlBand::pocsag) orcsdr::pocsag::leave();
+  if (keep != RtlBand::lora) orcsdr::lora::leave();
+}
+
 void draw_sdr_screen(RtlBand band, uint32_t frequency_hz, uint8_t volume) {
   // Home is the common receiver workspace until a band has its own dashboard.
   // Dedicated dashboards (including Airband) never fall through to legacy Browse UI.
@@ -6763,17 +6782,7 @@ void draw_sdr_screen(RtlBand band, uint32_t frequency_hz, uint8_t volume) {
   orcsdr::digital_voice_app::close();
   orcsdr::dead_air_app::close();
   orcsdr::settings::leave();
-  if (band != RtlBand::fm) orcsdr::fm::leave();
-  if (band != RtlBand::am) orcsdr::am::leave();
-  if (band != RtlBand::shortwave) orcsdr::shortwave::leave();
-  if (band != RtlBand::airband) orcsdr::airband::leave();
-  if (band != RtlBand::cb) {
-    orcsdr::cb::leave();
-    cb_scanner.stop();
-  }
-  if (band != RtlBand::adsb) orcsdr::adsb::leave();
-  if (band != RtlBand::pocsag) orcsdr::pocsag::leave();
-  if (band != RtlBand::lora) orcsdr::lora::leave();
+  leave_band_views(band);
   if (band == RtlBand::adsb) {
     draw_adsb_dashboard(true);
     orcsdr::screens::finish_transition();
@@ -7264,11 +7273,12 @@ int16_t shape_audio_sample(float demodulated, float base_scale) {
 
 // Every producer except the Digital Voice vocoder goes through this gate (DSP demod, visualizer, P25, tones).
 void queue_audio_samples(int16_t* audio, size_t audio_count) {
-  if (g_dv_audio_exclusive.load(std::memory_order_acquire)) {
+  if (!g_demod_audio_gate.enter()) {
     orcsdr::dv_voice_service::note_nfm_blocked();
     return;
   }
   queue_audio_samples_unfiltered(audio, audio_count);
+  g_demod_audio_gate.leave();
 }
 
 // Audio written by the demodulators. A 2.56 MS/s stream is demodulated at 256 kS/s, so its audio is 51.2 kHz: bring it to
@@ -13315,6 +13325,7 @@ void open_digital_voice_dashboard() {
   orcsdr::sstv_app::close();
   orcsdr::acars_app::close();
   orcsdr::ais_app::close();
+  leave_band_views(RtlBand::p25);   // Digital Voice is the P25 band's screen: no other band view stays behind it
   orcsdr::digital_voice_app::Hooks app = {};
   // Shared header chrome for this dashboard: the Orc badge and the dashboard name (as every other dashboard shows), then the controls.
   app.header_controls = [] {
@@ -13326,16 +13337,21 @@ void open_digital_voice_dashboard() {
   app.go_home = [] { show_home(); };
   app.now_ms = [] { return static_cast<uint32_t>(millis()); };
   // Voice audio: speech leaves only through the existing speaker sink; the user's sound switch stays the master mute.
-  app.audio_out = [](const int16_t* pcm, size_t n) { queue_audio_samples_unfiltered(const_cast<int16_t*>(pcm), n); };
+  app.audio_out = [](const int16_t* pcm, size_t n) {
+    if (g_demod_audio_gate.owned()) queue_audio_samples_unfiltered(const_cast<int16_t*>(pcm), n);   // never beside a demodulator
+  };
 #if ORCSDR_NXDN_BENCH_VOICE
   app.discard_speaker_audio = [] {
+    if (!g_demod_audio_gate.owned()) return;   // nothing of ours is in the batch yet
     rtl_audio_play_count = 0;
     M5.Speaker.stop(0);   // voice owns channel 0; samples already in the I2S DMA queue (up to about 43 ms) still play
   };
 #endif
   app.audio_allowed = [] { return rtl_audio_user_enabled.load(std::memory_order_acquire); };
   app.audio_path_ready = [] { return rtl_audio_enabled.load(std::memory_order_acquire) && rtl_device_ready(); };
-  app.audio_exclusive = [](bool on) { g_dv_audio_exclusive.store(on, std::memory_order_release); };
+  app.audio_exclusive = [](bool on) {
+    if (!g_demod_audio_gate.set(on, [] { delay(1); })) Serial.println("RTL_AUDIO_GATE writer_still_inside=1");
+  };
   const orcsdr::acars_receiver::Hooks shared = acars_receiver_hooks();   // the one receiver owner's tune / release rules
   app.tune = shared.tune;
   app.release = shared.release;
@@ -13577,6 +13593,10 @@ const orcsdr::sstv_diag::Hooks kSstvDiagHooks = {
     [](char* out, size_t size) { orcsdr::sstv_app::tune_summary(out, size); }};
 void open_dashboard(orcsdr::dashboards::Id id) {
   using Id = orcsdr::dashboards::Id;
+  if (id == Id::pocsag && orcsdr::screens::status().active == orcsdr::screens::Id::home &&
+      home_full_range()) {
+    pocsag_home_vfo.capture(rtl_ui_frequency_hz, kRtlBrowseMinHz, kRtlBrowseMaxHz);
+  }
   if (id == Id::p25) id = Id::digital_voice;   // P25 lives in Digital Voice (the old standalone screen is gone): the Home tile and a saved last dashboard land there
   if (id != Id::settings && orcsdr::settings::active()) close_global_settings();
   // Settings opened from AIS keeps AIS (and its receiver) alive, as the header Settings button does, so closing
@@ -13681,6 +13701,12 @@ void open_dashboard(orcsdr::dashboards::Id id) {
     queue_local_rtl_listen(band, frequency);
   }
   draw_sdr_screen(band, frequency, rtl_live_volume.load(std::memory_order_acquire));
+  if (id == Id::pocsag) {
+    // Paint the dashboard before committing this shortcut to flash.
+    pocsag_home_vfo.save_if_changed([](uint32_t hz) {
+      return preferences.putUInt("pg_vfo", hz);
+    });
+  }
 }
 
 // Band-aware receiver gain, shared by Home and the RTL_GAIN serial command.
@@ -14503,6 +14529,7 @@ static constexpr orcsdr::session_journal::Hooks kSessionJournalHooks{
 
 __attribute__((noinline)) void load_state() {  // 576-byte frame; kept out of setup_boot_to_home(): main-task stack
   preferences.begin("orclink", false);
+  pocsag_home_vfo.load(preferences.getUInt("pg_vfo", 0));
   orcsdr::map_screen::load(preferences);
   orcsdr::time_service::initialize(preferences.getBool("rtc_est", false));
   orcsdr::time_service::load_config(preferences);
@@ -17229,6 +17256,7 @@ __attribute__((noinline)) bool ui_doc_render(const char* screen_id, bool demo) {
     pocsag_dashboard_settings.frequency_hz = pocsag_config_frequency_hz;
     pocsag_dashboard_settings.min_frequency_hz = kRtlBrowseMinHz;
     pocsag_dashboard_settings.max_frequency_hz = kRtlBrowseMaxHz;
+    pocsag_dashboard_settings.home_vfo_frequency_hz = pocsag_home_vfo.frequency_hz();
     pocsag_dashboard_settings.baud_bps = pocsag_baud_bps.load(std::memory_order_relaxed);
     pocsag_dashboard_settings.polarity_mode = pocsag_polarity_mode.load(std::memory_order_relaxed);
     publish_pocsag_snapshot(millis());

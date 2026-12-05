@@ -74,8 +74,9 @@ int main(int argc,char** argv){
     Replay r(m);orc_vocoder_reset(&r.vocoder);std::srand(1);
     if(same_file(argv[2],argv[3])||same_file(argv[2],argv[4])||same_file(argv[3],argv[4]))return 2;
     auto* in=std::fopen(argv[2],"rb");
+    if(!in)return 2;                         // before any output is created or emptied
     r.params=std::fopen(argv[3],"wb");r.pcm=std::fopen(argv[4],"wb");
-    if(!in||!r.params||!r.pcm)return 2;
+    if(!r.params||!r.pcm)return 2;
     Frontend front(m);
     CompactFrontend half(m,m==Mode::nxdn48?24000:48000);
     orcsdr::dv::Decimator2 dec;

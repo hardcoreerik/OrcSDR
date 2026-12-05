@@ -145,8 +145,17 @@ float Frontend::filter(const IQSample& sample) noexcept {
         now.re += channel_taps_[k] * re[k];
         now.im += channel_taps_[k] * im[k];
     }
-    const float dot = now.re * previous_.re + now.im * previous_.im;
-    const float cross = now.im * previous_.re - now.re * previous_.im;
+    float dot = now.re * previous_.re + now.im * previous_.im;
+    float cross = now.im * previous_.re - now.re * previous_.im;
+    if (std::abs(dot) + std::abs(cross) < 1.0e-30F) { // products of very small samples vanish: use unit-sized copies
+        const float a = std::max(std::abs(now.re), std::abs(now.im));
+        const float b = std::max(std::abs(previous_.re), std::abs(previous_.im));
+        if (a > 0.0F && b > 0.0F) {
+            const float re = now.re / a, im = now.im / a, was_re = previous_.re / b, was_im = previous_.im / b;
+            dot = re * was_re + im * was_im;
+            cross = im * was_re - re * was_im;
+        }
+    }
     previous_ = now;
     float hz = std::atan2(cross, dot) * kHzPerRadian;
     if (!std::isfinite(hz)) hz = 0.0F; // products of near-FLT_MAX input

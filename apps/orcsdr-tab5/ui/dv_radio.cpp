@@ -117,7 +117,7 @@ std::atomic<uint64_t> g_us_ysf{0}, g_smp_ysf{0};
 std::atomic<uint64_t> g_us_dstar{0}, g_smp_dstar{0};
 // Which retune samples belong to. A decode can still be running, or queued, when the channel changes: its results must
 // never take the new channel's name.
-//   g_tune_gen   counts accepted retunes (UI task)
+//   g_tune_gen   two per accepted retune (UI task), odd while the new channel is being written
 //   g_stream_*   what the samples now being queued were received under (DSP task, set when it applies the retune)
 //   g_dec_*      what the decoders were last reset for (taken from g_stream_* by whoever resets them)
 std::atomic<uint32_t> g_tune_gen{0};
@@ -863,6 +863,7 @@ bool tune_channel(uint32_t channel_hz) {
   g_settle_until.store(now() + kSettleMs, std::memory_order_release);
   g_epoch.fetch_add(1, std::memory_order_relaxed);
   g_apply_pending.store(true, std::memory_order_release);   // the DSP task resets every decoder before the next block
+  g_tune_gen.fetch_add(1, std::memory_order_acq_rel);   // last: blocks may be admitted again
   return true;
 }
 
@@ -940,8 +941,11 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
   }
   const uint32_t t0 = micros32();
   const uint32_t t = now();
+  const uint32_t tune = g_tune_gen.load(std::memory_order_acquire);   // the retune this block is admitted under, and no later one
+  if (tune & 1u) { g_settle_skipped.fetch_add(1, std::memory_order_relaxed); return; }   // a retune is being written
   const bool retune_pending = g_apply_pending.load(std::memory_order_acquire);   // before the settle time: see below
-  if (g_channel_hz.load(std::memory_order_relaxed) == 0) return;        // no channel asked for yet
+  const uint32_t channel_hz = g_channel_hz.load(std::memory_order_acquire);
+  if (channel_hz == 0) return;                                           // no channel asked for yet
   if (static_cast<int32_t>(t - g_settle_until.load(std::memory_order_acquire)) < 0) {
     g_settle_skipped.fetch_add(1, std::memory_order_relaxed);
     return;
@@ -949,6 +953,11 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
   const uint32_t last = g_last_block_ms.load(std::memory_order_relaxed);
   // A retune that arrives after this block passed the settle check is not taken now: this block predates it.
   bool reset = retune_pending && g_apply_pending.exchange(false, std::memory_order_acq_rel);
+  if (g_tune_gen.load(std::memory_order_acquire) != tune) {   // retuned during admission: the flag just taken may be the newer one
+    if (reset) g_apply_pending.store(true, std::memory_order_release);
+    g_settle_skipped.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
   const bool retuned = reset;
   const bool gap = !reset && last != 0 && t - last > kGapResetMs;
   if (g_hooks.lost_samples && !from_replay) {
@@ -977,8 +986,8 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
     if (!g_apply_pending.load()) g_epoch.fetch_add(1, std::memory_order_relaxed);
     g_stream_seq.fetch_add(1, std::memory_order_acq_rel);
     if (retuned) {                             // samples queued from here on belong to the new channel
-      g_stream_tune.store(g_tune_gen.load(std::memory_order_acquire), std::memory_order_release);
-      g_stream_channel.store(g_channel_hz.load(std::memory_order_relaxed), std::memory_order_relaxed);
+      g_stream_tune.store(tune, std::memory_order_release);   // a later retune makes this block's results stale
+      g_stream_channel.store(channel_hz, std::memory_order_relaxed);
     }
     g_stream_epoch.store(g_epoch.load(std::memory_order_relaxed), std::memory_order_relaxed);
     request_decoder_reset();
@@ -987,7 +996,7 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
   if (reset || gap) g_iq.reset();
   g_last_block_ms.store(t, std::memory_order_release);
   if (!from_replay) g_iq.feed(cu8, bytes);
-  if (!from_replay && g_hooks.raw_iq_tap) g_hooks.raw_iq_tap(cu8, bytes, g_epoch.load(std::memory_order_relaxed), g_channel_hz.load(std::memory_order_relaxed));
+  if (!from_replay && g_hooks.raw_iq_tap) g_hooks.raw_iq_tap(cu8, bytes, g_epoch.load(std::memory_order_relaxed), channel_hz);
   g_blocks.fetch_add(1, std::memory_order_relaxed);
   const size_t pairs_total = bytes / 2;
   g_samples.fetch_add(pairs_total, std::memory_order_relaxed);
@@ -1045,6 +1054,7 @@ bool begin_replay(uint32_t channel_hz) {
   g_settle_until.store(now(), std::memory_order_release);           // a file has no settle time
   g_epoch.fetch_add(1, std::memory_order_relaxed);
   g_apply_pending.store(true, std::memory_order_release);
+  g_tune_gen.fetch_add(1, std::memory_order_acq_rel);
   return true;
 }
 

@@ -6,7 +6,7 @@
 #include <vector>
 
 constexpr uint16_t TFT_BLACK = 0x0000, TFT_WHITE = 0xffff, TFT_DARKGREY = 0x7bef, TFT_LIGHTGREY = 0xd69a,
-                   TFT_DARKGREEN = 0x03e0, TFT_DARKCYAN = 0x03ef;
+                   TFT_NAVY = 0x000f, TFT_RED = 0xf800, TFT_DARKGREEN = 0x03e0, TFT_DARKCYAN = 0x03ef;
 enum textdatum_t { middle_left, middle_center, middle_right };
 namespace fonts { struct Font {}; inline Font DejaVu18, DejaVu24, DejaVu40; }
 
@@ -48,6 +48,8 @@ class LovyanGFX {
   void setTextSize(int) {}
   void setTextDatum(textdatum_t) {}
   void setTextColor(uint16_t) {}
+  void setTextColor(uint16_t, uint16_t) {}
+  void clearScrollRect() {}
   int textWidth(const char* s) { return static_cast<int>(std::strlen(s)) * 10; }
   void drawString(const char* s, int x, int y) {
     host::texts.push_back(s);

@@ -99,6 +99,33 @@ void test_48(){
     g.reset();
     for(unsigned i=0;i<4;++i)CHECK(g.consume(part(i,i*192+(i>=2?192:0),message(false))).count==0);
 }
+// NXDN48 carries its messages four SACCH parts at a time.
+Output batch48(Gate& g,unsigned first_frame,const Payload& m){
+    for(unsigned i=0;i<3;++i)CHECK(!g.consume(part(i,(first_frame+i)*192,m)).ended);
+    return g.consume(part(3,(first_frame+3)*192,m));
+}
+void test_48_ends(){
+    Gate g;
+    const auto call=message(false);
+    const auto open=batch48(g,0,call);
+    CHECK(open.count==16);
+    // A matching release closes the call and leaves released speech alone.
+    auto out=batch48(g,4,message(false,0,8));
+    CHECK(out.ended&&out.count==0&&out.fence_epoch==open.fence_epoch);
+    CHECK(out.call.privacy==Privacy::unknown&&g.stats().ends==1);
+    out=batch48(g,20,call);
+    CHECK(out.count==16&&out.fence_epoch==open.fence_epoch&&out.call_epoch!=open.call_epoch);
+    // One naming another unit is not a release: it revokes.
+    auto other=message(false,0,8);other[4]^=1;
+    CHECK(batch48(g,24,other).fence_epoch!=open.fence_epoch&&g.stats().ends==1);
+    // A new batch cutting a part-filled one short revokes what had been released, then decodes normally.
+    g.reset();
+    const auto before=batch48(g,0,call);
+    g.consume(part(0,4*192,call));g.consume(part(1,5*192,call));
+    CHECK(g.consume(part(0,6*192,call)).fence_epoch!=before.fence_epoch);
+    for(unsigned i=1;i<3;++i)g.consume(part(i,(6+i)*192,call));
+    CHECK(g.consume(part(3,9*192,call)).count==16);
+}
 void test_96(){
     Gate g;
     begin96(g);
@@ -226,7 +253,7 @@ void test_adapter(){
 }
 } // namespace
 int main(){
-    test_facch();test_48();test_96();test_control_mutations();test_release();test_adapter();
+    test_facch();test_48();test_48_ends();test_96();test_control_mutations();test_release();test_adapter();
     std::puts("PASS synthetic FACCH1, all 144 single-bit channel errors, clear-call bracketing, negative gate cases and production adapter");
     return 0;
 }

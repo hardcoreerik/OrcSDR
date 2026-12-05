@@ -63,6 +63,7 @@ private:
     void clear_call() noexcept;
     void refuse(const Call& next) noexcept;
     bool releases_call(const Payload& message) const noexcept;
+    void end_call(Output& out) noexcept;
     bool have_ = false, rate96_ = false, prev_voice96_ = false;
     uint64_t prev_ = 0;
     uint32_t epoch_ = 0, call_epoch_ = 0, fence_epoch_ = 0;

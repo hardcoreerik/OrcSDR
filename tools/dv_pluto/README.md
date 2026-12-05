@@ -82,15 +82,16 @@ call: 270 voice frames decoded on the Tab5, 0 errors.
 
 ## Limits
 
-- **D-STAR and YSF are not decodable on the tablet yet.** OrcSDR has their header/FICH parsers for hard bits and a host-only YSF IQ front end
-  ([results and limits](../../components/orcsdr_digital_voice_rx/README.md#ysf-c4fm-front-end-host-only)), but no D-STAR front end and no dashboard wiring.
+- **D-STAR and YSF on the Tab5 are proven over a cable only** ([receivers and limits](../../components/orcsdr_digital_voice_rx/README.md)). YSF voice is V/D mode 2 (DN)
+  only, neither mode is part of automatic detection, and neither has been proven with a live radio.
 - **P25 shows corrected bit errors on a clean signal** (about 0.5 per voice frame), and one LDU or so can be missed. The same waveform slices with no
   symbol errors in an ideal slicer, and the wrong bits seen were outer symbols read as inner ones, so the receiver's C4FM timing or level loop is the
   likely cause. Not fixed here.
 - The D-STAR header encoder here follows the same reading of the standard as OrcSDR's parser, so their agreement is not proof of on-air
   compatibility. D-STAR polarity follows OP25 (`--invert` if a real radio disagrees). No commercial radio has received any of these.
 - **NXDN is not covered by `dv_modes.py`** (OP25 has no NXDN transmitter); see the NXDN bench below.
-- D-STAR and P25 have not been transmitted. YSF has had one cabled run, into a PC dongle and decoded on the PC (2026-12-03, 120 of 120 FICH):
+- Earlier history (2026-12-03, before the Tab5 wiring): neither mode was on the tablet, and the one cabled YSF run went into a PC dongle and was
+  decoded on the PC (120 of 120 FICH):
   [details](../../components/orcsdr_digital_voice_rx/README.md#first-cabled-run-2026-12-03).
 - On the development PC the system-wide `rtlsdr.dll` does not tune the Blog V4L (the capture is silent, with no error beyond one PLL warning). The
   lab copy in `C:\Tools\esp-rtl-sdr-lab\v4l-driver-1.4.0\x64` does.

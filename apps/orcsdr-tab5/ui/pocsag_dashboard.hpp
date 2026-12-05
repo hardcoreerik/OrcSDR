@@ -20,6 +20,7 @@ struct Settings {
   // Range the frequency editor accepts (the receiver's tuning range); 0 = not set.
   uint32_t min_frequency_hz = 0;
   uint32_t max_frequency_hz = 0;
+  uint32_t home_vfo_frequency_hz = 0;  // Last valid Home dial used before opening POCSAG.
 };
 
 // Matches the LIVE view's visible row count (draw_live() shows at most 12);

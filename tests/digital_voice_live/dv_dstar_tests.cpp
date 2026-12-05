@@ -9,6 +9,7 @@
 #include "dv_voice_service.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -28,7 +29,7 @@ using namespace orcsdr;
 
 namespace {
 constexpr size_t kFrames = 70;
-uint32_t g_now = 5000;
+std::atomic<uint32_t> g_now{5000};                    // a hand-started decode worker reads it too
 size_t g_speaker = 0;
 uint32_t nowf() { return g_now; }
 bool ready() { return true; }
@@ -234,6 +235,37 @@ void test_retune_leaves_old_results_behind(const Fixture& f, bool retune) {
   dv_radio::stop();
 }
 
+// A retune that lands while a block is being admitted: that block was received under the channel before it. The
+// lost-samples hook runs inside admission, so it places the retune there deterministically.
+bool g_retune_in_admission = false;
+void test_retune_during_admission(const Fixture& f) {
+  dv_radio::Hooks h = radio_hooks();
+  h.lost_samples = []() -> uint64_t {
+    if (g_retune_in_admission) {
+      g_retune_in_admission = false;
+      REQUIRE(dv_radio::tune_channel(917000000u));
+    }
+    return 0;
+  };
+  dv_radio::install(h);
+  REQUIRE(dv_radio::start());
+  dv_radio::set_protocol_mask(dv_radio::kMaskDstar);
+  REQUIRE(dv_radio::tune_channel(916000000u));
+  g_now += 700;                                             // settled on 916
+  g_retune_in_admission = true;
+  dv_radio::offer_iq(f.cu8.data(), f.cu8.size(), 240000);   // the whole call in the one block that was admitted
+  REQUIRE(!g_retune_in_admission);
+  dv_radio::Event e;
+  REQUIRE(!dv_radio::pop_event(&e));
+  REQUIRE(dv_radio::status().verified_ms == 0 && !dv_radio::status().candidate);
+  g_now += 700;                                             // the new channel's own block reports as itself
+  dv_radio::offer_iq(f.cu8.data(), f.cu8.size(), 240000);
+  unsigned events = 0;
+  while (dv_radio::pop_event(&e)) { ++events; REQUIRE(e.frequency_hz == 917000000u && e.epoch == dv_radio::status().epoch); }
+  REQUIRE(events > 0);
+  dv_radio::stop();
+}
+
 void test_scanner_holds_for_unverified_voice() {
   dv::Scanner s;
   const uint32_t plan[] = {460000000u, 461000000u};
@@ -292,6 +324,7 @@ int main() {
   test_scanner_holds_for_unverified_voice();
   test_retune_leaves_old_results_behind(f, false);
   test_retune_leaves_old_results_behind(f, true);
+  test_retune_during_admission(f);
   test_speaker(f);
   std::puts("D-STAR receiver wiring tests passed");
   return 0;

@@ -64,6 +64,9 @@ int main(int argc, char** argv) {
     dv_ysf::VoiceMsg vm;
     while (dv_ysf::pop_voice(&vm)) {}
   }
+  const bool read_failed = std::ferror(f) != 0;
+  std::fclose(f);
+  if (read_failed) { std::puts("reading the capture failed"); return 3; }
   if (bits) {
     const bool failed = std::ferror(bits) != 0;
     if (std::fclose(bits) != 0 || failed) { std::puts("cannot write the bits file"); return 3; }

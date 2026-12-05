@@ -108,8 +108,11 @@ int main(int argc, char** argv) {
     }
     if (std::ferror(in)) status = 3;
     std::fclose(in);
-    if (replay.bits && std::fclose(replay.bits) != 0) status = 3;
-    if (replay.voice && std::fclose(replay.voice) != 0) status = 3;
+    for (std::FILE* out : {replay.bits, replay.voice}) {
+        if (!out) continue;
+        const bool failed = std::ferror(out) != 0;
+        if (std::fclose(out) != 0 || failed) status = 3;
+    }
     const auto& s = frontend.stats();
     std::fprintf(stderr,
                  "samples=%llu symbols=%llu acquisitions=%llu losses=%llu inverted=%d carrier_offset_hz=%.0f "

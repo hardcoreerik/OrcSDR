@@ -37,12 +37,13 @@ Default test channel is **915.000 MHz** so any stray leakage stays inside an unl
 python tools/dmr_pluto/dmr_gen.py --frames tools/dmr_pluto/test_frames_18.txt --src 4106008 --dst 6011885 --cc 8 --slot 1 --superframes 8 --out call.npz
 sh tools/dmr_pluto/loopback_test.sh build/dv-voice/dv_voice_replay          # expect EXACT
 # 2. dry run the transmit plan (prints level, SHA, refusals; sends nothing)
-python tools/dmr_pluto/pluto_tx.py call.npz --dry-run --atten-db 60 --physical-pad-db 30
+python tools/dmr_pluto/pluto_tx.py call.npz --chip-fir --dry-run --atten-db 60 --physical-pad-db 30
 # 3. one real conducted call, strong, to prove the chain end to end
-python tools/dmr_pluto/pluto_tx.py call.npz --atten-db 60 --physical-pad-db 30 --wiring "TX1 -> 30 dB pad -> SMA cable -> V4L" --seconds 20 --uri ip:<pluto> --yes-conducted-no-antenna
+python tools/dmr_pluto/pluto_tx.py call.npz --chip-fir --atten-db 60 --physical-pad-db 30 --wiring "TX1 -> 30 dB pad -> SMA cable -> V4L" --seconds 20 --uri ip:<pluto> --yes-conducted-no-antenna
 #    (second terminal, started first)   python tools/dmr_pluto/tab5_loop_test.py --channel-mhz 915.0 --seconds 40 --expect-calls 4
-# 4. only then the ladder
-python tools/dmr_pluto/sweep.py call.npz --wiring "TX1 -> 30 dB pad -> SMA cable -> V4L" --physical-pad-db 30 --ladder 60,66,72,78,84,89 --seconds 30 --uri ip:<pluto> --yes-conducted-no-antenna
+# 4. only then the ladder. sweep.py does not pass --chip-fir, so pluto_tx.py refuses it with this 8-superframe call (over 16 MiB):
+#    until it does, repeat step 3 per attenuation, or give the ladder a call short enough to fit
+#    python tools/dmr_pluto/sweep.py short_call.npz --wiring "TX1 -> 30 dB pad -> SMA cable -> V4L" --physical-pad-db 30 --ladder 60,66,72,78,84,89 --seconds 30 --uri ip:<pluto> --yes-conducted-no-antenna
 ```
 
 ## Long calls: `--chip-fir`
@@ -62,7 +63,9 @@ Tried on the board, neither plays a long call:
 
 `--chip-fir` **plays the whole call** (2026-12-03). It runs the board at 600 kS/s through the AD9361's own FIR (loaded by
 pyadi-iio), where the 6.4 s test clip with a 0.5 s gap is a 16.48 MB repeating buffer, under the limit; the longest cycle that fits is about
-6.9 s. The carrier sits 100 kHz above the LO. Rate and filter are put back afterwards.
+6.9 s. The carrier sits 100 kHz above the LO. `pluto_tx.py` then tries to put the rate and
+filter back. That is best effort: if it fails, it prints `WARNING: rate/filter not restored` and still exits normally, leaving the board at 600 kS/s
+with the FIR on. Look for that warning, and restore the settings by hand or reboot the Pluto.
 
 Cabled run at 40 dB with a 30 dB pad into the COM17 Tab5, one pass (6.6 s): the Tab5 channel level held for the whole call and it counted
 **15 more voice groups and 270 more voice frames, the whole clip, with 0 errors**; no DMA underflows. The level read half that of the

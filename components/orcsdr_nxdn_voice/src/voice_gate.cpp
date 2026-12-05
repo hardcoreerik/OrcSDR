@@ -79,6 +79,14 @@ bool Gate::releases_call(const Payload& m) const noexcept {
            static_cast<uint16_t>((m[3] << 8U) | m[4]) == call_.source &&
            static_cast<uint16_t>((m[5] << 8U) | m[6]) == call_.destination && !m[7] && !m[8] && !m[9];
 }
+// Normal end: unreleased words are dropped, released ones may finish playing. The next transmission starts a new
+// stream, so its discontinuity does not revoke them.
+void Gate::end_call(Output& out) noexcept {
+    clear_call();
+    have_ = false;
+    ++stats_.ends;
+    out.ended = true;
+}
 void Gate::reset() noexcept {
     invalidate();
     have_ = false;
@@ -137,12 +145,7 @@ Output Gate::consume(const Frame& f) noexcept {
             return finish();
         }
         if (releases_call(first)) {
-            // Normal end: unreleased words are dropped, released ones may finish playing. The next transmission
-            // starts a new stream, so its discontinuity does not revoke them.
-            clear_call();
-            have_ = false;
-            ++stats_.ends;
-            out.ended = true;
+            end_call(out);
             return finish();
         }
         const auto next = parse(first.data(), f.rate96);
@@ -188,6 +191,7 @@ Output Gate::consume(const Frame& f) noexcept {
     // NXDN48: a complete descending SACCH superframe is required for every
     // released batch; do not borrow a clear state across the next batch.
     if (f.structure == 3) {
+        if (parts_) invalidate();   // a batch cut short is a broken stream, like any other missing part
         parts_ = held_n_ = 0;
         held_start_ = f.start;
     }
@@ -205,6 +209,12 @@ Output Gate::consume(const Frame& f) noexcept {
     std::array<uint8_t, 9> message{};
     for (unsigned i = 0; i < message.size(); ++i)
         message[i] = static_cast<uint8_t>(value(l3_.data()+8*i, 8));
+    Payload release{};              // the same layer 3 message; the octet SACCH has no room for is zero
+    std::copy(message.begin(), message.end(), release.begin());
+    if (releases_call(release)) {
+        end_call(out);
+        return finish();
+    }
     const auto next = parse(message.data(), false);
     if (next.privacy != Privacy::clear) {
         refuse(next);

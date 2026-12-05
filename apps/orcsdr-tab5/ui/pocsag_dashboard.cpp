@@ -1448,12 +1448,25 @@ bool parse_frequency_mhz(const char* entry, uint32_t minimum_hz, uint32_t maximu
 }
 
 constexpr char kKeypadTitle[] = "ENTER POCSAG FREQUENCY";
+constexpr int kHomeVfoX = 1076, kHomeVfoY = 276, kHomeVfoW = 184, kHomeVfoH = 76;
+
+bool has_home_vfo() {
+  const uint32_t hz = g_settings.home_vfo_frequency_hz;
+  return hz != 0 && hz >= g_settings.min_frequency_hz && hz <= g_settings.max_frequency_hz;
+}
 
 void draw_keypad() {
   char hint[32];
   snprintf(hint, sizeof(hint), "%.3f - %.0f",
            g_settings.min_frequency_hz / 1000000.0, g_settings.max_frequency_hz / 1000000.0);
   freq_keypad::draw(kHeaderH, kBg, kKeypadTitle, hint, "MHz", g_entry);
+  if (has_home_vfo()) {
+    card(kHomeVfoX, kHomeVfoY, kHomeVfoW, kHomeVfoH);
+    text("USE HOME VFO", kHomeVfoX + kHomeVfoW / 2, kHomeVfoY + 23, kCyan, 1, middle_center);
+    char saved[24];
+    snprintf(saved, sizeof(saved), "%.6f MHz", g_settings.home_vfo_frequency_hz / 1000000.0);
+    text(saved, kHomeVfoX + kHomeVfoW / 2, kHomeVfoY + 51, TFT_WHITE, 1, middle_center);
+  }
 }
 
 void redraw() {
@@ -1551,6 +1564,16 @@ Action handle_touch(int32_t x, int32_t y) {
   if (audio_header::home_hit(x, y)) return Action::exit;
   if (audio_header::settings_hit(x, y)) return Action::none;
   if (g_keypad) {
+    if (has_home_vfo() && hit(x, y, kHomeVfoX, kHomeVfoY, kHomeVfoW, kHomeVfoH)) {
+      const auto hz = static_cast<unsigned long>(g_settings.home_vfo_frequency_hz);
+      snprintf(g_entry, sizeof(g_entry), "%lu.%06lu", hz / 1000000ul, hz % 1000000ul);
+      freq_keypad::show_entry(g_entry);  // The shared TUNE action still confirms the retune.
+      if (g_entry_rejected) {
+        freq_keypad::show_title(kKeypadTitle);
+        g_entry_rejected = false;
+      }
+      return Action::none;
+    }
     const auto result = freq_keypad::handle_touch(x, y, g_entry, sizeof(g_entry));
     if (result == freq_keypad::Result::cancelled) {
       g_keypad = false;

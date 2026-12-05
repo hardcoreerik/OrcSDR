@@ -52,14 +52,21 @@ def main():
         print(f'{a.mode}: no modulation found, 0 validated events')
         return 1
     f = f[on[0]:on[-1] + 1]
-    best = None
+    best, failed = None, []
     for polarity in (1, -1):
         for phase in range(SPS):
             bits = to_bits(slice_symbols(polarity * f, a.mode, phase), a.mode)
             run = subprocess.run([a.cli, a.mode], input=bits.tobytes(), capture_output=True)
+            if run.returncode:
+                failed.append(f'phase {phase} polarity {polarity}: exit {run.returncode} {run.stderr.decode().strip()}')
+                continue
             events = run.stdout.decode().splitlines()
             eye = np.mean(np.abs(f[phase::SPS]))
             if best is None or (len(events), eye) > (len(best[0]), best[1]): best = (events, eye, phase, bits, polarity)
+    if failed: print(f'{a.mode}: {len(failed)} of {2 * SPS} trials failed; first: {failed[0]}')
+    if best is None:
+        print(f'{a.mode}: no trial ran, 0 validated events')
+        return 1
     events, _, phase, bits, polarity = best
     print(f'{a.mode}: phase {phase}{", inverted" if polarity < 0 else ""}, {len(events)} validated events')
     for e in events[:3]: print(' ', e)

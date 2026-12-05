@@ -137,9 +137,67 @@ void test_end_of_signal() {
         REQUIRE(got.voice == 50);
     }
 }
+// One frame given to the payload decoder symbol by symbol, as the front end would.
+bool give(ysf::PayloadDecoder& decoder, const Bits& bits, bool matched, ysf::FramePayload& out) {
+    bool done = false;
+    for (std::size_t i = 0; i < bits.size() / 2; ++i) {
+        ysf::FrontendSymbol s{};
+        s.frame_symbol = static_cast<std::uint16_t>(i);
+        s.dibit = static_cast<std::uint8_t>(bits[2 * i] * 2 + bits[2 * i + 1]);
+        s.level = s.dibit == 0 ? 1.0F : s.dibit == 1 ? 3.0F : s.dibit == 2 ? -1.0F : -3.0F;
+        s.sync_matched = matched;
+        done = decoder.push(s, out);
+    }
+    return done;
+}
+// Frames whose sync was missed use up the carried FICH's life just as heard ones do.
+void test_carried_fich_ages_while_coasting() {
+    std::mt19937 gen(41);
+    std::vector<Bits> voice;
+    for (int i = 0; i < 5; ++i) voice.push_back(random_bits(gen, 49));
+    const auto good = vd2_frame(0, "N0CALL    ", voice);
+    auto bad = good;
+    const auto junk = random_bits(gen, 200);
+    std::copy(junk.begin(), junk.end(), bad.begin() + 40);
+    for (int coasted : {0, 3, 4, 7}) {
+        ysf::PayloadDecoder decoder;
+        ysf::FramePayload out{};
+        REQUIRE(give(decoder, good, true, out) && out.fich_valid);
+        for (int n = 0; n < coasted; ++n) REQUIRE(!give(decoder, bad, false, out));
+        unsigned carried = 0;
+        for (int n = 0; n < 8; ++n) carried += give(decoder, bad, true, out);
+        REQUIRE(carried == (coasted < 4 ? 4u - static_cast<unsigned>(coasted) : 0u));
+    }
+}
+// Callsigns stay through a transmission's terminators and never reach the next one.
+void test_callsigns_end_at_terminator() {
+    ysf::FramePayload end{};
+    end.fich_valid = true;
+    end.fich.frame_type = 2;
+    end.data_valid = {true, false};
+    std::memcpy(end.data[0].data(), "ALL       N0CALL    ", 20);
+    ysf::Callsigns calls;
+    ysf::update_callsigns(end, calls);
+    REQUIRE(std::string(calls.source.data()) == "N0CALL    ");
+    ysf::FramePayload again = end;
+    again.data_valid = {false, false};
+    ysf::update_callsigns(again, calls);
+    REQUIRE(std::string(calls.source.data()) == "N0CALL    ");
+    ysf::FramePayload next{};
+    next.fich_valid = true;
+    next.fich.frame_type = 1;
+    next.fich.data_type = 2;
+    next.fich.frame_number = 2;
+    next.data_valid = {true, false};
+    std::memcpy(next.data[0].data(), "RPTDOWN   ", 10);
+    REQUIRE(ysf::update_callsigns(next, calls));
+    REQUIRE(calls.source[0] == 0 && calls.destination[0] == 0 && std::string(calls.downlink.data()) == "RPTDOWN   ");
+}
 } // namespace
 
 int main() {
+    test_carried_fich_ages_while_coasting();
+    test_callsigns_end_at_terminator();
     test_data_channel();
     test_voice_block();
     test_from_iq(1000.0);

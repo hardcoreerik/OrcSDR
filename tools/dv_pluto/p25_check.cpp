@@ -2,6 +2,8 @@
 // the decoded speech as 8 kHz s16. usage: p25_check <baseband.cf32> <speech.s16>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include <cstdio>
+#include <filesystem>
+#include <system_error>
 #include <vector>
 #include "p25_decoder_core.hpp"
 #include "p25_voice.hpp"
@@ -12,9 +14,12 @@ static bool sink(const p25::VoiceFrame& f, void*) { g_frames.push_back(f); retur
 
 int main(int argc, char** argv) {
   if (argc != 3) { std::fprintf(stderr, "usage: %s baseband.cf32 speech.s16\n", argv[0]); return 2; }
+  std::error_code ec;
+  if (std::filesystem::equivalent(argv[1], argv[2], ec)) { std::fprintf(stderr, "the speech file is the baseband: refused\n"); return 2; }
   FILE* in = std::fopen(argv[1], "rb");
+  if (!in) { std::fprintf(stderr, "cannot read %s\n", argv[1]); return 2; }
   FILE* out = std::fopen(argv[2], "wb");
-  if (!in || !out) { std::fprintf(stderr, "cannot open\n"); return 2; }
+  if (!out) { std::fprintf(stderr, "cannot write %s\n", argv[2]); std::fclose(in); return 2; }
   p25::reset(0);
   p25::set_modulation(p25::Modulation::c4fm);   // the baseband is C4FM: auto detection would swallow the first speech
   orcsdr::p25voice::Decoder voice;

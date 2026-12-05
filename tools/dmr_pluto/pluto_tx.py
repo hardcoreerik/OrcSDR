@@ -6,8 +6,9 @@ operator states, on the command line, exactly what is between TX1 and the receiv
   --dry-run                       build the buffer, print the plan and the expected level, transmit nothing (needs no Pluto, no iio)
   real run (needs all of):        --wiring "TX1 -> 30 dB pad -> SMA cable -> V4L"  --physical-pad-db 30  --atten-db 60  --seconds 30
                                   --yes-conducted-no-antenna
-  --once                          stream the call exactly once. Required when the buffer is over 16 MiB (about 1.7 s): the board plays
-                                  only the start of a longer repeating buffer.
+  --once                          stream the call exactly once instead of repeating a buffer. It has not played a long call on the board
+                                  yet: for a call over 16 MiB (about 1.7 s; a longer repeating buffer is refused) use --chip-fir or a
+                                  shorter call.
   --chip-fir                      run the board at 600 kS/s through the AD9361's own FIR, so a repeating buffer holds about 6.9 s.
                                   Offset defaults to 100 kHz and the gap to 0.5 s. The rate and filter are put back afterwards.
 
