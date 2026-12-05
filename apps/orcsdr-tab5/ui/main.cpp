@@ -11630,11 +11630,8 @@ const orcsdr::settings::State& global_settings_state() {
   state.has_user_presets = fm_preset_count > 0 || orcsdr::am::preset_count() > 0;
   if (rf_db_status_text[0]) {
     strlcpy(state.db_status, rf_db_status_text, sizeof(state.db_status));
-  } else if (orcsdr::rf_db::is_ready()) {
-    snprintf(state.db_status, sizeof(state.db_status), "FCC DB: %u rec",
-             static_cast<unsigned>(orcsdr::rf_db::builtin_record_count()));
   } else {
-    strlcpy(state.db_status, "FCC DB: embedded ready", sizeof(state.db_status));
+    state.db_status[0] = '\0';
   }
   const auto ip_location = orcsdr::location_estimate::state();
   state.ip_location_busy = ip_location.busy; state.ip_location_ready = ip_location.ready;
@@ -12036,6 +12033,8 @@ bool persist_receiver_area(uint8_t state_fips, uint32_t county_fips, const char*
   return ok;
 }
 
+bool apply_area_autopop(bool overwrite_confirmed, char* summary, size_t summary_size);
+
 void sync_area_from_coords(int32_t lat_e7, int32_t lon_e7, bool force) {
   const auto cur = orcsdr::receiver_location::snapshot();
   if (!force && cur.state_fips != 0) return;
@@ -12043,6 +12042,7 @@ void sync_area_from_coords(int32_t lat_e7, int32_t lon_e7, bool force) {
   orcsdr::rf_db::AreaInfo area{};
   if (orcsdr::rf_db::nearest_county(lat_e7, lon_e7, &area)) {
     (void)persist_receiver_area(area.state_fips, area.county_fips, area.label, cur.autopop_done);
+    if (force) (void)apply_area_autopop(false, nullptr, 0);
   }
 }
 
@@ -12092,13 +12092,18 @@ bool apply_area_autopop(bool overwrite_confirmed, char* summary, size_t summary_
     pocsag_config_frequency_hz = res.pocsag_hz[0];
   }
   (void)persist_receiver_area(loc.state_fips, loc.county_fips, loc.area_label, true);
-  snprintf(rf_db_status_text, sizeof(rf_db_status_text),
-           "FM:%u AM:%u PG:%u PS-CAND:%u%s",
-           res.fm_applied ? res.fm_count : 0u,
-           res.am_applied ? res.am_count : 0u,
-           res.pocsag_applied ? res.pocsag_count : 0u,
-           res.ps_candidate_count,
-           (res.fm_skipped_user || res.am_skipped_user) ? " (kept user)" : "");
+  if (res.fm_applied || res.am_applied || res.pocsag_applied) {
+    snprintf(rf_db_status_text, sizeof(rf_db_status_text),
+             "Saved %.18s (FM:%u AM:%u PG:%u)",
+             loc.area_label[0] ? loc.area_label : "area",
+             res.fm_applied ? res.fm_count : 0u,
+             res.am_applied ? res.am_count : 0u,
+             res.pocsag_applied ? res.pocsag_count : 0u);
+  } else {
+    snprintf(rf_db_status_text, sizeof(rf_db_status_text),
+             "Saved %.24s - local DB updated",
+             loc.area_label[0] ? loc.area_label : "area");
+  }
   if (summary && summary_size > 0) strlcpy(summary, rf_db_status_text, summary_size);
   return true;
 }
@@ -14222,10 +14227,12 @@ void handle_global_settings_action(const orcsdr::settings::Action& action) {
       break;
     }
     case orcsdr::settings::ActionKind::location_ip_lookup:
+      rf_db_status_text[0] = '\0';
       (void)orcsdr::location_estimate::request(wifi_connected);
       update_global_settings();
       break;
     case orcsdr::settings::ActionKind::location_query_lookup: {
+      rf_db_status_text[0] = '\0';
       char query[64]{};
       if (orcsdr::settings::take_location_query(query, sizeof(query)))
         (void)orcsdr::location_estimate::request(query, wifi_connected);
@@ -14258,6 +14265,7 @@ void handle_global_settings_action(const orcsdr::settings::Action& action) {
       } else {
         (void)persist_receiver_area(st_fips, co_fips, "", false);
       }
+      (void)apply_area_autopop(false, nullptr, 0);
       update_global_settings();
       break;
     }

@@ -96,6 +96,16 @@ void button(const char* label, int x, int y, int w, int h, uint16_t fill) {
   M5.Display.drawString(label, x + w / 2, y + h / 2);
 }
 
+void sized_button(const char* label, int x, int y, int w, int h, uint16_t fill, uint8_t text_size) {
+  orcsdr::focus_nav::note(x, y, w, h);
+  M5.Display.fillRoundRect(x, y, w, h, 8, fill);
+  M5.Display.drawRoundRect(x, y, w, h, 8, TFT_LIGHTGREY);
+  M5.Display.setTextDatum(middle_center);
+  M5.Display.setTextSize(text_size);
+  M5.Display.setTextColor(TFT_WHITE, fill);
+  M5.Display.drawString(label, x + w / 2, y + h / 2);
+}
+
 void value_row(const char* label, const char* value, int y,
                uint16_t color = TFT_WHITE) {
   text(label, 330, y, kMuted, 2);
@@ -268,13 +278,17 @@ void draw_firmware_updates() {
   }
 }
 
-static bool g_autopop_armed = false;
 static uint8_t g_area_edit = 0;  // 0=none, 1=state, 2=county
 static int g_area_page = 0;
 static uint8_t g_area_pick_state = 0;
 static char g_area_pick_abbr[3]{};
 
-bool g_autopop_armed_flag() { return g_autopop_armed; }
+bool location_has_unapplied_lookup() {
+  return g_state.ip_location_ready &&
+         (!g_state.location_configured ||
+          g_state.latitude_e7 != g_state.ip_latitude_e7 ||
+          g_state.longitude_e7 != g_state.ip_longitude_e7);
+}
 
 void draw_area_editor() {
   M5.Display.fillRect(kRailW, kHeaderH, 1280 - kRailW, 720 - kHeaderH, kBg);
@@ -396,23 +410,30 @@ void draw_location() {
     std::memcpy(pack_summary,pack,prefix);
     std::memcpy(pack_summary+prefix,"...",4);
   } else std::snprintf(pack_summary,sizeof(pack_summary),"%s",pack);
-  value_row("MAP PACK", pack_summary, 416);
-  value_row("RF GAIN", "AUTO (READ ONLY)", 448, kMuted);
-  text("AREA (US)", 330, 486, kMuted, 2, middle_left);
-  text(g_state.area_label[0] ? g_state.area_label : "NOT SET", 944, 486,
-       g_state.area_label[0] ? TFT_WHITE : TFT_ORANGE, 2, middle_right);
-  button("PICK US AREA", 960, 468, 258, 36, TFT_DARKCYAN);
-  button(g_state.ip_location_busy ? "LOOKING UP..." : "ZIP / ADDRESS", 330, 520, 220, 44,
-         g_state.ip_location_busy ? TFT_DARKGREY : TFT_DARKCYAN);
-  button("IP AREA", 562, 520, 140, 44,
-         g_state.ip_location_busy ? TFT_DARKGREY : TFT_NAVY);
-  if (g_state.ip_location_ready) button("USE RESULT", 714, 520, 170, 44, TFT_DARKGREEN);
-  button(g_autopop_armed_flag() ? "CONFIRM OVERWRITE" : "REFRESH DB PRESETS",
-         896, 520, 322, 44, g_autopop_armed_flag() ? TFT_ORANGE : TFT_DARKGREEN);
-  if (g_state.db_status[0]) text(g_state.db_status, 330, 588, kGreen, 2, middle_left);
-  else if (g_state.ip_location_message[0]) text(g_state.ip_location_message, 330, 588, kMuted, 2, middle_left);
-  text("Address search data (c) OpenStreetMap contributors", 330, 648, kMuted, 2);
-  text("RF DB: FCC ULS/LMS (Public Domain, 17 USC 105) | US Census 2020", 330, 680, kMuted, 2);
+  value_row("MAP PACK", pack_summary, 418);
+  value_row("DATABASE AREA", g_state.area_label[0] ? g_state.area_label : "NOT SET", 456,
+            g_state.area_label[0] ? TFT_WHITE : TFT_ORANGE);
+  sized_button(g_state.ip_location_busy ? "LOOKING UP..." : "ZIP / ADDRESS",
+               330, 496, 286, 50, g_state.ip_location_busy ? TFT_DARKGREY : TFT_DARKCYAN, 2);
+  sized_button("IP LOCATION", 631, 496, 286, 50,
+               g_state.ip_location_busy ? TFT_DARKGREY : TFT_NAVY, 2);
+  sized_button("PICK US AREA", 932, 496, 286, 50, TFT_DARKCYAN, 2);
+  if (location_has_unapplied_lookup()) {
+    char apply_lbl[48];
+    if (g_state.ip_location_label[0])
+      snprintf(apply_lbl, sizeof(apply_lbl), "APPLY: %.34s", g_state.ip_location_label);
+    else
+      snprintf(apply_lbl, sizeof(apply_lbl), "APPLY LOOKUP RESULT");
+    sized_button(apply_lbl, 330, 560, 888, 46, TFT_DARKGREEN, 2);
+  } else if (g_state.ip_location_busy && g_state.ip_location_message[0]) {
+    text(g_state.ip_location_message, 330, 582, kBlue, 2, middle_left);
+  } else if (g_state.db_status[0]) {
+    text(g_state.db_status, 330, 582, kGreen, 2, middle_left);
+  } else if (g_state.ip_location_message[0]) {
+    text(g_state.ip_location_message, 330, 582, kMuted, 2, middle_left);
+  }
+  text("Address search data (c) OpenStreetMap contributors", 330, 646, kMuted, 2);
+  text("RF DB: FCC ULS/LMS (Public Domain, 17 USC 105) | US Census 2020", 330, 678, kMuted, 2);
 }
 
 void draw_data_maps() {
@@ -1366,41 +1387,28 @@ Action handle_touch(int32_t x, int32_t y) {
     if(hit(x,y,330,336,888,58))return {ActionKind::open_location_picker,0};
     if (hit(x, y, 820, 192, 398, 50)) { start_edit(EditField::latitude); draw_keypad(); }
     else if (hit(x, y, 820, 254, 398, 50)) { start_edit(EditField::longitude); draw_keypad(); }
-    if (hit(x, y, 960, 468, 258, 36)) {
-      g_autopop_armed = false;
-      g_area_page = 0;
-      g_area_edit = 1;
-      draw_area_editor();
-      return {};
-    }
-    if (hit(x, y, 330, 520, 220, 44) && !g_state.ip_location_busy) {
-      g_autopop_armed = false;
+    if (hit(x, y, 330, 496, 286, 50) && !g_state.ip_location_busy) {
       g_location_edit = true;
       text_editor::begin("ZIP CODE OR ADDRESS", g_location_query,
                          sizeof(g_location_query) - 1, false, "LOOK UP");
       text_editor::draw();
       return {};
     }
-    if (hit(x, y, 562, 520, 140, 44) && !g_state.ip_location_busy)
+    if (hit(x, y, 631, 496, 286, 50) && !g_state.ip_location_busy)
       return {ActionKind::location_ip_lookup, 0};
-    if (g_state.ip_location_ready && hit(x, y, 714, 520, 170, 44)) {
+    if (hit(x, y, 932, 496, 286, 50)) {
+      g_area_page = 0;
+      g_area_edit = 1;
+      draw_area_editor();
+      return {};
+    }
+    if (location_has_unapplied_lookup() && hit(x, y, 330, 560, 888, 46)) {
       g_state.latitude_e7 = g_state.ip_latitude_e7; g_state.longitude_e7 = g_state.ip_longitude_e7;
       strlcpy(g_state.location_label, g_state.ip_location_label, sizeof(g_state.location_label));
       g_state.location_configured = true; g_latitude_set = g_longitude_set = true;
       draw_content();
       return {ActionKind::location_ip_confirm, 0};
     }
-    if (hit(x, y, 896, 520, 322, 44)) {
-      if (g_state.has_user_presets && !g_autopop_armed) {
-        g_autopop_armed = true;
-        draw_location();
-        return {};
-      }
-      const bool confirmed = g_autopop_armed;
-      g_autopop_armed = false;
-      return {ActionKind::location_autopop_refresh, confirmed ? 1 : 0};
-    }
-    g_autopop_armed = false;
   } else if (g_section == Section::data_maps) {
     if(hit(x,y,1000,665,218,36))return {ActionKind::open_local_maps,0};
     if (hit(x, y, 940, 126, 278, 48) && !g_state.catalog_busy)
