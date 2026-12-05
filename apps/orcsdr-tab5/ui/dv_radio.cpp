@@ -13,6 +13,7 @@
 #include "orcsdr_nxdn/decoder.hpp"
 #include "dv_p25.hpp"
 #include "dv_dstar.hpp"
+#include "dv_settle_probe.hpp"
 #include "dv_window_probe.hpp"
 #include "dv_ysf.hpp"
 #if ORCSDR_NXDN_BENCH_VOICE
@@ -950,6 +951,8 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
   const bool retune_pending = g_apply_pending.load(std::memory_order_acquire);   // before the settle time: see below
   const uint32_t channel_hz = g_channel_hz.load(std::memory_order_acquire);
   if (channel_hz == 0) return;                                           // no channel asked for yet
+  if (!from_replay)   // dev measurement, off unless asked; it sees the settle blocks too
+    dv_settle_probe::offer(cu8, bytes, sample_rate, tune, channel_hz, t - (g_settle_until.load(std::memory_order_acquire) - kSettleMs));
   if (static_cast<int32_t>(t - g_settle_until.load(std::memory_order_acquire)) < 0) {
     g_settle_skipped.fetch_add(1, std::memory_order_relaxed);
     return;
