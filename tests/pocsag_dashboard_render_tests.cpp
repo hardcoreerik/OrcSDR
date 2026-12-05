@@ -287,6 +287,65 @@ int main() {
   writes_work = true;
   vfo.save_if_changed(save);
   CHECK(attempts == 4 && attempted_hz == 152007503);
+
+  // Local Channels & Multi-pass UI controls (no-flicker + hitboxes)
+  {
+    enter(settings);
+    ChannelRow rows[2]{};
+    rows[0].freq_hz = 931137500u;
+    rows[0].tier = 3;
+    rows[0].passes = 2;
+    rows[0].valid = 5;
+    rows[0].messages = 1;
+    rows[0].peak_dbfs_x10 = -450;
+    std::snprintf(rows[0].callsign, sizeof(rows[0].callsign), "KNKP219");
+    std::snprintf(rows[0].label, sizeof(rows[0].label), "ARCH WIRELESS");
+    rows[1].freq_hz = 152007500u;
+    rows[1].tier = 0;
+    std::snprintf(rows[1].label, sizeof(rows[1].label), "US VHF default");
+    set_channel_list(rows, 2, 1);
+
+    Snapshot ch_snap = make(900);
+    ch_snap.candidate_count = 2;
+    ch_snap.verified_count = 1;
+    std::snprintf(ch_snap.scan_source, sizeof(ch_snap.scan_source), "Local DB + defaults");
+    set_live_snapshot(ch_snap);
+    host::now_ms += 1500;
+    update();
+
+    // Toggle MULTI-PASS button at (852 + 20, 588 + 18)
+    CHECK(handle_touch(872, 606) == Action::multipass_toggled);
+
+    // Open LOCAL CHANNELS sub-view via CHANNELS / VERIFIED button at (1054 + 20, 588 + 18)
+    host::reset();
+    CHECK(handle_touch(1074, 606) == Action::none);
+    CHECK(host::drew("LOCAL CHANNELS & SCAN RESULTS"));
+    CHECK(host::drew("KNKP219 - ARCH WIRELESS"));
+
+    // Live update tick inside LOCAL CHANNELS must be flicker-free (0 full clears, 0 direct draws)
+    rows[0].messages = 2;
+    set_channel_list(rows, 2, 2);
+    ch_snap.revision = 901;
+    set_live_snapshot(ch_snap);
+    host::now_ms += 1100;
+    host::reset();
+    update();
+    CHECK(host::full_clears == 0);
+    CHECK(host::direct.empty());
+    CHECK(host::pushes > 0);
+    CHECK(content_shows("V:5 M:2"));
+
+    // SAVE VERIFIED button at (816 + 20, 158 + 9 + 18)
+    CHECK(handle_touch(836, 185) == Action::save_verified_requested);
+
+    // BACK button at (1152 + 20, 185) returns cleanly to LIVE, then re-open & tap row 0 to tune
+    CHECK(handle_touch(1172, 185) == Action::none);
+    CHECK(handle_touch(1074, 606) == Action::none);
+    CHECK(handle_touch(200, 158 + 66 + 10) == Action::tune_requested);
+    CHECK(orcsdr::pocsag::settings().frequency_hz == 931137500u);
+    leave();
+  }
+
   std::puts("pocsag dashboard render and Home VFO save tests passed");
   return 0;
 }

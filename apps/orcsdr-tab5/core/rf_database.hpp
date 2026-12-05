@@ -125,6 +125,11 @@ size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter fil
                      const TunerRange& tuner, Match* out, size_t cap,
                      bool include_out_of_range = false);
 
+// Radius-aware POCSAG query: SD user systems, then county -> nearby counties within
+// radius_km -> statewide records. Returns only SD user systems when (0, 0).
+size_t query_pocsag_nearby(uint8_t state_fips, uint32_t county_fips, float radius_km,
+                           const TunerRange& tuner, Match* out, size_t cap);
+
 // Offline coordinate -> nearest US state/county FIPS using built-in county centroids.
 bool nearest_county(int32_t lat_e7, int32_t lon_e7, AreaInfo* out);
 

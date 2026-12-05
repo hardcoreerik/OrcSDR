@@ -140,6 +140,7 @@
 #include "serial_p25.hpp"
 #include "serial_rtc.hpp"
 #include "rf_database.hpp"
+#include "pocsag_verifier.hpp"
 #include "rf_autopop.hpp"
 #include "serial_wifi.hpp"
 #include "serial_support.hpp"
@@ -1458,16 +1459,72 @@ EXT_RAM_BSS_ATTR static float pocsag_candidate_dbfs[kPocsagDiscoveryMaxChannels]
 EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_valid[kPocsagDiscoveryMaxChannels];
 EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_corrected[kPocsagDiscoveryMaxChannels];
 EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_messages[kPocsagDiscoveryMaxChannels];
+EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::ChannelState pocsag_channels[kPocsagDiscoveryMaxChannels];
+EXT_RAM_BSS_ATTR static orcsdr::pocsag::ChannelRow pocsag_ui_rows[orcsdr::pocsag::kChannelListCapacity];
+static std::atomic<bool> pocsag_scan_multipass{false};
+static std::atomic<bool> pocsag_channels_dirty{false};
+static std::atomic<bool> pocsag_ui_force_publish{false};
+static uint16_t pocsag_scan_pass = 0;
+static uint32_t pocsag_channels_revision = 0;
+static char pocsag_scan_source_label[36]{};
+static char pocsag_save_status_text[40]{};
+static uint32_t pocsag_save_status_until_ms = 0;
 
-// Loads /orcsdr/pocsag_scan.cfg (one frequency in Hz per non-comment line,
-// '#' for comments) into pocsag_discovery_channels_hz, bounded at
-// kPocsagDiscoveryMaxChannels. Falls back to
-// kPocsagDiscoveryDefaultChannelsHz when the file is missing, empty, or
-// every line fails to parse -- never leaves the scan list empty.
+uint16_t count_verified_pocsag_channels() {
+  uint16_t n = 0;
+  for (size_t i = 0; i < pocsag_discovery_channel_count; ++i) {
+    const auto& c = pocsag_channels[i];
+    if (orcsdr::pocsag_verifier::classify(c.valid, c.corrected, c.messages, c.peak_dbfs) ==
+        orcsdr::pocsag_verifier::VerifyTier::verified) {
+      ++n;
+    }
+  }
+  return n;
+}
+
+void push_pocsag_channel_list() {
+  size_t order[orcsdr::pocsag::kChannelListCapacity]{};
+  size_t ranked_n = 0;
+  orcsdr::pocsag_verifier::rank_channels(pocsag_channels, pocsag_discovery_channel_count,
+                                         order, &ranked_n, orcsdr::pocsag::kChannelListCapacity);
+  for (size_t i = 0; i < ranked_n; ++i) {
+    const auto& src = pocsag_channels[order[i]];
+    auto& dst = pocsag_ui_rows[i];
+    dst = {};
+    dst.freq_hz = src.freq_hz;
+    dst.tier = static_cast<uint8_t>(
+        orcsdr::pocsag_verifier::classify(src.valid, src.corrected, src.messages, src.peak_dbfs));
+    dst.source = static_cast<uint8_t>(src.source);
+    dst.passes = src.passes;
+    dst.valid = src.valid;
+    dst.messages = src.messages;
+    dst.peak_dbfs_x10 = static_cast<int16_t>(lroundf(src.peak_dbfs * 10.0f));
+    strlcpy(dst.callsign, src.callsign, sizeof(dst.callsign));
+    strlcpy(dst.label, src.label, sizeof(dst.label));
+  }
+  orcsdr::pocsag::set_channel_list(pocsag_ui_rows, ranked_n, ++pocsag_channels_revision);
+}
+
+// Forward declarations (defined below in main.cpp)
+orcsdr::rf_db::TunerRange rf_db_tuner_range();
+bool ensure_tab5_sd();
+
+// Builds the merged, geography-respecting POCSAG discovery list in PSRAM:
+// inside US -> local county DB -> <=80 km nearby -> statewide -> scan.cfg -> defaults;
+// outside US -> SD user systems + scan.cfg only (never US FCC DB).
 __attribute__((noinline)) void load_pocsag_scan_list() {  // kept out of setup_boot_to_home(): main-task stack
   pocsag_discovery_channel_count = 0;
   pocsag_discovery_dwell_ms = orcsdr::pocsag_scan_list::kDefaultDwellMs;
-  if (orcsdr::storage::mounted()) {
+  pocsag_scan_pass = 0;
+
+  constexpr size_t kCfgCap = kPocsagDiscoveryMaxChannels;
+  constexpr size_t kDbCap = 128;
+  auto* cfg_freqs = static_cast<uint32_t*>(heap_caps_malloc(kCfgCap * sizeof(uint32_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  auto* db_matches = static_cast<orcsdr::rf_db::Match*>(heap_caps_malloc(kDbCap * sizeof(orcsdr::rf_db::Match), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  auto* candidates = static_cast<orcsdr::pocsag_verifier::Candidate*>(heap_caps_malloc(kPocsagDiscoveryMaxChannels * sizeof(orcsdr::pocsag_verifier::Candidate), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+
+  size_t cfg_count = 0;
+  if (cfg_freqs && orcsdr::storage::mounted()) {
     File file = orcsdr::storage::filesystem().open("/orcsdr/pocsag_scan.cfg", FILE_READ);
     if (file) {
       constexpr size_t kMaxFileBytes = 16384;
@@ -1475,27 +1532,147 @@ __attribute__((noinline)) void load_pocsag_scan_list() {  // kept out of setup_b
       char* text = static_cast<char*>(heap_caps_malloc(size + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
       if (text) {
         const size_t got = orcsdr::pocsag_scan_list::read_window(text, size, [&](char* to, size_t n) { return file.read(reinterpret_cast<uint8_t*>(to), n); });
-        const size_t length = got < file.size() ? orcsdr::pocsag_scan_list::complete_lines(text, got) : got;   // cut or short read
-        const auto parsed = orcsdr::pocsag_scan_list::parse(text, length, pocsag_discovery_channels_hz,
-                                                            kPocsagDiscoveryMaxChannels,
+        const size_t length = got < file.size() ? orcsdr::pocsag_scan_list::complete_lines(text, got) : got;
+        const auto parsed = orcsdr::pocsag_scan_list::parse(text, length, cfg_freqs, kCfgCap,
                                                             kRtlBrowseMinHz, kRtlBrowseMaxHz);
-        pocsag_discovery_channel_count = parsed.count;
+        cfg_count = parsed.count;
         pocsag_discovery_dwell_ms = parsed.dwell_ms;
-        Serial.printf("RTL_POCSAG_SCAN_LIST count=%u rejected=%u duplicates=%u full=%u dwell_ms=%lu truncated=%u using=%s\n",
-                      static_cast<unsigned>(parsed.count), static_cast<unsigned>(parsed.lines_rejected),
-                      static_cast<unsigned>(parsed.duplicates), parsed.full ? 1u : 0u,
-                      static_cast<unsigned long>(parsed.dwell_ms), got < file.size() ? 1u : 0u, parsed.count ? "file" : "builtin");
         heap_caps_free(text);
       }
       file.close();
     }
   }
+
+  const auto loc = orcsdr::receiver_location::snapshot();
+  const auto tuner = rf_db_tuner_range();
+  size_t db_count = 0;
+  if (db_matches) {
+    (void)orcsdr::rf_db::ensure_builtin_loaded();
+    db_count = orcsdr::rf_db::query_pocsag_nearby(loc.state_fips, loc.county_fips, 80.0f,
+                                                   tuner, db_matches, kDbCap);
+  }
+
+  if (candidates) {
+    const size_t n = orcsdr::pocsag_verifier::build_candidates(
+        loc.state_fips != 0, db_matches, db_count, loc.county_fips,
+        cfg_freqs, cfg_count,
+        kPocsagDiscoveryDefaultChannelsHz, std::size(kPocsagDiscoveryDefaultChannelsHz),
+        tuner, candidates, kPocsagDiscoveryMaxChannels,
+        pocsag_scan_source_label, sizeof(pocsag_scan_source_label));
+    pocsag_discovery_channel_count = n;
+    for (size_t i = 0; i < n; ++i) {
+      pocsag_discovery_channels_hz[i] = candidates[i].freq_hz;
+      auto& ch = pocsag_channels[i];
+      ch = {};
+      ch.freq_hz = candidates[i].freq_hz;
+      ch.source = candidates[i].source;
+      strlcpy(ch.callsign, candidates[i].callsign, sizeof(ch.callsign));
+      strlcpy(ch.label, candidates[i].label, sizeof(ch.label));
+    }
+  }
+
+  if (candidates) heap_caps_free(candidates);
+  if (db_matches) heap_caps_free(db_matches);
+  if (cfg_freqs) heap_caps_free(cfg_freqs);
+
   if (pocsag_discovery_channel_count == 0) {
     for (uint32_t hz : kPocsagDiscoveryDefaultChannelsHz) {
       if (pocsag_discovery_channel_count >= kPocsagDiscoveryMaxChannels) break;
-      pocsag_discovery_channels_hz[pocsag_discovery_channel_count++] = hz;
+      const size_t idx = pocsag_discovery_channel_count++;
+      pocsag_discovery_channels_hz[idx] = hz;
+      pocsag_channels[idx] = {};
+      pocsag_channels[idx].freq_hz = hz;
+      strlcpy(pocsag_channels[idx].label, "US VHF default", sizeof(pocsag_channels[idx].label));
+    }
+    strlcpy(pocsag_scan_source_label, "US VHF defaults", sizeof(pocsag_scan_source_label));
+  }
+
+  Serial.printf("RTL_POCSAG_SCAN_LIST count=%u db=%u cfg=%u dwell_ms=%lu source=\"%s\"\n",
+                static_cast<unsigned>(pocsag_discovery_channel_count),
+                static_cast<unsigned>(db_count), static_cast<unsigned>(cfg_count),
+                static_cast<unsigned long>(pocsag_discovery_dwell_ms),
+                pocsag_scan_source_label);
+  push_pocsag_channel_list();
+  pocsag_ui_force_publish.store(true, std::memory_order_release);
+}
+
+void save_verified_pocsag_channels() {
+  const uint16_t verified_n = count_verified_pocsag_channels();
+  if (verified_n == 0) {
+    strlcpy(pocsag_save_status_text, "No verified channels yet", sizeof(pocsag_save_status_text));
+    pocsag_save_status_until_ms = millis() + 6000u;
+    pocsag_ui_force_publish.store(true, std::memory_order_release);
+    return;
+  }
+  if (!ensure_tab5_sd() || !orcsdr::storage::mounted()) {
+    strlcpy(pocsag_save_status_text, "SD card not mounted", sizeof(pocsag_save_status_text));
+    pocsag_save_status_until_ms = millis() + 6000u;
+    pocsag_ui_force_publish.store(true, std::memory_order_release);
+    return;
+  }
+  auto& fs = orcsdr::storage::filesystem();
+  (void)fs.mkdir("/orcsdr");
+
+  constexpr size_t kBufSize = 16384;
+  char* existing = static_cast<char*>(heap_caps_malloc(kBufSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  char* merged = static_cast<char*>(heap_caps_malloc(kBufSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  size_t existing_len = 0;
+  if (existing) {
+    File f = fs.open("/orcsdr/pocsag_scan.cfg", FILE_READ);
+    if (f) {
+      existing_len = orcsdr::pocsag_scan_list::read_window(
+          existing, kBufSize - 1, [&](char* to, size_t n) { return f.read(reinterpret_cast<uint8_t*>(to), n); });
+      existing[existing_len] = '\0';
+      f.close();
     }
   }
+  bool cfg_ok = false;
+  if (merged) {
+    const size_t mlen = orcsdr::pocsag_verifier::format_merged_scan_cfg(
+        pocsag_channels, pocsag_discovery_channel_count,
+        existing, existing_len, pocsag_discovery_dwell_ms, merged, kBufSize);
+    if (mlen > 0) {
+      File out = fs.open("/orcsdr/pocsag_scan.cfg", FILE_WRITE);
+      if (out) {
+        cfg_ok = out.write(reinterpret_cast<const uint8_t*>(merged), mlen) == mlen;
+        out.flush();
+        out.close();
+      }
+    }
+  }
+  if (existing) heap_caps_free(existing);
+  if (merged) heap_caps_free(merged);
+
+  const bool csv_exists = fs.exists("/orcsdr/pocsag_verified.csv");
+  File csv = fs.open("/orcsdr/pocsag_verified.csv", FILE_APPEND);
+  if (csv) {
+    if (!csv_exists || csv.size() == 0) {
+      csv.print("timestamp_s,freq_mhz,tier,callsign,label,area,passes,valid,corrected,messages,peak_dbfs\n");
+    }
+    const auto loc = orcsdr::receiver_location::snapshot();
+    const uint32_t ts = static_cast<uint32_t>(millis() / 1000u);
+    char row[160]{};
+    for (size_t i = 0; i < pocsag_discovery_channel_count; ++i) {
+      const auto& c = pocsag_channels[i];
+      if (orcsdr::pocsag_verifier::classify(c.valid, c.corrected, c.messages, c.peak_dbfs) !=
+          orcsdr::pocsag_verifier::VerifyTier::verified) {
+        continue;
+      }
+      const size_t rlen = orcsdr::pocsag_verifier::format_verified_csv_row(
+          c, ts, loc.area_label, row, sizeof(row));
+      if (rlen > 0) csv.write(reinterpret_cast<const uint8_t*>(row), rlen);
+    }
+    csv.flush();
+    csv.close();
+  }
+
+  snprintf(pocsag_save_status_text, sizeof(pocsag_save_status_text),
+           cfg_ok ? "Saved %u verified to SD" : "Save failed",
+           static_cast<unsigned>(verified_n));
+  pocsag_save_status_until_ms = millis() + 6000u;
+  pocsag_ui_force_publish.store(true, std::memory_order_release);
+  Serial.printf("RTL_POCSAG_SAVE_VERIFIED count=%u cfg_ok=%d\n",
+                static_cast<unsigned>(verified_n), cfg_ok ? 1 : 0);
 }
 
 static std::atomic<CbMode> cb_mode{CbMode::am};
@@ -2377,8 +2554,14 @@ void publish_pocsag_snapshot(uint32_t now) {
   // user sees no sign it's doing anything. Publish on every sample while a
   // scan is in flight regardless of revision/receiving.
   const bool scan_in_progress = active_scan == ActiveScan::pocsag_discovery;
-  if (revision == last_revision && !receiving && !scan_in_progress) return;
+  const bool force_pub = pocsag_channels_dirty.load(std::memory_order_acquire) ||
+                         pocsag_ui_force_publish.exchange(false, std::memory_order_acq_rel);
+  if (revision == last_revision && !receiving && !scan_in_progress && !force_pub) return;
   last_revision = revision;
+
+  if (pocsag_channels_dirty.exchange(false, std::memory_order_acq_rel)) {
+    push_pocsag_channel_list();
+  }
 
   orcsdr::pocsag::Snapshot snapshot{};
   portENTER_CRITICAL(&pocsag_messages_mux);
@@ -2423,6 +2606,14 @@ void publish_pocsag_snapshot(uint32_t now) {
   snapshot.frequency_hz = pocsag_config_frequency_hz;
   format_rf_db_match(snapshot.frequency_hz, 12500u, snapshot.db_match, sizeof(snapshot.db_match));
   snapshot.candidate_count = pocsag_discovery_channel_count;
+  snapshot.scan_multipass = pocsag_scan_multipass.load(std::memory_order_relaxed);
+  snapshot.scan_pass = pocsag_scan_pass;
+  snapshot.verified_count = count_verified_pocsag_channels();
+  snapshot.channels_revision = pocsag_channels_revision;
+  strlcpy(snapshot.scan_source, pocsag_scan_source_label, sizeof(snapshot.scan_source));
+  if (pocsag_save_status_text[0] && static_cast<int32_t>(millis() - pocsag_save_status_until_ms) < 0) {
+    strlcpy(snapshot.save_status, pocsag_save_status_text, sizeof(snapshot.save_status));
+  }
   if (active_scan == ActiveScan::pocsag_discovery) {
     const auto scan_progress = scan_engine.progress();
     snapshot.scanning = scan_progress.active;
@@ -10957,15 +11148,24 @@ void scan_measure(size_t index, uint32_t frequency_hz, void*) {
   if (active_scan == ActiveScan::pocsag_discovery && pocsag_decoder_instance &&
       index < kPocsagDiscoveryMaxChannels) {
     const auto& stats = pocsag_decoder_instance->stats();
-    pocsag_candidate_dbfs[index] = rtl_signal_dbfs.load(std::memory_order_relaxed);
-    pocsag_candidate_valid[index] = stats.codewords_valid;
-    pocsag_candidate_corrected[index] = stats.codewords_corrected;
-    pocsag_candidate_messages[index] = stats.messages_decoded;
+    const float dbfs = rtl_signal_dbfs.load(std::memory_order_relaxed);
+    auto& ch = pocsag_channels[index];
+    ch.passes++;
+    ch.valid += stats.codewords_valid;
+    ch.corrected += stats.codewords_corrected;
+    ch.messages += stats.messages_decoded;
+    if (ch.passes == 1 || dbfs > ch.peak_dbfs) ch.peak_dbfs = dbfs;
+    pocsag_candidate_dbfs[index] = ch.peak_dbfs;
+    pocsag_candidate_valid[index] = ch.valid;
+    pocsag_candidate_corrected[index] = ch.corrected;
+    pocsag_candidate_messages[index] = ch.messages;
+    pocsag_channels_dirty.store(true, std::memory_order_release);
     Serial.printf(
-        "RTL_POCSAG_DISCOVERY_SAMPLE index=%u frequency_hz=%lu relative_dbfs=%.1f "
+        "RTL_POCSAG_DISCOVERY_SAMPLE index=%u pass=%u frequency_hz=%lu relative_dbfs=%.1f "
         "valid=%lu corrected=%lu uncorrectable=%lu messages=%lu\n",
-        static_cast<unsigned>(index), static_cast<unsigned long>(frequency_hz),
-        static_cast<double>(pocsag_candidate_dbfs[index]),
+        static_cast<unsigned>(index), static_cast<unsigned>(ch.passes),
+        static_cast<unsigned long>(frequency_hz),
+        static_cast<double>(dbfs),
         static_cast<unsigned long>(stats.codewords_valid),
         static_cast<unsigned long>(stats.codewords_corrected),
         static_cast<unsigned long>(stats.codewords_uncorrectable),
@@ -11016,11 +11216,34 @@ void scan_finished(orcsdr::scan::Finish reason, void*) {
     return;
   }
   if (finished == ActiveScan::pocsag_discovery) {
+    pocsag_channels_dirty.store(true, std::memory_order_release);
+    pocsag_ui_force_publish.store(true, std::memory_order_release);
+    if (reason == orcsdr::scan::Finish::completed &&
+        pocsag_scan_multipass.load(std::memory_order_acquire) &&
+        pocsag_discovery_channel_count > 0) {
+      const uint16_t completed_pass = pocsag_scan_pass;
+      const uint16_t verified_n = count_verified_pocsag_channels();
+      const orcsdr::scan::Plan plan{orcsdr::scan::Mode::channel_list,
+                                    pocsag_discovery_channels_hz,
+                                    pocsag_discovery_channel_count, 0, 0, pocsag_discovery_dwell_ms, true};
+      if (scan_engine.start(plan, pocsag_config_frequency_hz, millis())) {
+        active_scan = ActiveScan::pocsag_discovery;
+        pocsag_scan_pass = static_cast<uint16_t>(completed_pass + 1u);
+        pocsag_scan_active.store(true, std::memory_order_release);
+        rtl_stream_ui_refresh_pending.store(true, std::memory_order_release);
+        Serial.printf("RTL_POCSAG_DISCOVERY_PASS completed_pass=%u verified=%u next_pass=%u\n",
+                      static_cast<unsigned>(completed_pass),
+                      static_cast<unsigned>(verified_n),
+                      static_cast<unsigned>(pocsag_scan_pass));
+        return;
+      }
+    }
     pocsag_scan_active.store(false, std::memory_order_release);
     rtl_stream_ui_refresh_pending.store(true, std::memory_order_release);
     if (reason != orcsdr::scan::Finish::completed) {
-      Serial.printf("RTL_POCSAG_DISCOVERY %s\n",
-                    reason == orcsdr::scan::Finish::cancelled ? "stop" : "failed");
+      Serial.printf("RTL_POCSAG_DISCOVERY %s verified=%u\n",
+                    reason == orcsdr::scan::Finish::cancelled ? "stop" : "failed",
+                    static_cast<unsigned>(count_verified_pocsag_channels()));
       return;
     }
     // Winner selection deliberately favors codewords_valid (syndrome==0,
@@ -11297,15 +11520,26 @@ void service_shared_scan(uint32_t now) {
                                   pocsag_discovery_channel_count, 0, 0, pocsag_discovery_dwell_ms, true};
     if (scan_engine.start(plan, pocsag_config_frequency_hz, now)) {
       active_scan = ActiveScan::pocsag_discovery;
+      pocsag_scan_pass = 1;
+      for (size_t i = 0; i < pocsag_discovery_channel_count; ++i) {
+        pocsag_channels[i].passes = 0;
+        pocsag_channels[i].valid = 0;
+        pocsag_channels[i].corrected = 0;
+        pocsag_channels[i].messages = 0;
+        pocsag_channels[i].peak_dbfs = -120.0f;
+      }
       std::fill(std::begin(pocsag_candidate_dbfs), std::end(pocsag_candidate_dbfs), -120.0f);
       std::fill(std::begin(pocsag_candidate_valid), std::end(pocsag_candidate_valid), 0u);
       std::fill(std::begin(pocsag_candidate_corrected), std::end(pocsag_candidate_corrected), 0u);
       std::fill(std::begin(pocsag_candidate_messages), std::end(pocsag_candidate_messages), 0u);
+      pocsag_channels_dirty.store(true, std::memory_order_release);
+      pocsag_ui_force_publish.store(true, std::memory_order_release);
       pocsag_scan_active.store(true, std::memory_order_release);
       rtl_stream_ui_refresh_pending.store(true, std::memory_order_release);
-      Serial.printf("RTL_POCSAG_DISCOVERY start candidates=%u dwell_ms=%lu\n",
+      Serial.printf("RTL_POCSAG_DISCOVERY start candidates=%u dwell_ms=%lu multipass=%d\n",
                     static_cast<unsigned>(pocsag_discovery_channel_count),
-                    static_cast<unsigned long>(pocsag_discovery_dwell_ms));
+                    static_cast<unsigned long>(pocsag_discovery_dwell_ms),
+                    pocsag_scan_multipass.load(std::memory_order_relaxed) ? 1 : 0);
     }
   }
   const auto progress = scan_engine.progress();
@@ -12031,6 +12265,9 @@ bool persist_receiver_area(uint8_t state_fips, uint32_t county_fips, const char*
                                       autopop_done);
   if (ensure_tab5_sd() && g_sd_fs != nullptr) {
     (void)orcsdr::rf_db::load_sd_overlay(*g_sd_fs, state_fips);
+  }
+  if (!pocsag_scan_active.load(std::memory_order_acquire)) {
+    load_pocsag_scan_list();
   }
   return ok;
 }
@@ -16932,12 +17169,22 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       pocsag_scan_requested.store(true, std::memory_order_release);
     } else if (action == orcsdr::pocsag::Action::scan_cancelled) {
       pocsag_scan_cancel_requested.store(true, std::memory_order_release);
+    } else if (action == orcsdr::pocsag::Action::multipass_toggled) {
+      const bool next = !pocsag_scan_multipass.load(std::memory_order_acquire);
+      pocsag_scan_multipass.store(next, std::memory_order_release);
+      pocsag_ui_force_publish.store(true, std::memory_order_release);
+    } else if (action == orcsdr::pocsag::Action::save_verified_requested) {
+      save_verified_pocsag_channels();
     } else if (action == orcsdr::pocsag::Action::settings_changed) {
       const auto& settings = orcsdr::pocsag::settings();
       pocsag_baud_bps.store(settings.baud_bps, std::memory_order_relaxed);
       pocsag_polarity_mode.store(settings.polarity_mode, std::memory_order_relaxed);
       pocsag_config_apply_pending.store(true, std::memory_order_release);
     } else if (action == orcsdr::pocsag::Action::tune_requested) {
+      if (scan_engine.active() && active_scan == ActiveScan::pocsag_discovery) {
+        pocsag_scan_cancel_requested.store(true, std::memory_order_release);
+        cancel_active_scan(false);
+      }
       const uint32_t clamped = rtl_clamp_frequency(RtlBand::pocsag, orcsdr::pocsag::settings().frequency_hz);
       const RtlCaptureState state = rtl_capture_state.load(std::memory_order_acquire);   // retune unless the receiver is on it
       if (clamped != pocsag_config_frequency_hz || clamped != rtl_ui_frequency_hz || (state != RtlCaptureState::running && state != RtlCaptureState::queued)) {

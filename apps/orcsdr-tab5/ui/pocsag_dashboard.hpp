@@ -87,7 +87,27 @@ struct Snapshot {
   size_t scan_count = 0;
   uint32_t scan_frequency_hz = 0;
   uint32_t scan_dwell_ms = 0;   // time on each channel; 0 = not stated
+  bool scan_multipass = false;
+  uint16_t scan_pass = 0;
+  uint16_t verified_count = 0;
+  uint32_t channels_revision = 0;
+  char scan_source[36]{};
+  char save_status[40]{};
   char db_match[48]{};
+};
+
+constexpr size_t kChannelListCapacity = 64;
+
+struct ChannelRow {
+  uint32_t freq_hz = 0;
+  uint8_t tier = 0;    // 0=QUIET, 1=RF ONLY, 2=WEAK, 3=VERIFIED
+  uint8_t source = 0;
+  uint16_t passes = 0;
+  uint32_t valid = 0;
+  uint32_t messages = 0;
+  int16_t peak_dbfs_x10 = -1200;
+  char callsign[12]{};
+  char label[32]{};
 };
 
 enum class View : uint8_t { live, ids, signal, activity, archive, count };
@@ -98,6 +118,8 @@ enum class Action : uint8_t {
   tune_requested,     // a frequency entered on the numpad (settings().frequency_hz)
   scan_requested,
   scan_cancelled,
+  multipass_toggled,
+  save_verified_requested,
   exit,
 };
 
@@ -108,6 +130,7 @@ void update();
 // How often the caller should hand over a fresh snapshot: faster while the Signal tab is animating.
 uint32_t publish_interval_ms();
 void set_live_snapshot(const Snapshot& snapshot);
+void set_channel_list(const ChannelRow* rows, size_t count, uint32_t revision);
 Action handle_touch(int32_t x, int32_t y);
 const Settings& settings();
 uint8_t view();

@@ -110,6 +110,24 @@ bool g_entry_rejected = false;
 char g_entry[16] = {};
 uint32_t g_row_hz = 0;
 bool g_row_scanning = false;
+bool g_channels_open = false;
+size_t g_channels_page = 0;
+
+struct ChannelStore {
+  ChannelRow rows[kChannelListCapacity]{};
+  size_t count = 0;
+  uint32_t revision = 0;
+};
+ChannelStore* g_channel_store = nullptr;
+
+bool ensure_channel_store() {
+  if (!g_channel_store) {
+    void* memory = heap_caps_malloc(sizeof(ChannelStore), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!memory) memory = heap_caps_malloc(sizeof(ChannelStore), MALLOC_CAP_8BIT);
+    if (memory) g_channel_store = new (memory) ChannelStore();
+  }
+  return g_channel_store != nullptr;
+}
 
 Snapshot& live_snapshot() {
   return *g_snapshot;
@@ -310,8 +328,10 @@ constexpr int kStatusX = kRightX, kStatusY = kBodyY, kStatusW = kRightW, kStatus
 constexpr int kFecX = kRightX, kFecY = kStatusY + kStatusH + 12, kFecW = kRightW, kFecH = 92;
 constexpr int kScanCardX = kRightX, kScanCardY = kFecY + kFecH + 12, kScanCardW = kRightW;
 constexpr int kScanCardH = kBodyY + kContentH - kScanCardY;
-constexpr int kScanButtonW = kScanCardW - 32, kScanButtonH = 50;
-constexpr int kScanButtonX = kScanCardX + 16, kScanButtonY = kScanCardY + 14;
+constexpr int kScanButtonW = kScanCardW - 32, kScanButtonH = 40;
+constexpr int kScanButtonX = kScanCardX + 16, kScanButtonY = kScanCardY + 12;
+constexpr int kMultiBtnX = kScanCardX + 16, kMultiBtnY = kScanCardY + 82, kMultiBtnW = 190, kMultiBtnH = 36;
+constexpr int kChanBtnX = kMultiBtnX + kMultiBtnW + 12, kChanBtnY = kMultiBtnY, kChanBtnW = 190, kChanBtnH = 36;
 
 uint16_t type_color(MessageType type) {
   switch (type) {
@@ -572,18 +592,65 @@ void draw_scan_region(const Snapshot& snapshot) {
   compose(kScanCardX, kScanCardY, kScanCardW, kScanCardH, kBg, [&] {
     card(kScanCardX, kScanCardY, kScanCardW, kScanCardH);
     const bool scanning = snapshot.scanning;
-    ink.fillRoundRect(kScanButtonX, kScanButtonY, kScanButtonW, kScanButtonH, 10,
+    ink.fillRoundRect(kScanButtonX, kScanButtonY, kScanButtonW, kScanButtonH, 8,
                              scanning ? kRed : TFT_DARKCYAN);
-    char label[40];
-    if (scanning) snprintf(label, sizeof(label), "STOP  %u / %u", static_cast<unsigned>(snapshot.scan_index + 1),
-                           static_cast<unsigned>(snapshot.scan_count));
-    else snprintf(label, sizeof(label), "FIND PAGERS  (%u FREQS)", static_cast<unsigned>(snapshot.candidate_count));
+    char label[44];
+    if (scanning) {
+      if (snapshot.scan_multipass && snapshot.scan_pass > 0) {
+        snprintf(label, sizeof(label), "STOP P%u  %u / %u",
+                 static_cast<unsigned>(snapshot.scan_pass),
+                 static_cast<unsigned>(snapshot.scan_index + 1),
+                 static_cast<unsigned>(snapshot.scan_count));
+      } else {
+        snprintf(label, sizeof(label), "STOP  %u / %u",
+                 static_cast<unsigned>(snapshot.scan_index + 1),
+                 static_cast<unsigned>(snapshot.scan_count));
+      }
+    } else {
+      snprintf(label, sizeof(label), "FIND PAGERS  (%u)", static_cast<unsigned>(snapshot.candidate_count));
+    }
     text(label, kScanButtonX + kScanButtonW / 2, kScanButtonY + kScanButtonH / 2, TFT_WHITE, 1);
-    char note[48];
-    if (!scanning) snprintf(note, sizeof(note), "Visits the channels in pocsag_scan.cfg");
-    else if (!snapshot.scan_dwell_ms) snprintf(note, sizeof(note), "Listening on each channel");
-    else snprintf(note, sizeof(note), "Listening %g s on each channel", snapshot.scan_dwell_ms / 1000.0);
-    text(note, kScanCardX + kScanCardW / 2, kScanButtonY + kScanButtonH + 22, kMuted, 1);
+
+    char note[56];
+    if (!scanning) {
+      const char* src = snapshot.scan_source[0] ? snapshot.scan_source : "pocsag_scan.cfg";
+      if (snapshot.verified_count > 0) {
+        snprintf(note, sizeof(note), "%s - %u verified", src, static_cast<unsigned>(snapshot.verified_count));
+      } else {
+        snprintf(note, sizeof(note), "%s", src);
+      }
+    } else {
+      const double dwell_s = snapshot.scan_dwell_ms ? (snapshot.scan_dwell_ms / 1000.0) : 4.0;
+      if (snapshot.scan_multipass) {
+        snprintf(note, sizeof(note), "Pass %u (%gs/ch) - %u verified",
+                 static_cast<unsigned>(std::max<uint16_t>(1, snapshot.scan_pass)),
+                 dwell_s, static_cast<unsigned>(snapshot.verified_count));
+      } else {
+        snprintf(note, sizeof(note), "Listening %g s/ch", dwell_s);
+      }
+    }
+    text(note, kScanCardX + kScanCardW / 2, kScanButtonY + kScanButtonH + 15,
+         snapshot.verified_count > 0 ? kGreen : kMuted, 1);
+
+    // Secondary row: MULTI-PASS toggle + CHANNELS / RESULTS button
+    ink.fillRoundRect(kMultiBtnX, kMultiBtnY, kMultiBtnW, kMultiBtnH, 7,
+                      snapshot.scan_multipass ? 0x0928 : kBg);
+    ink.drawRoundRect(kMultiBtnX, kMultiBtnY, kMultiBtnW, kMultiBtnH, 7,
+                      snapshot.scan_multipass ? kCyan : kBorder);
+    text(snapshot.scan_multipass ? "MULTI: ON" : "MULTI: OFF",
+         kMultiBtnX + kMultiBtnW / 2, kMultiBtnY + kMultiBtnH / 2,
+         snapshot.scan_multipass ? kCyan : TFT_LIGHTGREY, 1);
+
+    const bool has_ver = snapshot.verified_count > 0;
+    ink.fillRoundRect(kChanBtnX, kChanBtnY, kChanBtnW, kChanBtnH, 7,
+                      has_ver ? 0x0320 : kBg);
+    ink.drawRoundRect(kChanBtnX, kChanBtnY, kChanBtnW, kChanBtnH, 7,
+                      has_ver ? kGreen : kCyan);
+    char chan_lbl[24];
+    if (has_ver) snprintf(chan_lbl, sizeof(chan_lbl), "VERIFIED (%u)", static_cast<unsigned>(snapshot.verified_count));
+    else snprintf(chan_lbl, sizeof(chan_lbl), "CHANNELS (%u)", static_cast<unsigned>(snapshot.candidate_count));
+    text(chan_lbl, kChanBtnX + kChanBtnW / 2, kChanBtnY + kChanBtnH / 2,
+         has_ver ? kGreen : kCyan, 1);
   });
 }
 
@@ -649,6 +716,11 @@ LiveKeys compute_live_keys(const Snapshot& snapshot) {
   h = 2166136261u;
   h = mix(h, snapshot.scanning ? 1u : 0u); h = mix(h, static_cast<uint32_t>(snapshot.scan_index));
   h = mix(h, static_cast<uint32_t>(snapshot.scan_count)); h = mix(h, static_cast<uint32_t>(snapshot.candidate_count));
+  h = mix(h, snapshot.scan_multipass ? 1u : 0u); h = mix(h, static_cast<uint32_t>(snapshot.scan_pass));
+  h = mix(h, static_cast<uint32_t>(snapshot.verified_count));
+  for (size_t i = 0; snapshot.scan_source[i] && i < sizeof(snapshot.scan_source); ++i) {
+    h = mix(h, static_cast<uint8_t>(snapshot.scan_source[i]));
+  }
   k.scan = h;
   k.valid = true;
   return k;
@@ -1407,8 +1479,194 @@ void update_cards() {
   g_card_keys = now;
 }
 
+// ---- LOCAL CHANNELS / SCAN RESULTS sub-view -----------------------------------------------------------------------
+constexpr int kChanX = 20, kChanW = 1240;
+constexpr int kChanBarY = kBodyY, kChanBarH = 54;
+constexpr int kChanRowY0 = kBodyY + 66, kChanRowH = 48, kChanRowsPerPage = 8;
+constexpr int kSaveBtnX = 816, kSaveBtnY = kChanBarY + 9, kSaveBtnW = 184, kSaveBtnH = 36;
+constexpr int kPrevBtnX = 1008, kNextBtnX = 1078, kPageBtnW = 64, kBackBtnX = 1152, kBackBtnW = 96;
+
+struct ChanKeys {
+  uint32_t bar = 0;
+  uint32_t rows[kChanRowsPerPage]{};
+  bool valid = false;
+};
+ChanKeys g_chan_keys;
+
+const char* chan_tier_text(uint8_t tier) {
+  switch (tier) {
+    case 3: return "VERIFIED";
+    case 2: return "WEAK";
+    case 1: return "RF ONLY";
+    default: return "QUIET";
+  }
+}
+
+uint16_t chan_tier_color(uint8_t tier) {
+  switch (tier) {
+    case 3: return kGreen;
+    case 2: return kYellow;
+    case 1: return kCyan;
+    default: return kMuted;
+  }
+}
+
+uint32_t mix_str(uint32_t h, const char* s, size_t max_len) {
+  if (!s) return h;
+  for (size_t i = 0; s[i] && i < max_len; ++i) h = mix(h, static_cast<uint8_t>(s[i]));
+  return h;
+}
+
+ChanKeys compute_chan_keys(const Snapshot& snapshot) {
+  ChanKeys k;
+  uint32_t h = 2166136261u;
+  const size_t total = g_channel_store ? g_channel_store->count : 0;
+  h = mix(h, static_cast<uint32_t>(total));
+  h = mix(h, static_cast<uint32_t>(g_channels_page));
+  h = mix(h, snapshot.verified_count);
+  h = mix(h, snapshot.scan_pass);
+  h = mix(h, snapshot.scanning ? 1u : 0u);
+  h = mix_str(h, snapshot.scan_source, sizeof(snapshot.scan_source));
+  h = mix_str(h, snapshot.save_status, sizeof(snapshot.save_status));
+  k.bar = h;
+
+  const uint32_t active_hz = snapshot.scanning ? snapshot.scan_frequency_hz
+                             : (snapshot.frequency_hz ? snapshot.frequency_hz : g_settings.frequency_hz);
+  for (int r = 0; r < kChanRowsPerPage; ++r) {
+    const size_t idx = g_channels_page * static_cast<size_t>(kChanRowsPerPage) + static_cast<size_t>(r);
+    uint32_t rh = 2166136261u;
+    if (g_channel_store && idx < g_channel_store->count) {
+      const ChannelRow& row = g_channel_store->rows[idx];
+      rh = mix(rh, row.freq_hz);
+      rh = mix(rh, row.tier);
+      rh = mix(rh, row.passes);
+      rh = mix(rh, row.valid);
+      rh = mix(rh, row.messages);
+      rh = mix(rh, static_cast<uint32_t>(static_cast<int32_t>(row.peak_dbfs_x10)));
+      rh = mix(rh, row.freq_hz == active_hz ? 1u : 0u);
+      rh = mix_str(rh, row.callsign, sizeof(row.callsign));
+      rh = mix_str(rh, row.label, sizeof(row.label));
+    }
+    k.rows[r] = rh;
+  }
+  k.valid = true;
+  return k;
+}
+
+void draw_channels_bar(const Snapshot& snapshot) {
+  compose(kChanX, kChanBarY, kChanW, kChanBarH, kBg, [&] {
+    card(kChanX, kChanBarY, kChanW, kChanBarH);
+    text("LOCAL CHANNELS & SCAN RESULTS", kChanX + 20, kChanBarY + 18, kCyan, 1, middle_left);
+    const size_t total = g_channel_store ? g_channel_store->count : 0;
+    const size_t pages = std::max<size_t>(1, (total + kChanRowsPerPage - 1) / kChanRowsPerPage);
+    char sub[96];
+    if (snapshot.save_status[0]) {
+      snprintf(sub, sizeof(sub), "%s", snapshot.save_status);
+    } else {
+      const char* src = snapshot.scan_source[0] ? snapshot.scan_source : "pocsag_scan.cfg";
+      snprintf(sub, sizeof(sub), "%s - %u ch - %u verified (p.%u/%u)",
+               src, static_cast<unsigned>(total), static_cast<unsigned>(snapshot.verified_count),
+               static_cast<unsigned>(g_channels_page + 1), static_cast<unsigned>(pages));
+    }
+    text(sub, kChanX + 20, kChanBarY + 39, snapshot.save_status[0] ? kGreen : kMuted, 1, middle_left);
+
+    const bool can_save = snapshot.verified_count > 0;
+    ink.fillRoundRect(kSaveBtnX, kSaveBtnY, kSaveBtnW, kSaveBtnH, 7, can_save ? 0x0320 : kBg);
+    ink.drawRoundRect(kSaveBtnX, kSaveBtnY, kSaveBtnW, kSaveBtnH, 7, can_save ? kGreen : kBorder);
+    text("SAVE VERIFIED", kSaveBtnX + kSaveBtnW / 2, kSaveBtnY + kSaveBtnH / 2,
+         can_save ? kGreen : kMuted, 1);
+
+    const bool can_prev = g_channels_page > 0;
+    ink.fillRoundRect(kPrevBtnX, kSaveBtnY, kPageBtnW, kSaveBtnH, 7, kBg);
+    ink.drawRoundRect(kPrevBtnX, kSaveBtnY, kPageBtnW, kSaveBtnH, 7, can_prev ? kCyan : kBorder);
+    text("<", kPrevBtnX + kPageBtnW / 2, kSaveBtnY + kSaveBtnH / 2, can_prev ? kCyan : kMuted, 1);
+
+    const bool can_next = (g_channels_page + 1) < pages;
+    ink.fillRoundRect(kNextBtnX, kSaveBtnY, kPageBtnW, kSaveBtnH, 7, kBg);
+    ink.drawRoundRect(kNextBtnX, kSaveBtnY, kPageBtnW, kSaveBtnH, 7, can_next ? kCyan : kBorder);
+    text(">", kNextBtnX + kPageBtnW / 2, kSaveBtnY + kSaveBtnH / 2, can_next ? kCyan : kMuted, 1);
+
+    ink.fillRoundRect(kBackBtnX, kSaveBtnY, kBackBtnW, kSaveBtnH, 7, TFT_DARKGREY);
+    ink.drawRoundRect(kBackBtnX, kSaveBtnY, kBackBtnW, kSaveBtnH, 7, kBorder);
+    text("BACK", kBackBtnX + kBackBtnW / 2, kSaveBtnY + kSaveBtnH / 2, TFT_WHITE, 1);
+  });
+}
+
+void draw_channels_row(const Snapshot& snapshot, int r) {
+  const int y = kChanRowY0 + r * kChanRowH;
+  compose(kChanX, y, kChanW, kChanRowH - 4, kBg, [&] {
+    const size_t idx = g_channels_page * static_cast<size_t>(kChanRowsPerPage) + static_cast<size_t>(r);
+    if (!g_channel_store || idx >= g_channel_store->count) {
+      ink.fillRect(kChanX, y, kChanW, kChanRowH - 4, kBg);
+      return;
+    }
+    const ChannelRow& row = g_channel_store->rows[idx];
+    const uint32_t active_hz = snapshot.scanning ? snapshot.scan_frequency_hz
+                               : (snapshot.frequency_hz ? snapshot.frequency_hz : g_settings.frequency_hz);
+    const bool is_active = row.freq_hz == active_hz;
+    const uint16_t fill = is_active ? 0x08a4 : kPanel;
+    const uint16_t border = is_active ? (snapshot.scanning ? kYellow : kCyan) : kBorder;
+    ink.fillRoundRect(kChanX, y, kChanW, kChanRowH - 4, 8, fill);
+    ink.drawRoundRect(kChanX, y, kChanW, kChanRowH - 4, 8, border);
+    const int cy = y + (kChanRowH - 4) / 2;
+
+    char freq[24];
+    snprintf(freq, sizeof(freq), "%.4f MHz", row.freq_hz / 1000000.0);
+    text(freq, kChanX + 20, cy, TFT_WHITE, 2, middle_left);
+
+    char desc[48];
+    if (row.callsign[0] && row.label[0]) snprintf(desc, sizeof(desc), "%s - %s", row.callsign, row.label);
+    else if (row.callsign[0]) snprintf(desc, sizeof(desc), "%s", row.callsign);
+    else snprintf(desc, sizeof(desc), "%s", row.label[0] ? row.label : "Candidate");
+    preview(desc, kChanX + 230, cy, 510, row.callsign[0] ? kCyan : TFT_LIGHTGREY);
+
+    const uint16_t tcol = chan_tier_color(row.tier);
+    ink.fillRoundRect(kChanX + 760, y + 8, 124, 28, 14, kBg);
+    ink.drawRoundRect(kChanX + 760, y + 8, 124, 28, 14, tcol);
+    text(chan_tier_text(row.tier), kChanX + 822, cy, tcol, 1);
+
+    char counts[32];
+    snprintf(counts, sizeof(counts), "V:%lu M:%lu",
+             static_cast<unsigned long>(row.valid), static_cast<unsigned long>(row.messages));
+    text(counts, kChanX + 908, cy, row.messages > 0 ? kGreen : TFT_LIGHTGREY, 1, middle_left);
+
+    char rf[20];
+    if (row.passes > 0 || row.peak_dbfs_x10 > -1190) {
+      snprintf(rf, sizeof(rf), "%.0f dB (P%u)", row.peak_dbfs_x10 / 10.0, static_cast<unsigned>(row.passes));
+    } else {
+      snprintf(rf, sizeof(rf), "untested");
+    }
+    text(rf, kChanX + kChanW - 20, cy, kMuted, 1, middle_right);
+  });
+}
+
+void draw_channels_view() {
+  const Snapshot& snapshot = live_snapshot();
+  const size_t total = g_channel_store ? g_channel_store->count : 0;
+  const size_t pages = std::max<size_t>(1, (total + kChanRowsPerPage - 1) / kChanRowsPerPage);
+  if (g_channels_page >= pages) g_channels_page = pages - 1;
+  draw_channels_bar(snapshot);
+  for (int r = 0; r < kChanRowsPerPage; ++r) draw_channels_row(snapshot, r);
+  g_chan_keys = compute_chan_keys(snapshot);
+}
+
+void update_channels_view() {
+  const Snapshot& snapshot = live_snapshot();
+  if (!g_chan_keys.valid) { draw_channels_view(); return; }
+  const ChanKeys now = compute_chan_keys(snapshot);
+  if (now.bar != g_chan_keys.bar) draw_channels_bar(snapshot);
+  for (int r = 0; r < kChanRowsPerPage; ++r) {
+    if (now.rows[r] != g_chan_keys.rows[r]) draw_channels_row(snapshot, r);
+  }
+  g_chan_keys = now;
+}
+
 void redraw_content() {
   ink.fillRect(0, kBodyY - 4, 1280, kTabsY - kBodyY + 4, kBg);
+  if (g_channels_open) {
+    draw_channels_view();
+    return;
+  }
   switch (g_view) {
     case View::live: draw_live(); break;
     case View::ids: draw_ids(); break;
@@ -1490,9 +1748,12 @@ void enter(const Settings& settings_value) {
   g_settings = settings_value;
   g_view = View::live;
   g_keypad = false;
+  g_channels_open = false;
+  g_channels_page = 0;
   g_entry_rejected = false;
   g_entry[0] = '\0';
   ensure_painted();
+  ensure_channel_store();
   if (!ensure_live_snapshot()) {
     g_active = false;
     g_live = false;
@@ -1505,6 +1766,7 @@ void enter(const Settings& settings_value) {
 void leave() {
   g_active = false;
   g_keypad = false;
+  g_channels_open = false;
   M5.Display.setFont(nullptr);
   g_off.release();
   if (g_before_demo) {   // the sample pages must not be what the next entry shows
@@ -1543,7 +1805,9 @@ void update() {
     if (hz != g_row_hz || live.scanning != g_row_scanning) draw_receiver_row();
   }
   // No view clears anything on screen here: each card that changes is composed off screen and copied over.
-  if (g_view == View::live) {
+  if (g_channels_open) {
+    update_channels_view();
+  } else if (g_view == View::live) {
     update_live();
   } else if (g_view == View::signal) {
     update_signal();
@@ -1560,6 +1824,14 @@ void set_live_snapshot(const Snapshot& snapshot) {
     heap_caps_free(g_before_demo);
     g_before_demo = nullptr;
   }
+}
+
+void set_channel_list(const ChannelRow* rows, size_t count, uint32_t revision) {
+  if (!ensure_channel_store()) return;
+  const size_t n = std::min(count, kChannelListCapacity);
+  for (size_t i = 0; i < n; ++i) g_channel_store->rows[i] = rows[i];
+  g_channel_store->count = n;
+  g_channel_store->revision = revision;
 }
 
 Action handle_touch(int32_t x, int32_t y) {
@@ -1614,9 +1886,58 @@ Action handle_touch(int32_t x, int32_t y) {
     redraw();
     return Action::none;
   }
+  if (g_channels_open) {
+    if (hit(x, y, kBackBtnX, kSaveBtnY, kBackBtnW, kSaveBtnH)) {
+      g_channels_open = false;
+      redraw_content();
+      return Action::none;
+    }
+    if (hit(x, y, kSaveBtnX, kSaveBtnY, kSaveBtnW, kSaveBtnH)) {
+      return Action::save_verified_requested;
+    }
+    const size_t total = g_channel_store ? g_channel_store->count : 0;
+    const size_t pages = std::max<size_t>(1, (total + kChanRowsPerPage - 1) / kChanRowsPerPage);
+    if (hit(x, y, kPrevBtnX, kSaveBtnY, kPageBtnW, kSaveBtnH) && g_channels_page > 0) {
+      --g_channels_page;
+      update_channels_view();
+      return Action::none;
+    }
+    if (hit(x, y, kNextBtnX, kSaveBtnY, kPageBtnW, kSaveBtnH) && (g_channels_page + 1) < pages) {
+      ++g_channels_page;
+      update_channels_view();
+      return Action::none;
+    }
+    if (x >= kChanX && x < kChanX + kChanW && y >= kChanRowY0 && y < kChanRowY0 + kChanRowsPerPage * kChanRowH) {
+      const size_t r = static_cast<size_t>((y - kChanRowY0) / kChanRowH);
+      const size_t idx = g_channels_page * static_cast<size_t>(kChanRowsPerPage) + r;
+      if (g_channel_store && idx < g_channel_store->count) {
+        g_settings.frequency_hz = g_channel_store->rows[idx].freq_hz;
+        g_channels_open = false;
+        redraw();
+        return Action::tune_requested;
+      }
+      return Action::none;
+    }
+    if (y >= kTabsY && y < 720 && x >= 0 && x < 1280) {
+      g_channels_open = false;
+      g_view = static_cast<View>(constrain(x / kTabW, 0, 4));
+      redraw();
+    }
+    return Action::none;
+  }
   if (g_view == View::live &&
       hit(x, y, kScanButtonX, kScanButtonY, kScanButtonW, kScanButtonH))
     return live_snapshot().scanning ? Action::scan_cancelled : Action::scan_requested;
+  if (g_view == View::live &&
+      hit(x, y, kMultiBtnX, kMultiBtnY, kMultiBtnW, kMultiBtnH))
+    return Action::multipass_toggled;
+  if (g_view == View::live &&
+      hit(x, y, kChanBtnX, kChanBtnY, kChanBtnW, kChanBtnH)) {
+    g_channels_open = true;
+    g_channels_page = 0;
+    redraw_content();
+    return Action::none;
+  }
   if (g_view == View::signal) {
     Action signal_action = Action::none;
     if (signal_touch(x, y, &signal_action)) return signal_action;
