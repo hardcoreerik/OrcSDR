@@ -520,6 +520,7 @@ def main():
     ap.add_argument("--raw", type=Path, default=RAW_DEFAULT)
     ap.add_argument("--out", type=Path, default=OUT_DEFAULT)
     ap.add_argument("--max-bytes", type=int, default=MAX_Z_BYTES)
+    ap.add_argument("--sd-pack", action="store_true", help="Build full SD-card pack (/orcsdr/db/us_fcc.ordb.z) up to 3.8 MiB / 195k records")
     args = ap.parse_args()
 
     states, counties, abbr_to_sfips, name_to_cfips = load_geo_tables(args.raw)
@@ -616,68 +617,118 @@ def main():
     bcast_sort = lambda r: (0 if r[3] in ("FM", "AM") else 1, r[0])
     freq_sort = lambda r: r[0]
 
-    # Flash budget is tight (MAX_Z_BYTES). Base set = 1 record per category per county.
-    # Leftover budget is spent on extra records (up to 3 more per county per category, spread
-    # across the band), largest counties first, interleaved across categories, by bisection.
-    fm_sel = cap_by_county(fm_vals, 1, bcast_sort, spread_pick=True)
-    am_sel = cap_by_county(am_vals, 1, bcast_sort, spread_pick=True)
-    pag_sel = cap_by_county(pag_vals, 1, freq_sort)
-    ps_sel = cap_by_county(ps_vals, 1, ps_sort)
+    if args.sd_pack:
+        max_z = 3_800 * 1024 if args.max_bytes == MAX_Z_BYTES else args.max_bytes
+        max_raw = 7_800 * 1024
+        max_rec = 195_000
+        max_str = 3_800 * 1024
+        fm_sel = list(fm_vals)
+        am_sel = list(am_vals)
+        pag_sel = list(pag_vals)
+        ps_base = cap_by_county(ps_vals, 2, ps_sort)
+        taken_ps = {id(r) for r in ps_base}
+        grouped_ps = defaultdict(list)
+        for rec in ps_vals:
+            if id(rec) not in taken_ps:
+                grouped_ps[(rec[2], rec[1])].append(rec)
+        ps_cols = [sorted(v, key=ps_sort) for _k, v in sorted(grouped_ps.items())]
+        ps_pool = []
+        max_col = max((len(c) for c in ps_cols), default=0)
+        for j in range(max_col):
+            for c in ps_cols:
+                if j < len(c):
+                    ps_pool.append(c[j])
+        base_fixed = fm_sel + am_sel + pag_sel + ps_base + wx_records
+        max_extra = max(0, max_rec - len(base_fixed))
 
-    def extras(vals, base_sel, sort_key, n_each=3):
-        taken = {id(r) for r in base_sel}
-        grouped = defaultdict(list)
-        for rec in vals:
-            grouped[(rec[2], rec[1])].append(rec)
-        per_rank = [[] for _ in range(n_each)]
-        for _ck, clist in sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-            rest = sorted((r for r in clist if id(r) not in taken), key=sort_key)
-            for rank, rec in enumerate(spread(rest, min(n_each, len(rest)))):
-                per_rank[rank].append(rec)
-        return [r for rank_list in per_rank for r in rank_list]
+        def build_sd(n_extra):
+            recs = base_fixed + ps_pool[:n_extra]
+            raw = build_ordb(states, counties, recs, 20261122)
+            return recs, raw, zlib.compress(raw, level=9)
 
-    ex = [
-        extras(fm_vals, fm_sel, freq_sort),
-        extras(ps_vals, ps_sel, ps_sort),
-        extras(pag_vals, pag_sel, freq_sort),
-        extras(am_vals, am_sel, freq_sort),
-    ]
-    pool, tags = [], []
-    for j in range(max(len(e) for e in ex)):
-        for ci, e in enumerate(ex):
-            if j < len(e):
-                pool.append(e[j])
-                tags.append(ci)
+        def fits_sd(recs, raw, z):
+            str_len = struct.unpack_from("<I", raw, 16)[0]
+            return len(recs) <= max_rec and len(raw) <= max_raw and str_len <= max_str and len(z) <= max_z
 
-    def build(n_extra):
-        recs = fm_sel + am_sel + pag_sel + ps_sel + wx_records + pool[:n_extra]
-        raw = build_ordb(states, counties, recs, 20261122)
-        return recs, raw, zlib.compress(raw, level=9)
+        lo, hi = 0, min(len(ps_pool), max_extra)
+        best = build_sd(0)
+        assert fits_sd(*best), "SD pack base set exceeds caps"
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            trial = build_sd(mid)
+            if fits_sd(*trial):
+                lo, best = mid, trial
+            else:
+                hi = mid - 1
+        all_records, raw_ordb, z_ordb = best
+        ps_sel = ps_base + ps_pool[:lo]
+        chosen_caps = f"sd-pack all(fm,am,pocsag,wx) + ps={len(ps_sel)}/{len(ps_vals)}"
+        args.max_bytes = max_z
+        raw_cap = max_raw
+    else:
+        raw_cap = MAX_RAW_BYTES
+        # Flash budget is tight (MAX_Z_BYTES). Base set = 1 record per category per county.
+        # Leftover budget is spent on extra records (up to 3 more per county per category, spread
+        # across the band), largest counties first, interleaved across categories, by bisection.
+        fm_sel = cap_by_county(fm_vals, 1, bcast_sort, spread_pick=True)
+        am_sel = cap_by_county(am_vals, 1, bcast_sort, spread_pick=True)
+        pag_sel = cap_by_county(pag_vals, 1, freq_sort)
+        ps_sel = cap_by_county(ps_vals, 1, ps_sort)
 
-    def fits(z, raw):
-        return len(z) <= args.max_bytes and len(raw) <= MAX_RAW_BYTES
+        def extras(vals, base_sel, sort_key, n_each=3):
+            taken = {id(r) for r in base_sel}
+            grouped = defaultdict(list)
+            for rec in vals:
+                grouped[(rec[2], rec[1])].append(rec)
+            per_rank = [[] for _ in range(n_each)]
+            for _ck, clist in sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+                rest = sorted((r for r in clist if id(r) not in taken), key=sort_key)
+                for rank, rec in enumerate(spread(rest, min(n_each, len(rest)))):
+                    per_rank[rank].append(rec)
+            return [r for rank_list in per_rank for r in rank_list]
 
-    lo, hi = 0, len(pool)
-    best = build(0)
-    assert fits(best[2], best[1]), "base set does not fit the flash budget"
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        trial = build(mid)
-        if fits(trial[2], trial[1]):
-            lo, best = mid, trial
-        else:
-            hi = mid - 1
-    all_records, raw_ordb, z_ordb = best
-    n_extra = lo
-    extra_counts = [tags[:n_extra].count(ci) for ci in range(4)]
-    fm_sel = fm_sel + [r for r, t in zip(pool[:n_extra], tags) if t == 0]
-    ps_sel = ps_sel + [r for r, t in zip(pool[:n_extra], tags) if t == 1]
-    pag_sel = pag_sel + [r for r, t in zip(pool[:n_extra], tags) if t == 2]
-    am_sel = am_sel + [r for r, t in zip(pool[:n_extra], tags) if t == 3]
-    chosen_caps = f"base=1/county + {n_extra} extras (fm,ps,pocsag,am)={extra_counts}"
+        ex = [
+            extras(fm_vals, fm_sel, freq_sort),
+            extras(ps_vals, ps_sel, ps_sort),
+            extras(pag_vals, pag_sel, freq_sort),
+            extras(am_vals, am_sel, freq_sort),
+        ]
+        pool, tags = [], []
+        for j in range(max(len(e) for e in ex)):
+            for ci, e in enumerate(ex):
+                if j < len(e):
+                    pool.append(e[j])
+                    tags.append(ci)
+
+        def build(n_extra):
+            recs = fm_sel + am_sel + pag_sel + ps_sel + wx_records + pool[:n_extra]
+            raw = build_ordb(states, counties, recs, 20261122)
+            return recs, raw, zlib.compress(raw, level=9)
+
+        def fits(z, raw):
+            return len(z) <= args.max_bytes and len(raw) <= raw_cap
+
+        lo, hi = 0, len(pool)
+        best = build(0)
+        assert fits(best[2], best[1]), "base set does not fit the flash budget"
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            trial = build(mid)
+            if fits(trial[2], trial[1]):
+                lo, best = mid, trial
+            else:
+                hi = mid - 1
+        all_records, raw_ordb, z_ordb = best
+        n_extra = lo
+        extra_counts = [tags[:n_extra].count(ci) for ci in range(4)]
+        fm_sel = fm_sel + [r for r, t in zip(pool[:n_extra], tags) if t == 0]
+        ps_sel = ps_sel + [r for r, t in zip(pool[:n_extra], tags) if t == 1]
+        pag_sel = pag_sel + [r for r, t in zip(pool[:n_extra], tags) if t == 2]
+        am_sel = am_sel + [r for r, t in zip(pool[:n_extra], tags) if t == 3]
+        chosen_caps = f"base=1/county + {n_extra} extras (fm,ps,pocsag,am)={extra_counts}"
 
     assert len(z_ordb) <= args.max_bytes, f"Compressed ORDB too large: {len(z_ordb)} > {args.max_bytes}"
-    assert len(raw_ordb) <= MAX_RAW_BYTES, f"Raw ORDB too large: {len(raw_ordb)}"
+    assert len(raw_ordb) <= raw_cap, f"Raw ORDB too large: {len(raw_ordb)}"
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(z_ordb)
