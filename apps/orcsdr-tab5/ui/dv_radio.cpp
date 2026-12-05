@@ -123,6 +123,8 @@ std::atomic<uint64_t> g_us_dstar{0}, g_smp_dstar{0};
 //   g_dec_*      what the decoders were last reset for (taken from g_stream_* by whoever resets them)
 std::atomic<uint32_t> g_tune_gen{0};
 std::atomic<uint32_t> g_stream_tune{0}, g_stream_channel{0}, g_stream_epoch{0};
+std::atomic<uint32_t> g_listen_tune{0}, g_listen_ms{0};   // IQ processed since the tune g_listen_tune
+uint32_t g_listen_pairs = 0;                              // DSP task: samples not yet counted as a whole millisecond
 std::atomic<uint32_t> g_stream_seq{0};                    // odd while the DSP task publishes them with a reset request
 std::atomic<uint32_t> g_dec_tune{0}, g_dec_channel{0}, g_dec_epoch{0};
 // Activity times, tagged with the retune they were heard under (upper half): a time from an earlier one reads as none.
@@ -755,6 +757,7 @@ bool start() {
     }
   }
   g_tune_gen = g_stream_tune = g_stream_channel = g_stream_epoch = g_dec_tune = g_dec_channel = g_dec_epoch = 0;
+  g_listen_tune = g_listen_ms = 0; g_listen_pairs = 0;
   g_stream_seq = 0;
   g_verified_at = 0; g_identity_at = 0; g_voice_at = 0; g_candidate_tune = 0;
   reset_channelizer();
@@ -1003,6 +1006,7 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
   g_samples.fetch_add(pairs_total, std::memory_order_relaxed);
   const uint8_t mask = g_mask.load(std::memory_order_relaxed);
   State& st = *g_state;
+  size_t pairs_taken = 0;                          // not the slices dropped because the worker was behind
   for (size_t off = 0; off < pairs_total; off += kSlicePairs) {
     const size_t pairs = pairs_total - off < kSlicePairs ? pairs_total - off : kSlicePairs;
     const uint32_t a = micros32();
@@ -1019,13 +1023,25 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
       } else {
         for (size_t i = 0; i < n; ++i) g_ring[(w + i) & (kSampleRing - 1)] = st.out[i];
         g_ring_w.store(w + static_cast<uint32_t>(n), std::memory_order_release);
+        pairs_taken += pairs;
         if (used + n > g_ring_fill_max.load(std::memory_order_relaxed))
           g_ring_fill_max.store(used + static_cast<uint32_t>(n), std::memory_order_relaxed);
       }
     } else {
       for (size_t i = 0; i < n; i += kWorkerChunk)
         decode_samples(st.out + i, n - i < kWorkerChunk ? n - i : kWorkerChunk, mask);
+      pairs_taken += pairs;
     }
+  }
+  {   // how much IQ of this visit has been taken in: what the AUTO rotation measures its windows in
+    const uint32_t tune = g_stream_tune.load(std::memory_order_relaxed);
+    uint32_t ms = g_listen_ms.load(std::memory_order_relaxed);
+    if (g_listen_tune.load(std::memory_order_relaxed) != tune) { ms = 0; g_listen_pairs = 0; }
+    g_listen_pairs += static_cast<uint32_t>(pairs_taken);
+    constexpr uint32_t kPairsPerMs = kStreamRate / 1000u;
+    g_listen_ms.store(ms + g_listen_pairs / kPairsPerMs, std::memory_order_relaxed);
+    g_listen_pairs %= kPairsPerMs;
+    g_listen_tune.store(tune, std::memory_order_release);      // after the count it describes
   }
   const float level = st.channelizer.take_level();
   g_level_milli.store(static_cast<uint32_t>(level * 1000.0f), std::memory_order_relaxed);
@@ -1088,6 +1104,7 @@ Status status() {
   const bool level_of_visit = g_level_tune.load(std::memory_order_acquire) == g_tune_gen.load(std::memory_order_acquire);
   s.level_milli = g_level_milli.load();
   s.visit_level_micro = level_of_visit ? g_level_micro.load() : 0u;
+  s.visit_listen_ms = g_listen_tune.load(std::memory_order_acquire) == g_tune_gen.load(std::memory_order_acquire) ? g_listen_ms.load() : 0u;
   s.worker = g_worker_on.load();
   { const uint32_t w = g_ring_w.load(), r = g_ring_r.load(); s.ring_pending = w - r; }
   s.ring_fill_max = g_ring_fill_max.load();
