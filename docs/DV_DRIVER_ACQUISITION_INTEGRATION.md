@@ -232,10 +232,23 @@ running, so P25 was not covered. Not covered at all: rtl_tcp, FT8, SSTV, AIS, AC
 
 ## Digital voice reception and discovery after the change
 
-**Not measured.** There is no conducted before-and-after catch test yet, so no discovery rate, decoder sync failures,
-missed transmissions or RF witness latency. It needs the PlutoSDR transmitting into the dongle, which waits for the
-owner to confirm the wiring. Host tests of the production decoders and scanner pass. CPU use of the scanner screen and
-USB disconnect and recovery were not measured either.
+**Not measured.** There is no conducted before-and-after catch comparison yet, so no discovery rate, decoder sync
+failures, missed transmissions or RF witness latency. Host tests of the production decoders and scanner pass. CPU use of
+the scanner screen and USB disconnect and recovery were not measured either.
+
+The comparison was attempted on 2026-12-05 over the owner-confirmed conducted path (TX1, cable, 30 dB attenuator,
+dongle) and stopped in its four-call check, both times on the previous setting:
+
+| Attempt | Calls finished | Result |
+|---|---|---|
+| 1 | 1 (invalid) | not caught, no decoder events; the transmit reported a link error and about twice the planned time on air |
+| 2 | 1 | 6.36 s call caught and identified (146 decoder events); the second call's transmit failed |
+
+Both failures were the PC's link to the PlutoSDR (`ERROR: READ LINE: -32`, then `TransmitRefused` with the transmitter
+silenced). Afterwards Windows was logging that the PlutoSDR USB network adapter "stopped responding" and was resetting
+it, and about half of all pings to the board failed. A read of the board then showed both transmit attenuators at
+89.75 dB, the transmit LO powered down and the DDS scales at zero. One call is not a measurement. The sample rate and
+filter were not restored by the tool; a PlutoSDR restart clears them.
 
 ## Firmware identity
 
