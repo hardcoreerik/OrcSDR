@@ -318,8 +318,11 @@ therefore not shown to fix anything, and the faster setting stays off.
 
 ## Firmware identity
 
-The COM17 Tab5 now runs a build with the experimental USB change above (`orcsdr_tab5.bin` SHA-256 `9E0CA5D451116F01...`),
-on the default acquisition setting. The image described below was the one on the unit before the crash investigation: `orcsdr_tab5.bin`, 6,094,192 bytes, SHA-256
+The COM17 Tab5 runs a build of commit `a7bdfae1` without the experimental USB change: `orcsdr_tab5.bin`, 6,094,192
+bytes, SHA-256 `7F8030154E66535816D9FC8E477639F13FF4A1D8522EFB63F357A0B16EB5E664` (ELF
+`A547B87AF052677A3C3AAB7D91958325378F49705EB682AEE238772A4E3D4FA9`). After flashing it was on the default setting, and a
+receive-only scan of the 9-channel test range ran about 2 minutes (273 visits seen in the last status) with the receiver
+still receiving. The image described below was the one on the unit before the crash investigation: `orcsdr_tab5.bin`, 6,094,192 bytes, SHA-256
 `7D2C5397491450085251296B18604D882CA3F4BE3D2B19873DB920CA421B8B05` (ELF
 `500866126E23525F1C3FE6649CED983FE46EBD26C38F7B680D515EB3E25D158A`), built with
 `apps/orcsdr-tab5/tools/build-tab5-idf.ps1` from this tree (before it was committed) with the driver at `ba20ba3`.
