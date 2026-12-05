@@ -11,12 +11,13 @@ transmitted for this work. Measurements were taken 2026-12-04 and 05.
 |---|---|
 | Previous OrcSDR pin | `8fdcd4de` (`claude/live-rate-change`) |
 | Requested branch | `feature/low-latency-acquisition` at `a2869983845eecee619462d6c361479a6badb372` |
-| Built against | local `ba20ba3`: merge `9c08f8a89cfbd10385dff2b66a0bd0c609264d92` (`a286998` + `8fdcd4d`) plus one memory fix |
-| Component location | `F:/Ai/esp-rtl-sdr/orcsdr-integration/esp_rtl_sdr` (`override_path` in `main/idf_component.yml`) |
+| Built against | `ba20ba3` on `feature/low-latency-acquisition-orcsdr`: merge `9c08f8a89cfbd10385dff2b66a0bd0c609264d92` (`a286998` + `8fdcd4d`) plus one memory fix |
+| Component location | git pin in `main/idf_component.yml` |
 | Driver host tests, merge and memory fix | 23/23 pass (WSL) |
 
-**Not reproducible from GitHub yet.** Both driver commits exist only on this PC. They have to be pushed to the driver
-repository (owner's approval needed) and `idf_component.yml` changed back to a git pin before anyone else can build it.
+Both driver commits were pushed to that new branch on 2026-12-05 at the owner's request.
+`feature/low-latency-acquisition` itself was left at `a286998`; the new branch is two commits ahead of it and can be
+fast-forwarded into it. No pull request was opened and nothing was merged into `master`.
 
 ### Why a merge was needed
 
@@ -210,7 +211,7 @@ every run.
 
 The merged driver reserved 17,120 bytes of internal RAM, almost all of it the 64-entry queue that only read delivery
 uses. DMA-capable free memory fell to about 1 KB; in one run OrcDial's start-up then retried endlessly, and in an
-earlier run the board once stopped accepting serial input (cause not established). Fixed with a local driver commit,
+earlier run the board once stopped accepting serial input (cause not established). Fixed with a driver commit,
 `ba20ba3` on top of the merge, which allocates the queue apart from the internal block (23/23 driver host tests pass).
 The stream test results above predate that commit; it does not change the callback path OrcSDR uses.
 
@@ -255,6 +256,12 @@ then stopped answering within about three minutes, before the tool could open th
 the PC the PlutoSDR sits behind an external USB hub that it shares with another RTL-SDR dongle; whether the hub is the
 cause has not been tested.
 
+A fourth run, in restartable blocks, was stopped at the owner's request after 15 calls so that the faster setting could
+be tried on the device. All 15 were on the previous setting with reuse off (5 caught). There is no call on the faster
+setting, so there is still no comparison. The COM17 Tab5 was then set to the faster setting over serial (stored, not the
+firmware default). A 42-second scan of its first preset (seven channels, nothing on the air) made 25 visits, about
+1.7 s each; the previous setting was not timed on that preset.
+
 ## Firmware identity
 
 The image on the COM17 Tab5 at the end of this work: `orcsdr_tab5.bin`, 6,094,192 bytes, SHA-256
@@ -275,9 +282,14 @@ Not adopted yet. The candidate is `metadata=1 grace=2 guard=10000 bytes=16384 co
 Make it the default only after the conducted catch test shows reception no worse than the previous setting. Guard values
 other than 10 ms, 4096-byte transfers in the app, and `interval` below 280 ms were not measured in OrcSDR.
 
+After the push, the tree was rebuilt with the git pin: the component manager resolved `esp_rtl_sdr` to `ba20ba3`, only
+its entry and the manifest hash changed in `dependencies.lock`, and the driver compiled from `managed_components`. That
+rebuilt image was not flashed; the unit still runs the image described above.
+
 ## Known limits and open items
 
-- The two local driver commits (merge and memory fix) are not on GitHub.
+- The driver commits are on `feature/low-latency-acquisition-orcsdr` only, not on `feature/low-latency-acquisition` or
+  `master`.
 - Reception with metadata on, and with the faster setting, is unverified over RF.
 - The serial stall seen once before the memory fix did not recur in the later runs; its cause is not established.
 - With metadata on, OrcSDR still spends about 1.8 KB more internal RAM; its margin is small.

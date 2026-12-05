@@ -1,5 +1,6 @@
 dependencies:
   esp_rtl_sdr:
+    component_hash: 691abfc2d05605081258d09ba7ca644fe9e8fd5bd4e437162b1c269fd27959eb
     dependencies:
     - name: idf
       version: '>=5.5.0'
@@ -8,12 +9,13 @@ dependencies:
       - if: idf_version >=6.0
       version: 1.6.0
     source:
-      path: F:\Ai\ESP-RTL-SDR\orcsdr-integration\esp_rtl_sdr
-      type: local
+      git: https://github.com/hardcoreerik/esp-rtl-sdr.git
+      path: .
+      type: git
     targets:
     - esp32p4
     - esp32s31
-    version: 0.9.6
+    version: ba20ba3a6e6b1ae771bbb685c77c5d97ab356263
   espressif/eppp_link:
     component_hash: c1369b37f2b0b427b198ae14e07e7547d3da92b95fe4dc7f949e5de560b35f21
     dependencies:
@@ -156,6 +158,6 @@ direct_dependencies:
 - m5stack/m5gfx
 - m5stack/m5unified
 - orcmaps
-manifest_hash: 3a47614318713e7f4e07fd225375804622b47c75e91a2e66df733412d2d6b88c
+manifest_hash: 005da9a7096d8eba294e0ba7857fd8184f92d1a4ce754a72f22c8e4caba8af37
 target: esp32p4
 version: 2.0.0
