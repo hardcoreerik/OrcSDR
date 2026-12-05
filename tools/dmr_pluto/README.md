@@ -11,6 +11,7 @@ into the receiver. **Nothing here radiates.** Never connect an antenna to the Pl
 | `cu8_loopback.py`, `loopback_test.sh` | **No-RF proof.** Converts the call to a 240 kS/s CU8 (corpus layout) with optional noise and decodes it with the production chain. Result: 144 of 144 frames identical at clean, +30 ... +3 dB; 126 at 0 dB; 36 at -3 dB (wideband SNR over 240 kHz). A software reference curve for weak-signal work. |
 | `pluto_tx.py` | Transmit through OrcAnomaly's safety layer (any frequency the board tunes, cabled only; attenuation floor 20 dB with readback, silence on every exit, 60 s bound). Refuses unless the wiring is stated and the expected level at the receiver is below -20 dBm. `--dry-run` needs no Pluto. |
 | `catch_rate.py` | Short-call catch rate of the Tab5 range sweep: single calls of 1.3, 2.0, 3.5 and 6.4 s at random times, one trial per call, counted from the scanner's hold counter. Same cabled-only refusals as `pluto_tx.py`; needs the Tab5's serial port and UI key. Restores the scan plan and splash gate, silences the transmitter. |
+| `inject.py` | Record-then-mix: capture RX1, add calls (any 48 kS/s `.npz` from `dmr_gen.py`, `../dv_pluto/dv_modes.py` or `nxdn_gen.py`) at a stated offset, start time and SNR, play the result with `pluto_tx.py --chip-fir`. |
 | `tab5_loop_test.py` | Tab5 side: tune 915.0 MHz, hold, development captures on, sample the voice counters, score against what was sent. |
 | `sweep.py` | Attenuation ladder: for each step the Pluto sends calls while the Tab5 scores them. |
 
@@ -74,6 +75,22 @@ Cabled run at 40 dB with a 30 dB pad into the COM17 Tab5, one pass (6.6 s): the 
 now uses the combined switch, **which has not been run on the board from the script**. While the rate was being changed, before and after the
 transmission, the Tab5 level rose from 1 to as much as 9 (the signal read 127): the chip's recalibration puts a little out of TX1 even with
 the transmitter muted. Keep the cable and pad in place for the whole run. Tests: `test_chip_fir.py`, `test_stream_tx.py`.
+
+## Real background with injected calls: `inject.py`
+
+```
+python tools/dmr_pluto/inject.py capture --rx-lo-hz 444.9e6 --rx-gain 40 --seconds 6.8 --uri ip:<pluto> --out <private dir>/bg.npz
+python tools/dmr_pluto/inject.py mix <private dir>/bg.npz --call short_call.npz:100000:0.5:20 --out <private dir>/mix.npz
+python tools/dmr_pluto/pluto_tx.py <private dir>/mix.npz --chip-fir --channel-hz 445.0e6 --atten-db 40 --physical-pad-db 30 --dry-run
+```
+
+`--call` is `FILE:OFFSET_HZ:START_S:SNR_DB`, repeatable; offset 100000 is the `--channel-hz` channel, and offsets stay within 120 kHz. SNR is
+the call's power over the capture's median noise in 12.5 kHz; `background_in_channel_db` in the output says whether something real already
+sat in that channel. The background plays at `--bg-dbfs` (default -30), so at 40 dB attenuation and a 30 dB pad its total is about -81 dBm
+(estimate); check that it sits above the receiver's own noise before relying on it. At most 6.99 s, repeating.
+
+A capture holds other people's transmissions: keep it private and out of git (the tool refuses paths inside the repository), and play it only
+into a cable. Not yet run on the board.
 
 ## Not done / unverified
 
