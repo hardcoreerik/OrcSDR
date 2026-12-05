@@ -1,4 +1,4 @@
-# Handoff: esp-rtl-sdr retune reliability testing on the Tab5 (2026-12-05, about 12:07 local)
+# Handoff: esp-rtl-sdr retune reliability testing on the Tab5 (2026-12-05, about 12:10 local)
 
 For the next agent. Read this first; it assumes no knowledge of the earlier testing.
 
@@ -13,11 +13,11 @@ published a fix that waits for transfers to finish instead. The current task is 
 
 | Item | State |
 |---|---|
-| Worktree / branch | `F:\Ai\OrcSDR\.claude\worktrees\eager-snyder-f52a6e`, `claude/eager-snyder-f52a6e`, **local only, not pushed** |
+| Worktree / branch | `F:\Ai\OrcSDR\.claude\worktrees\eager-snyder-f52a6e`, `claude/eager-snyder-f52a6e`, pushed to `origin` (12:10) |
 | Firmware on the COM17 Tab5 | driver `e2a8504fd8d25a6b161ee8db2b87dff47bc1dcd2` |
 | Newer driver | `77601129b8c28b397b074aa57605091598e13397` (supersedes `e2a8504`): **built, not flashed, not tested** |
-| Uncommitted | `apps/orcsdr-tab5/main/idf_component.yml` and `dependencies.lock`, pinned to `7760112` (copy in the evidence folder, `pin-7760112-uncommitted.diff`) |
-| Running now | 10,000-retune test on `e2a8504`, 3,895 retunes at 12:06:40, 0 failed. Expected to finish about 12:50 |
+| Pin | `idf_component.yml` and `dependencies.lock` are committed at `7760112`, **ahead of the firmware on the unit**; not hardware tested |
+| Running now | 10,000-retune test on `e2a8504`, 4,003 retunes at 12:07:32, 0 failed, no fault messages. Expected to finish about 12:50 |
 | Pluto | not transmitting (read-only check about 11:38: TX attenuators -89.75 dB, TX LO off) |
 
 ## Results so far on `e2a8504` (setting `metadata=1 grace=2 guard=10000 bytes=16384 count=4 interval=280`)

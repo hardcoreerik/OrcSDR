@@ -10,10 +10,10 @@ dependencies:
   espressif/mdns:
     version: "1.13.1"
   esp_rtl_sdr:
-    # Branch feature/low-latency-acquisition-orcsdr: feature/low-latency-acquisition (a286998) merged with the live
-    # sample-rate branch OrcSDR pinned before (8fdcd4d), plus a memory fix. See docs/DV_DRIVER_ACQUISITION_INTEGRATION.md.
+    # Branch fix/retune-usb-reliability (7760112), based on ba20ba3: normal retunes wait for the bulk transfers to
+    # finish instead of cancelling them. See docs/DV_DRIVER_ACQUISITION_INTEGRATION.md.
     git: https://github.com/hardcoreerik/esp-rtl-sdr.git
-    version: ba20ba3a6e6b1ae771bbb685c77c5d97ab356263
+    version: 77601129b8c28b397b074aa57605091598e13397
   orcmaps:
     git: https://github.com/hardcoreerik/OrcMaps.git
     # Development candidate: offscreen feature rejection; native timing pending.

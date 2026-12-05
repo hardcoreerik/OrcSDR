@@ -5,6 +5,7 @@ This is the **project-level release and current-source index**. It links the aut
 ## Unreleased
 
 ### Next-generation RTL-SDR acquisition driver
+- The driver pin is now `7760112` (early USB callback failures at stream start and resume); built, not yet flashed or hardware tested.
 - Retune reliability testing of driver `e2a8504` (receive only, dev Tab5): 3,636 retunes with no failed retune, USB error or fault message so far; the 10,000-retune run and the newer `7760112` are open. See docs/DV_DRIVER_RELIABILITY_HANDOFF.md.
 - Crash investigation (receive only, dev Tab5): the assert reproduced with the faster setting; the core dump shows a USB completion for a transfer that never ran. An experimental restart of that transfer (not committed) avoided the panic twice but the stream later stopped with a receiver error and the dongle disconnected, so no fix is claimed. The faster setting stays off.
 - Pinned to esp-rtl-sdr `ba20ba3` (branch `feature/low-latency-acquisition-orcsdr`): the low-latency acquisition branch (`a286998`) merged with the previous pin (`8fdcd4d`), plus a driver fix that returns about 15 KB of internal RAM. Details and measurements: `docs/DV_DRIVER_ACQUISITION_INTEGRATION.md`.
