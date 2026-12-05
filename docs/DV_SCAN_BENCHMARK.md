@@ -48,11 +48,13 @@ Neighbour judgement on the device (`RTL_DV WINDOW`, 229 visits across both scans
 1 % of one core at these visit rates; no silent channel read as occupied (largest margin 2.3 dB against a 5 dB threshold);
 channel levels 0.0034 to 0.0071 of full scale. Detection of a signal on the device is in the next section.
 
-## Cabled catch test on the Tab5 (2026-12-04): the sweep sees a signal and does not decode it
+## Cabled catch test on the Tab5 (2026-12-04): before and after the decoder rotation fix
 
 Pluto TX1, 30 dB pad, cable, the COM17 Tab5's dongle, receiver gain AUTO. A synthetic DMR call (6.4 s, repeating) on
 445.000 MHz for 55 s per run. Level at the dongle about -72 dBm at 60 dB programmed attenuation and -92 dBm at 80 dB,
-estimated from the PA figure measured at 145.5 MHz; not measured at 445 MHz. One run each.
+estimated from the PA figure measured at 145.5 MHz; not measured at 445 MHz.
+
+### Before the rotation fix (build 1c6bd92e, one run each)
 
 | Run | Visits that saw its energy on 445.000 | Holds | DMR events / identity events |
 |---|---|---|---|
@@ -63,12 +65,32 @@ estimated from the PA figure measured at 145.5 MHz; not measured at 445 MHz. One
 | Parked on 445.000, -92 dBm | continuous | 1 | 1203 / 147 |
 
 The signal and the receive chain are good, and the neighbour judgement marks the busy channel every time. The range sweep
-still catches nothing. The likely cause is the AUTO decoder rotation spending the DMR turn inside the 600 ms discard after
-each tune: the separate rotation branch (`claude/competent-engelbart-9923f3`, host-tested) targets exactly that. It was
-not in this build, so that is **not yet shown** on the device.
+still caught nothing. The suspected cause was the AUTO decoder rotation spending the DMR turn inside the 600 ms discard
+after each tune.
 
 At -72 dBm the neighbour judgement also marked adjacent channels in some visits (445.0125 by 20 dB): a strong signal
 spills into its neighbours.
+
+### After the rotation fix (build 20c12185, same cable, signal and plan)
+
+The AUTO decoder turns are now counted in IQ processed on the current visit, not in time since the tune.
+
+| 9-channel sweep run | Visits | Holds | DMR events / identity events | Status samples in HOLD |
+|---|---|---|---|---|
+| Nothing sent | 89 | 0 | 0 / 0 | none |
+| -72 dBm, run 1 | 24 | 1 | 907 / 110 | 17 of 29 |
+| -72 dBm, run 2 | 24 | 1 | 912 / 111 | 17 of 29 |
+| -92 dBm, run 1 | 24 | 1 | 992 / 121 | 19 of 29 |
+| -92 dBm, run 2 | 15 | 1 | 1208 / 150 | 24 of 29 |
+
+The sweep now stops on the signal and decodes it in all four runs with a transmission, with no decoder ring drops. The
+first DMR event came 8.6 to 9.0 s after the transmit tool was launched; that includes the Pluto's setup time and how long
+the sweep took to reach the channel, so it is not a detection time. One further -92 dBm run was lost to a serial
+authentication timeout (the scanner's counter showed one hold afterwards) and is not in the table.
+
+What this does not show: the test call repeats with 0.3 s gaps for 55 s, so one hold covers the whole run. It is not a
+catch rate for short or occasional calls. One dongle, one frequency, one protocol, estimated levels, and no other scanner
+was fed the same signal.
 
 ## Third-party figures (reported by others, none measured by us)
 
@@ -186,12 +208,11 @@ takes 810 ms instead of 623 ms (host, 8 channels), about 30 % longer per round.
 2. **Shorter discard after a tune.** The radio drops 600 ms of IQ after every retune; the pre-screen allows 120 ms. Needs a
    Tab5 measurement of how long old-centre IQ really arrives.
 3. **Range scans use the pre-screen first.** The largest gain in the table, and a change in how RANGE behaves: owner's decision.
-4. **Decoder rotation inside the discard window** (separate work in progress).
+4. **Decoder rotation inside the discard window**: fixed and shown on the device (cabled catch test above).
 5. **Pre-screen time per window.** 0.27 s measured, of which 120 ms is settle. The rest needs a timing breakdown on a Tab5.
 
 ## Measurements still needed on a Tab5
 
-- The cabled sweep test again with the rotation branch merged; then bursts of known length, and a PC scanner fed the same
-  signal.
+- Cabled bursts of known length (catch rate against duration), and a PC scanner fed the same signal.
 - Why MONITOR does not leave a silent channel on its first block, and where its ring drops come from.
 - Time from an accepted retune to the first block that belongs to the new centre; DISCOVER window time on this build.
