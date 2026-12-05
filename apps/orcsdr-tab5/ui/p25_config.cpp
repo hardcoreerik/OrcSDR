@@ -489,6 +489,10 @@ bool select(orcsdr::storage::FileSystem& fs, const char* id, Config* config,
     fs.remove(path);
     if (!save(fs, path, *config, error, error_size)) return false;
   }
+  if (config->protocol != Protocol::p25) {  // the P25 decoder cannot run dmr/nxdn/conventional
+    set_error(error, error_size, "not a P25 system");
+    return false;
+  }
   if (!write_active(fs, id)) {
     set_error(error, error_size, "cannot save active profile");
     return false;

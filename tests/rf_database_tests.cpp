@@ -219,22 +219,82 @@ std::vector<uint8_t> make_stored_zlib(const std::vector<uint8_t>& payload) {
   return out;
 }
 
-void write_u32_le(std::vector<uint8_t>& buf, size_t off, uint32_t v) {
-  buf[off + 0] = static_cast<uint8_t>(v & 0xFF);
-  buf[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
-  buf[off + 2] = static_cast<uint8_t>((v >> 16) & 0xFF);
-  buf[off + 3] = static_cast<uint8_t>((v >> 24) & 0xFF);
+void put_u16(std::vector<uint8_t>& b, uint16_t v) {
+  b.push_back(static_cast<uint8_t>(v & 0xFF));
+  b.push_back(static_cast<uint8_t>(v >> 8));
 }
 
-void write_u16_le(std::vector<uint8_t>& buf, size_t off, uint16_t v) {
-  buf[off + 0] = static_cast<uint8_t>(v & 0xFF);
-  buf[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+void put_u32(std::vector<uint8_t>& b, uint32_t v) {
+  for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
 }
 
-void finalize_ordb_crc(std::vector<uint8_t>& raw) {
-  write_u32_le(raw, 28, 0u);
-  const uint32_t crc = crc32_ieee(raw.data(), raw.size());
-  write_u32_le(raw, 28, crc);
+// Header layout, exactly as tools/fcc_database/build_firmware_db.py packs it (<4sHHHHIIIII>):
+//   0 magic[4] | 4 ver u16 | 6 flags u16 | 8 state_n u16 | 10 county_n u16 | 12 rec_n u32 |
+//   16 str_bytes u32 | 20 src_date u32 | 24 svc_n u32 | 28 crc32 u32 (over raw[32:] only)
+// The declared counts are independent of the body so a test can make them lie.
+struct OrdbSpec {
+  uint16_t state_n = 0, county_n = 0;
+  uint32_t rec_n = 0, str_bytes = 0, svc_n = 0;
+  std::vector<uint8_t> body;
+  bool good_crc = true;
+  const char* magic = "ORDB";
+};
+
+std::vector<uint8_t> make_ordb(const OrdbSpec& s) {
+  std::vector<uint8_t> raw(s.magic, s.magic + 4);
+  put_u16(raw, 1);  // version
+  put_u16(raw, 0);  // flags
+  put_u16(raw, s.state_n);
+  put_u16(raw, s.county_n);
+  put_u32(raw, s.rec_n);
+  put_u32(raw, s.str_bytes);
+  put_u32(raw, 20261122u);
+  put_u32(raw, s.svc_n);
+  uint32_t crc = crc32_ieee(s.body.data(), s.body.size());
+  if (!s.good_crc) crc ^= 0xA5A5A5A5u;
+  put_u32(raw, crc);
+  raw.insert(raw.end(), s.body.begin(), s.body.end());
+  return raw;
+}
+
+void put_record(std::vector<uint8_t>& b, uint32_t freq, uint32_t cs_off, uint32_t ent_off) {
+  put_u32(b, freq);
+  put_u32(b, 41039u);  // county_fips
+  b.push_back(41);     // state_fips
+  b.push_back(0);      // service_idx
+  b.push_back(3);      // category (FM)
+  b.push_back(2);      // mod_tag (WFM)
+  put_u32(b, cs_off);
+  put_u32(b, ent_off);
+}
+
+// 1 service, 1 state, 1 county, 2 sorted records, 5-byte string table "\0ABC\0".
+OrdbSpec valid_spec() {
+  OrdbSpec s;
+  s.svc_n = 1; s.state_n = 1; s.county_n = 1; s.rec_n = 2; s.str_bytes = 5;
+  const uint8_t svc[8] = {'F', 'M', 0, 0, 0, 0, 0, 0};
+  s.body.insert(s.body.end(), svc, svc + 8);
+  s.body.push_back(41); s.body.push_back('O'); s.body.push_back('R'); s.body.push_back(0);
+  put_u32(s.body, 0u);  // state name_off
+  put_u32(s.body, 41039u); put_u32(s.body, 440000000u); put_u32(s.body, 0xB6000000u);
+  put_u32(s.body, 0u);  // county name_off
+  put_record(s.body, 88100000u, 1u, 1u);
+  put_record(s.body, 99900000u, 1u, 1u);
+  const uint8_t strs[5] = {0, 'A', 'B', 'C', 0};
+  s.body.insert(s.body.end(), strs, strs + 5);
+  return s;
+}
+
+// Wrap in a valid zlib stream, load it, and require failure for exactly the stated reason.
+void expect_ordb_reject(const OrdbSpec& s, const char* why) {
+  const auto z = make_stored_zlib(make_ordb(s));
+  CHECK(!orcsdr::rf_db::init_builtin(z.data(), z.size()));
+  if (std::strcmp(orcsdr::rf_db::last_ordb_error(), why) != 0) {
+    std::fprintf(stderr, "expected ORDB reject '%s' but got '%s'\n", why,
+                 orcsdr::rf_db::last_ordb_error());
+    std::abort();
+  }
+  CHECK(!orcsdr::rf_db::is_ready());
 }
 
 void write_bytes(const char* path, const void* data, size_t len) {
@@ -265,7 +325,8 @@ int main(int argc, char** argv) {
   const char* db_path = argc > 1 ? argv[1] : "apps/orcsdr-tab5/main/orcsdr_us_fcc.ordb.z";
   std::vector<uint8_t> compressed = read_file_bytes(db_path);
 
-  // 1. Corrupt CRC / payload rejection + malformed ORDB header/table bounds
+  // 1. Corrupt payload rejection + malformed ORDB header/table checks. Each reject case is built
+  //    with the real header layout and a valid CRC, and must fail for the stated reason only.
   {
     std::vector<uint8_t> bad = compressed;
     bad[bad.size() - 5] ^= 0xFFu;
@@ -273,61 +334,69 @@ int main(int argc, char** argv) {
     CHECK(!is_ready());
   }
   {
-    // 1a. 32-bit rec_n * 20 integer overflow trap: rec_n = 0x40000001u
-    std::vector<uint8_t> raw(32, 0);
-    std::memcpy(raw.data(), "ORDB", 4);
-    write_u16_le(raw, 4, 1);   // version = 1
-    write_u16_le(raw, 6, 32);  // header_bytes = 32
-    write_u32_le(raw, 20, 0x40000001u);  // rec_n
-    finalize_ordb_crc(raw);
-    const auto z = make_stored_zlib(raw);
-    CHECK(!init_builtin(z.data(), z.size()));
-    CHECK(!is_ready());
+    // 1a. 32-bit overflow trap. rec_n * 20 wraps to 20 in uint32_t, so a buggy 32-bit size
+    //     computation gives 32 + 20 + 1 == 53 == raw.size(). Counts are within no cap, the CRC is
+    //     valid and the magic is right: only the 64-bit size check can reject this.
+    OrdbSpec s;
+    s.rec_n = 0x40000001u;
+    s.str_bytes = 1;
+    s.body.assign(20, 0);
+    s.body.push_back(0);
+    CHECK(make_ordb(s).size() == 53u);
+    expect_ordb_reject(s, "size");
   }
   {
-    // 1b. Missing trailing NUL in string table
-    std::vector<uint8_t> raw(32 + 4, 0);
-    std::memcpy(raw.data(), "ORDB", 4);
-    write_u16_le(raw, 4, 1);
-    write_u16_le(raw, 6, 32);
-    write_u32_le(raw, 24, 4);  // str_bytes = 4
-    std::memcpy(raw.data() + 32, "ABCD", 4);  // no trailing NUL
-    finalize_ordb_crc(raw);
-    const auto z = make_stored_zlib(raw);
-    CHECK(!init_builtin(z.data(), z.size()));
-    CHECK(!is_ready());
+    OrdbSpec s = valid_spec();
+    s.magic = "XXXX";
+    expect_ordb_reject(s, "magic");
   }
   {
-    // 1c. Unsorted records (rec[0].freq_hz > rec[1].freq_hz)
-    std::vector<uint8_t> raw(32 + 40 + 4, 0);
-    std::memcpy(raw.data(), "ORDB", 4);
-    write_u16_le(raw, 4, 1);
-    write_u16_le(raw, 6, 32);
-    write_u32_le(raw, 20, 2);  // rec_n = 2
-    write_u32_le(raw, 24, 4);  // str_bytes = 4
-    write_u32_le(raw, 32 + 0, 100000000u);
-    write_u32_le(raw, 32 + 20, 90000000u);
-    std::memcpy(raw.data() + 32 + 40, "OK\0\0", 4);
-    finalize_ordb_crc(raw);
-    const auto z = make_stored_zlib(raw);
-    CHECK(!init_builtin(z.data(), z.size()));
-    CHECK(!is_ready());
+    OrdbSpec s = valid_spec();
+    s.good_crc = false;
+    expect_ordb_reject(s, "crc");
   }
   {
-    // 1d. Out-of-bounds record string offset (label_off >= str_bytes)
-    std::vector<uint8_t> raw(32 + 20 + 4, 0);
-    std::memcpy(raw.data(), "ORDB", 4);
-    write_u16_le(raw, 4, 1);
-    write_u16_le(raw, 6, 32);
-    write_u32_le(raw, 20, 1);  // rec_n = 1
-    write_u32_le(raw, 24, 4);  // str_bytes = 4
-    write_u32_le(raw, 32 + 0, 100000000u);
-    write_u32_le(raw, 32 + 12, 99u);  // callsign_off out of bounds
-    std::memcpy(raw.data() + 32 + 20, "OK\0\0", 4);
-    finalize_ordb_crc(raw);
-    const auto z = make_stored_zlib(raw);
-    CHECK(!init_builtin(z.data(), z.size()));
-    CHECK(!is_ready());
+    OrdbSpec s = valid_spec();
+    s.rec_n = 3;  // header says 3 records, body holds 2
+    expect_ordb_reject(s, "size");
+  }
+  {
+    OrdbSpec s;  // sizes consistent, but state_n > 128
+    s.state_n = 129;
+    s.str_bytes = 1;
+    for (int i = 0; i < 129; ++i) {
+      s.body.push_back(41); s.body.push_back('O'); s.body.push_back('R'); s.body.push_back(0);
+      put_u32(s.body, 0u);
+    }
+    s.body.push_back(0);
+    expect_ordb_reject(s, "cap");
+  }
+  {
+    OrdbSpec s = valid_spec();
+    s.body.back() = 'C';  // string table no longer ends in NUL
+    expect_ordb_reject(s, "strings");
+  }
+  {
+    OrdbSpec s = valid_spec();
+    const size_t rec0 = 8 + 8 + 16;
+    // swap record frequencies: 99.9 MHz then 88.1 MHz
+    for (int i = 0; i < 4; ++i) std::swap(s.body[rec0 + i], s.body[rec0 + 20 + i]);
+    expect_ordb_reject(s, "order");
+  }
+  {
+    OrdbSpec s = valid_spec();
+    const size_t rec0 = 8 + 8 + 16;
+    s.body[rec0 + 12] = 99;  // callsign_off = 99 >= str_bytes
+    expect_ordb_reject(s, "bounds");
+  }
+  {
+    // Positive control: the same builder with nothing broken must load.
+    const OrdbSpec s = valid_spec();
+    const auto z = make_stored_zlib(make_ordb(s));
+    CHECK(init_builtin(z.data(), z.size()));
+    CHECK(std::strcmp(last_ordb_error(), "ok") == 0);
+    CHECK(is_ready() && builtin_record_count() == 2);
+    shutdown();
   }
 
   // 2. Valid load of embedded ORDB

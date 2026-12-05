@@ -29,6 +29,8 @@ MAX_Z_BYTES = 185 * 1024
 MAX_RAW_BYTES = 3_200 * 1024
 
 # Categories
+# CAT_P25_TRUNKED is reserved for user SD systems that are really P25 (firmware sets it at load time).
+# FCC license records never claim a protocol: they use CAT_PUBLIC_SAFETY / MOD_UNSPEC.
 CAT_P25_TRUNKED = 0
 CAT_PUBLIC_SAFETY = 1
 CAT_POCSAG = 2
@@ -40,10 +42,11 @@ CAT_LMR = 7
 
 # Modulation / band tags
 MOD_NFM = 0
-MOD_P25 = 1
+MOD_P25 = 1  # SD user systems only; never written for FCC records
 MOD_WFM = 2
 MOD_AM = 3
 MOD_POCSAG = 4
+MOD_UNSPEC = 5  # FCC public-safety licences: modulation not known from the licence
 
 PUBLIC_SAFETY_CODES = frozenset({
     "PW", "YW", "GE", "YE", "GF", "YF", "GP", "YP", "SG", "SY", "SL", "SP", "QM",
@@ -86,12 +89,18 @@ INSTITUTION_WORDS = frozenset({
     "REFINING", "PIPELINE", "MINING", "TIMBER", "LOGGING", "AGRICULTURAL", "FARM",
     "CLUB", "LEAGUE", "MUSEUM", "LIBRARY", "THEATER", "ARENA", "STADIUM",
 })
+CORPORATE_SUFFIXES = frozenset({"CORP", "CORPORATION", "INC", "LLC", "LLP", "LTD", "CO", "COMPANY"})
 MHZ_RE = re.compile(r"^0*([0-9]+)(?:\.([0-9]+))?$")
 
 
 def is_safe_public_entity(entity_type: str, applicant_type: str, entity_name: str,
                           first_name: str = "", last_name: str = "") -> bool:
-    """Strict privacy gate: drop DBA and individuals; require institutional keywords."""
+    """Strict privacy gate: drop DBA and individuals; require institutional keywords.
+
+    Known limit: this is an allowlist of words, not a name classifier. A personal name that
+    happens to contain an institution word (e.g. "JOHN CHURCH") passes. Corporate suffixes
+    (LLC, INC, CO...) alone do not qualify. Review new builds with the string-table audit.
+    """
     if entity_type.strip().upper() != "L":
         return False
     app = applicant_type.strip().upper()
@@ -112,7 +121,8 @@ def is_safe_public_entity(entity_type: str, applicant_type: str, entity_name: st
     tokens = set(re.findall(r"[A-Z]+", upper))
     if LAST_FIRST_RE.match(upper) and not (tokens & MUNICIPAL_LAST_FIRST_WORDS):
         return False
-    if not (tokens & INSTITUTION_WORDS):
+    # A corporate suffix alone ("JANE DOE LLC") is not evidence of an institution.
+    if not (tokens & (INSTITUTION_WORDS - CORPORATE_SUFFIXES)):
         return False
     return True
 
@@ -553,10 +563,10 @@ def main():
     ps_dedup = {}
     for hz, cfips, sfips, svc, cs, ent in ps_rows:
         key = (hz, cfips or sfips * 1000)
-        cat = CAT_P25_TRUNKED if svc in TRUNKED_PS_CODES else CAT_PUBLIC_SAFETY
-        mod = MOD_P25 if (svc in TRUNKED_PS_CODES or 764_000_000 <= hz <= 869_000_000) else MOD_NFM
+        cat = CAT_PUBLIC_SAFETY
+        mod = MOD_UNSPEC
         prev = ps_dedup.get(key)
-        if prev is None or (cat == CAT_P25_TRUNKED and prev[6] != CAT_P25_TRUNKED):
+        if prev is None or (svc in TRUNKED_PS_CODES and prev[3] not in TRUNKED_PS_CODES):
             ps_dedup[key] = (hz, cfips, sfips, svc, cs, ent, cat, mod)
 
     # 5. NOAA Weather Radio (standard 7 national channels)
@@ -568,7 +578,15 @@ def main():
         )
     ]
 
-    def cap_by_county(records_iter, limit, sort_key):
+    def spread(clist, k):
+        """k items evenly spaced through a frequency-sorted list (not just the lowest)."""
+        if k >= len(clist):
+            return list(clist)
+        if k == 1:
+            return [clist[len(clist) // 2]]
+        return [clist[round(i * (len(clist) - 1) / (k - 1))] for i in range(k)]
+
+    def cap_by_county(records_iter, limit, sort_key, spread_pick=False):
         if limit is None:
             return list(records_iter)
         grouped = defaultdict(list)
@@ -577,7 +595,16 @@ def main():
         selected = []
         for _ck, clist in grouped.items():
             clist.sort(key=sort_key)
-            selected.extend(clist[:limit])
+            if spread_pick:
+                # Primary-county stations first, spread across the band; then others.
+                prim = [r for r in clist if r[3] in ("FM", "AM")]
+                rest = [r for r in clist if r[3] not in ("FM", "AM")]
+                picked = spread(prim, limit)
+                if len(picked) < limit:
+                    picked += spread(rest, limit - len(picked))
+                selected.extend(picked)
+            else:
+                selected.extend(clist[:limit])
         return selected
 
     fm_vals = list(fm_dedup.values())
@@ -585,37 +612,69 @@ def main():
     pag_vals = list(pag_dedup.values())
     ps_vals = list(ps_dedup.values())
 
-    ps_sort = lambda r: (0 if r[6] == CAT_P25_TRUNKED else 1, 0 if r[0] >= 700_000_000 else 1, r[0])
+    ps_sort = lambda r: (0 if r[3] in TRUNKED_PS_CODES else 1, 0 if r[0] >= 700_000_000 else 1, r[0])
     bcast_sort = lambda r: (0 if r[3] in ("FM", "AM") else 1, r[0])
     freq_sort = lambda r: r[0]
 
-    schedule = [
-        (None, None, None, 12),
-        (24, 12, 8, 8),
-        (16, 10, 6, 6),
-        (12, 8, 6, 4),
-        (8, 6, 4, 3),
-        (6, 4, 3, 2),
-        (4, 3, 2, 2),
-        (3, 2, 2, 1),
-        (2, 2, 1, 1),
-        (1, 1, 1, 1),
-    ]
+    # Flash budget is tight (MAX_Z_BYTES). Base set = 1 record per category per county.
+    # Leftover budget is spent on extra records (up to 3 more per county per category, spread
+    # across the band), largest counties first, interleaved across categories, by bisection.
+    fm_sel = cap_by_county(fm_vals, 1, bcast_sort, spread_pick=True)
+    am_sel = cap_by_county(am_vals, 1, bcast_sort, spread_pick=True)
+    pag_sel = cap_by_county(pag_vals, 1, freq_sort)
+    ps_sel = cap_by_county(ps_vals, 1, ps_sort)
 
-    fm_sel = am_sel = pag_sel = ps_sel = []
-    chosen_caps = schedule[-1]
-    raw_ordb = z_ordb = b""
-    for fm_cap, am_cap, pag_cap, ps_cap in schedule:
-        fm_sel = cap_by_county(fm_vals, fm_cap, bcast_sort)
-        am_sel = cap_by_county(am_vals, am_cap, bcast_sort)
-        pag_sel = cap_by_county(pag_vals, pag_cap, freq_sort)
-        ps_sel = cap_by_county(ps_vals, ps_cap, ps_sort)
-        all_records = fm_sel + am_sel + pag_sel + ps_sel + wx_records
-        raw_ordb = build_ordb(states, counties, all_records, 20261122)
-        z_ordb = zlib.compress(raw_ordb, level=9)
-        chosen_caps = (fm_cap, am_cap, pag_cap, ps_cap)
-        if len(z_ordb) <= args.max_bytes and len(raw_ordb) <= MAX_RAW_BYTES:
-            break
+    def extras(vals, base_sel, sort_key, n_each=3):
+        taken = {id(r) for r in base_sel}
+        grouped = defaultdict(list)
+        for rec in vals:
+            grouped[(rec[2], rec[1])].append(rec)
+        per_rank = [[] for _ in range(n_each)]
+        for _ck, clist in sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            rest = sorted((r for r in clist if id(r) not in taken), key=sort_key)
+            for rank, rec in enumerate(spread(rest, min(n_each, len(rest)))):
+                per_rank[rank].append(rec)
+        return [r for rank_list in per_rank for r in rank_list]
+
+    ex = [
+        extras(fm_vals, fm_sel, freq_sort),
+        extras(ps_vals, ps_sel, ps_sort),
+        extras(pag_vals, pag_sel, freq_sort),
+        extras(am_vals, am_sel, freq_sort),
+    ]
+    pool, tags = [], []
+    for j in range(max(len(e) for e in ex)):
+        for ci, e in enumerate(ex):
+            if j < len(e):
+                pool.append(e[j])
+                tags.append(ci)
+
+    def build(n_extra):
+        recs = fm_sel + am_sel + pag_sel + ps_sel + wx_records + pool[:n_extra]
+        raw = build_ordb(states, counties, recs, 20261122)
+        return recs, raw, zlib.compress(raw, level=9)
+
+    def fits(z, raw):
+        return len(z) <= args.max_bytes and len(raw) <= MAX_RAW_BYTES
+
+    lo, hi = 0, len(pool)
+    best = build(0)
+    assert fits(best[2], best[1]), "base set does not fit the flash budget"
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        trial = build(mid)
+        if fits(trial[2], trial[1]):
+            lo, best = mid, trial
+        else:
+            hi = mid - 1
+    all_records, raw_ordb, z_ordb = best
+    n_extra = lo
+    extra_counts = [tags[:n_extra].count(ci) for ci in range(4)]
+    fm_sel = fm_sel + [r for r, t in zip(pool[:n_extra], tags) if t == 0]
+    ps_sel = ps_sel + [r for r, t in zip(pool[:n_extra], tags) if t == 1]
+    pag_sel = pag_sel + [r for r, t in zip(pool[:n_extra], tags) if t == 2]
+    am_sel = am_sel + [r for r, t in zip(pool[:n_extra], tags) if t == 3]
+    chosen_caps = f"base=1/county + {n_extra} extras (fm,ps,pocsag,am)={extra_counts}"
 
     assert len(z_ordb) <= args.max_bytes, f"Compressed ORDB too large: {len(z_ordb)} > {args.max_bytes}"
     assert len(raw_ordb) <= MAX_RAW_BYTES, f"Raw ORDB too large: {len(raw_ordb)}"

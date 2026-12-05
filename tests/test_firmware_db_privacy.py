@@ -25,6 +25,10 @@ class FirmwareDbPrivacyTests(unittest.TestCase):
             "TEST D/B/A ACME RADIO",
             "ACME D.B.A. RADIO COMMUNICATIONS",
             "JOHN DOE DOING BUSINESS AS RADIO",
+            # A corporate suffix alone is not an institution ("<FIRST> <LAST> LLC").
+            "JANE DOE LLC",
+            "JOHN Q SMITH INC",
+            "ROBERT JONES CO",
         ]
         for name in rejected:
             self.assertFalse(db.is_safe_public_entity("L", "B", name), f"Should reject: {name}")
@@ -82,8 +86,12 @@ class FirmwareDbPrivacyTests(unittest.TestCase):
         rec_off = off
         for i in range(nr):
             cat = data[rec_off + 10]
+            mod = data[rec_off + 11]
             cs_off, ent_off = struct.unpack_from("<II", data, rec_off + 12)
             rec_off += 20
+            # FCC licence records never claim a protocol: no P25-trunked category or P25 modulation.
+            self.assertNotEqual(cat, db.CAT_P25_TRUNKED, "FCC record tagged P25 trunked")
+            self.assertNotEqual(mod, db.MOD_P25, "FCC record tagged P25 modulation")
             cs = get_str(cs_off)
             ent = get_str(ent_off)
             self.assertTrue(db.is_safe_string(cs))

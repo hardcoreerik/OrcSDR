@@ -211,6 +211,10 @@ struct Run {
       Config c3{};
       CHECK(select(fs, "example-county", &c3, &s3, error, sizeof(error)));
       CHECK(c3.control_channel_count == 2 && c3.control_channels_hz[0] == 453925000 && std::strcmp(c3.system_name, "Example County") == 0);
+      {  // select() must refuse a non-P25 system even when asked for it by id
+        Config cd{};
+        CHECK(!select(fs, "example-dmr", &cd, &s3, error, sizeof(error)));
+      }
       CHECK(parse("version=3\nprotocol=dmr\nsystem_name=X\ncontrol_channel_hz=453925000\n", &c3, error, sizeof(error)));
       CHECK(c3.protocol == Protocol::dmr && std::strcmp(protocol_name(c3.protocol), "dmr") == 0);
       CHECK(parse("version=3\nprotocol=nxdn\nsystem_name=X\ncontrol_channel_hz=453925000\n", &c3, error, sizeof(error)));

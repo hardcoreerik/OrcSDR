@@ -17,7 +17,7 @@ enum class Source : uint8_t {
 };
 
 enum class Category : uint8_t {
-  ps_trunked = 0,
+  ps_trunked = 0,  // user SD systems that are really P25 only; FCC records never use this
   public_safety = 1,
   pocsag = 2,
   fm_broadcast = 3,
@@ -33,6 +33,7 @@ enum class ModTag : uint8_t {
   wfm = 2,
   am = 3,
   pocsag = 4,
+  unspecified = 5,  // FCC public-safety licences: protocol/modulation not known from the licence
 };
 
 enum class ServiceFilter : uint8_t {
@@ -108,6 +109,9 @@ void shutdown();
 bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips);
 
 bool is_ready();
+// Reason the most recent ORDB parse/init failed ("ok", "magic", "version", "size", "cap",
+// "crc", "strings", "bounds", "order", "decompress"). For diagnostics and tests.
+const char* last_ordb_error();
 size_t builtin_record_count();
 size_t sd_user_record_count();
 size_t sd_pack_record_count();

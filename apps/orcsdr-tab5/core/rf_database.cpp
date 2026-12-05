@@ -1,6 +1,7 @@
 #include "rf_database.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -470,13 +471,20 @@ OrdbStore g_builtin;
 OrdbStore g_sd_pack_ordb;
 std::vector<SdRecord> g_sd_user;
 std::vector<SdRecord> g_sd_pack_records;
+bool g_builtin_failed = false;  // sticky: embedded blob failed to load; don't retry every lookup
+std::atomic<const char*> g_ordb_error{"ok"};
+
+bool ordb_fail(const char* why) {
+  g_ordb_error.store(why);
+  return false;
+}
 
 bool parse_ordb_buffer(OrdbStore& store) {
-  if (store.raw.count < 32) return false;
+  if (store.raw.count < 32) return ordb_fail("size");
   const uint8_t* p = store.raw.data;
-  if (std::memcmp(p, "ORDB", 4) != 0) return false;
+  if (std::memcmp(p, "ORDB", 4) != 0) return ordb_fail("magic");
   const uint16_t ver = rd_u16(p + 4);
-  if (ver != 1) return false;
+  if (ver != 1) return ordb_fail("version");
   const uint16_t state_n = rd_u16(p + 8);
   const uint16_t county_n = rd_u16(p + 10);
   const uint32_t rec_n = rd_u32(p + 12);
@@ -485,20 +493,21 @@ bool parse_ordb_buffer(OrdbStore& store) {
   const uint32_t svc_n = rd_u32(p + 24);
   const uint32_t expected_crc = rd_u32(p + 28);
 
-  if (svc_n > 256u || state_n > 128u || county_n > 4096u ||
-      rec_n > 200000u || str_bytes > 4u * 1024u * 1024u) {
-    return false;
-  }
+  // Exact-size check first, in 64-bit, from the uncapped header counts (no 32-bit wrap possible).
   const uint64_t need = 32ull +
                         static_cast<uint64_t>(svc_n) * 8ull +
                         static_cast<uint64_t>(state_n) * 8ull +
                         static_cast<uint64_t>(county_n) * 16ull +
                         static_cast<uint64_t>(rec_n) * 20ull +
                         static_cast<uint64_t>(str_bytes);
-  if (need != static_cast<uint64_t>(store.raw.count)) return false;
-  if (crc32_ieee(p + 32, store.raw.count - 32) != expected_crc) return false;
-  if ((state_n > 0 || county_n > 0 || rec_n > 0) && str_bytes == 0) return false;
-  if (str_bytes > 0 && p[store.raw.count - 1] != '\0') return false;
+  if (need != static_cast<uint64_t>(store.raw.count)) return ordb_fail("size");
+  if (svc_n > 256u || state_n > 128u || county_n > 4096u ||
+      rec_n > 200000u || str_bytes > 4u * 1024u * 1024u) {
+    return ordb_fail("cap");
+  }
+  if (crc32_ieee(p + 32, store.raw.count - 32) != expected_crc) return ordb_fail("crc");
+  if ((state_n > 0 || county_n > 0 || rec_n > 0) && str_bytes == 0) return ordb_fail("strings");
+  if (str_bytes > 0 && p[store.raw.count - 1] != '\0') return ordb_fail("strings");
 
   size_t off = 32;
   store.service_count = svc_n;
@@ -517,7 +526,7 @@ bool parse_ordb_buffer(OrdbStore& store) {
     s.abbr[1] = static_cast<char>(p[off + 2]);
     s.abbr[2] = '\0';
     s.name_off = rd_u32(p + off + 4);
-    if (s.name_off >= str_bytes) return false;
+    if (s.name_off >= str_bytes) return ordb_fail("bounds");
     off += 8;
   }
 
@@ -529,7 +538,7 @@ bool parse_ordb_buffer(OrdbStore& store) {
     c.lat_e4 = rd_i32(p + off + 4);
     c.lon_e4 = rd_i32(p + off + 8);
     c.name_off = rd_u32(p + off + 12);
-    if (c.name_off >= str_bytes) return false;
+    if (c.name_off >= str_bytes) return ordb_fail("bounds");
     off += 16;
   }
 
@@ -539,17 +548,17 @@ bool parse_ordb_buffer(OrdbStore& store) {
   for (size_t i = 0; i < rec_n; ++i) {
     OrdbRecord& r = store.records[i];
     r.freq_hz = rd_u32(p + off);
-    if (i > 0 && r.freq_hz < prev_freq) return false;
+    if (i > 0 && r.freq_hz < prev_freq) return ordb_fail("order");
     prev_freq = r.freq_hz;
     r.county_fips = rd_u32(p + off + 4);
     r.state_fips = p[off + 8];
     r.service_idx = p[off + 9];
-    if (svc_n > 0 && r.service_idx >= svc_n) return false;
+    if (svc_n > 0 && r.service_idx >= svc_n) return ordb_fail("bounds");
     r.category = p[off + 10];
     r.mod_tag = p[off + 11];
     r.callsign_off = rd_u32(p + off + 12);
     r.entity_off = rd_u32(p + off + 16);
-    if (r.callsign_off >= str_bytes || r.entity_off >= str_bytes) return false;
+    if (r.callsign_off >= str_bytes || r.entity_off >= str_bytes) return ordb_fail("bounds");
     off += 20;
   }
 
@@ -557,6 +566,7 @@ bool parse_ordb_buffer(OrdbStore& store) {
   store.string_bytes = str_bytes;
   store.source_date = src_date;
   store.loaded = true;
+  g_ordb_error.store("ok");
   return true;
 }
 
@@ -692,15 +702,19 @@ bool read_file_to_vec(orcsdr::storage::FileSystem& fs, const char* path,
 
 bool ensure_builtin_loaded_locked() {
   if (g_builtin.loaded) return true;
+  if (g_builtin_failed) return false;  // sticky: decompress/parse failed once; don't retry per lookup
 #if defined(ESP_PLATFORM)
   const size_t len = static_cast<size_t>(_binary_orcsdr_us_fcc_ordb_z_end - _binary_orcsdr_us_fcc_ordb_z_start);
   g_builtin.clear();
   if (!decompress_zlib_or_gzip(_binary_orcsdr_us_fcc_ordb_z_start, len, g_builtin.raw, 4u * 1024u * 1024u)) {
     g_builtin.clear();
+    g_builtin_failed = true;
+    ordb_fail("decompress");
     return false;
   }
   if (!parse_ordb_buffer(g_builtin)) {
     g_builtin.clear();
+    g_builtin_failed = true;
     return false;
   }
   return true;
@@ -745,6 +759,7 @@ bool find_area_names_locked(uint8_t state_fips, uint32_t county_fips, AreaInfo* 
 bool init_builtin(const uint8_t* compressed_data, size_t compressed_len) {
   OrdbStore next;
   if (!decompress_zlib_or_gzip(compressed_data, compressed_len, next.raw, 4u * 1024u * 1024u)) {
+    ordb_fail("decompress");
     return false;
   }
   if (!parse_ordb_buffer(next)) {
@@ -752,8 +767,11 @@ bool init_builtin(const uint8_t* compressed_data, size_t compressed_len) {
   }
   std::lock_guard<std::mutex> lock(g_db_mutex);
   g_builtin.swap(next);
+  g_builtin_failed = false;
   return true;
 }
+
+const char* last_ordb_error() { return g_ordb_error.load(); }
 
 bool ensure_builtin_loaded() {
   std::lock_guard<std::mutex> lock(g_db_mutex);
@@ -763,6 +781,7 @@ bool ensure_builtin_loaded() {
 void shutdown() {
   std::lock_guard<std::mutex> lock(g_db_mutex);
   g_builtin.clear();
+  g_builtin_failed = false;
   g_sd_pack_ordb.clear();
   g_sd_user.clear();
   g_sd_pack_records.clear();
@@ -1094,8 +1113,8 @@ bool find_area_names(uint8_t state_fips, uint32_t county_fips, AreaInfo* out) {
 
 const char* category_label(Category cat) {
   switch (cat) {
-    case Category::ps_trunked: return "PS TRUNK";
-    case Category::public_safety: return "PUB SAFETY";
+    case Category::ps_trunked: return "P25 (SD)";
+    case Category::public_safety: return "PUB SAFETY (FCC)";
     case Category::pocsag: return "POCSAG";
     case Category::fm_broadcast: return "FM BCAST";
     case Category::am_broadcast: return "AM BCAST";
