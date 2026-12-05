@@ -613,6 +613,27 @@ void fill_match_from_sd(const SdRecord& r, Source src, Match* out) {
   std::snprintf(out->system_id, sizeof(out->system_id), "%s", r.system_id);
 }
 
+bool find_county_centroid(const OrdbStore& store, uint32_t county_fips,
+                          int32_t* lat_e4, int32_t* lon_e4) {
+  if (county_fips == 0) return false;
+  for (size_t i = 0; i < store.counties.count; ++i) {
+    if (store.counties[i].county_fips == county_fips) {
+      *lat_e4 = store.counties[i].lat_e4;
+      *lon_e4 = store.counties[i].lon_e4;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool within_local_radius_km(int32_t lat1_e4, int32_t lon1_e4,
+                            int32_t lat2_e4, int32_t lon2_e4, float max_km) {
+  const float dlat_km = static_cast<float>(lat2_e4 - lat1_e4) * 0.011132f;
+  const float lat1_rad = static_cast<float>(lat1_e4) * 1e-4f * 0.0174532925f;
+  const float dlon_km = static_cast<float>(lon2_e4 - lon1_e4) * 0.011132f * std::cos(lat1_rad);
+  return (dlat_km * dlat_km + dlon_km * dlon_km) <= (max_km * max_km);
+}
+
 int score_candidate(uint32_t rec_freq, uint8_t rec_sfips, uint32_t rec_cfips,
                     uint32_t target_freq, uint8_t state_fips, uint32_t county_fips) {
   int score = 0;
@@ -635,10 +656,21 @@ bool lookup_in_ordb(const OrdbStore& store, Source src, uint32_t freq_hz,
   const OrdbRecord* it = std::lower_bound(begin, end, lo_f,
       [](const OrdbRecord& r, uint32_t f) { return r.freq_hz < f; });
 
+  int32_t user_lat_e4 = 0, user_lon_e4 = 0;
+  const bool have_user_pos =
+      (county_fips != 0) && find_county_centroid(store, county_fips, &user_lat_e4, &user_lon_e4);
+
   const OrdbRecord* best = nullptr;
   int best_score = -1000000;
   for (; it != end && it->freq_hz <= hi_f; ++it) {
     if (state_fips != 0 && it->state_fips != 0 && it->state_fips != state_fips) continue;
+    if (have_user_pos && it->county_fips != 0 && it->county_fips != county_fips) {
+      int32_t rec_lat_e4 = 0, rec_lon_e4 = 0;
+      if (find_county_centroid(store, it->county_fips, &rec_lat_e4, &rec_lon_e4) &&
+          !within_local_radius_km(user_lat_e4, user_lon_e4, rec_lat_e4, rec_lon_e4, 80.0f)) {
+        continue;
+      }
+    }
     const int sc = score_candidate(it->freq_hz, it->state_fips, it->county_fips,
                                    freq_hz, state_fips, county_fips);
     if (!best || sc > best_score) {

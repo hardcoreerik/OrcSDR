@@ -433,6 +433,14 @@ int main(int argc, char** argv) {
   CHECK(m.source == Source::builtin_fcc);
   CHECK(m.callsign[0] != '\0');
 
+  // 4b. Local-radius guard: 94.5 MHz WYYY (Onondaga/Syracuse 36067) must NOT match Albany (36001)
+  Match syr_m{};
+  if (lookup_by_freq(94500000u, 36, 36001, 100000u, &syr_m)) {
+    CHECK(std::strcmp(syr_m.callsign, "WYYY") != 0);
+  }
+  CHECK(lookup_by_freq(94500000u, 36, 36067, 100000u, &syr_m));
+  CHECK(std::strcmp(syr_m.callsign, "WYYY") == 0);
+
   // 5. TunerRange E4000 gap & direct-sampling guard
   TunerRange e4000{24000000u, 1766000000u, true};
   CHECK(!e4000.allows(1200000000u));

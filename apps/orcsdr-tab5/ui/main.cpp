@@ -12036,9 +12036,9 @@ bool persist_receiver_area(uint8_t state_fips, uint32_t county_fips, const char*
   return ok;
 }
 
-void sync_area_from_coords_if_unset(int32_t lat_e7, int32_t lon_e7) {
+void sync_area_from_coords(int32_t lat_e7, int32_t lon_e7, bool force) {
   const auto cur = orcsdr::receiver_location::snapshot();
-  if (cur.state_fips != 0) return;
+  if (!force && cur.state_fips != 0) return;
   if (!orcsdr::rf_db::ensure_builtin_loaded()) return;
   orcsdr::rf_db::AreaInfo area{};
   if (orcsdr::rf_db::nearest_county(lat_e7, lon_e7, &area)) {
@@ -12123,7 +12123,7 @@ bool save_map_receiver_location(int32_t latitude, int32_t longitude) {
   adsb_settings.latitude_e7 = latitude;
   adsb_settings.longitude_e7 = longitude;
   refresh_adsb_atc_preset();
-  sync_area_from_coords_if_unset(latitude, longitude);
+  sync_area_from_coords(latitude, longitude, true);
   Serial.println("ORC_MAP_LOCATION_SAVE OK verified");
   return true;
 }
@@ -14216,7 +14216,8 @@ void handle_global_settings_action(const orcsdr::settings::Action& action) {
           state.location_configured, state.latitude_e7, state.longitude_e7,
           state.location_label, state.map_pack);
       refresh_adsb_atc_preset();
-      sync_area_from_coords_if_unset(state.latitude_e7, state.longitude_e7);
+      sync_area_from_coords(state.latitude_e7, state.longitude_e7, true);
+      update_global_settings();
       adsb_settings_persist_pending.store(true, std::memory_order_release);
       break;
     }
@@ -14242,7 +14243,8 @@ void handle_global_settings_action(const orcsdr::settings::Action& action) {
           true, location.latitude_e7, location.longitude_e7,
           settings_location_label, settings_map_pack);
       refresh_adsb_atc_preset();
-      sync_area_from_coords_if_unset(location.latitude_e7, location.longitude_e7);
+      sync_area_from_coords(location.latitude_e7, location.longitude_e7, true);
+      update_global_settings();
       adsb_settings_persist_pending.store(true, std::memory_order_release);
       break;
     }
@@ -14846,7 +14848,7 @@ __attribute__((noinline)) void load_state() {  // 576-byte frame; kept out of se
                                           stored_area.area_label,
                                           stored_area.autopop_done != 0);
     } else if (adsb_settings.location_configured) {
-      sync_area_from_coords_if_unset(adsb_settings.latitude_e7, adsb_settings.longitude_e7);
+      sync_area_from_coords(adsb_settings.latitude_e7, adsb_settings.longitude_e7, false);
     }
     if (ensure_tab5_sd() && g_sd_fs != nullptr) {
       (void)orcsdr::rf_db::load_sd_overlay(
