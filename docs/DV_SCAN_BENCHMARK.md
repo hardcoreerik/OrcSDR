@@ -251,6 +251,23 @@ raster gets about 7 channels per retune and not 14. Serving the centre channel (
 **Cost of the neighbour-channel FFT judgement on the Tab5** (`RTL_DV WINDOW`, 8 x 1024-point FFT of one block): 7.7 to 7.8 ms mean,
 8.1 ms at most. That is about 11 % of one core if run on every 68 ms block.
 
+### Short calls after the two retune fixes, complete run (reuse off, build 701e3c04)
+
+This replaces the incomplete 60-call run above. All 120 calls, same order as the first run; no idle holds, no decoder ring drops.
+
+| Time on air | Before the fixes | After the fixes |
+|---|---|---|
+| 1.32 s | 2 of 30 | 1 of 30 |
+| 2.04 s | 3 of 30 | 7 of 30 |
+| 3.48 s | 4 of 30 | 5 of 30 |
+| 6.36 s | 12 of 30 | 14 of 30 |
+| All | 21 of 120 (18 %) | 27 of 120 (23 %) |
+| Calls with any DMR decoder event | 44 | 63 (p = 0.02) |
+| Median quiet visit | 804 ms | 454 ms |
+
+**The catch rate is not shown to have improved** (p = 0.42). The sweep meets more calls (measured), but 36 of the 93 misses had
+decoder events and no hold: turning a call that is seen into a hold is now the larger weakness beside sweep time.
+
 ### Catch test with reuse on: a failure (build 701e3c04, 2026-12-04)
 
 Same `catch_rate.py` settings, call order and cable as the earlier runs, `--reuse on`, all 120 calls.
