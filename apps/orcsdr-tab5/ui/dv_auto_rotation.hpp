@@ -15,10 +15,15 @@ class AutoRotation {
     phase_ = 0;
     switches_ = 0;
     mark_ms_ = 0;
+    unread_ = true;
   }
   // Call while the scanner samples a rotating channel. listened_ms: dv_radio::Status::visit_listen_ms.
   // True when the window is over: apply mask() and restart the decoders.
+  // The first call after restart() is not judged: where a channel is selected without a retune the caller is sampling in the
+  // same pass, and the count it holds is still the previous channel's. Judging it skipped the new channel's first decoders
+  // (on the Tab5, 2 of 120 calls caught with window reuse).
   bool advance(uint32_t listened_ms, uint32_t window_ms) noexcept {
+    if (unread_) { unread_ = false; return false; }
     if (in_window(listened_ms) < window_ms) return false;
     phase_ = static_cast<uint8_t>((phase_ + 1) % kPhases);
     if (switches_ < kPhases) ++switches_;
@@ -43,6 +48,7 @@ class AutoRotation {
   uint8_t phase_ = 0;
   uint8_t switches_ = 0;      // windows ended on this visit, up to one full cycle
   uint32_t mark_ms_ = 0;      // the listened count at which the current window began
+  bool unread_ = false;       // restarted, and not asked since
 };
 
 }  // namespace orcsdr::dv

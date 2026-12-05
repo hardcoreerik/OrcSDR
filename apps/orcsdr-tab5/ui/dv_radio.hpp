@@ -204,6 +204,7 @@ bool tune_channel(uint32_t channel_hz, uint32_t window_step_hz = 0);
 bool last_tune_reused();                 // the last accepted tune_channel() moved only the channelizer
 int32_t channel_offset_hz();             // the current channel's offset above the tuned centre
 uint32_t window_moves();                 // channel changes made without a retune since start
+bool channel_quiet(uint32_t channel_hz); // the window's spectrum shows this sweep channel quiet (dv_window_judge.hpp, off unless set)
 // Replay: feed a recorded 240 kS/s CU8 file (channel 60 kHz above the capture centre) through the same chain WITHOUT touching
 // the receiver. Events are marked replay. Live blocks from the DSP task are ignored while a replay runs.
 bool begin_replay(uint32_t channel_hz);

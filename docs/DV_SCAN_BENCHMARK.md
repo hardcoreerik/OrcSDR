@@ -212,7 +212,7 @@ No idle holds, no decoder ring drops, every transmission completed.
 - 16 of the 45 misses had DMR events and no hold, including all 7 missed 6.36 s calls: seeing a call and not holding it is now a large
   separate loss.
 
-## Window reuse: sweeping inside the captured window (built, host tested, not run on a device)
+## Window reuse: sweeping inside the captured window (off by default)
 
 `RTL_DV REUSE ON` (off after every start of the app). During a range sweep, a channel 12.5 to 90 kHz from the tuned centre is selected
 by moving the channelizer, with no retune and no settle; a new window is placed with the asking channel near its lower edge. Not used by
@@ -224,9 +224,72 @@ DISCOVER, captures, replays or while IQ recording is on.
 | 12.5 kHz raster | 80 | 12 |
 | 25 kHz raster | 40 | 5 |
 
-Every channel still gets its own listening time, so this removes retune cost, not listening. If a retune costs about 0.26 s of a 0.46 s
-quiet visit, a 12.5 kHz sweep might become roughly twice as fast: **a hypothesis until timed on the Tab5.** Channels near the window
-edge rest on one flatness measurement (0.3 dB from 52 to 90 kHz, one dongle).
+Every channel still gets its own listening time, so this removes retune cost, not listening.
+
+**Timed on the COM17 Tab5** (build 701e3c04, nothing transmitted, 45 s per run, off and on alternated twice):
+
+| Range sweep, 12.5 kHz | Quiet visit, reuse off | Quiet visit, reuse on | IQ taken in per visit, off / on |
+|---|---|---|---|
+| 9 channels (444.95-445.05) | 447, 443 ms | 235, 234 ms | 165, 168 / 177, 176 ms |
+| 81 channels (444.5-445.5) | 447, 435 ms | 211, 214 ms | 160, 152 / 172, 174 ms |
+
+No holds, sample loss, gaps or decoder ring drops in any run. One pass of the 81 channels falls from about 36 s to about 17 s
+(calculated from the per-visit times). The time saved is retune pause; listening per visit did not shrink.
+
+**Window positions** (same build, steady carrier at 445.000 MHz on the cable, about -81 dBm at the dongle estimated, two runs each):
+
+| Carrier's position from the tuned centre | Channel level, relative to the retuned +60 kHz case |
+|---|---|
+| -87.5 kHz | +0.1 dB |
+| -37.5 kHz | -0.3 dB |
+| -12.5 kHz | +0.2 dB |
+
+Empty channels read the same level at every position, including those next to the centre. A rising sweep only ever uses the lower side
+of a window: the channel on the centre cannot be served, forces a retune, and starts the next window there. That is why a 12.5 kHz
+raster gets about 7 channels per retune and not 14. Serving the centre channel (a software DC removal) is untried.
+
+**Cost of the neighbour-channel FFT judgement on the Tab5** (`RTL_DV WINDOW`, 8 x 1024-point FFT of one block): 7.7 to 7.8 ms mean,
+8.1 ms at most. That is about 11 % of one core if run on every 68 ms block.
+
+### Catch test with reuse on: a failure (build 701e3c04, 2026-12-04)
+
+Same `catch_rate.py` settings, call order and cable as the earlier runs, `--reuse on`, all 120 calls.
+
+| | Reuse on | Earlier run without reuse (before the two retune fixes) |
+|---|---|---|
+| Caught | **2 of 120** | 21 of 120 |
+| By length 1.32 / 2.04 / 3.48 / 6.36 s | 0 / 2 / 0 / 0 of 30 | 2 / 3 / 4 / 12 of 30 |
+| Calls during which the DMR decoder reported any event | 85 of 120 | 44 of 120 |
+| Median quiet visit | 243 ms | 804 ms |
+
+The faster sweep met the call about twice as often and almost never held it. Cause found afterwards in the code: a channel selected
+without a retune is sampled in the same loop pass, and the decoder rotation was then judged on the previous channel's listening
+count; if that was 300 ms or more, the new channel's DMR turn was skipped. The channel below the test frequency hears the
+transmitter's edge and listens long. A host simulation of the production radio, scanner and rotation
+(`dv_reuse_radio_tests.cpp`) skipped the turn on 38 of 95 visits to the signal channel before the fix and on none after. The host
+simulation still caught every 6.36 s call even with the fault, so **that the fault explains all of the device result is not
+established**; the run has to be repeated on the fixed build.
+
+## Passing quiet channels on the window's spectrum (built, host tested, not run on a device)
+
+`RTL_DV REUSE JUDGE` (off after every start). One spectrum per 68 ms block (8 x 1024-point FFT spread over the block) judges every
+raster channel within 90 kHz of the centre, on both sides and on the centre itself (its +-600 Hz bins left out). A channel is passed
+without a visit only if it stayed under 5 dB above the floor in every one of the last blocks (at least 2, up to 6); each verdict is
+used once per 2 new blocks. Everything else is visited as before. Measurement width follows the raster (6.25 to 12.5 kHz).
+`ui/dv_window_judge.hpp`, `tests/digital_voice_live/dv_judge_tests.cpp`: synthetic 4-level FSK in flat noise, two blocks per window,
+200 windows per row.
+
+| Signal, SNR in 12.5 kHz | Sent to a visit, continuous | Sent to a visit, DMR-like burst (27.5 of 60 ms) |
+|---|---|---|
+| 0 dB | 0 % | 0 % |
+| 3 dB | 69 % | 2 % |
+| 6, 9, 12 dB | 100 % | 100 % |
+
+Empty channels not passed: 0.0 % in these runs. A sweep of 80 empty 12.5 kHz channels in the host model needed 6 hardware retunes,
+listened to 6 channels and passed 74. With the Tab5 figures above (about 0.45 s for a visit that retunes) such a pass **might take
+about 3 s instead of 17**: a calculation, not a measurement. Not known on a device: the real noise shape and DC spike (above all on
+the centre channel), the cost in the receive path (the same FFT measured 7.7 ms per block in the probe), images, and how a strong
+neighbour reads. Weak signals below about 6 dB are passed, as the present quiet rule also leaves them.
 
 ## Third-party figures (reported by others, none measured by us)
 

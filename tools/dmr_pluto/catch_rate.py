@@ -117,6 +117,7 @@ def main():
     ap.add_argument("--wiring", required=True); ap.add_argument("--yes-conducted-no-antenna", action="store_true")
     ap.add_argument("--uri", default="ip:192.168.2.1"); ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--frames", default=str(HERE / "test_frames_18.txt"))
+    ap.add_argument("--reuse", choices=("on", "off"), default="off", help="RTL_DV REUSE: sweep inside the captured window without retuning")
     a = ap.parse_args()
     if not a.yes_conducted_no_antenna:
         sys.exit("refused: pass --yes-conducted-no-antenna. TX1 goes through a cable and attenuation to the receiver, never to an antenna.")
@@ -155,6 +156,9 @@ def main():
         if preset is None:
             raise RuntimeError("could not read the scan plan to restore")
         command(tab, "RTL_DV SCAN STOP", 2); command(tab, f"RTL_DV RANGE {a.range}")
+        want = f"RTL_DV_REUSE enabled={1 if a.reuse == 'on' else 0}"
+        if not any(l.startswith(want) for l in command(tab, f"RTL_DV REUSE {a.reuse.upper()}")) and a.reuse == "on":
+            raise RuntimeError("the Tab5 did not accept RTL_DV REUSE ON (older firmware?)")
         radio = Pluto(a.uri, pluto_tx.FS, pluto_tx.TUNE_RANGE, pluto_tx.MIN_ATTEN_DB, tx_buffer_bytes=max(len(c[0]) for c in calls.values()) * 2)
         radio.retune(a.channel_hz - chip_fir.DEFAULT_OFFSET_HZ)
         sdr = adi.ad9361(a.uri)
@@ -196,7 +200,7 @@ def main():
                            seen_s=round(first["t"] - on, 1) if first else None,
                            hold_hz=sorted({s["ch_hz"] for s in seen if "hold" in s["phase"].lower()}),
                            ms_per_visit=round(1000 * (before["t"] - free["t"]) / (before["visited"] - free["visited"])) if before["visited"] > free["visited"] else None,
-                           ring_drops=end["ring_drops"] - before["ring_drops"], tx_completed=result["completed"], atten_db=a.atten_db)
+                           ring_drops=end["ring_drops"] - before["ring_drops"], tx_completed=result["completed"], atten_db=a.atten_db, reuse=a.reuse)
                 rows.append(row)
                 log.write(json.dumps(row) + "\n"); log.flush()
                 print(json.dumps(row), flush=True)
@@ -212,6 +216,7 @@ def main():
         if poller is not None:
             poller.stop.set(); poller.join(5)
         try:
+            print([l for l in command(tab, "RTL_DV REUSE OFF") if l.startswith("RTL_DV_REUSE")])   # moves= is this run's count
             command(tab, "RTL_DV SCAN STOP")
             if preset is not None:
                 command(tab, f"RTL_DV PRESET {preset}")

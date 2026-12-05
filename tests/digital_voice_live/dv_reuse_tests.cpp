@@ -104,15 +104,17 @@ int main() {
     CHECK(sc.status().state == dv::ScanState::sampling);              // nothing to settle
   }
 
-  bool on = false;
-  reuse::command(" ON", on, 3, write);
-  CHECK(on && said == "RTL_DV_REUSE enabled=1 moves=3");
-  reuse::command(" STATUS", on, 4, write);
-  CHECK(on && said == "RTL_DV_REUSE enabled=1 moves=4");
-  reuse::command(" MAYBE", on, 4, write);
-  CHECK(on && said.find("ERROR") != std::string::npos);
-  reuse::command(" OFF", on, 0, write);
-  CHECK(!on);
+  bool on = false, judge = false;
+  reuse::command(" ON", on, judge, {3}, write);
+  CHECK(on && !judge && said == "RTL_DV_REUSE enabled=1 judge=0 moves=3 skips=0 blocks=0 us_avg=0 us_max=0");
+  reuse::command(" JUDGE", on, judge, {4, 5, 6, 7, 8}, write);
+  CHECK(on && judge && said == "RTL_DV_REUSE enabled=1 judge=1 moves=4 skips=5 blocks=6 us_avg=7 us_max=8");
+  reuse::command(" STATUS", on, judge, {}, write);
+  CHECK(on && judge);
+  reuse::command(" MAYBE", on, judge, {}, write);
+  CHECK(on && judge && said.find("ERROR") != std::string::npos);
+  reuse::command(" OFF", on, judge, {}, write);
+  CHECK(!on && !judge);
 
   for (const uint32_t step : {6250u, 12500u, 25000u}) {
     const unsigned channels = 1000000u / step;                          // 1 MHz of spectrum

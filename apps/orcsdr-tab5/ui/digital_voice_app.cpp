@@ -31,6 +31,7 @@
 #include "dv_event_log.hpp"
 #include "dv_voice_service.hpp"
 #include "dv_settle_probe.hpp"
+#include "dv_window_judge.hpp"
 #include "dv_window_probe.hpp"
 #include "dv_window_reuse.hpp"
 #include "screen_controller.hpp"
@@ -142,6 +143,7 @@ struct State {
   uint32_t base_dmr = 0, base_n48 = 0, base_n96 = 0;      // decoder counters when the current channel visit began
   uint8_t mask_override = 0;                   // RTL_DV MASK: forces one mask on every channel
   bool window_reuse = false;                   // RTL_DV REUSE: range sweeps select captured channels without a retune
+  bool window_judge = false;                   // RTL_DV REUSE JUDGE: and pass channels the window's spectrum shows quiet
   dv::AutoRotation rotation;                   // which decoder set an AUTO channel is on
   dv_p25_follow::Follower p25f;                // P25 trunk following (control channel -> grant's voice channel -> back)
   bool rot_pinned = false;                     // true while on a P25 control channel: the decoder rotation stays on P25 so sync is not reset every 300 ms
@@ -1730,7 +1732,11 @@ void run_scanner(State& st) {
   const uint32_t rot_ms = (st.disc_running && st.disc_mode == 2u) ? 400u : 300u;
   const auto rotating = [&st]() { return st.scanner.active() && !st.mask_override && !st.rot_pinned && entry_mask(st) == 0; };
   in.rotation_pending = rotating() && st.rotation.cycle_pending(rs.visit_listen_ms, rot_ms);
-  const dv::ScanStep step = st.scanner.service(now(), in);
+  dv::ScanStep step = st.scanner.service(now(), in);
+  if (st.window_judge && !st.disc_running && !st.cap_phase) {   // pass quiet channels; a bounded number per tick
+    for (int n = 0; n < 32 && step.tune && dv_radio::channel_quiet(step.tune_hz) && st.scanner.skip_quiet(now()); ++n)
+      step = st.scanner.service(now(), in);
+  }
   if (step.tune) {
     if (st.disc_phase == 2 && st.last_disc_hz != 0) note_disc_leave(st, st.last_disc_hz, st.visit_had_dv);
     const bool sweep = st.window_reuse && !st.disc_running && !st.cap_phase && cur_ss.kind == dv::PlanKind::range;
@@ -2561,7 +2567,12 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
 #if defined(ESP_PLATFORM)
   if (std::strncmp(arg, "PROBE ", 6) == 0) { if (probe_command(arg + 6, write_line)) return true; }
 #endif
-  if (std::strncmp(arg, "REUSE", 5) == 0) { dv_reuse::command(arg + 5, st.window_reuse, dv_radio::window_moves(), write_line); return true; }
+  if (std::strncmp(arg, "REUSE", 5) == 0) {                // sweep inside the captured window: RTL_DV REUSE ON|OFF|JUDGE|STATUS
+    dv_reuse::command(arg + 5, st.window_reuse, st.window_judge,
+                      {dv_radio::window_moves(), st.scanner.status().window_skips, dv_judge::blocks(), dv_judge::us_avg(), dv_judge::us_max()}, write_line);
+    if (st.window_judge != dv_judge::on() && !dv_judge::set(st.window_judge)) { st.window_judge = false; write_line("RTL_DV_REUSE_ERROR no memory"); }
+    return true;
+  }
   if (std::strncmp(arg, "WINDOW", 6) == 0) { dv_window_probe::command(arg + 6, write_line); return true; }   // dev measurement
   if (std::strncmp(arg, "SETTLE", 6) == 0) { dv_settle_probe::command(arg + 6, write_line); return true; }   // dev measurement
   if (std::strncmp(arg, "LOG", 3) == 0) {                  // data log: RTL_DV LOG ON | OFF | STATUS

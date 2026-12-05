@@ -28,14 +28,19 @@ constexpr uint32_t centre_above(uint32_t channel_hz, uint32_t step_hz) noexcept 
   return channel_hz + (static_cast<uint32_t>(kFarHz) - half) / step_hz * step_hz + half;
 }
 
-// Serial: RTL_DV REUSE ON | OFF | STATUS. arg is what follows REUSE. Off after every start of the app.
-inline void command(const char* arg, bool& enabled, uint32_t moves, void (*write)(const char*)) noexcept {
+// Serial: RTL_DV REUSE ON | OFF | JUDGE | STATUS. arg is what follows REUSE. Off after every start of the app.
+// JUDGE is ON plus passing channels the window's spectrum shows quiet (dv_window_judge.hpp).
+struct Report { uint32_t moves = 0, skips = 0, blocks = 0, us_avg = 0, us_max = 0; };
+inline void command(const char* arg, bool& enabled, bool& judge, const Report& r, void (*write)(const char*)) noexcept {
   while (*arg == ' ') ++arg;
-  if (std::strcmp(arg, "ON") == 0) enabled = true;
-  else if (std::strcmp(arg, "OFF") == 0) enabled = false;
-  else if (*arg != 0 && std::strcmp(arg, "STATUS") != 0) { write("RTL_DV_REUSE_ERROR use ON|OFF|STATUS"); return; }
-  char line[64];
-  std::snprintf(line, sizeof(line), "RTL_DV_REUSE enabled=%d moves=%lu", enabled ? 1 : 0, static_cast<unsigned long>(moves));
+  if (std::strcmp(arg, "ON") == 0) { enabled = true; judge = false; }
+  else if (std::strcmp(arg, "JUDGE") == 0) { enabled = true; judge = true; }
+  else if (std::strcmp(arg, "OFF") == 0) { enabled = false; judge = false; }
+  else if (*arg != 0 && std::strcmp(arg, "STATUS") != 0) { write("RTL_DV_REUSE_ERROR use ON|OFF|JUDGE|STATUS"); return; }
+  char line[128];
+  std::snprintf(line, sizeof(line), "RTL_DV_REUSE enabled=%d judge=%d moves=%lu skips=%lu blocks=%lu us_avg=%lu us_max=%lu", enabled ? 1 : 0, judge ? 1 : 0,
+                static_cast<unsigned long>(r.moves), static_cast<unsigned long>(r.skips), static_cast<unsigned long>(r.blocks),
+                static_cast<unsigned long>(r.us_avg), static_cast<unsigned long>(r.us_max));
   write(line);
 }
 

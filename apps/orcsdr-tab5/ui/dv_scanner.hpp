@@ -75,6 +75,7 @@ struct ScanStatus {
   uint8_t segments = 0;
   uint32_t control_releases = 0;    // holds released because only control traffic was seen
   uint32_t quick_skips = 0;         // channels left early for showing no activity
+  uint32_t window_skips = 0;        // channels passed as quiet on the window's spectrum, not listened to by themselves
   uint32_t frequency_hz = 0;
   uint32_t passes = 0;              // completed trips through the plan
   uint32_t visited = 0;             // channels examined since start
@@ -133,6 +134,10 @@ class Scanner {
   // The answer to the last ScanStep::tune. in_window: the receiver did not retune (the channel was already captured), so
   // there is nothing to settle and listening starts at once.
   void retune_result(bool accepted, uint32_t now_ms, bool in_window = false) noexcept;
+  // Instead of retune_result(), for the channel just asked for: the receiver's spectrum shows it quiet, so pass it without
+  // listening on it by itself. Range plans only, never under a manual hold; false = not taken, tune it as asked. Passed
+  // channels are counted in window_skips, not in visited.
+  bool skip_quiet(uint32_t now_ms) noexcept;
   void stream_discontinuity(uint32_t now_ms) noexcept;           // IQ gap or reset: listen again on this channel
 
   ScanStep service(uint32_t now_ms, const ScanInputs& in) noexcept;
@@ -141,7 +146,7 @@ class Scanner {
   static bool self_check() noexcept;
 
  private:
-  void next_channel(uint32_t now_ms) noexcept;
+  void next_channel(uint32_t now_ms, bool listened = true) noexcept;
   void begin_tune() noexcept { state_ = ScanState::tuning; tune_issued_ = false; }
 
   ScanConfig config_;
@@ -150,7 +155,7 @@ class Scanner {
   PlanKind kind_ = PlanKind::list;
   Segment segs_[kMaxSegments]{};
   size_t nseg_ = 0;
-  uint32_t hold_begin_ms_ = 0, control_releases_ = 0, quick_skips_ = 0, demote_skips_ = 0;
+  uint32_t hold_begin_ms_ = 0, control_releases_ = 0, quick_skips_ = 0, demote_skips_ = 0, window_skips_ = 0;
   uint8_t ctrl_streak_[kMaxScanChannels]{};
   uint8_t demote_wait_[kMaxScanChannels]{};
   ScanState state_ = ScanState::idle;

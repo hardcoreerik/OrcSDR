@@ -54,7 +54,7 @@ bool Scanner::start(uint32_t now_ms) noexcept {
   }
   if (active()) return false;
   index_ = 0;
-  passes_ = visited_ = holds_ = refusals_ = control_releases_ = quick_skips_ = demote_skips_ = 0;
+  passes_ = visited_ = holds_ = refusals_ = control_releases_ = quick_skips_ = demote_skips_ = window_skips_ = 0;
   manual_hold_ = false;
   fail_ = FailReason::none;
   state_since_ms_ = now_ms;
@@ -87,8 +87,15 @@ void Scanner::toggle_manual_hold() noexcept {
   manual_hold_ = !manual_hold_;
 }
 
-void Scanner::next_channel(uint32_t now_ms) noexcept {
-  ++visited_;
+bool Scanner::skip_quiet(uint32_t now_ms) noexcept {
+  if (state_ != ScanState::tuning || !tune_issued_ || manual_hold_ || kind_ != PlanKind::range || count_ < 2) return false;
+  ++window_skips_;
+  next_channel(now_ms, false);
+  return true;
+}
+
+void Scanner::next_channel(uint32_t now_ms, bool listened) noexcept {
+  if (listened) ++visited_;
   if (++index_ >= count_) {
     index_ = 0;
     ++passes_;
@@ -238,6 +245,7 @@ ScanStatus Scanner::status() const noexcept {
   }
   s.control_releases = control_releases_;
   s.quick_skips = quick_skips_;
+  s.window_skips = window_skips_;
   s.passes = passes_;
   s.visited = visited_;
   s.holds = holds_;
