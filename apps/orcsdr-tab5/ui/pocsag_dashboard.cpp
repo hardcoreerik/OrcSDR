@@ -30,10 +30,10 @@ constexpr int kTabsY = 646;
 constexpr int kTabW = 256;
 // The receiver row (frequency; tap to tune) sits under the status-bar divider on every tab, so the frequency is
 // not in the status bar itself.
-constexpr int kRowY = kHeaderH + 8, kRowH = 40;
-// Content area between the receiver row and tab bar, with a 10px gap above and a
+constexpr int kRowY = kHeaderH + 4, kRowH = 48;
+// Content area between the receiver row and tab bar, with a 6px gap above and a
 // 12px bottom margin so cards never overlap the tab strip.
-constexpr int kBodyY = kRowY + kRowH + 10;
+constexpr int kBodyY = kRowY + kRowH + 6;
 constexpr int kContentH = kTabsY - kBodyY - 12;
 constexpr int kListRows = 12;   // rows the IDs and Session lists show: everything the snapshot retains
 constexpr int kListPitch = 32;
@@ -113,6 +113,7 @@ bool g_row_scanning = false;
 uint8_t g_row_mode = 0;
 uint8_t g_row_wl_count = 0;
 bool g_row_holding = false;
+uint32_t g_row_db_hash = 0;
 bool g_channels_open = false;
 size_t g_channels_page = 0;
 uint8_t g_selected_scope = 0;
@@ -269,9 +270,16 @@ void draw_header_live_values() {
   });
 }
 
-// The receiver's frequency, on every tab, under the status bar. Shows current mode + CHANNELS & KEYPAD buttons.
-constexpr int kRowChanBtnX = 1024, kRowChanBtnW = 128;
-constexpr int kRowKeypadBtnX = 1158, kRowKeypadBtnW = 92;
+// The receiver's frequency, on every tab, under the status bar. Shows current mode + prominent CHANNELS & KEYPAD buttons.
+constexpr int kRowChanBtnX = 884, kRowChanBtnW = 196;
+constexpr int kRowKeypadBtnX = 1090, kRowKeypadBtnW = 160;
+
+uint32_t row_db_hash(const char* s) {
+  uint32_t h = 2166136261u;
+  if (!s) return h;
+  for (size_t i = 0; s[i] && i < 48; ++i) h = (h ^ static_cast<uint8_t>(s[i])) * 16777619u;
+  return h;
+}
 
 void draw_receiver_row() {
   compose(20, kRowY, 1240, kRowH, kBg, [&] {
@@ -283,40 +291,52 @@ void draw_receiver_row() {
     g_row_mode = snapshot.monitor_mode;
     g_row_wl_count = snapshot.watchlist_count;
     g_row_holding = snapshot.scan_holding;
+    g_row_db_hash = row_db_hash(snapshot.db_match);
     card(20, kRowY, 1240, kRowH);
 
     char mode_lbl[16];
     uint16_t mode_col = kCyan;
+    uint16_t mode_fill = 0x0928;
     if (snapshot.scan_holding) {
       snprintf(mode_lbl, sizeof(mode_lbl), "HOLD");
       mode_col = kGreen;
+      mode_fill = 0x0320;
     } else if (snapshot.monitor_mode == 2 || (snapshot.scanning && snapshot.monitor_mode != 1)) {
       snprintf(mode_lbl, sizeof(mode_lbl), "DISCOVER");
       mode_col = kYellow;
+      mode_fill = 0x4200;
     } else if (snapshot.monitor_mode == 1) {
       snprintf(mode_lbl, sizeof(mode_lbl), "WATCH %u", static_cast<unsigned>(snapshot.watchlist_count));
       mode_col = kGreen;
+      mode_fill = 0x0320;
     } else {
       snprintf(mode_lbl, sizeof(mode_lbl), "1-CH");
       mode_col = kCyan;
+      mode_fill = 0x0928;
     }
-    ink.fillRoundRect(34, kRowY + 6, 114, kRowH - 12, 6, kBg);
-    ink.drawRoundRect(34, kRowY + 6, 114, kRowH - 12, 6, mode_col);
+    ink.fillRoundRect(32, kRowY + 6, 118, kRowH - 12, 7, mode_fill);
+    ink.drawRoundRect(32, kRowY + 6, 118, kRowH - 12, 7, mode_col);
     text(mode_lbl, 91, kRowY + kRowH / 2, mode_col, 1);
 
     char freq[24];
     snprintf(freq, sizeof(freq), "%.4f MHz", hz / 1000000.0);
     text(freq, 166, kRowY + kRowH / 2, TFT_WHITE, 2, middle_left);
 
-    ink.fillRoundRect(kRowChanBtnX, kRowY + 5, kRowChanBtnW, kRowH - 10, 6, kBg);
-    ink.drawRoundRect(kRowChanBtnX, kRowY + 5, kRowChanBtnW, kRowH - 10, 6, kCyan);
-    text("CHANNELS", kRowChanBtnX + kRowChanBtnW / 2, kRowY + kRowH / 2, kCyan, 1);
+    if (!snapshot.scanning && snapshot.db_match[0]) {
+      preview(snapshot.db_match, 360, kRowY + kRowH / 2, 500, kGreen);
+    }
 
-    ink.fillRoundRect(kRowKeypadBtnX, kRowY + 5, kRowKeypadBtnW, kRowH - 10, 6, kBg);
-    ink.drawRoundRect(kRowKeypadBtnX, kRowY + 5, kRowKeypadBtnW, kRowH - 10, 6,
-                      snapshot.scanning ? kBorder : TFT_LIGHTGREY);
+    ink.fillRoundRect(kRowChanBtnX, kRowY + 4, kRowChanBtnW, kRowH - 8, 8, TFT_DARKCYAN);
+    ink.drawRoundRect(kRowChanBtnX, kRowY + 4, kRowChanBtnW, kRowH - 8, 8, kCyan);
+    ink.drawRoundRect(kRowChanBtnX + 1, kRowY + 5, kRowChanBtnW - 2, kRowH - 10, 7, kCyan);
+    text("CHANNELS", kRowChanBtnX + kRowChanBtnW / 2, kRowY + kRowH / 2, TFT_WHITE, 2);
+
+    ink.fillRoundRect(kRowKeypadBtnX, kRowY + 4, kRowKeypadBtnW, kRowH - 8, 8,
+                      snapshot.scanning ? kPanel : 0x1A6E);
+    ink.drawRoundRect(kRowKeypadBtnX, kRowY + 4, kRowKeypadBtnW, kRowH - 8, 8,
+                      snapshot.scanning ? kBorder : TFT_WHITE);
     text("KEYPAD", kRowKeypadBtnX + kRowKeypadBtnW / 2, kRowY + kRowH / 2,
-         snapshot.scanning ? kMuted : TFT_WHITE, 1);
+         snapshot.scanning ? kMuted : TFT_WHITE, 2);
   });
 }
 
@@ -662,7 +682,7 @@ void draw_scan_region(const Snapshot& snapshot) {
                static_cast<unsigned>(snapshot.scan_index + 1),
                static_cast<unsigned>(std::max<size_t>(1, snapshot.scan_count)));
     } else {
-      snprintf(disc_lbl, sizeof(disc_lbl), "DISCOVER (%u)", static_cast<unsigned>(snapshot.candidate_count));
+      snprintf(disc_lbl, sizeof(disc_lbl), "DISCOVER");
     }
     text(disc_lbl, kScanButtonX + kScanButtonW / 2, kScanButtonY + kScanButtonH / 2, TFT_WHITE, 1);
 
@@ -1905,7 +1925,7 @@ void update() {
                         : live.frequency_hz ? live.frequency_hz : g_settings.frequency_hz;
     if (hz != g_row_hz || live.scanning != g_row_scanning ||
         live.monitor_mode != g_row_mode || live.watchlist_count != g_row_wl_count ||
-        live.scan_holding != g_row_holding) {
+        live.scan_holding != g_row_holding || row_db_hash(live.db_match) != g_row_db_hash) {
       draw_receiver_row();
     }
   }

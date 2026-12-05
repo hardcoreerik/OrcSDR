@@ -321,9 +321,9 @@ int main() {
     CHECK(handle_touch(968, 526) == Action::mode_watchlist_requested);
     CHECK(handle_touch(872, 606) == Action::multipass_toggled);
 
-    // Open CHANNELS & WATCHLIST sub-view via receiver bar CHANNELS button at (1024 + 20, 108 + 20)
+    // Open CHANNELS & WATCHLIST sub-view via receiver bar CHANNELS button at (884 + 40, 104 + 24 = 128)
     host::reset();
-    CHECK(handle_touch(1044, 128) == Action::none);
+    CHECK(handle_touch(924, 128) == Action::none);
     CHECK(host::drew("CHANNELS & WATCHLIST"));
     CHECK(host::drew("KNKP219 - ARCH WIRELESS"));
 
