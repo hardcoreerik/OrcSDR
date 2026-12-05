@@ -19,7 +19,9 @@ void copy_str(char* dst, size_t cap, const char* src) {
     dst[0] = '\0';
     return;
   }
-  std::snprintf(dst, cap, "%s", src);
+  const size_t n = std::min(std::strlen(src), cap - 1);
+  std::memcpy(dst, src, n);
+  dst[n] = '\0';
 }
 
 void sanitize_csv_field(const char* src, char* dst, size_t cap) {
@@ -75,12 +77,30 @@ bool parse_cfg_line_freq_hz(const char* line, size_t len, uint32_t* out_hz) {
   return true;
 }
 
+const rf_db::Match* find_db_match_for_freq(bool in_us, const rf_db::Match* db_matches,
+                                           size_t db_count, uint32_t hz) {
+  if (!db_matches || db_count == 0) return nullptr;
+  for (size_t i = 0; i < db_count; ++i) {
+    if (!in_us && db_matches[i].source != rf_db::Source::sd_user_system) continue;
+    if (freq_close(db_matches[i].freq_hz, hz)) return &db_matches[i];
+  }
+  return nullptr;
+}
+
+void annotate_watchlist(Candidate* out, size_t n, const uint32_t* wl, size_t wl_count) {
+  if (!out) return;
+  for (size_t i = 0; i < n; ++i) {
+    out[i].in_watchlist = watchlist_contains(wl, wl_count, out[i].freq_hz);
+  }
+}
+
 }  // namespace
 
-VerifyTier classify(uint32_t valid, uint32_t corrected, uint32_t messages, float peak_dbfs) {
+VerifyTier classify(uint32_t valid, uint32_t corrected, uint32_t messages,
+                    float peak_in_channel_ratio) {
   if (messages > 0 || valid >= 2) return VerifyTier::verified;
   if (valid == 1 || corrected > 0) return VerifyTier::weak;
-  if (peak_dbfs > -55.0f) return VerifyTier::rf_only;
+  if (peak_in_channel_ratio >= kCarrierRatioThreshold) return VerifyTier::rf_only;
   return VerifyTier::quiet;
 }
 
@@ -91,6 +111,84 @@ const char* tier_label(VerifyTier tier) {
     case VerifyTier::rf_only: return "RF ONLY";
     default: return "QUIET";
   }
+}
+
+const char* scope_label(DiscoverScope scope) {
+  switch (scope) {
+    case DiscoverScope::local_db: return "LOCAL DB";
+    case DiscoverScope::watchlist: return "WATCHLIST";
+    case DiscoverScope::us_vhf: return "152/158 VHF";
+    case DiscoverScope::us_931: return "931 MHz";
+    case DiscoverScope::us_929: return "929 MHz";
+    case DiscoverScope::intl_amateur: return "INTL/HAM";
+    default: return "LOCAL DB";
+  }
+}
+
+bool watchlist_contains(const uint32_t* wl, size_t count, uint32_t freq_hz) {
+  if (!wl || freq_hz == 0) return false;
+  for (size_t i = 0; i < count; ++i) {
+    if (freq_close(wl[i], freq_hz)) return true;
+  }
+  return false;
+}
+
+bool watchlist_toggle(uint32_t* wl, size_t* count, size_t cap, uint32_t freq_hz) {
+  if (!wl || !count || cap == 0 || freq_hz == 0) return false;
+  for (size_t i = 0; i < *count; ++i) {
+    if (freq_close(wl[i], freq_hz)) {
+      for (size_t j = i + 1; j < *count; ++j) wl[j - 1] = wl[j];
+      --(*count);
+      wl[*count] = 0;
+      return true;
+    }
+  }
+  if (*count >= cap) return false;
+  wl[*count] = freq_hz;
+  ++(*count);
+  return true;
+}
+
+size_t seed_default_watchlist(bool in_us, const rf_db::Match* db_matches, size_t db_count,
+                              const uint32_t* cfg_freqs, size_t cfg_count,
+                              const rf_db::TunerRange& tuner, uint32_t* wl_out,
+                              size_t max_seed) {
+  if (!wl_out || max_seed == 0) return 0;
+  size_t n = 0;
+  auto push = [&](uint32_t hz) {
+    if (n >= max_seed || hz == 0 || !tuner.allows(hz)) return;
+    if (watchlist_contains(wl_out, n, hz)) return;
+    wl_out[n++] = hz;
+  };
+  if (db_matches && db_count > 0) {
+    for (size_t i = 0; i < db_count && n < max_seed; ++i) {
+      if (!in_us && db_matches[i].source != rf_db::Source::sd_user_system) continue;
+      push(db_matches[i].freq_hz);
+    }
+  }
+  if (cfg_freqs && cfg_count > 0) {
+    for (size_t i = 0; i < cfg_count && n < max_seed; ++i) {
+      push(cfg_freqs[i]);
+    }
+  }
+  return n;
+}
+
+size_t format_watchlist_cfg(const uint32_t* wl, size_t count, char* out, size_t out_cap) {
+  if (!out || out_cap == 0) return 0;
+  size_t pos = 0;
+  const int hdr = std::snprintf(out, out_cap, "# OrcSDR POCSAG Watchlist\n");
+  if (hdr > 0) pos = std::min<size_t>(static_cast<size_t>(hdr), out_cap - 1);
+  if (wl) {
+    for (size_t i = 0; i < count && pos + 16 < out_cap; ++i) {
+      if (wl[i] == 0) continue;
+      const int n = std::snprintf(out + pos, out_cap - pos, "%.4f\n",
+                                  static_cast<double>(wl[i]) / 1000000.0);
+      if (n > 0) pos += std::min<size_t>(static_cast<size_t>(n), out_cap - 1 - pos);
+    }
+  }
+  out[pos] = '\0';
+  return pos;
 }
 
 size_t build_candidates(bool in_us, const rf_db::Match* db_matches, size_t db_count,
@@ -121,7 +219,6 @@ size_t build_candidates(bool in_us, const rf_db::Match* db_matches, size_t db_co
     return true;
   };
 
-  // 1. DB matches (SD user systems always allowed; FCC DB only when in_us)
   if (db_matches && db_count > 0) {
     size_t state_added = 0;
     for (size_t i = 0; i < db_count && n < cap; ++i) {
@@ -146,7 +243,6 @@ size_t build_candidates(bool in_us, const rf_db::Match* db_matches, size_t db_co
     }
   }
 
-  // 2. User /orcsdr/pocsag_scan.cfg entries
   if (cfg_freqs && cfg_count > 0) {
     for (size_t i = 0; i < cfg_count && n < cap; ++i) {
       if (add_candidate(cfg_freqs[i], CandidateSource::scan_cfg, "", "pocsag_scan.cfg")) {
@@ -155,9 +251,6 @@ size_t build_candidates(bool in_us, const rf_db::Match* db_matches, size_t db_co
     }
   }
 
-  // 3. Built-in US VHF paging defaults:
-  //    - Inside US: always merge so users still catch standard national VHF pagers.
-  //    - Outside US: ONLY if neither SD systems nor scan.cfg provided any channel.
   if (default_freqs && default_count > 0 && (in_us || n == 0)) {
     for (size_t i = 0; i < default_count && n < cap; ++i) {
       if (add_candidate(default_freqs[i], CandidateSource::us_default, "",
@@ -184,26 +277,121 @@ size_t build_candidates(bool in_us, const rf_db::Match* db_matches, size_t db_co
   return n;
 }
 
+size_t build_scope_candidates(DiscoverScope scope, bool in_us,
+                              const rf_db::Match* db_matches, size_t db_count,
+                              uint32_t user_county_fips,
+                              const uint32_t* cfg_freqs, size_t cfg_count,
+                              const uint32_t* default_freqs, size_t default_count,
+                              const uint32_t* watchlist_freqs, size_t watchlist_count,
+                              const rf_db::TunerRange& tuner, Candidate* out, size_t cap,
+                              char* source_summary, size_t summary_cap) {
+  if (source_summary && summary_cap > 0) source_summary[0] = '\0';
+  if (!out || cap == 0) return 0;
+
+  if (scope == DiscoverScope::local_db) {
+    const size_t n = build_candidates(in_us, db_matches, db_count, user_county_fips,
+                                      cfg_freqs, cfg_count, default_freqs, default_count,
+                                      tuner, out, cap, source_summary, summary_cap);
+    annotate_watchlist(out, n, watchlist_freqs, watchlist_count);
+    return n;
+  }
+
+  size_t n = 0;
+  auto push = [&](uint32_t hz, CandidateSource fallback_src, const char* fallback_lbl) {
+    if (hz == 0 || !tuner.allows(hz) || n >= cap) return;
+    for (size_t i = 0; i < n; ++i) {
+      if (freq_close(out[i].freq_hz, hz)) return;
+    }
+    Candidate& c = out[n++];
+    c = {};
+    c.freq_hz = hz;
+    const rf_db::Match* m = find_db_match_for_freq(in_us, db_matches, db_count, hz);
+    if (m) {
+      c.source = (user_county_fips != 0 && m->county_fips == user_county_fips)
+                     ? CandidateSource::db_local
+                     : CandidateSource::db_nearby;
+      copy_str(c.callsign, sizeof(c.callsign), m->callsign);
+      copy_str(c.label, sizeof(c.label), m->entity_name[0] ? m->entity_name : fallback_lbl);
+    } else {
+      c.source = fallback_src;
+      copy_str(c.label, sizeof(c.label), fallback_lbl);
+    }
+  };
+
+  if (scope == DiscoverScope::watchlist) {
+    if (watchlist_freqs) {
+      for (size_t i = 0; i < watchlist_count && n < cap; ++i) {
+        push(watchlist_freqs[i], CandidateSource::scan_cfg, "Watchlist");
+      }
+    }
+    copy_str(source_summary, summary_cap, "Watchlist");
+  } else if (scope == DiscoverScope::us_vhf) {
+    if (default_freqs) {
+      for (size_t i = 0; i < default_count && n < cap; ++i) {
+        push(default_freqs[i], CandidateSource::us_default, "US VHF paging");
+      }
+    }
+    copy_str(source_summary, summary_cap, "152/158 MHz VHF");
+  } else if (scope == DiscoverScope::us_931 || scope == DiscoverScope::us_929) {
+    const uint32_t base = (scope == DiscoverScope::us_931) ? 931012500u : 929012500u;
+    const char* band_lbl = (scope == DiscoverScope::us_931) ? "931 MHz paging" : "929 MHz paging";
+    for (uint32_t ch = 0; ch < 40 && n < cap; ++ch) {
+      push(base + ch * 25000u, CandidateSource::us_default, band_lbl);
+    }
+    copy_str(source_summary, summary_cap, (scope == DiscoverScope::us_931) ? "931 MHz (40 ch)" : "929 MHz (40 ch)");
+  } else if (scope == DiscoverScope::intl_amateur) {
+    if (db_matches) {
+      for (size_t i = 0; i < db_count && n < cap; ++i) {
+        if (db_matches[i].source == rf_db::Source::sd_user_system) {
+          push(db_matches[i].freq_hz, CandidateSource::scan_cfg,
+               db_matches[i].entity_name[0] ? db_matches[i].entity_name : "SD system");
+        }
+      }
+    }
+    if (cfg_freqs) {
+      for (size_t i = 0; i < cfg_count && n < cap; ++i) {
+        push(cfg_freqs[i], CandidateSource::scan_cfg, "pocsag_scan.cfg");
+      }
+    }
+    struct IntlPreset { uint32_t hz; const char* label; };
+    static constexpr IntlPreset kIntlPresets[] = {
+        {439987500u, "DAPNET EU/IARU"},
+        {439950000u, "DAPNET Alt"},
+        {153350000u, "UK Paging"},
+        {466075000u, "EU UHF Paging"},
+        {148812500u, "AU VHF Paging"},
+    };
+    for (const auto& p : kIntlPresets) {
+      push(p.hz, CandidateSource::scan_cfg, p.label);
+    }
+    copy_str(source_summary, summary_cap, "Intl / DAPNET");
+  }
+
+  annotate_watchlist(out, n, watchlist_freqs, watchlist_count);
+  return n;
+}
+
 void rank_channels(const ChannelState* in, size_t count, size_t* out_order,
                    size_t* out_count, size_t cap) {
   if (out_count) *out_count = 0;
   if (!in || !out_order || !out_count || count == 0 || cap == 0) return;
-  const size_t n = std::min(count, cap);
-  for (size_t i = 0; i < n; ++i) out_order[i] = i;
-  // Note: if count > cap, rank across all `count` by keeping a temp or sorting indices if count <= 256
   size_t idx[256]{};
   const size_t total = std::min<size_t>(count, 256);
   for (size_t i = 0; i < total; ++i) idx[i] = i;
   std::sort(idx, idx + total, [&](size_t a, size_t b) {
     const ChannelState& ca = in[a];
     const ChannelState& cb = in[b];
-    const auto ta = static_cast<uint8_t>(classify(ca.valid, ca.corrected, ca.messages, ca.peak_dbfs));
-    const auto tb = static_cast<uint8_t>(classify(cb.valid, cb.corrected, cb.messages, cb.peak_dbfs));
+    const auto ta = static_cast<uint8_t>(
+        classify(ca.valid, ca.corrected, ca.messages, ca.peak_in_channel_ratio));
+    const auto tb = static_cast<uint8_t>(
+        classify(cb.valid, cb.corrected, cb.messages, cb.peak_in_channel_ratio));
     if (ta != tb) return ta > tb;
     if (ca.messages != cb.messages) return ca.messages > cb.messages;
     if (ca.valid != cb.valid) return ca.valid > cb.valid;
     if (ca.corrected != cb.corrected) return ca.corrected > cb.corrected;
-    if (ca.peak_dbfs != cb.peak_dbfs) return ca.peak_dbfs > cb.peak_dbfs;
+    if (ca.peak_in_channel_ratio != cb.peak_in_channel_ratio) {
+      return ca.peak_in_channel_ratio > cb.peak_in_channel_ratio;
+    }
     return a < b;
   });
   const size_t out_n = std::min(total, cap);
@@ -234,7 +422,8 @@ size_t format_merged_scan_cfg(const ChannelState* channels, size_t count,
   if (channels) {
     for (size_t i = 0; i < count && verified_n < 64; ++i) {
       const ChannelState& c = channels[i];
-      if (classify(c.valid, c.corrected, c.messages, c.peak_dbfs) != VerifyTier::verified) {
+      if (classify(c.valid, c.corrected, c.messages, c.peak_in_channel_ratio) !=
+          VerifyTier::verified) {
         continue;
       }
       bool dup = false;
@@ -265,7 +454,6 @@ size_t format_merged_scan_cfg(const ChannelState* channels, size_t count,
       const size_t llen = trimmed_end - i;
       i = (line_end < existing_len) ? (line_end + 1) : existing_len;
       if (llen == 0) continue;
-      // Skip our own generated headers and dwell_ms (already emitted at top)
       if (std::strncmp(line, "# OrcSDR POCSAG scan list", 25) == 0 ||
           std::strncmp(line, "# VERIFIED local channels", 25) == 0 ||
           std::strncmp(line, "# Preserved user entries", 24) == 0 ||
@@ -299,7 +487,8 @@ size_t format_verified_csv_row(const ChannelState& ch, uint32_t timestamp_s,
   sanitize_csv_field(ch.callsign, cs, sizeof(cs));
   sanitize_csv_field(ch.label, lbl, sizeof(lbl));
   sanitize_csv_field(area_label ? area_label : "", area, sizeof(area));
-  const VerifyTier tier = classify(ch.valid, ch.corrected, ch.messages, ch.peak_dbfs);
+  const VerifyTier tier =
+      classify(ch.valid, ch.corrected, ch.messages, ch.peak_in_channel_ratio);
   const int n = std::snprintf(
       out, out_cap, "%lu,%.4f,%s,%s,%s,%s,%u,%lu,%lu,%lu,%.1f\n",
       static_cast<unsigned long>(timestamp_s),
@@ -315,6 +504,112 @@ size_t format_verified_csv_row(const ChannelState& ch, uint32_t timestamp_s,
     return 0;
   }
   return std::min<size_t>(static_cast<size_t>(n), out_cap - 1);
+}
+
+void FastScanner::start(const uint32_t* channels_hz, size_t count, bool continuous,
+                        uint32_t max_hold_ms, uint32_t now_ms) {
+  stop();
+  if (!channels_hz || count == 0) return;
+  count_ = std::min(count, kMaxChannels);
+  for (size_t i = 0; i < count_; ++i) channels_[i] = channels_hz[i];
+  index_ = 0;
+  pass_ = 1;
+  active_ = true;
+  continuous_ = continuous;
+  holding_ = false;
+  dwell_start_ms_ = now_ms;
+  hold_until_ms_ = 0;
+  max_hold_ms_ = max_hold_ms;
+  max_hold_until_ms_ = 0;
+  last_activity_count_ = 0;
+}
+
+void FastScanner::stop() {
+  active_ = false;
+  holding_ = false;
+  count_ = 0;
+  index_ = 0;
+  pass_ = 0;
+}
+
+FastScanner::StepAction FastScanner::tick(uint32_t now_ms, float in_channel_ratio, bool locked,
+                                          uint32_t valid, uint32_t corrected, uint32_t messages) {
+  StepAction act{};
+  if (!active_ || count_ == 0) return act;
+
+  const uint32_t activity = valid + messages;
+  const bool carrier_present =
+      (in_channel_ratio >= kCarrierRatioThreshold) || locked || valid > 0 || corrected > 0 || messages > 0;
+
+  if (!holding_) {
+    const uint32_t elapsed = now_ms - dwell_start_ms_;
+    if (elapsed >= kFastProbeMinMs && carrier_present) {
+      holding_ = true;
+      hold_until_ms_ = now_ms + kFastHoldInitialMs;
+      max_hold_until_ms_ = max_hold_ms_ ? (now_ms + max_hold_ms_) : 0u;
+      if (max_hold_until_ms_ != 0 && static_cast<int32_t>(hold_until_ms_ - max_hold_until_ms_) > 0) {
+        hold_until_ms_ = max_hold_until_ms_;
+      }
+      last_activity_count_ = activity;
+      return act;
+    }
+    if (elapsed < kFastProbeDwellMs) {
+      return act;
+    }
+  } else {
+    if (activity > last_activity_count_) {
+      last_activity_count_ = activity;
+      uint32_t extended = now_ms + kFastHoldExtendMs;
+      if (max_hold_until_ms_ != 0 && static_cast<int32_t>(extended - max_hold_until_ms_) > 0) {
+        extended = max_hold_until_ms_;
+      }
+      if (static_cast<int32_t>(extended - hold_until_ms_) > 0) {
+        hold_until_ms_ = extended;
+      }
+    }
+    const bool hold_expired = static_cast<int32_t>(now_ms - hold_until_ms_) >= 0;
+    const bool max_expired =
+        max_hold_until_ms_ != 0 && static_cast<int32_t>(now_ms - max_hold_until_ms_) >= 0;
+    if (!hold_expired && !max_expired) {
+      return act;
+    }
+  }
+
+  act.record_sample = true;
+  act.sample_index = index_;
+  act.sample_hz = channels_[index_];
+
+  if (index_ + 1 < count_) {
+    ++index_;
+    holding_ = false;
+    dwell_start_ms_ = now_ms;
+    hold_until_ms_ = 0;
+    max_hold_until_ms_ = 0;
+    last_activity_count_ = 0;
+    act.retune = true;
+    act.retune_hz = channels_[index_];
+    return act;
+  }
+
+  act.pass_completed = true;
+  act.completed_pass = pass_;
+  if (continuous_) {
+    ++pass_;
+    index_ = 0;
+    holding_ = false;
+    dwell_start_ms_ = now_ms;
+    hold_until_ms_ = 0;
+    max_hold_until_ms_ = 0;
+    last_activity_count_ = 0;
+    act.retune = true;
+    act.retune_hz = channels_[0];
+    return act;
+  }
+
+  active_ = false;
+  holding_ = false;
+  act.finished = true;
+  return act;
 }
 
 }  // namespace orcsdr::pocsag_verifier

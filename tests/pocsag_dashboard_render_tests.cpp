@@ -298,6 +298,8 @@ int main() {
     rows[0].valid = 5;
     rows[0].messages = 1;
     rows[0].peak_dbfs_x10 = -450;
+    rows[0].peak_ratio_pct = 58;
+    rows[0].in_watchlist = true;
     std::snprintf(rows[0].callsign, sizeof(rows[0].callsign), "KNKP219");
     std::snprintf(rows[0].label, sizeof(rows[0].label), "ARCH WIRELESS");
     rows[1].freq_hz = 152007500u;
@@ -308,21 +310,24 @@ int main() {
     Snapshot ch_snap = make(900);
     ch_snap.candidate_count = 2;
     ch_snap.verified_count = 1;
+    ch_snap.watchlist_count = 1;
     std::snprintf(ch_snap.scan_source, sizeof(ch_snap.scan_source), "Local DB + defaults");
     set_live_snapshot(ch_snap);
     host::now_ms += 1500;
     update();
 
-    // Toggle MULTI-PASS button at (852 + 20, 588 + 18)
+    // 3-mode switcher on LIVE: 1-CH (852+10, 516+10), WATCH (958+10, 516+10), MULTI (872, 606)
+    CHECK(handle_touch(862, 526) == Action::mode_single_requested);
+    CHECK(handle_touch(968, 526) == Action::mode_watchlist_requested);
     CHECK(handle_touch(872, 606) == Action::multipass_toggled);
 
-    // Open LOCAL CHANNELS sub-view via CHANNELS / VERIFIED button at (1054 + 20, 588 + 18)
+    // Open CHANNELS & WATCHLIST sub-view via receiver bar CHANNELS button at (1024 + 20, 108 + 20)
     host::reset();
-    CHECK(handle_touch(1074, 606) == Action::none);
-    CHECK(host::drew("LOCAL CHANNELS & SCAN RESULTS"));
+    CHECK(handle_touch(1044, 128) == Action::none);
+    CHECK(host::drew("CHANNELS & WATCHLIST"));
     CHECK(host::drew("KNKP219 - ARCH WIRELESS"));
 
-    // Live update tick inside LOCAL CHANNELS must be flicker-free (0 full clears, 0 direct draws)
+    // Live update tick inside CHANNELS & WATCHLIST must be flicker-free (0 full clears, 0 direct draws)
     rows[0].messages = 2;
     set_channel_list(rows, 2, 2);
     ch_snap.revision = 901;
@@ -335,13 +340,21 @@ int main() {
     CHECK(host::pushes > 0);
     CHECK(content_shows("V:5 M:2"));
 
-    // SAVE VERIFIED button at (816 + 20, 158 + 9 + 18)
-    CHECK(handle_touch(836, 185) == Action::save_verified_requested);
+    // Scope pill 931 MHz (index 3 -> x = 20 + 3*208 + 20 = 664, y = 206 + 15 = 221)
+    CHECK(handle_touch(664, 221) == Action::scope_changed);
+    CHECK(selected_scope() == 3);
 
-    // BACK button at (1152 + 20, 185) returns cleanly to LIVE, then re-open & tap row 0 to tune
-    CHECK(handle_touch(1172, 185) == Action::none);
+    // Star toggle [★] on row 0 (x = 40, y = 246 + 10 = 256)
+    CHECK(handle_touch(40, 256) == Action::watchlist_toggled);
+    CHECK(toggled_watchlist_hz() == 931137500u);
+
+    // SAVE VERIFIED button at (816 + 20, 158 + 4 + 18 = 180)
+    CHECK(handle_touch(836, 180) == Action::save_verified_requested);
+
+    // BACK button at (1152 + 20, 180) returns cleanly to LIVE, then re-open via LIVE CHANNELS (1074, 606) & tap row 0 body
+    CHECK(handle_touch(1172, 180) == Action::none);
     CHECK(handle_touch(1074, 606) == Action::none);
-    CHECK(handle_touch(200, 158 + 66 + 10) == Action::tune_requested);
+    CHECK(handle_touch(200, 158 + 88 + 10) == Action::tune_requested);
     CHECK(orcsdr::pocsag::settings().frequency_hz == 931137500u);
     leave();
   }

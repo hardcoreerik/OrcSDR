@@ -67,13 +67,13 @@ int main(int argc, char** argv) {
   using namespace orcsdr::pocsag_verifier;
   using namespace orcsdr::rf_db;
 
-  // 1. 4-tier classification
-  CHECK(classify(0, 0, 1, -90.0f) == VerifyTier::verified);
-  CHECK(classify(2, 0, 0, -90.0f) == VerifyTier::verified);
-  CHECK(classify(1, 0, 0, -90.0f) == VerifyTier::weak);
-  CHECK(classify(0, 3, 0, -90.0f) == VerifyTier::weak);
-  CHECK(classify(0, 0, 0, -45.0f) == VerifyTier::rf_only);
-  CHECK(classify(0, 0, 0, -70.0f) == VerifyTier::quiet);
+  // 1. 4-tier classification (narrow in_channel_ratio >= 0.30f, NOT wideband AGC dbfs)
+  CHECK(classify(0, 0, 1, 0.15f) == VerifyTier::verified);
+  CHECK(classify(2, 0, 0, 0.15f) == VerifyTier::verified);
+  CHECK(classify(1, 0, 0, 0.15f) == VerifyTier::weak);
+  CHECK(classify(0, 3, 0, 0.15f) == VerifyTier::weak);
+  CHECK(classify(0, 0, 0, 0.35f) == VerifyTier::rf_only);
+  CHECK(classify(0, 0, 0, 0.15f) == VerifyTier::quiet);  // noise floor ~0.15 stays QUIET
 
   // 2. US candidate builder: DB local + scan.cfg + US defaults, deduped within 2.5 kHz
   Match db_matches[2]{};
@@ -120,10 +120,10 @@ int main(int argc, char** argv) {
 
   // 4. Ranking order: verified > weak > rf_only > quiet
   ChannelState st[4]{};
-  st[0].freq_hz = 152007500u; st[0].peak_dbfs = -80.0f;                                // quiet
-  st[1].freq_hz = 152840000u; st[1].peak_dbfs = -42.0f;                                // rf_only
-  st[2].freq_hz = 158700000u; st[2].corrected = 2; st[2].peak_dbfs = -60.0f;           // weak
-  st[3].freq_hz = 931137500u; st[3].valid = 5; st[3].messages = 2; st[3].peak_dbfs = -50.0f;
+  st[0].freq_hz = 152007500u; st[0].peak_in_channel_ratio = 0.14f; st[0].peak_dbfs = -80.0f;  // quiet
+  st[1].freq_hz = 152840000u; st[1].peak_in_channel_ratio = 0.45f; st[1].peak_dbfs = -42.0f;  // rf_only
+  st[2].freq_hz = 158700000u; st[2].corrected = 2; st[2].peak_in_channel_ratio = 0.20f;      // weak
+  st[3].freq_hz = 931137500u; st[3].valid = 5; st[3].messages = 2; st[3].peak_in_channel_ratio = 0.62f; st[3].peak_dbfs = -50.0f;
   std::snprintf(st[3].callsign, sizeof(st[3].callsign), "KNKP219");
   std::snprintf(st[3].label, sizeof(st[3].label), "ARCH WIRELESS");
   size_t order[4]{};
@@ -165,6 +165,73 @@ int main(int argc, char** argv) {
   // Outside US (0, 0) must return 0 FCC POCSAG records
   CHECK(query_pocsag_nearby(0, 0, 80.0f, TunerRange{}, lane_pocsag, 32) == 0);
   shutdown();
+
+  // 8. Scopes: 931 MHz (40 ch annotated with DB), 929 MHz (40 ch), Intl/Amateur (zero US FCC)
+  Candidate scope_out[64]{};
+  char scope_sum[36]{};
+  const size_t n_931 = build_scope_candidates(DiscoverScope::us_931, true, db_matches, 2, 41039u,
+                                              nullptr, 0, defaults, 3, nullptr, 0,
+                                              TunerRange{}, scope_out, 64, scope_sum, sizeof(scope_sum));
+  CHECK(n_931 == 40);
+  CHECK(scope_out[0].freq_hz == 931012500u && scope_out[39].freq_hz == 931987500u);
+  bool found_knkp = false;
+  for (size_t i = 0; i < n_931; ++i) {
+    if (scope_out[i].freq_hz == 931137500u && std::strcmp(scope_out[i].callsign, "KNKP219") == 0) {
+      found_knkp = true;
+    }
+  }
+  CHECK(found_knkp);
+
+  const size_t n_929 = build_scope_candidates(DiscoverScope::us_929, true, db_matches, 2, 41039u,
+                                              nullptr, 0, defaults, 3, nullptr, 0,
+                                              TunerRange{}, scope_out, 64, scope_sum, sizeof(scope_sum));
+  CHECK(n_929 == 40 && scope_out[0].freq_hz == 929012500u);
+
+  const size_t n_intl_scope = build_scope_candidates(DiscoverScope::intl_amateur, false, db_matches, 2, 0u,
+                                                     nullptr, 0, defaults, 3, nullptr, 0,
+                                                     TunerRange{}, scope_out, 64, scope_sum, sizeof(scope_sum));
+  CHECK(n_intl_scope == 5);
+  CHECK(scope_out[0].freq_hz == 439987500u);
+
+  // 9. Watchlist helpers
+  uint32_t wl[kWatchlistCapacity]{};
+  size_t wl_n = seed_default_watchlist(true, db_matches, 2, cfg_freqs, 2, TunerRange{}, wl, 4);
+  CHECK(wl_n == 3);  // 931.1375, 158.7000, 152.8400 (931.138 deduped)
+  CHECK(watchlist_contains(wl, wl_n, 931137500u));
+  CHECK(watchlist_toggle(wl, &wl_n, kWatchlistCapacity, 931137500u));  // remove
+  CHECK(wl_n == 2 && !watchlist_contains(wl, wl_n, 931137500u));
+  CHECK(watchlist_toggle(wl, &wl_n, kWatchlistCapacity, 931937500u));  // add
+  CHECK(wl_n == 3 && watchlist_contains(wl, wl_n, 931937500u));
+  char wl_cfg[256]{};
+  CHECK(format_watchlist_cfg(wl, wl_n, wl_cfg, sizeof(wl_cfg)) > 0);
+  CHECK(std::strstr(wl_cfg, "931.9375") != nullptr);
+
+  // 10. FastScanner state machine:
+  //     (a) 3 quiet channels cycle in 3 * 150 ms = 450 ms and wrap continuously in Watchlist mode
+  FastScanner fs;
+  const uint32_t wl_freqs[3] = {931137500u, 158700000u, 152840000u};
+  fs.start(wl_freqs, 3, true, 0u, 1000u);
+  CHECK(fs.active() && fs.index() == 0 && fs.pass() == 1);
+  auto a = fs.tick(1100u, 0.14f, false, 0, 0, 0);
+  CHECK(!a.retune && !a.record_sample);  // < 150 ms
+  a = fs.tick(1150u, 0.15f, false, 0, 0, 0);
+  CHECK(a.record_sample && a.sample_index == 0 && a.retune && a.retune_hz == 158700000u);
+  a = fs.tick(1300u, 0.14f, false, 0, 0, 0);
+  CHECK(a.record_sample && a.sample_index == 1 && a.retune && a.retune_hz == 152840000u);
+  a = fs.tick(1450u, 0.14f, false, 0, 0, 0);
+  CHECK(a.record_sample && a.sample_index == 2 && a.pass_completed && a.completed_pass == 1 &&
+        a.retune && a.retune_hz == 931137500u && fs.pass() == 2);
+
+  //     (b) Carrier trigger promotes to hold (6000 ms), extends (+3000 ms) on decoded page, and caps at max_hold_ms
+  fs.start(wl_freqs, 3, false, kFastDiscoverHoldMaxMs, 2000u);
+  a = fs.tick(2080u, 0.45f, false, 0, 0, 0);  // >= 60ms with ratio >= 0.30 -> hold!
+  CHECK(!a.retune && fs.holding());
+  a = fs.tick(6500u, 0.45f, true, 2, 0, 1);   // message arrives -> extends hold to 9500 ms
+  CHECK(!a.retune && fs.holding());
+  a = fs.tick(8200u, 0.15f, false, 2, 0, 1);  // still holding (until 9500 ms)
+  CHECK(!a.retune && fs.holding());
+  a = fs.tick(9500u, 0.15f, false, 2, 0, 1);  // hold expires -> advance!
+  CHECK(a.record_sample && a.sample_index == 0 && a.retune && !fs.holding());
 
   std::printf("POCSAG_VERIFIER_TESTS PASS\n");
   return 0;

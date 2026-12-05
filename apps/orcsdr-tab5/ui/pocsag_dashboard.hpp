@@ -88,6 +88,10 @@ struct Snapshot {
   uint32_t scan_frequency_hz = 0;
   uint32_t scan_dwell_ms = 0;   // time on each channel; 0 = not stated
   bool scan_multipass = false;
+  bool scan_holding = false;
+  uint8_t monitor_mode = 0;    // 0=1-CH, 1=WATCHLIST, 2=DISCOVER
+  uint8_t discover_scope = 0;  // 0..5 matching pocsag_verifier::DiscoverScope
+  uint8_t watchlist_count = 0;
   uint16_t scan_pass = 0;
   uint16_t verified_count = 0;
   uint32_t channels_revision = 0;
@@ -102,6 +106,8 @@ struct ChannelRow {
   uint32_t freq_hz = 0;
   uint8_t tier = 0;    // 0=QUIET, 1=RF ONLY, 2=WEAK, 3=VERIFIED
   uint8_t source = 0;
+  uint8_t peak_ratio_pct = 0;
+  bool in_watchlist = false;
   uint16_t passes = 0;
   uint32_t valid = 0;
   uint32_t messages = 0;
@@ -120,6 +126,10 @@ enum class Action : uint8_t {
   scan_cancelled,
   multipass_toggled,
   save_verified_requested,
+  mode_single_requested,
+  mode_watchlist_requested,
+  scope_changed,
+  watchlist_toggled,
   exit,
 };
 
@@ -133,6 +143,8 @@ void set_live_snapshot(const Snapshot& snapshot);
 void set_channel_list(const ChannelRow* rows, size_t count, uint32_t revision);
 Action handle_touch(int32_t x, int32_t y);
 const Settings& settings();
+uint8_t selected_scope();
+uint32_t toggled_watchlist_hz();
 uint8_t view();
 bool active();
 bool keypad_open();   // the frequency editor (shared numpad) is showing
