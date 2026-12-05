@@ -147,6 +147,40 @@ separately; no RF, so this compares identity reading, not sensitivity or scannin
 | D-STAR 1 and 2 | header sync, text unreadable at the levels tried. Our own host check reads both headers; which side is wrong is not known |
 | P25 1 and 2 | not supported by DSDcc |
 
+## How long a retune really takes (Tab5, cabled, 2026-12-04)
+
+`RTL_DV SETTLE` on the COM17 Tab5 (build c835f523), one steady synthetic carrier at 445.030 MHz (about -81 dBm at the dongle, estimated),
+range sweep of 445.0000 to 445.0375 in 12.5 kHz steps, 27 complete retunes in one 55 s transmission.
+
+| After the tune request | What arrived |
+|---|---|
+| 0 to 17 ms | at most one block, still on the old centre |
+| 17 ms to about 240 ms | nothing: the stream pauses |
+| 241 to 315 ms (median about 300) | first block on the new centre; only its first 8.5 ms (one part of eight) is unclean |
+| later | every part of every block clean |
+
+The Digital Voice radio discards blocks until 600 ms, so about 5 clean blocks (about 340 ms) are thrown away on every visit. If they were
+used, an empty-channel visit might fall from about 0.77 s to about 0.45 s. That is an estimate: no changed discard rule has been built or
+measured. A shorter fixed time is risky on its own: if the receiver loop applied a retune late, old-centre blocks would be taken as the new
+channel's. Waiting for the pause (the first block after a long gap), or for the receiver to report the retune applied, would avoid that.
+Measured with this dongle and at 240 kS/s only.
+
+## A running retune rounds the centre to 5 kHz (confirmed on the Tab5, 2026-12-04)
+
+Digital Voice tunes 60 kHz below the channel. On a running stream `request_hot_retune_for` rounds that centre down to a 5 kHz step
+(`kRtlHotRetuneQuantHz`), and the decoders still assume exactly 60 kHz. The serial log showed `lo=444950000` where 444952500 was asked for,
+and the carrier moved by about 10 kHz, not 12.5 kHz, between neighbouring channels:
+
+| Channel MHz | Carrier measured | With exact tuning |
+|---|---|---|
+| 445.0000 | +89587 Hz | +90000 Hz |
+| 445.0125 | +79703 Hz | +77500 Hz |
+| 445.0250 | +64763 Hz | +65000 Hz |
+| 445.0375 | +54654 Hz | +52500 Hz |
+
+So every channel whose centre is not a multiple of 5 kHz (half of a 12.5 kHz raster) is received about 2.5 kHz off. Strong cabled signals
+on such channels have still been decoded. The cost in sensitivity and catch rate is not measured. Not fixed here.
+
 ## Third-party figures (reported by others, none measured by us)
 
 | Product | Reported figure | Source and caveat |
