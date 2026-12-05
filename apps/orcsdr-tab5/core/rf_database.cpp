@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 #include "dv_sites_csv.hpp"
@@ -48,6 +49,23 @@ struct PsramVec {
   size_t count = 0;
   size_t cap = 0;
 
+  PsramVec() = default;
+  ~PsramVec() { clear(); }
+  PsramVec(const PsramVec&) = delete;
+  PsramVec& operator=(const PsramVec&) = delete;
+  PsramVec(PsramVec&& o) noexcept : data(o.data), count(o.count), cap(o.cap) {
+    o.data = nullptr;
+    o.count = 0;
+    o.cap = 0;
+  }
+  PsramVec& operator=(PsramVec&& o) noexcept {
+    if (this != &o) {
+      clear();
+      swap(o);
+    }
+    return *this;
+  }
+
   void clear() {
     psram_free(data);
     data = nullptr;
@@ -72,6 +90,12 @@ struct PsramVec {
     }
     data[count++] = v;
     return true;
+  }
+
+  void swap(PsramVec& o) {
+    std::swap(data, o.data);
+    std::swap(count, o.count);
+    std::swap(cap, o.cap);
   }
 
   T& operator[](size_t i) { return data[i]; }
@@ -408,6 +432,21 @@ struct OrdbStore {
     loaded = false;
   }
 
+  void swap(OrdbStore& o) {
+    raw.swap(o.raw);
+    states.swap(o.states);
+    counties.swap(o.counties);
+    records.swap(o.records);
+    std::swap(strings, o.strings);
+    std::swap(string_bytes, o.string_bytes);
+    for (size_t i = 0; i < 256; ++i) {
+      for (size_t j = 0; j < 8; ++j) std::swap(services[i][j], o.services[i][j]);
+    }
+    std::swap(service_count, o.service_count);
+    std::swap(source_date, o.source_date);
+    std::swap(loaded, o.loaded);
+  }
+
   const char* str(uint32_t off) const {
     if (!strings || off >= string_bytes) return "";
     return strings + off;
@@ -426,6 +465,7 @@ struct SdRecord {
   char system_id[32]{};
 };
 
+std::mutex g_db_mutex;
 OrdbStore g_builtin;
 OrdbStore g_sd_pack_ordb;
 std::vector<SdRecord> g_sd_user;
@@ -445,13 +485,20 @@ bool parse_ordb_buffer(OrdbStore& store) {
   const uint32_t svc_n = rd_u32(p + 24);
   const uint32_t expected_crc = rd_u32(p + 28);
 
-  const size_t need = 32u + static_cast<size_t>(svc_n) * 8u +
-                      static_cast<size_t>(state_n) * 8u +
-                      static_cast<size_t>(county_n) * 16u +
-                      static_cast<size_t>(rec_n) * 20u +
-                      static_cast<size_t>(str_bytes);
-  if (need != store.raw.count || svc_n > 256) return false;
+  if (svc_n > 256u || state_n > 128u || county_n > 4096u ||
+      rec_n > 200000u || str_bytes > 4u * 1024u * 1024u) {
+    return false;
+  }
+  const uint64_t need = 32ull +
+                        static_cast<uint64_t>(svc_n) * 8ull +
+                        static_cast<uint64_t>(state_n) * 8ull +
+                        static_cast<uint64_t>(county_n) * 16ull +
+                        static_cast<uint64_t>(rec_n) * 20ull +
+                        static_cast<uint64_t>(str_bytes);
+  if (need != static_cast<uint64_t>(store.raw.count)) return false;
   if (crc32_ieee(p + 32, store.raw.count - 32) != expected_crc) return false;
+  if ((state_n > 0 || county_n > 0 || rec_n > 0) && str_bytes == 0) return false;
+  if (str_bytes > 0 && p[store.raw.count - 1] != '\0') return false;
 
   size_t off = 32;
   store.service_count = svc_n;
@@ -470,6 +517,7 @@ bool parse_ordb_buffer(OrdbStore& store) {
     s.abbr[1] = static_cast<char>(p[off + 2]);
     s.abbr[2] = '\0';
     s.name_off = rd_u32(p + off + 4);
+    if (s.name_off >= str_bytes) return false;
     off += 8;
   }
 
@@ -481,21 +529,27 @@ bool parse_ordb_buffer(OrdbStore& store) {
     c.lat_e4 = rd_i32(p + off + 4);
     c.lon_e4 = rd_i32(p + off + 8);
     c.name_off = rd_u32(p + off + 12);
+    if (c.name_off >= str_bytes) return false;
     off += 16;
   }
 
   if (!store.records.reserve(rec_n)) return false;
   store.records.count = rec_n;
+  uint32_t prev_freq = 0;
   for (size_t i = 0; i < rec_n; ++i) {
     OrdbRecord& r = store.records[i];
     r.freq_hz = rd_u32(p + off);
+    if (i > 0 && r.freq_hz < prev_freq) return false;
+    prev_freq = r.freq_hz;
     r.county_fips = rd_u32(p + off + 4);
     r.state_fips = p[off + 8];
     r.service_idx = p[off + 9];
+    if (svc_n > 0 && r.service_idx >= svc_n) return false;
     r.category = p[off + 10];
     r.mod_tag = p[off + 11];
     r.callsign_off = rd_u32(p + off + 12);
     r.entity_off = rd_u32(p + off + 16);
+    if (r.callsign_off >= str_bytes || r.entity_off >= str_bytes) return false;
     off += 20;
   }
 
@@ -509,8 +563,8 @@ bool parse_ordb_buffer(OrdbStore& store) {
 bool category_matches_filter(Category cat, ServiceFilter filter) {
   switch (filter) {
     case ServiceFilter::all: return true;
-    case ServiceFilter::p25_and_public_safety:
-      return cat == Category::p25_trunked || cat == Category::public_safety;
+    case ServiceFilter::public_safety:
+      return cat == Category::ps_trunked || cat == Category::public_safety;
     case ServiceFilter::pocsag: return cat == Category::pocsag;
     case ServiceFilter::fm_broadcast: return cat == Category::fm_broadcast;
     case ServiceFilter::am_broadcast: return cat == Category::am_broadcast;
@@ -636,11 +690,12 @@ bool read_file_to_vec(orcsdr::storage::FileSystem& fs, const char* path,
   return got == sz;
 }
 
-}  // namespace
-
-bool init_builtin(const uint8_t* compressed_data, size_t compressed_len) {
+bool ensure_builtin_loaded_locked() {
+  if (g_builtin.loaded) return true;
+#if defined(ESP_PLATFORM)
+  const size_t len = static_cast<size_t>(_binary_orcsdr_us_fcc_ordb_z_end - _binary_orcsdr_us_fcc_ordb_z_start);
   g_builtin.clear();
-  if (!decompress_zlib_or_gzip(compressed_data, compressed_len, g_builtin.raw, 4u * 1024u * 1024u)) {
+  if (!decompress_zlib_or_gzip(_binary_orcsdr_us_fcc_ordb_z_start, len, g_builtin.raw, 4u * 1024u * 1024u)) {
     g_builtin.clear();
     return false;
   }
@@ -649,19 +704,64 @@ bool init_builtin(const uint8_t* compressed_data, size_t compressed_len) {
     return false;
   }
   return true;
-}
-
-bool ensure_builtin_loaded() {
-  if (g_builtin.loaded) return true;
-#if defined(ESP_PLATFORM)
-  const size_t len = static_cast<size_t>(_binary_orcsdr_us_fcc_ordb_z_end - _binary_orcsdr_us_fcc_ordb_z_start);
-  return init_builtin(_binary_orcsdr_us_fcc_ordb_z_start, len);
 #else
   return false;
 #endif
 }
 
+bool find_area_names_locked(uint8_t state_fips, uint32_t county_fips, AreaInfo* out) {
+  if (!out) return false;
+  *out = {};
+  ensure_builtin_loaded_locked();
+  out->state_fips = state_fips;
+  out->county_fips = county_fips;
+  if (!g_builtin.loaded) return false;
+
+  for (size_t i = 0; i < g_builtin.states.count; ++i) {
+    if (g_builtin.states[i].state_fips == state_fips) {
+      std::snprintf(out->state_abbr, sizeof(out->state_abbr), "%s", g_builtin.states[i].abbr);
+      std::snprintf(out->state_name, sizeof(out->state_name), "%s", g_builtin.str(g_builtin.states[i].name_off));
+      break;
+    }
+  }
+  if (county_fips != 0) {
+    for (size_t i = 0; i < g_builtin.counties.count; ++i) {
+      if (g_builtin.counties[i].county_fips == county_fips) {
+        std::snprintf(out->county_name, sizeof(out->county_name), "%s", g_builtin.str(g_builtin.counties[i].name_off));
+        break;
+      }
+    }
+  }
+  if (out->county_name[0] && out->state_abbr[0]) {
+    std::snprintf(out->label, sizeof(out->label), "%s, %s", out->county_name, out->state_abbr);
+  } else if (out->state_name[0]) {
+    std::snprintf(out->label, sizeof(out->label), "%s", out->state_name);
+  }
+  return out->state_abbr[0] != '\0';
+}
+
+}  // namespace
+
+bool init_builtin(const uint8_t* compressed_data, size_t compressed_len) {
+  OrdbStore next;
+  if (!decompress_zlib_or_gzip(compressed_data, compressed_len, next.raw, 4u * 1024u * 1024u)) {
+    return false;
+  }
+  if (!parse_ordb_buffer(next)) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  g_builtin.swap(next);
+  return true;
+}
+
+bool ensure_builtin_loaded() {
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  return ensure_builtin_loaded_locked();
+}
+
 void shutdown() {
+  std::lock_guard<std::mutex> lock(g_db_mutex);
   g_builtin.clear();
   g_sd_pack_ordb.clear();
   g_sd_user.clear();
@@ -669,14 +769,26 @@ void shutdown() {
 }
 
 bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips) {
-  g_sd_user.clear();
-  g_sd_pack_ordb.clear();
-  g_sd_pack_records.clear();
+  std::vector<SdRecord> next_user;
+  OrdbStore next_pack_ordb;
+  std::vector<SdRecord> next_pack_records;
+
+  // Snapshot active state abbreviation under brief lock before SD I/O
+  char state_abbr[3]{};
+  if (active_state_fips != 0) {
+    std::lock_guard<std::mutex> lock(g_db_mutex);
+    for (size_t i = 0; i < g_builtin.states.count; ++i) {
+      if (g_builtin.states[i].state_fips == active_state_fips) {
+        std::snprintf(state_abbr, sizeof(state_abbr), "%s", g_builtin.states[i].abbr);
+        break;
+      }
+    }
+  }
 
   // 1. Scan /orcsdr/systems/<id>/system.cfg (+ optional sites.csv)
   File root = fs.open("/orcsdr/systems", FILE_READ);
   if (root && root.isDirectory()) {
-    while (g_sd_user.size() < 2048) {
+    while (next_user.size() < 2048) {
       File entry = root.openNextFile();
       if (!entry) break;
       if (!entry.isDirectory()) continue;
@@ -694,14 +806,14 @@ bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips)
       }
 
       auto add_user_freq = [&](uint32_t hz) {
-        for (const auto& existing : g_sd_user) {
+        for (const auto& existing : next_user) {
           if (existing.freq_hz == hz && std::strcmp(existing.system_id, id) == 0) return;
         }
         SdRecord rec{};
         rec.freq_hz = hz;
         rec.state_fips = 0;  // user SD systems apply globally regardless of area
         rec.county_fips = 0;
-        rec.category = cfg.protocol == orcsdr::p25config::Protocol::p25 ? Category::p25_trunked : Category::lmr;
+        rec.category = cfg.protocol == orcsdr::p25config::Protocol::p25 ? Category::ps_trunked : Category::lmr;
         rec.mod_tag = cfg.protocol == orcsdr::p25config::Protocol::p25 ? ModTag::p25 : ModTag::nfm;
         std::snprintf(rec.callsign, sizeof(rec.callsign), "%s",
                       orcsdr::p25config::protocol_name(cfg.protocol));
@@ -709,7 +821,7 @@ bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips)
         std::snprintf(rec.entity_name, sizeof(rec.entity_name), "%.43s", cfg.system_name);
         std::snprintf(rec.service_code, sizeof(rec.service_code), "%.7s", rec.callsign);
         std::snprintf(rec.system_id, sizeof(rec.system_id), "%s", id);
-        g_sd_user.push_back(rec);
+        next_user.push_back(rec);
       };
 
       for (size_t i = 0; i < cfg.control_channel_count; ++i) {
@@ -729,100 +841,107 @@ bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips)
       sites_buf.clear();
     }
   }
-  std::sort(g_sd_user.begin(), g_sd_user.end(),
+  std::sort(next_user.begin(), next_user.end(),
             [](const SdRecord& a, const SdRecord& b) { return a.freq_hz < b.freq_hz; });
 
   // 2. Check optional /orcsdr/db/us_fcc.ordb.z override pack on SD
   PsramVec<uint8_t> sd_z;
   if (read_file_to_vec(fs, "/orcsdr/db/us_fcc.ordb.z", sd_z, 4u * 1024u * 1024u)) {
-    if (decompress_zlib_or_gzip(sd_z.data, sd_z.count, g_sd_pack_ordb.raw, 8u * 1024u * 1024u)) {
-      if (!parse_ordb_buffer(g_sd_pack_ordb)) {
-        g_sd_pack_ordb.clear();
+    if (decompress_zlib_or_gzip(sd_z.data, sd_z.count, next_pack_ordb.raw, 8u * 1024u * 1024u)) {
+      if (!parse_ordb_buffer(next_pack_ordb)) {
+        next_pack_ordb.clear();
       }
     }
     sd_z.clear();
   }
 
   // 3. Optional /orcsdr/db/us/by_area/<ST>.json.gz presence check (for future per-state SD expansion)
-  if (!g_sd_pack_ordb.loaded && active_state_fips != 0) {
-    StateInfo st{};
-    for (size_t i = 0; i < g_builtin.states.count; ++i) {
-      if (g_builtin.states[i].state_fips == active_state_fips) {
-        std::snprintf(st.abbr, sizeof(st.abbr), "%s", g_builtin.states[i].abbr);
-        break;
-      }
-    }
-    if (st.abbr[0] != '\0') {
-      char area_path[96]{};
-      std::snprintf(area_path, sizeof(area_path), "/orcsdr/db/us/by_area/%s.json.gz", st.abbr);
-      PsramVec<uint8_t> area_gz, area_raw;
-      if (read_file_to_vec(fs, area_path, area_gz, 512u * 1024u) &&
-          decompress_zlib_or_gzip(area_gz.data, area_gz.count, area_raw, 1024u * 1024u)) {
-        // Extract distinct frequencies for this state so lookup_by_freq/query_by_area
-        // recognizes SD pack coverage even when no ORDB binary pack is present.
-        const char* p = reinterpret_cast<const char*>(area_raw.data);
-        const char* end = p + area_raw.count;
-        uint32_t cur_fips = 0;
-        while (p < end && g_sd_pack_records.size() < 4096) {
-          if (*p == '"') {
-            ++p;
-            const char* ks = p;
-            while (p < end && *p != '"') ++p;
-            const size_t klen = static_cast<size_t>(p - ks);
-            if (klen == 5) {
-              uint32_t f = 0;
-              bool ok = true;
-              for (size_t k = 0; k < 5; ++k) {
-                if (ks[k] < '0' || ks[k] > '9') { ok = false; break; }
-                f = f * 10 + static_cast<uint32_t>(ks[k] - '0');
-              }
-              cur_fips = ok ? f : 0;
-            } else {
-              cur_fips = 0;
+  if (!next_pack_ordb.loaded && active_state_fips != 0 && state_abbr[0] != '\0') {
+    char area_path[96]{};
+    std::snprintf(area_path, sizeof(area_path), "/orcsdr/db/us/by_area/%s.json.gz", state_abbr);
+    PsramVec<uint8_t> area_gz, area_raw;
+    if (read_file_to_vec(fs, area_path, area_gz, 512u * 1024u) &&
+        decompress_zlib_or_gzip(area_gz.data, area_gz.count, area_raw, 1024u * 1024u)) {
+      const char* p = reinterpret_cast<const char*>(area_raw.data);
+      const char* end = p + area_raw.count;
+      uint32_t cur_fips = 0;
+      while (p < end && next_pack_records.size() < 4096) {
+        if (*p == '"') {
+          ++p;
+          const char* ks = p;
+          while (p < end && *p != '"') ++p;
+          const size_t klen = static_cast<size_t>(p - ks);
+          if (klen == 5) {
+            uint32_t f = 0;
+            bool ok = true;
+            for (size_t k = 0; k < 5; ++k) {
+              if (ks[k] < '0' || ks[k] > '9') { ok = false; break; }
+              f = f * 10 + static_cast<uint32_t>(ks[k] - '0');
             }
-            if (p < end) ++p;
-          } else if (*p >= '0' && *p <= '9' && cur_fips != 0) {
-            uint64_t hz = 0;
-            while (p < end && *p >= '0' && *p <= '9') {
-              hz = hz * 10 + static_cast<uint64_t>(*p - '0');
-              ++p;
-            }
-            if (hz >= 100000ull && hz <= 2500000000ull) {
-              SdRecord rec{};
-              rec.freq_hz = static_cast<uint32_t>(hz);
-              rec.state_fips = active_state_fips;
-              rec.county_fips = cur_fips;
-              rec.category = Category::lmr;
-              rec.mod_tag = ModTag::nfm;
-              std::snprintf(rec.callsign, sizeof(rec.callsign), "SD-DB");
-              std::snprintf(rec.entity_name, sizeof(rec.entity_name), "SD AREA PACK (%s)", st.abbr);
-              std::snprintf(rec.service_code, sizeof(rec.service_code), "LMR");
-              g_sd_pack_records.push_back(rec);
-            }
+            cur_fips = ok ? f : 0;
           } else {
+            cur_fips = 0;
+          }
+          if (p < end) ++p;
+        } else if (*p >= '0' && *p <= '9' && cur_fips != 0) {
+          uint64_t hz = 0;
+          while (p < end && *p >= '0' && *p <= '9') {
+            hz = hz * 10 + static_cast<uint64_t>(*p - '0');
             ++p;
           }
+          if (hz >= 100000ull && hz <= 2500000000ull) {
+            SdRecord rec{};
+            rec.freq_hz = static_cast<uint32_t>(hz);
+            rec.state_fips = active_state_fips;
+            rec.county_fips = cur_fips;
+            rec.category = Category::lmr;
+            rec.mod_tag = ModTag::nfm;
+            std::snprintf(rec.callsign, sizeof(rec.callsign), "SD-DB");
+            std::snprintf(rec.entity_name, sizeof(rec.entity_name), "SD AREA PACK (%s)", state_abbr);
+            std::snprintf(rec.service_code, sizeof(rec.service_code), "LMR");
+            next_pack_records.push_back(rec);
+          }
+        } else {
+          ++p;
         }
-        std::sort(g_sd_pack_records.begin(), g_sd_pack_records.end(),
-                  [](const SdRecord& a, const SdRecord& b) { return a.freq_hz < b.freq_hz; });
       }
+      std::sort(next_pack_records.begin(), next_pack_records.end(),
+                [](const SdRecord& a, const SdRecord& b) { return a.freq_hz < b.freq_hz; });
     }
   }
 
+  // Atomic swap under mutex
+  {
+    std::lock_guard<std::mutex> lock(g_db_mutex);
+    g_sd_user.swap(next_user);
+    g_sd_pack_ordb.swap(next_pack_ordb);
+    g_sd_pack_records.swap(next_pack_records);
+  }
   return true;
 }
 
-bool is_ready() { return g_builtin.loaded || g_sd_pack_ordb.loaded || !g_sd_user.empty(); }
-size_t builtin_record_count() { return g_builtin.records.count; }
-size_t sd_user_record_count() { return g_sd_user.size(); }
+bool is_ready() {
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  return g_builtin.loaded || g_sd_pack_ordb.loaded || !g_sd_user.empty();
+}
+size_t builtin_record_count() {
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  return g_builtin.records.count;
+}
+size_t sd_user_record_count() {
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  return g_sd_user.size();
+}
 size_t sd_pack_record_count() {
+  std::lock_guard<std::mutex> lock(g_db_mutex);
   return g_sd_pack_ordb.loaded ? g_sd_pack_ordb.records.count : g_sd_pack_records.size();
 }
 
 bool lookup_by_freq(uint32_t freq_hz, uint8_t state_fips, uint32_t county_fips,
                     uint32_t tolerance_hz, Match* out) {
   if (!out || freq_hz == 0) return false;
-  ensure_builtin_loaded();
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  ensure_builtin_loaded_locked();
 
   if (lookup_in_sd_vec(g_sd_user, Source::sd_user_system, freq_hz, 0, 0, tolerance_hz, out)) {
     return true;
@@ -842,7 +961,8 @@ size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter fil
                      const TunerRange& tuner, Match* out, size_t cap,
                      bool include_out_of_range) {
   if (!out || cap == 0) return 0;
-  ensure_builtin_loaded();
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  ensure_builtin_loaded_locked();
   size_t n = 0;
 
   auto push_unique = [&](const Match& m) {
@@ -894,7 +1014,8 @@ size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter fil
 
 bool nearest_county(int32_t lat_e7, int32_t lon_e7, AreaInfo* out) {
   if (!out) return false;
-  ensure_builtin_loaded();
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  ensure_builtin_loaded_locked();
   if (!g_builtin.loaded || g_builtin.counties.count == 0) return false;
 
   const double lat = static_cast<double>(lat_e7) / 1e7;
@@ -917,11 +1038,12 @@ bool nearest_county(int32_t lat_e7, int32_t lon_e7, AreaInfo* out) {
   }
   if (!best) return false;
   const uint8_t sfips = static_cast<uint8_t>(best->county_fips / 1000u);
-  return find_area_names(sfips, best->county_fips, out);
+  return find_area_names_locked(sfips, best->county_fips, out);
 }
 
 size_t list_states(StateInfo* out, size_t cap) {
-  ensure_builtin_loaded();
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  ensure_builtin_loaded_locked();
   if (!out || cap == 0 || !g_builtin.loaded) return 0;
   const size_t n = std::min(cap, g_builtin.states.count);
   for (size_t i = 0; i < n; ++i) {
@@ -933,7 +1055,8 @@ size_t list_states(StateInfo* out, size_t cap) {
 }
 
 size_t list_counties(uint8_t state_fips, CountyInfo* out, size_t cap) {
-  ensure_builtin_loaded();
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  ensure_builtin_loaded_locked();
   if (!out || cap == 0 || !g_builtin.loaded) return 0;
   size_t n = 0;
   for (size_t i = 0; i < g_builtin.counties.count && n < cap; ++i) {
@@ -950,7 +1073,8 @@ size_t list_counties(uint8_t state_fips, CountyInfo* out, size_t cap) {
 }
 
 bool find_state_by_abbr(const char* abbr, StateInfo* out) {
-  ensure_builtin_loaded();
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  ensure_builtin_loaded_locked();
   if (!abbr || !out || !g_builtin.loaded) return false;
   for (size_t i = 0; i < g_builtin.states.count; ++i) {
     if (std::strcmp(g_builtin.states[i].abbr, abbr) == 0) {
@@ -964,39 +1088,13 @@ bool find_state_by_abbr(const char* abbr, StateInfo* out) {
 }
 
 bool find_area_names(uint8_t state_fips, uint32_t county_fips, AreaInfo* out) {
-  if (!out) return false;
-  *out = {};
-  ensure_builtin_loaded();
-  out->state_fips = state_fips;
-  out->county_fips = county_fips;
-  if (!g_builtin.loaded) return false;
-
-  for (size_t i = 0; i < g_builtin.states.count; ++i) {
-    if (g_builtin.states[i].state_fips == state_fips) {
-      std::snprintf(out->state_abbr, sizeof(out->state_abbr), "%s", g_builtin.states[i].abbr);
-      std::snprintf(out->state_name, sizeof(out->state_name), "%s", g_builtin.str(g_builtin.states[i].name_off));
-      break;
-    }
-  }
-  if (county_fips != 0) {
-    for (size_t i = 0; i < g_builtin.counties.count; ++i) {
-      if (g_builtin.counties[i].county_fips == county_fips) {
-        std::snprintf(out->county_name, sizeof(out->county_name), "%s", g_builtin.str(g_builtin.counties[i].name_off));
-        break;
-      }
-    }
-  }
-  if (out->county_name[0] && out->state_abbr[0]) {
-    std::snprintf(out->label, sizeof(out->label), "%s, %s", out->county_name, out->state_abbr);
-  } else if (out->state_name[0]) {
-    std::snprintf(out->label, sizeof(out->label), "%s", out->state_name);
-  }
-  return out->state_abbr[0] != '\0';
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  return find_area_names_locked(state_fips, county_fips, out);
 }
 
 const char* category_label(Category cat) {
   switch (cat) {
-    case Category::p25_trunked: return "P25 TRUNK";
+    case Category::ps_trunked: return "PS TRUNK";
     case Category::public_safety: return "PUB SAFETY";
     case Category::pocsag: return "POCSAG";
     case Category::fm_broadcast: return "FM BCAST";
@@ -1019,7 +1117,7 @@ const char* source_label(Source src) {
 }
 
 const char* attribution_text() {
-  return "FCC ULS & LMS (US Gov Public Domain, 17 U.S.C. 105; individuals & PII stripped) | "
+  return "FCC ULS & LMS (US Gov Public Domain, 17 U.S.C. 105; filtered for institutional licensees) | "
          "US Census 2020 County FIPS/Centroids (Public Domain)";
 }
 

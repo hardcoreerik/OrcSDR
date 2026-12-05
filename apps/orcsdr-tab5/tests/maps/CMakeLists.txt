@@ -8,7 +8,7 @@ endif()
 set(ui "${CMAKE_CURRENT_SOURCE_DIR}/../../ui")
 set(engine "${ORCMAPS_ROOT}")
 add_executable(orcsdr_maps_tests
-  map_screen_tests.cpp "${ui}/map_preferences.cpp" "${ui}/text_editor.cpp" "${ui}/map_screen.cpp" "${ui}/map_serial.cpp" "${ui}/setup_ui.cpp" "${ui}/settings_app.cpp"
+  map_screen_tests.cpp "${ui}/map_preferences.cpp" "${ui}/text_editor.cpp" "${ui}/map_screen.cpp" "${ui}/map_serial.cpp" "${ui}/setup_ui.cpp" "${ui}/settings_app.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/../rf_database_ui_stub.cpp"
   "${ui}/screen_controller.cpp" "${ui}/receiver_location.cpp"
   "${ui}/focus_nav.cpp" "${ui}/keyboard_input.cpp" "${ui}/clock_settings.cpp"
   map_pipeline_tests.cpp map_inventory_tests.cpp map_world_tests.cpp "${ui}/map_pipeline.cpp" "${ui}/map_inventory.cpp"
@@ -23,7 +23,7 @@ add_executable(orcsdr_maps_tests
   "${engine}/src/render/labels.cpp"
   "${engine}/adapters/host/file_byte_source.cpp" "${engine}/adapters/host/framebuffer_target.cpp"
   "${engine}/third_party/miniz/miniz.c" "${engine}/third_party/miniz/miniz_tinfl.c")
-target_include_directories(orcsdr_maps_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/ui_stubs" "${ui}" "${engine}/include"
+target_include_directories(orcsdr_maps_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/ui_stubs" "${ui}" "${CMAKE_CURRENT_SOURCE_DIR}/../../core" "${engine}/include"
   "${engine}/adapters/host" "${engine}/third_party/miniz")
 target_compile_definitions(orcsdr_maps_tests PRIVATE MINIZ_NO_DEFLATE_APIS
   MINIZ_NO_ZLIB_APIS MINIZ_NO_ARCHIVE_APIS _CRT_SECURE_NO_WARNINGS)
@@ -137,8 +137,8 @@ add_executable(orcsdr_map_download_tests map_download_response_tests.cpp)
 target_include_directories(orcsdr_map_download_tests PRIVATE "${ui}")
 add_test(NAME map_download_response COMMAND orcsdr_map_download_tests)
 add_executable(orcsdr_setup_ui_tests setup_ui_tests.cpp "${ui}/setup_ui.cpp"
-  "${ui}/text_editor.cpp" "${ui}/keyboard_input.cpp" "${ui}/focus_nav.cpp")
-target_include_directories(orcsdr_setup_ui_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/ui_stubs" "${ui}")
+  "${ui}/text_editor.cpp" "${ui}/keyboard_input.cpp" "${ui}/focus_nav.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/../rf_database_ui_stub.cpp")
+target_include_directories(orcsdr_setup_ui_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/ui_stubs" "${ui}" "${CMAKE_CURRENT_SOURCE_DIR}/../../core")
 if(MSVC)
   target_compile_options(orcsdr_setup_ui_tests PRIVATE /UNDEBUG /EHsc)
 else()

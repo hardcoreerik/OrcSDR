@@ -11627,8 +11627,7 @@ const orcsdr::settings::State& global_settings_state() {
   state.area_state_fips = receiver_location.state_fips;
   state.area_county_fips = receiver_location.county_fips;
   strlcpy(state.area_label, receiver_location.area_label, sizeof(state.area_label));
-  state.has_user_presets = fm_preset_count > 0 || orcsdr::am::preset_count() > 0 ||
-                           p25_profiles.count > 0 || preferences.isKey("dv_plan");
+  state.has_user_presets = fm_preset_count > 0 || orcsdr::am::preset_count() > 0;
   if (rf_db_status_text[0]) {
     strlcpy(state.db_status, rf_db_status_text, sizeof(state.db_status));
   } else if (orcsdr::rf_db::is_ready()) {
@@ -12067,7 +12066,6 @@ bool apply_area_autopop(bool overwrite_confirmed, char* summary, size_t summary_
   edited.fm = fm_preset_count > 0;
   edited.am = orcsdr::am::preset_count() > 0;
   edited.pocsag = (g_sd_fs != nullptr && g_sd_fs->exists("/orcsdr/pocsag_scan.cfg"));
-  edited.p25 = (p25_profiles.count > 0 || preferences.isKey("dv_plan"));
   const auto res = orcsdr::rf_autopop::build_for_area(
       loc.state_fips, loc.county_fips, rf_db_tuner_range(), edited, overwrite_confirmed);
   if (res.fm_applied && res.fm_count > 0) {
@@ -12093,32 +12091,14 @@ bool apply_area_autopop(bool overwrite_confirmed, char* summary, size_t summary_
     }
     pocsag_config_frequency_hz = res.pocsag_hz[0];
   }
-  if (res.p25_applied && res.p25_count > 0) {
-    orcsdr::p25config::Config p25_cfg{};
-    orcsdr::p25config::defaults(&p25_cfg);
-    strlcpy(p25_cfg.system_name, res.p25_label[0] ? res.p25_label : "Local PS", sizeof(p25_cfg.system_name));
-    char plan_csv[128]{};
-    size_t pos = 0;
-    for (uint8_t i = 0; i < res.p25_count && p25_cfg.control_channel_count < orcsdr::p25config::kMaxControlChannels; ++i) {
-      p25_cfg.control_channels_hz[p25_cfg.control_channel_count++] = res.p25_hz[i];
-      if (pos + 16 < sizeof(plan_csv)) {
-        const int n = snprintf(plan_csv + pos, sizeof(plan_csv) - pos, "%s%lu",
-                               i == 0 ? "" : ",", static_cast<unsigned long>(res.p25_hz[i]));
-        if (n > 0) pos += static_cast<size_t>(n);
-      }
-    }
-    p25_cfg.last_control_channel_hz = p25_cfg.control_channels_hz[0];
-    apply_p25_config(p25_cfg, "FCC DB autopop");
-    if (plan_csv[0]) preferences.putString("dv_plan", plan_csv);
-  }
   (void)persist_receiver_area(loc.state_fips, loc.county_fips, loc.area_label, true);
   snprintf(rf_db_status_text, sizeof(rf_db_status_text),
-           "FM:%u AM:%u PG:%u P25:%u%s",
+           "FM:%u AM:%u PG:%u PS-CAND:%u%s",
            res.fm_applied ? res.fm_count : 0u,
            res.am_applied ? res.am_count : 0u,
            res.pocsag_applied ? res.pocsag_count : 0u,
-           res.p25_applied ? res.p25_count : 0u,
-           (res.fm_skipped_user || res.am_skipped_user || res.p25_skipped_user) ? " (kept user)" : "");
+           res.ps_candidate_count,
+           (res.fm_skipped_user || res.am_skipped_user) ? " (kept user)" : "");
   if (summary && summary_size > 0) strlcpy(summary, rf_db_status_text, summary_size);
   return true;
 }
@@ -14857,6 +14837,7 @@ __attribute__((noinline)) void load_state() {  // 576-byte frame; kept out of se
       adsb_settings.location_configured, adsb_settings.latitude_e7,
       adsb_settings.longitude_e7, settings_location_label, settings_map_pack);
   {
+    (void)orcsdr::rf_db::ensure_builtin_loaded();
     orcsdr::location_store::AreaRecord stored_area{};
     if (orcsdr::location_store::load_area(preferences, &stored_area) &&
         stored_area.state_fips != 0) {

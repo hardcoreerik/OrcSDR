@@ -280,7 +280,7 @@ Result touch(Page page,int x,int y){
       if(hit(x,y,bx,by,592,72)){
         char lbl[40];std::snprintf(lbl,sizeof(lbl),"%.28s, %s",counties[idx].name,g_pick_state_abbr);
         if(g_hooks.save_area)g_hooks.save_area(g_pick_state,counties[idx].county_fips,lbl);
-        if(g_hooks.save)g_hooks.save(counties[idx].lat_e4*1000,counties[idx].lon_e4*1000);
+        if(!g_state.location_set&&g_hooks.save)g_hooks.save(counties[idx].lat_e4*1000,counties[idx].lon_e4*1000);
         g_autopop_msg[0]=0;g_view=View::methods;
         break;
       }

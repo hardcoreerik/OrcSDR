@@ -192,6 +192,51 @@ std::vector<uint8_t> make_stored_gzip(const std::string& payload) {
   return out;
 }
 
+uint32_t adler32_rfc1950(const uint8_t* data, size_t len) {
+  uint32_t a = 1u, b = 0u;
+  for (size_t i = 0; i < len; ++i) {
+    a = (a + data[i]) % 65521u;
+    b = (b + a) % 65521u;
+  }
+  return (b << 16) | a;
+}
+
+std::vector<uint8_t> make_stored_zlib(const std::vector<uint8_t>& payload) {
+  std::vector<uint8_t> out = {0x78, 0x01};
+  const uint16_t len = static_cast<uint16_t>(payload.size());
+  const uint16_t nlen = static_cast<uint16_t>(~len);
+  out.push_back(0x01);  // BFINAL=1, BTYPE=00 (stored)
+  out.push_back(static_cast<uint8_t>(len & 0xFF));
+  out.push_back(static_cast<uint8_t>(len >> 8));
+  out.push_back(static_cast<uint8_t>(nlen & 0xFF));
+  out.push_back(static_cast<uint8_t>(nlen >> 8));
+  out.insert(out.end(), payload.begin(), payload.end());
+  const uint32_t adl = adler32_rfc1950(payload.data(), payload.size());
+  out.push_back(static_cast<uint8_t>((adl >> 24) & 0xFF));
+  out.push_back(static_cast<uint8_t>((adl >> 16) & 0xFF));
+  out.push_back(static_cast<uint8_t>((adl >> 8) & 0xFF));
+  out.push_back(static_cast<uint8_t>(adl & 0xFF));
+  return out;
+}
+
+void write_u32_le(std::vector<uint8_t>& buf, size_t off, uint32_t v) {
+  buf[off + 0] = static_cast<uint8_t>(v & 0xFF);
+  buf[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+  buf[off + 2] = static_cast<uint8_t>((v >> 16) & 0xFF);
+  buf[off + 3] = static_cast<uint8_t>((v >> 24) & 0xFF);
+}
+
+void write_u16_le(std::vector<uint8_t>& buf, size_t off, uint16_t v) {
+  buf[off + 0] = static_cast<uint8_t>(v & 0xFF);
+  buf[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+}
+
+void finalize_ordb_crc(std::vector<uint8_t>& raw) {
+  write_u32_le(raw, 28, 0u);
+  const uint32_t crc = crc32_ieee(raw.data(), raw.size());
+  write_u32_le(raw, 28, crc);
+}
+
 void write_bytes(const char* path, const void* data, size_t len) {
   std::filesystem::create_directories(std::filesystem::path(host_path(path)).parent_path());
   FILE* f = fopen(host_path(path).c_str(), "wb");
@@ -220,11 +265,68 @@ int main(int argc, char** argv) {
   const char* db_path = argc > 1 ? argv[1] : "apps/orcsdr-tab5/main/orcsdr_us_fcc.ordb.z";
   std::vector<uint8_t> compressed = read_file_bytes(db_path);
 
-  // 1. Corrupt CRC / payload rejection
+  // 1. Corrupt CRC / payload rejection + malformed ORDB header/table bounds
   {
     std::vector<uint8_t> bad = compressed;
     bad[bad.size() - 5] ^= 0xFFu;
     CHECK(!init_builtin(bad.data(), bad.size()));
+    CHECK(!is_ready());
+  }
+  {
+    // 1a. 32-bit rec_n * 20 integer overflow trap: rec_n = 0x40000001u
+    std::vector<uint8_t> raw(32, 0);
+    std::memcpy(raw.data(), "ORDB", 4);
+    write_u16_le(raw, 4, 1);   // version = 1
+    write_u16_le(raw, 6, 32);  // header_bytes = 32
+    write_u32_le(raw, 20, 0x40000001u);  // rec_n
+    finalize_ordb_crc(raw);
+    const auto z = make_stored_zlib(raw);
+    CHECK(!init_builtin(z.data(), z.size()));
+    CHECK(!is_ready());
+  }
+  {
+    // 1b. Missing trailing NUL in string table
+    std::vector<uint8_t> raw(32 + 4, 0);
+    std::memcpy(raw.data(), "ORDB", 4);
+    write_u16_le(raw, 4, 1);
+    write_u16_le(raw, 6, 32);
+    write_u32_le(raw, 24, 4);  // str_bytes = 4
+    std::memcpy(raw.data() + 32, "ABCD", 4);  // no trailing NUL
+    finalize_ordb_crc(raw);
+    const auto z = make_stored_zlib(raw);
+    CHECK(!init_builtin(z.data(), z.size()));
+    CHECK(!is_ready());
+  }
+  {
+    // 1c. Unsorted records (rec[0].freq_hz > rec[1].freq_hz)
+    std::vector<uint8_t> raw(32 + 40 + 4, 0);
+    std::memcpy(raw.data(), "ORDB", 4);
+    write_u16_le(raw, 4, 1);
+    write_u16_le(raw, 6, 32);
+    write_u32_le(raw, 20, 2);  // rec_n = 2
+    write_u32_le(raw, 24, 4);  // str_bytes = 4
+    write_u32_le(raw, 32 + 0, 100000000u);
+    write_u32_le(raw, 32 + 20, 90000000u);
+    std::memcpy(raw.data() + 32 + 40, "OK\0\0", 4);
+    finalize_ordb_crc(raw);
+    const auto z = make_stored_zlib(raw);
+    CHECK(!init_builtin(z.data(), z.size()));
+    CHECK(!is_ready());
+  }
+  {
+    // 1d. Out-of-bounds record string offset (label_off >= str_bytes)
+    std::vector<uint8_t> raw(32 + 20 + 4, 0);
+    std::memcpy(raw.data(), "ORDB", 4);
+    write_u16_le(raw, 4, 1);
+    write_u16_le(raw, 6, 32);
+    write_u32_le(raw, 20, 1);  // rec_n = 1
+    write_u32_le(raw, 24, 4);  // str_bytes = 4
+    write_u32_le(raw, 32 + 0, 100000000u);
+    write_u32_le(raw, 32 + 12, 99u);  // callsign_off out of bounds
+    std::memcpy(raw.data() + 32 + 20, "OK\0\0", 4);
+    finalize_ordb_crc(raw);
+    const auto z = make_stored_zlib(raw);
+    CHECK(!init_builtin(z.data(), z.size()));
     CHECK(!is_ready());
   }
 
@@ -254,6 +356,9 @@ int main(int argc, char** argv) {
   Match fm_rows[16]{};
   const size_t nfm = query_by_area(41, 41039, ServiceFilter::fm_broadcast, TunerRange{}, fm_rows, 16);
   CHECK(nfm > 0);
+  Match ps_rows[16]{};
+  const size_t nps = query_by_area(41, 41039, ServiceFilter::public_safety, TunerRange{}, ps_rows, 16);
+  CHECK(nps > 0);
   Match m{};
   CHECK(lookup_by_freq(fm_rows[0].freq_hz, 41, 41039, 100000u, &m));
   CHECK(m.source == Source::builtin_fcc);

@@ -128,27 +128,26 @@ int main(int argc, char** argv) {
   // AM broadcast is < 24 MHz, so without direct sampling AM must be filtered out-of-range
   CHECK(res1.am_count == 0 && res1.skipped_out_of_range > 0);
   CHECK(res1.pocsag_applied && res1.pocsag_count > 0);
-  CHECK(res1.p25_applied && res1.p25_count > 0);
+  CHECK(res1.ps_candidate_count > 0);
 
-  // With direct sampling enabled, AM broadcast should populate
+  // With direct sampling enabled, AM broadcast should populate for Lane County, OR (via LMS coordinates)
   orcsdr::rf_db::TunerRange direct_r820t{500000u, 1766000000u, false};
   const auto res_am = orcsdr::rf_autopop::build_for_area(41, 41039, direct_r820t, none_edited, false);
+  CHECK(res_am.fm_applied && res_am.fm_count > 0);
   CHECK(res_am.am_applied && res_am.am_count > 0);
 
   // 3. Non-overwrite protection when user_edited.* is true and overwrite_confirmed is false
   orcsdr::rf_autopop::UserEditedFlags user_edited{};
   user_edited.fm = true;
-  user_edited.p25 = true;
   const auto res_keep = orcsdr::rf_autopop::build_for_area(41, 41039, direct_r820t, user_edited, false);
   CHECK(!res_keep.fm_applied && res_keep.fm_skipped_user);
-  CHECK(!res_keep.p25_applied && res_keep.p25_skipped_user);
   CHECK(res_keep.am_applied && !res_keep.am_skipped_user);
   CHECK(res_keep.pocsag_applied && !res_keep.pocsag_skipped_user);
+  CHECK(res_keep.ps_candidate_count > 0);
 
   // 4. Confirmed overwrite replaces user-edited categories
   const auto res_force = orcsdr::rf_autopop::build_for_area(41, 41039, direct_r820t, user_edited, true);
   CHECK(res_force.fm_applied && !res_force.fm_skipped_user);
-  CHECK(res_force.p25_applied && !res_force.p25_skipped_user);
 
   orcsdr::rf_db::shutdown();
   std::printf("WIZARD_AUTOPOP_TESTS PASS\n");

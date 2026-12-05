@@ -78,25 +78,20 @@ Result build_for_area(uint8_t state_fips, uint32_t county_fips,
     res.pocsag_applied = res.pocsag_count > 0;
   }
 
-  // 4. P25 / Public Safety
-  if (user_edited.p25 && !overwrite_confirmed) {
-    res.p25_skipped_user = true;
-  } else {
-    const size_t n = rf_db::query_by_area(
-        state_fips, county_fips, rf_db::ServiceFilter::p25_and_public_safety, tuner, matches, 48, true);
-    for (size_t i = 0; i < n && res.p25_count < kMaxP25Channels; ++i) {
-      if (matches[i].out_of_range) {
-        ++res.skipped_out_of_range;
-        continue;
-      }
-      if (!contains_u32(res.p25_hz, res.p25_count, matches[i].freq_hz)) {
-        res.p25_hz[res.p25_count++] = matches[i].freq_hz;
-        if (res.p25_label[0] == '\0' && matches[i].entity_name[0] != '\0') {
-          std::snprintf(res.p25_label, sizeof(res.p25_label), "%s", matches[i].entity_name);
-        }
+  // 4. Public Safety / LMR candidates (read-only; never written as P25 control channels or dv_plan)
+  const size_t n_ps = rf_db::query_by_area(
+      state_fips, county_fips, rf_db::ServiceFilter::public_safety, tuner, matches, 48, true);
+  for (size_t i = 0; i < n_ps && res.ps_candidate_count < kMaxPsCandidates; ++i) {
+    if (matches[i].out_of_range) {
+      ++res.skipped_out_of_range;
+      continue;
+    }
+    if (!contains_u32(res.ps_candidate_hz, res.ps_candidate_count, matches[i].freq_hz)) {
+      res.ps_candidate_hz[res.ps_candidate_count++] = matches[i].freq_hz;
+      if (res.ps_candidate_label[0] == '\0' && matches[i].entity_name[0] != '\0') {
+        std::snprintf(res.ps_candidate_label, sizeof(res.ps_candidate_label), "%s", matches[i].entity_name);
       }
     }
-    res.p25_applied = res.p25_count > 0;
   }
 
   return res;

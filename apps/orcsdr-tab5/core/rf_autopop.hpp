@@ -10,13 +10,12 @@ namespace orcsdr::rf_autopop {
 constexpr size_t kMaxFmPresets = 10;
 constexpr size_t kMaxAmPresets = 12;
 constexpr size_t kMaxPocsagPresets = 12;
-constexpr size_t kMaxP25Channels = 8;
+constexpr size_t kMaxPsCandidates = 8;
 
 struct UserEditedFlags {
   bool fm = false;
   bool am = false;
   bool pocsag = false;
-  bool p25 = false;
 };
 
 struct Result {
@@ -35,11 +34,9 @@ struct Result {
   bool pocsag_applied = false;
   bool pocsag_skipped_user = false;
 
-  uint32_t p25_hz[kMaxP25Channels]{};
-  uint8_t p25_count = 0;
-  char p25_label[48]{};
-  bool p25_applied = false;
-  bool p25_skipped_user = false;
+  uint32_t ps_candidate_hz[kMaxPsCandidates]{};
+  uint8_t ps_candidate_count = 0;
+  char ps_candidate_label[48]{};
 
   uint16_t skipped_out_of_range = 0;
 };

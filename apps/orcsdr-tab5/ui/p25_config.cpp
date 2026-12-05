@@ -134,10 +134,6 @@ bool parse_text_impl(const char* text, Config* config, char* error, size_t error
     *equals = '\0';
     char* key = trim(value);
     char* field = trim(equals + 1);
-    if (strchr(field, '#') != nullptr || strchr(field, ';') != nullptr) {
-      snprintf(error, error_size, "line %lu inline comment", static_cast<unsigned long>(line_number));
-      return false;
-    }
     uint32_t number = 0;
     if (strcmp(key, "version") == 0) {
       if (!parse_uint(field, &number) || (number != 1 && number != kSchemaVersion && number != 3)) {      // 3 = the system.cfg of /orcsdr/systems/<id>/
@@ -461,6 +457,7 @@ bool refresh(orcsdr::storage::FileSystem& fs, StoreState* state, char* error,
         snprintf(backup, sizeof(backup), "%s.bak", path);
         if (pass == 0 || load(fs, backup, &config, error, error_size) != LoadResult::ok) continue;
       }
+      if (config.protocol != Protocol::p25) continue;  // keep dmr/nxdn/conventional out of the P25 profile list
       ProfileSummary& summary = state->profiles[state->count++];
       snprintf(summary.id, sizeof(summary.id), "%s", id);
       snprintf(summary.name, sizeof(summary.name), "%s", config.system_name);

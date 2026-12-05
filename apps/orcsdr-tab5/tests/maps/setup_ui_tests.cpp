@@ -7,7 +7,7 @@
 using namespace orcsdr;
 namespace {
 setup_ui::Snapshot state;
-int scans=0,saves=0;
+int scans=0,saves=0,area_saves=0;
 std::string ssid,password,query;
 bool saved_ok=true;
 void snapshot(setup_ui::Snapshot* out){*out=state;}
@@ -18,12 +18,17 @@ bool save(int32_t lat,int32_t lon){
   assert(!M5.Display.strings.empty()&&M5.Display.strings.back()=="SAVING...");
   ++saves;if(!saved_ok)return false;state.location_set=true;state.latitude_e7=lat;state.longitude_e7=lon;return true;
 }
+bool save_area(uint8_t sf,uint32_t cf,const char* lbl){
+  ++area_saves;state.state_fips=sf;state.county_fips=cf;
+  std::snprintf(state.area_label,sizeof(state.area_label),"%s",lbl?lbl:"");
+  return true;
+}
 void type(const char* value){for(;*value;++value){keyboard_input::Key k;k.ch=*value;setup_ui::key(setup_ui::Page::location,k);}}
 void enter(){keyboard_input::Key k;k.special=keyboard_input::Special::enter;setup_ui::key(setup_ui::Page::location,k);}
 bool visible(const char* s){return std::find(M5.Display.strings.begin(),M5.Display.strings.end(),s)!=M5.Display.strings.end();}
 }
 int main(){
-  setup_ui::configure({snapshot,scan,connect,lookup,save});setup_ui::reset();
+  setup_ui::configure({snapshot,scan,connect,lookup,save,save_area});setup_ui::reset();
   state.count=1;strlcpy(state.networks[0].ssid,"Bench",33);state.networks[0].secure=true;
   setup_ui::draw(setup_ui::Page::network);
   setup_ui::touch(setup_ui::Page::network,100,550);assert(scans==1);
@@ -87,5 +92,13 @@ int main(){
     std::puts("FAIL: wizard teardown replaced newer editor");return 1;
   }
   text_editor::close();
+  // Picking a county must not overwrite already-saved lat/lon coordinates.
+  state.location_set=true;state.latitude_e7=441000000;state.longitude_e7=-1232000000;
+  const int saves_before=saves;
+  setup_ui::touch(setup_ui::Page::location,100,520);  // US STATE / COUNTY (OFFLINE)
+  setup_ui::touch(setup_ui::Page::location,100,230);  // Oregon
+  setup_ui::touch(setup_ui::Page::location,100,230);  // Lane
+  assert(area_saves==1&&state.state_fips==41&&state.county_fips==41039);
+  assert(saves==saves_before&&state.latitude_e7==441000000&&state.longitude_e7==-1232000000);
   std::puts("SETUP_UI_PASS owned inputs, password clearing, offline lookup, confirm/failure/cancel");
 }

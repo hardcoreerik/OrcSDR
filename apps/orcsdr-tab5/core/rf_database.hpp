@@ -17,7 +17,7 @@ enum class Source : uint8_t {
 };
 
 enum class Category : uint8_t {
-  p25_trunked = 0,
+  ps_trunked = 0,
   public_safety = 1,
   pocsag = 2,
   fm_broadcast = 3,
@@ -37,7 +37,7 @@ enum class ModTag : uint8_t {
 
 enum class ServiceFilter : uint8_t {
   all = 0,
-  p25_and_public_safety = 1,
+  public_safety = 1,
   pocsag = 2,
   fm_broadcast = 3,
   am_broadcast = 4,

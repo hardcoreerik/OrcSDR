@@ -200,14 +200,14 @@ struct Run {
                  "version=2\nsystem_name=Old Copy\ncontrol_channel_hz=851012500\n");                      // same id: the version 3 folder wins
       write_text("/orcsdr/p25/other/profile.cfg", "version=2\nsystem_name=Other\ncontrol_channel_hz=851012500\n");
       CHECK(refresh(fs, &s3, error, sizeof(error)));
-      CHECK(s3.count == 3);
+      CHECK(s3.count == 2);
       bool saw_example = false, saw_other = false, saw_dmr = false;
       for (size_t i = 0; i < s3.count; ++i) {
         if (std::strcmp(s3.profiles[i].id, "example-county") == 0) saw_example = std::strcmp(s3.profiles[i].name, "Example County") == 0;
         if (std::strcmp(s3.profiles[i].id, "other") == 0) saw_other = true;
-        if (std::strcmp(s3.profiles[i].id, "example-dmr") == 0) saw_dmr = s3.profiles[i].protocol == Protocol::dmr;
+        if (std::strcmp(s3.profiles[i].id, "example-dmr") == 0) saw_dmr = true;
       }
-      CHECK(saw_example && saw_other && saw_dmr);
+      CHECK(saw_example && saw_other && !saw_dmr);
       Config c3{};
       CHECK(select(fs, "example-county", &c3, &s3, error, sizeof(error)));
       CHECK(c3.control_channel_count == 2 && c3.control_channels_hz[0] == 453925000 && std::strcmp(c3.system_name, "Example County") == 0);
@@ -220,15 +220,16 @@ struct Run {
       CHECK(parse("version=3\nprotocol=p25\nsystem_name=X\ncontrol_channel_hz=453925000\n", &c3, error, sizeof(error)));
       CHECK(c3.protocol == Protocol::p25);
       CHECK(!parse("version=3\nprotocol=tetra\nsystem_name=X\ncontrol_channel_hz=453925000\n", &c3, error, sizeof(error)));
-      // Hardening checks: >126-byte lines, inline comments, >47-byte or non-ASCII system_name
+      // Hardening checks: >126-byte lines, '#' and ';' inside values, >47-byte or non-ASCII system_name
       std::string long_line = "version=3\nprotocol=p25\nsystem_name=" + std::string(47, 'A') + "\ncontrol_channel_hz=453925000\n";
       CHECK(parse(long_line.c_str(), &c3, error, sizeof(error)));
       std::string too_long_name = "version=3\nprotocol=p25\nsystem_name=" + std::string(48, 'A') + "\ncontrol_channel_hz=453925000\n";
       CHECK(!parse(too_long_name.c_str(), &c3, error, sizeof(error)));
       std::string too_long_line = "version=3\nprotocol=p25\nsystem_name=Test\ntalkgroup=1," + std::string(120, 'X') + "\ncontrol_channel_hz=453925000\n";
       CHECK(!parse(too_long_line.c_str(), &c3, error, sizeof(error)));
-      CHECK(!parse("version=3\nprotocol=p25\nsystem_name=X # inline\ncontrol_channel_hz=453925000\n", &c3, error, sizeof(error)));
-      CHECK(!parse("version=3\nprotocol=p25\nsystem_name=X ; inline\ncontrol_channel_hz=453925000\n", &c3, error, sizeof(error)));
+      CHECK(parse("version=3\nprotocol=p25\nsystem_name=Unit #1\ntalkgroup=100,Dispatch #1\ntalkgroup=101,Ops ; North\ncontrol_channel_hz=453925000\n", &c3, error, sizeof(error)));
+      CHECK(c3.talkgroup_count == 2 && std::strcmp(c3.talkgroups[0].alias, "Dispatch #1") == 0);
+      CHECK(std::strcmp(c3.talkgroups[1].alias, "Ops ; North") == 0);
       CHECK(!parse("version=3\nprotocol=p25\nsystem_name=Bad\x80Name\ncontrol_channel_hz=453925000\n", &c3, error, sizeof(error)));
     }
     {  // Legacy /orcsdr/p25-import.cfg fallback
@@ -270,15 +271,3 @@ struct Run {
 } run;
 
 }  // namespace
-
-namespace orcsdr::p25core {
-const char* modulation_name(Modulation m) {
-  switch (m) {
-    case Modulation::c4fm: return "c4fm";
-    case Modulation::cqpsk: return "cqpsk";
-    default: return "auto";
-  }
-}
-}  // namespace orcsdr::p25core
-
-int main() { return 0; }

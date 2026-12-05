@@ -12,6 +12,7 @@ Privacy hard rule:
 import argparse
 import csv
 import io
+import math
 import os
 import re
 import struct
@@ -58,25 +59,39 @@ STREET_RE = re.compile(
     re.I,
 )
 POBOX_RE = re.compile(r"\bP\.?\s*O\.?\s*BOX\b", re.I)
+# Reject DBA / D/B/A and personal names; require institutional keywords
+DBA_RE = re.compile(r"\b(?:D\.?\s*/?\s*B\.?\s*/?\s*A\.?|DOING\s+BUSINESS\s+AS)\b", re.I)
 # Reject "LAST, FIRST" or "LAST, FIRST M" personal names unless institutional keywords appear
 LAST_FIRST_RE = re.compile(r"^[A-Z][A-Z'\-]{1,20},\s+[A-Z][A-Z'\-]{1,20}(?:\s+[A-Z]\.?)?$")
 CITY_STATE_RE = re.compile(r"^.+,\s+(?:[A-Z]{2})$")
+MUNICIPAL_LAST_FIRST_WORDS = frozenset({
+    "CITY", "COUNTY", "STATE", "TOWN", "VILLAGE", "BOROUGH", "TOWNSHIP", "PARISH", "ODOT", "COMMUNICATIONS",
+})
 INSTITUTION_WORDS = frozenset({
     "CITY", "COUNTY", "STATE", "TOWN", "VILLAGE", "BOROUGH", "TOWNSHIP", "PARISH",
-    "UNIVERSITY", "COLLEGE", "SCHOOL", "DISTRICT", "HOSPITAL", "MEDICAL", "CLINIC",
+    "UNIVERSITY", "COLLEGE", "SCHOOL", "SCHOOLS", "DISTRICT", "HOSPITAL", "MEDICAL", "CLINIC", "HEALTH",
     "FIRE", "POLICE", "SHERIFF", "DEPARTMENT", "DEPT", "AUTHORITY", "COMMISSION",
     "CORP", "CORPORATION", "INC", "LLC", "LLP", "LTD", "CO", "COMPANY", "ASSOCIATES",
-    "BROADCASTING", "RADIO", "COMMUNICATIONS", "TELECOM", "WIRELESS", "SYSTEMS",
-    "TRANSIT", "WATER", "POWER", "ELECTRIC", "UTILITY", "ENERGY", "RAILROAD",
+    "BROADCASTING", "RADIO", "COMMUNICATIONS", "COMM", "TELECOM", "WIRELESS", "SYSTEMS", "NETWORK",
+    "TRANSIT", "WATER", "POWER", "ELECTRIC", "UTILITY", "UTILITIES", "ENERGY", "RAILROAD", "RAILWAY",
     "AIRPORT", "PORT", "CHURCH", "MINISTRIES", "FOUNDATION", "INSTITUTE",
     "COMMONWEALTH", "UNITED", "GOVERNMENT", "AGENCY", "BOARD", "BUREAU",
+    "SERVICES", "SERVICE", "SOLUTIONS", "TECHNOLOGIES", "ENTERPRISES", "GROUP", "HOLDINGS",
+    "EMERGENCY", "AMBULANCE", "RESCUE", "EMS", "DISPATCH", "PUBLIC", "SAFETY",
+    "MUNICIPAL", "REGIONAL", "METRO", "METROPOLITAN", "TRIBE", "TRIBAL", "NATION",
+    "PARK", "PARKS", "FOREST", "HIGHWAY", "TRANSPORTATION", "DOT", "ODOT", "PATROL",
+    "CORRECTIONS", "FEDERAL", "NATIONAL", "CIVIC", "CENTER", "ASSOCIATION", "COUNCIL",
+    "SOCIETY", "ACADEMY", "TRUST", "PARTNERS", "INDUSTRIES", "AVIATION", "AIRLINES",
+    "MARINE", "SECURITY", "PAGING", "CELLULAR", "SPECTRUM", "TOWER", "MEDIA",
+    "REFINING", "PIPELINE", "MINING", "TIMBER", "LOGGING", "AGRICULTURAL", "FARM",
+    "CLUB", "LEAGUE", "MUSEUM", "LIBRARY", "THEATER", "ARENA", "STADIUM",
 })
 MHZ_RE = re.compile(r"^0*([0-9]+)(?:\.([0-9]+))?$")
 
 
 def is_safe_public_entity(entity_type: str, applicant_type: str, entity_name: str,
                           first_name: str = "", last_name: str = "") -> bool:
-    """Strict privacy gate: only public agencies and institutional licensees."""
+    """Strict privacy gate: drop DBA and individuals; require institutional keywords."""
     if entity_type.strip().upper() != "L":
         return False
     app = applicant_type.strip().upper()
@@ -87,27 +102,32 @@ def is_safe_public_entity(entity_type: str, applicant_type: str, entity_name: st
     name = " ".join(entity_name.split()).strip()
     if not name or len(name) < 2:
         return False
+    upper = name.upper()
+    if DBA_RE.search(upper):
+        return False
     if EMAIL_RE.search(name) or PHONE_RE.search(name) or FRN_RE.search(name):
         return False
     if STREET_RE.search(name) or POBOX_RE.search(name):
         return False
-    if LAST_FIRST_RE.match(name.upper()):
-        tokens = set(re.findall(r"[A-Z]+", name.upper()))
-        if not (tokens & INSTITUTION_WORDS):
-            return False
+    tokens = set(re.findall(r"[A-Z]+", upper))
+    if LAST_FIRST_RE.match(upper) and not (tokens & MUNICIPAL_LAST_FIRST_WORDS):
+        return False
+    if not (tokens & INSTITUTION_WORDS):
+        return False
     return True
 
 
 def is_safe_string(s: str) -> bool:
     if not s:
         return True
-    if EMAIL_RE.search(s) or PHONE_RE.search(s) or FRN_RE.search(s) or POBOX_RE.search(s):
+    if DBA_RE.search(s) or EMAIL_RE.search(s) or PHONE_RE.search(s) or FRN_RE.search(s) or POBOX_RE.search(s):
         return False
     if CITY_STATE_RE.match(s):
         return True
-    if LAST_FIRST_RE.match(s.upper()):
-        tokens = set(re.findall(r"[A-Z]+", s.upper()))
-        if not (tokens & INSTITUTION_WORDS):
+    upper = s.upper()
+    if LAST_FIRST_RE.match(upper):
+        tokens = set(re.findall(r"[A-Z]+", upper))
+        if not (tokens & MUNICIPAL_LAST_FIRST_WORDS):
             return False
     return True
 
@@ -327,11 +347,60 @@ def parse_uls_zip(zip_path: Path, allowed_services, abbr_to_sfips, name_to_cfips
         return rows
 
 
-def parse_lms_broadcast(lms_zip: Path, abbr_to_sfips, state_primary_cfips):
-    """Extract active FM (88.1-107.9 MHz) and AM (530-1700 kHz) stations from LMS facility.dat."""
+def dms_to_deg(deg_s: str, min_s: str, sec_s: str, dir_s: str):
+    try:
+        d = float(deg_s)
+        m = float(min_s or 0.0)
+        s = float(sec_s or 0.0)
+    except ValueError:
+        return None
+    val = abs(d) + m / 60.0 + s / 3600.0
+    if dir_s.strip().upper() in ("S", "W"):
+        val = -val
+    return val
+
+
+def nearest_county_in_state(lat: float, lon: float, state_county_list, fallback_cfips: int) -> int:
+    if not state_county_list:
+        return fallback_cfips
+    cos_lat = math.cos(math.radians(lat))
+    best_cfips = fallback_cfips
+    best_d2 = 1e18
+    for cfips, lat_e4, lon_e4 in state_county_list:
+        dlat = lat - (lat_e4 / 10000.0)
+        dlon = (lon - (lon_e4 / 10000.0)) * cos_lat
+        d2 = dlat * dlat + dlon * dlon
+        if d2 < best_d2:
+            best_d2 = d2
+            best_cfips = cfips
+    return best_cfips
+
+
+def parse_lms_broadcast(lms_zip: Path, abbr_to_sfips, state_primary_cfips, state_counties):
+    """Extract active FM (87.9-107.9 MHz) and AM (530-1700 kHz) stations with county FIPS."""
     fm_rows = []
     am_rows = []
     with zipfile.ZipFile(lms_zip) as zf:
+        fac_app = {}
+        with zf.open("application_facility.dat") as f:
+            for row in csv.DictReader(io.TextIOWrapper(f, encoding="utf-8", errors="replace"), delimiter="|"):
+                if row.get("active_ind", "").strip() == "Y" and row.get("afac_facility_id", "").strip():
+                    fac_app[row["afac_application_id"].strip()] = row["afac_facility_id"].strip()
+
+        fac_ll = {}
+        with zf.open("app_location.dat") as f:
+            for row in csv.DictReader(io.TextIOWrapper(f, encoding="utf-8", errors="replace"), delimiter="|"):
+                fid = fac_app.get(row.get("aloc_aapp_application_id", "").strip())
+                if not fid or fid in fac_ll:
+                    continue
+                if row.get("aloc_lat_deg", "").strip() and row.get("aloc_long_deg", "").strip():
+                    lat = dms_to_deg(row["aloc_lat_deg"], row.get("aloc_lat_mm", "0"),
+                                     row.get("aloc_lat_ss", "0"), row.get("aloc_lat_dir", "N"))
+                    lon = dms_to_deg(row["aloc_long_deg"], row.get("aloc_long_mm", "0"),
+                                     row.get("aloc_long_ss", "0"), row.get("aloc_long_dir", "W"))
+                    if lat is not None and lon is not None and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                        fac_ll[fid] = (lat, lon)
+
         with zf.open("facility.dat") as f:
             reader = csv.reader(io.TextIOWrapper(f, encoding="utf-8", errors="replace"), delimiter="|")
             hdr = next(reader)
@@ -363,16 +432,21 @@ def parse_lms_broadcast(lms_zip: Path, abbr_to_sfips, state_primary_cfips):
                     fval = float(freq_s)
                 except ValueError:
                     continue
+                fid = p[col["facility_id"]].strip()
+                cfips = state_primary_cfips.get(sfips, 0)
+                if fid in fac_ll:
+                    lat, lon = fac_ll[fid]
+                    cfips = nearest_county_in_state(lat, lon, state_counties.get(sfips), cfips)
                 if svc in ("FM", "FL", "FX", "FB", "FT"):
                     hz = int(round(fval * 1_000_000.0))
                     if 87_900_000 <= hz <= 107_900_000:
                         label = clean_ascii(f"{city}, {st}", 40)
-                        fm_rows.append((hz, state_primary_cfips.get(sfips, 0), sfips, "FM", cs, label))
+                        fm_rows.append((hz, cfips, sfips, svc, cs, label))
                 elif svc == "AM":
                     hz = int(round(fval * 1_000.0))
                     if 530_000 <= hz <= 1_700_000:
                         label = clean_ascii(f"{city}, {st}", 40)
-                        am_rows.append((hz, state_primary_cfips.get(sfips, 0), sfips, "AM", cs, label))
+                        am_rows.append((hz, cfips, sfips, "AM", cs, label))
     return fm_rows, am_rows
 
 
@@ -440,20 +514,23 @@ def main():
 
     states, counties, abbr_to_sfips, name_to_cfips = load_geo_tables(args.raw)
     state_primary_cfips = {}
-    for cfips, _lat, _lon, _name in counties:
-        state_primary_cfips.setdefault(cfips // 1000, cfips)
+    state_counties = defaultdict(list)
+    for cfips, lat_e4, lon_e4, _name in counties:
+        sf = cfips // 1000
+        state_primary_cfips.setdefault(sf, cfips)
+        state_counties[sf].append((cfips, lat_e4, lon_e4))
 
     # 1. FM & AM Broadcast (LMS)
     lms_zip = next((args.raw / "us" / "lms").glob("*/archive.zip"))
-    fm_raw, am_raw = parse_lms_broadcast(lms_zip, abbr_to_sfips, state_primary_cfips)
+    fm_raw, am_raw = parse_lms_broadcast(lms_zip, abbr_to_sfips, state_primary_cfips, state_counties)
 
-    # Deduplicate FM & AM by (freq_hz, callsign, state_fips)
+    # Deduplicate FM & AM by (freq_hz, callsign, county_fips)
     fm_dedup = {}
     for hz, cfips, sfips, svc, cs, ent in fm_raw:
-        fm_dedup[(hz, cs, sfips)] = (hz, cfips, sfips, svc, cs, ent, CAT_FM_BROADCAST, MOD_WFM)
+        fm_dedup[(hz, cs, cfips)] = (hz, cfips, sfips, svc, cs, ent, CAT_FM_BROADCAST, MOD_WFM)
     am_dedup = {}
     for hz, cfips, sfips, svc, cs, ent in am_raw:
-        am_dedup[(hz, cs, sfips)] = (hz, cfips, sfips, svc, cs, ent, CAT_AM_BROADCAST, MOD_AM)
+        am_dedup[(hz, cs, cfips)] = (hz, cfips, sfips, svc, cs, ent, CAT_AM_BROADCAST, MOD_AM)
 
     # 2. POCSAG Paging (uls-l-paging)
     pag_zip = next((args.raw / "us" / "uls-complete").glob("uls-l-paging-*/payload.zip"), None)
@@ -465,17 +542,7 @@ def main():
         if (152_000_000 <= hz <= 159_000_000) or (929_000_000 <= hz <= 932_000_000):
             pag_dedup.setdefault((hz, cfips or sfips * 1000), (hz, cfips, sfips, svc, cs, ent, CAT_POCSAG, MOD_POCSAG))
 
-    # 3. Aviation Ground (uls-l-aircr)
-    air_zip = next((args.raw / "us" / "uls-complete").glob("uls-l-aircr-*/payload.zip"), None)
-    if air_zip is None:
-        air_zip = args.raw / "us" / "l_aircr.zip"
-    air_raw = parse_uls_zip(air_zip, None, abbr_to_sfips, name_to_cfips)
-    air_dedup = {}
-    for hz, cfips, sfips, svc, cs, ent in air_raw:
-        if 118_000_000 <= hz <= 137_000_000:
-            air_dedup.setdefault((hz, cfips or sfips * 1000), (hz, cfips, sfips, svc, cs, ent, CAT_AIRBAND, MOD_AM))
-
-    # 4. Public Safety / P25 (uls-l-LMpriv + uls-l-LMcomm)
+    # 3. Public Safety (uls-l-LMpriv + uls-l-LMcomm)
     lm_priv = next((args.raw / "us" / "uls-complete").glob("uls-l-LMpriv-*/payload.zip"), None) or (args.raw / "us" / "l_LMpriv.zip")
     lm_comm = next((args.raw / "us" / "uls-complete").glob("uls-l-LMcomm-*/payload.zip"), None) or (args.raw / "us" / "l_LMcomm.zip")
     ps_rows = []
@@ -516,10 +583,10 @@ def main():
     fm_vals = list(fm_dedup.values())
     am_vals = list(am_dedup.values())
     pag_vals = list(pag_dedup.values())
-    air_vals = list(air_dedup.values())
     ps_vals = list(ps_dedup.values())
 
     ps_sort = lambda r: (0 if r[6] == CAT_P25_TRUNKED else 1, 0 if r[0] >= 700_000_000 else 1, r[0])
+    bcast_sort = lambda r: (0 if r[3] in ("FM", "AM") else 1, r[0])
     freq_sort = lambda r: r[0]
 
     schedule = [
@@ -539,11 +606,11 @@ def main():
     chosen_caps = schedule[-1]
     raw_ordb = z_ordb = b""
     for fm_cap, am_cap, pag_cap, ps_cap in schedule:
-        fm_sel = cap_by_county(fm_vals, fm_cap, freq_sort)
-        am_sel = cap_by_county(am_vals, am_cap, freq_sort)
+        fm_sel = cap_by_county(fm_vals, fm_cap, bcast_sort)
+        am_sel = cap_by_county(am_vals, am_cap, bcast_sort)
         pag_sel = cap_by_county(pag_vals, pag_cap, freq_sort)
         ps_sel = cap_by_county(ps_vals, ps_cap, ps_sort)
-        all_records = fm_sel + am_sel + pag_sel + air_vals + ps_sel + wx_records
+        all_records = fm_sel + am_sel + pag_sel + ps_sel + wx_records
         raw_ordb = build_ordb(states, counties, all_records, 20261122)
         z_ordb = zlib.compress(raw_ordb, level=9)
         chosen_caps = (fm_cap, am_cap, pag_cap, ps_cap)
@@ -559,7 +626,7 @@ def main():
         f"ORDB_OK out={args.out} raw={len(raw_ordb)} B ({len(raw_ordb)/1024:.1f} KiB) "
         f"zlib={len(z_ordb)} B ({len(z_ordb)/1024:.1f} KiB) caps={chosen_caps} "
         f"counts={{fm:{len(fm_sel)}, am:{len(am_sel)}, pocsag:{len(pag_sel)}, "
-        f"air:{len(air_vals)}, ps:{len(ps_sel)}, wx:{len(wx_records)}, total:{len(all_records)}}}"
+        f"ps:{len(ps_sel)}, wx:{len(wx_records)}, total:{len(all_records)}}}"
     )
 
 
