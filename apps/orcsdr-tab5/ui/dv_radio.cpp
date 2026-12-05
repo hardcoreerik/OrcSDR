@@ -13,6 +13,7 @@
 #include "orcsdr_nxdn/decoder.hpp"
 #include "dv_p25.hpp"
 #include "dv_dstar.hpp"
+#include "dv_settle.hpp"
 #include "dv_settle_probe.hpp"
 #include "dv_window_probe.hpp"
 #include "dv_ysf.hpp"
@@ -30,7 +31,6 @@ namespace {
 namespace ui = digital_voice_ui;
 namespace dmr1 = dmr::d1::integration;
 
-constexpr uint32_t kSettleMs = 600;      // after an accepted tune, blocks from the old centre may still be in flight
 constexpr uint32_t kGapResetMs = 250;    // longer without a block = IQ discontinuity
 constexpr uint32_t kStatsPeriodMs = 250;
 constexpr size_t kSlicePairs = 2048;     // input pairs per DSP slice (bounds stack and latency)
@@ -107,6 +107,7 @@ uint32_t g_start_us_ms = 0;
 std::atomic<bool> g_running{false}, g_in_offer{false}, g_apply_pending{false};
 std::atomic<uint8_t> g_mask{kMaskAuto};
 std::atomic<uint32_t> g_channel_hz{0}, g_epoch{0}, g_settle_until{0}, g_last_block_ms{0};
+std::atomic<uint32_t> g_tune_ms{0}, g_seen_block_ms{0};   // the last tune request; the last live block, used or not
 std::atomic<uint32_t> g_blocks{0}, g_wrong_rate{0}, g_settle_skipped{0}, g_gaps{0}, g_loss_events{0};
 std::atomic<uint32_t> g_events{0}, g_dropped{0}, g_seq{0};
 std::atomic<uint32_t> g_max_us{0}, g_level_milli{0}, g_level_micro{0};
@@ -777,7 +778,7 @@ bool start() {
   g_smp_dmr = g_smp_n48 = g_smp_n96 = g_us_p25 = g_smp_p25 = g_us_ysf = g_smp_ysf = g_us_dstar = g_smp_dstar = 0;
   g_dmr_acq = g_dmr_id = g_dmr_ev = 0;
   g_n48_frames = g_n48_valid = g_n96_frames = g_n96_valid = 0;
-  g_replay = false; g_channel_hz = 0; g_epoch = 0; g_settle_until = 0; g_last_block_ms = 0;
+  g_replay = false; g_channel_hz = 0; g_epoch = 0; g_settle_until = 0; g_last_block_ms = 0; g_tune_ms = 0; g_seen_block_ms = 0;
   g_baseline_acq = g_baseline_n48 = g_baseline_n96 = 0;
   g_last_lost = g_hooks.lost_samples ? g_hooks.lost_samples() : 0;
   g_tune_calls = g_tune_refused = 0;
@@ -865,7 +866,9 @@ bool tune_channel(uint32_t channel_hz) {
   g_owns_rate = true;
   g_tune_gen.fetch_add(1, std::memory_order_acq_rel);   // first: from here on, results of the old channel are stale
   g_channel_hz.store(channel_hz, std::memory_order_relaxed);
-  g_settle_until.store(now() + kSettleMs, std::memory_order_release);
+  const uint32_t asked = now();
+  g_tune_ms.store(asked, std::memory_order_release);
+  g_settle_until.store(asked + dv_settle::kFixedMs, std::memory_order_release);   // at the latest: the end of the retune's pause opens it sooner
   g_epoch.fetch_add(1, std::memory_order_relaxed);
   g_apply_pending.store(true, std::memory_order_release);   // the DSP task resets every decoder before the next block
   g_tune_gen.fetch_add(1, std::memory_order_acq_rel);   // last: blocks may be admitted again
@@ -951,11 +954,19 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
   const bool retune_pending = g_apply_pending.load(std::memory_order_acquire);   // before the settle time: see below
   const uint32_t channel_hz = g_channel_hz.load(std::memory_order_acquire);
   if (channel_hz == 0) return;                                           // no channel asked for yet
-  if (!from_replay)   // dev measurement, off unless asked; it sees the settle blocks too
-    dv_settle_probe::offer(cu8, bytes, sample_rate, tune, channel_hz, t - (g_settle_until.load(std::memory_order_acquire) - kSettleMs));
-  if (static_cast<int32_t>(t - g_settle_until.load(std::memory_order_acquire)) < 0) {
-    g_settle_skipped.fetch_add(1, std::memory_order_relaxed);
-    return;
+  const uint32_t asked = g_tune_ms.load(std::memory_order_acquire);
+  const uint32_t previous = from_replay ? 0u : g_seen_block_ms.exchange(t, std::memory_order_acq_rel);
+  if (!from_replay) dv_settle_probe::offer(cu8, bytes, sample_rate, tune, channel_hz, t - asked);   // dev measurement, off unless asked
+  uint32_t until = g_settle_until.load(std::memory_order_acquire);
+  if (static_cast<int32_t>(t - until) < 0) {
+    // Open the gate early when this block ends the retune's pause. The exchange fails if a newer tune moved the deadline.
+    if (from_replay || !dv_settle::pause_ended(t, asked, previous) || !g_settle_until.compare_exchange_strong(until, t)) {
+      g_settle_skipped.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+    const size_t head = dv_settle::head_bytes(bytes);   // the tuner was still moving
+    cu8 += head;
+    bytes -= head;
   }
   const uint32_t last = g_last_block_ms.load(std::memory_order_relaxed);
   // A retune that arrives after this block passed the settle check is not taken now: this block predates it.

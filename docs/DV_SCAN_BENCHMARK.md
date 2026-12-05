@@ -163,7 +163,8 @@ The Digital Voice radio discards blocks until 600 ms, so about 5 clean blocks (a
 used, an empty-channel visit might fall from about 0.77 s to about 0.45 s. That is an estimate: no changed discard rule has been built or
 measured. A shorter fixed time is risky on its own: if the receiver loop applied a retune late, old-centre blocks would be taken as the new
 channel's. Waiting for the pause (the first block after a long gap), or for the receiver to report the retune applied, would avoid that.
-Measured with this dongle and at 240 kS/s only.
+Measured with this dongle and at 240 kS/s only. The rule now built (`dv_settle.hpp`) opens at the end of the pause, drops the first 1/8
+of that block, and keeps the 600 ms wait wherever no pause is seen; it is host tested and compiled, not yet measured on a device.
 
 ## A running retune rounds the centre to 5 kHz (confirmed on the Tab5, 2026-12-04)
 
@@ -179,7 +180,7 @@ and the carrier moved by about 10 kHz, not 12.5 kHz, between neighbouring channe
 | 445.0375 | +54654 Hz | +52500 Hz |
 
 So every channel whose centre is not a multiple of 5 kHz (half of a 12.5 kHz raster) is received about 2.5 kHz off. Strong cabled signals
-on such channels have still been decoded. The cost in sensitivity and catch rate is not measured. Not fixed here.
+on such channels have still been decoded. The cost in sensitivity and catch rate is not measured. A fix is built (an app that tunes for itself now sends its centre unrounded); not yet measured on a device.
 
 ## Third-party figures (reported by others, none measured by us)
 

@@ -49,6 +49,7 @@
 #define ORC_LORA_TEST_BUILD 0
 #endif
 
+#include "hot_retune_lo.hpp"
 #include "orcsdr_splash.hpp"
 #include "orcsdr_restart.hpp"
 #include "orcsdr_storage.hpp"
@@ -15304,7 +15305,7 @@ bool request_hot_retune_for(orcsdr::radio::Token token, uint32_t frequency_hz,
   if (frequency_hz == 0) return false;
   if (!validate_rtl_tune_frequency(frequency_hz, user_request)) return false;
   const uint32_t ui_quant_hz =
-      rtl_ui_band == RtlBand::airband
+      rtl_ui_band == RtlBand::airband || (g_rx_app_tuning && rtl_ui_band == RtlBand::browse)
           ? 1u
           : (rtl_ui_band == RtlBand::am || rtl_ui_band == RtlBand::shortwave) ? 100u
                                                                                : 1000u;
@@ -15330,8 +15331,7 @@ bool request_hot_retune_for(orcsdr::radio::Token token, uint32_t frequency_hz,
                                    ? ui_hz
                              : rtl_ui_band == RtlBand::fm
                                    ? rtl_fm_command_lo_hz(ui_hz)
-                                   : (frequency_hz / kRtlHotRetuneQuantHz) *
-                                         kRtlHotRetuneQuantHz;
+                                   : orcsdr::radio::hot_retune_lo_hz(frequency_hz, kRtlHotRetuneQuantHz, g_rx_app_tuning);
   rtl_ui_frequency_hz = ui_hz;
   rtl_requested_frequency_hz.store(ui_hz, std::memory_order_release);
   if (lo_hz != 0) {
