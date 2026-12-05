@@ -1,9 +1,11 @@
 # Digital Voice: acquisition-driver integration (Tab5)
 
+**Do not use the faster setting below: it crashed the Tab5** (see "Crash with the faster setting").
+
 Status (2026-12-05): built, host tested (OrcSDR digital voice 22/22, driver 23/23) and measured on a Tab5. **Acquisition
 metadata is off by default**: scanning with it is faster only with a shorter drain grace and smaller transfers, and
-digital voice reception has not been verified over RF with either. Everything here is receive only; nothing was
-transmitted for this work. Measurements were taken 2026-12-04 and 05.
+digital voice reception has not been verified over RF with either. The measurements are receive only, except the
+catch comparisons, which used the conducted PlutoSDR path. Measurements were taken 2026-12-04 and 05.
 
 ## Driver revision
 
@@ -262,6 +264,34 @@ setting, so there is still no comparison. The COM17 Tab5 was then set to the fas
 firmware default). A 42-second scan of its first preset (seven channels, nothing on the air) made 25 visits, about
 1.7 s each; the previous setting was not timed on that preset.
 
+## Crash with the faster setting (2026-12-05)
+
+Conducted catch comparison, reuse off, blocks of 40 calls with the same shuffled order. The block on the previous setting
+completed (15 caught). The faster setting (`metadata=1 grace=2 guard=10000 bytes=16384 count=4`) restarted the Tab5 in
+all three attempts at the same block, after 5, 6 and 38 calls. The core dump left by the last one:
+
+    assert failed: _buffer_parse_bulk hcd_dwc.c:2404 (desc_status == USB_DWC_HAL_XFER_DESC_STS_SUCCESS)
+
+in ESP-IDF's USB host controller driver (OrcSDR's recovery-patched copy), from the channel interrupt. It was decoded with
+the ELF of the later git-pin rebuild, not the flashed image's own ELF; the assert text is read from the dump itself and
+the line matches the decoded frame. Only the last dump survives, so the cause of the first two restarts is assumed, not
+shown. The faster setting differs from the previous one in cancelling bulk transfers still in flight 2 ms after a retune
+(halt, flush, clear), which is the suspected trigger; that is not established.
+
+On the first 38 calls of the block, which both settings ran:
+
+| | Previous | Faster |
+|---|---|---|
+| Calls caught | 15 | 9 |
+| Calls with any decoder event | 26 | 26 |
+| Mean time per visit | 473 ms | 334 ms |
+
+11 calls were caught only by the previous setting and 5 only by the faster one. That does not show a difference in
+reception, and it does not show there is none.
+
+A receive-only soak of `metadata=1 grace=0 bytes=4096 count=4` (no early cancel) also lost the Tab5 once, after about
+six minutes. No new core dump was written, so its cause is unknown.
+
 ## Firmware identity
 
 The image on the COM17 Tab5 at the end of this work: `orcsdr_tab5.bin`, 6,094,192 bytes, SHA-256
@@ -279,7 +309,7 @@ Not adopted yet. The candidate is `metadata=1 grace=2 guard=10000 bytes=16384 co
     RTL_DV ACQ SET metadata=1 grace=2 guard=10000 bytes=16384 count=4 interval=280
     RTL_DV ACQ APPLY
 
-Make it the default only after the conducted catch test shows reception no worse than the previous setting. Guard values
+**Withdrawn: this setting crashed the Tab5.** The earlier advice was: make it the default only after the conducted catch test shows reception no worse than the previous setting. Guard values
 other than 10 ms, 4096-byte transfers in the app, and `interval` below 280 ms were not measured in OrcSDR.
 
 After the push, the tree was rebuilt with the git pin: the component manager resolved `esp_rtl_sdr` to `ba20ba3`, only

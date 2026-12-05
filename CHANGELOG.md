@@ -4,10 +4,10 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
-### Next-generation RTL-SDR acquisition driver (local integration, not yet reproducible from GitHub)
+### Next-generation RTL-SDR acquisition driver
 - Pinned to esp-rtl-sdr `ba20ba3` (branch `feature/low-latency-acquisition-orcsdr`): the low-latency acquisition branch (`a286998`) merged with the previous pin (`8fdcd4d`), plus a driver fix that returns about 15 KB of internal RAM. Details and measurements: `docs/DV_DRIVER_ACQUISITION_INTEGRATION.md`.
 - Digital voice scanner, with acquisition metadata on: a retune counts as finished only when the driver's sample metadata shows the requested centre past the settling guard. Delivery pauses no longer count. Old-centre, uncertain, errored and still-settling blocks are rejected. The earlier timing rule remains only for a stream without metadata.
-- Off by default. Measured on a Tab5 on quiet channels: with `grace=2` and 4x16384 transfers a range-sweep visit takes 323 ms against 446 ms before (224 against 233 ms with window reuse); with the old drain grace it is slower (577 ms). Reception with either has not been verified over RF.
+- Off by default. Measured on a Tab5 on quiet channels: with `grace=2` and 4x16384 transfers a range-sweep visit takes 323 ms against 446 ms before (224 against 233 ms with window reuse); with the old drain grace it is slower (577 ms). Reception with either has not been verified over RF. Do not use the `grace=2` setting: it restarted the Tab5 three times in a conducted catch test (assert in ESP-IDF's USB host driver).
 - New `RTL_DV ACQ STATUS|TIMING|RESET|SET|DEFAULT|APPLY` serial commands.
 - New `tools/rtl_stream_bench` sustained single-receiver throughput test (receive only).
 
