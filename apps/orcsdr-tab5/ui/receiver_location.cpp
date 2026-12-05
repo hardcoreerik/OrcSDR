@@ -61,6 +61,27 @@ void set(bool configured, int32_t latitude_e7, int32_t longitude_e7,
   portEXIT_CRITICAL(&g_lock);
 }
 
+void set_area(const char* country, uint8_t state_fips, uint32_t county_fips,
+              const char* area_label, bool autopop_done) {
+  portENTER_CRITICAL(&g_lock);
+  const char* cc = (country && country[0]) ? country : "US";
+  const bool changed = !text_equal(g_location.country, cc) ||
+                       g_location.state_fips != state_fips ||
+                       g_location.county_fips != county_fips ||
+                       !text_equal(g_location.area_label, area_label) ||
+                       g_location.autopop_done != autopop_done;
+  if (changed) {
+    copy_text(g_location.country, sizeof(g_location.country), cc);
+    g_location.state_fips = state_fips;
+    g_location.county_fips = county_fips;
+    copy_text(g_location.area_label, sizeof(g_location.area_label), area_label);
+    g_location.autopop_done = autopop_done;
+    ++g_location.revision;
+    if (g_location.revision == 0) g_location.revision = 1;
+  }
+  portEXIT_CRITICAL(&g_lock);
+}
+
 Snapshot snapshot() {
   portENTER_CRITICAL(&g_lock);
   const Snapshot copy = g_location;

@@ -1,6 +1,8 @@
 #include "airband_runtime.hpp"
 
 #include "nvs_store.hpp"
+#include "receiver_location.hpp"
+#include "rf_database.hpp"
 
 #include <esp_attr.h>
 #include <esp_log.h>
@@ -182,7 +184,14 @@ const Snapshot& snapshot(const LiveState& live) {
   } else if (const CatalogEntry* entry = g_catalog.match(live.frequency_hz)) {
     std::strncpy(out.current_label, entry->label, sizeof(out.current_label) - 1);
   } else {
-    std::strncpy(out.current_label, "AIRBAND AM", sizeof(out.current_label) - 1);
+    const auto loc = orcsdr::receiver_location::snapshot();
+    orcsdr::rf_db::Match match{};
+    if (orcsdr::rf_db::ensure_builtin_loaded() &&
+        orcsdr::rf_db::lookup_by_freq(live.frequency_hz, loc.state_fips, loc.county_fips, 12500u, &match)) {
+      std::snprintf(out.current_label, sizeof(out.current_label), "%.11s %.35s", match.callsign, match.entity_name);
+    } else {
+      std::strncpy(out.current_label, "AIRBAND AM", sizeof(out.current_label) - 1);
+    }
   }
 
   out.scan_state = g_scanner.state();

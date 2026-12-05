@@ -413,6 +413,9 @@ void draw_hero_region(const Snapshot& snapshot) {
       const uint16_t accent = stats.lock == LockState::locked ? kGreen : kMuted;
       ink.fillRoundRect(kHeroX + 8, kHeroY + 12, 6, kHeroH - 24, 3, accent);
       text("NEWEST PAGE", kHeroX + 32, kHeroY + 26, kCyan, 1, middle_left);
+      if (snapshot.db_match[0]) {
+        text(snapshot.db_match, kHeroX + kHeroW - 24, kHeroY + 26, kGreen, 1, middle_right);
+      }
       text(stats.lock == LockState::locked ? "LISTENING - SYNCED" : "WAITING FOR A PAGE", kHeroX + 32,
            kHeroY + 82, stats.lock == LockState::locked ? kGreen : TFT_WHITE, 3, middle_left);
       char detail[96];

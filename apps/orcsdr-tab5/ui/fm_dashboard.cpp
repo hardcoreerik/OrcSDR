@@ -411,14 +411,17 @@ void draw_listen_dynamic() {
     text(value, 615, 235, TFT_WHITE, 8);
     text("MHz", 850, 252, TFT_WHITE, 4);
   }
-  const char* ps = g_snapshot.program_service[0] ? g_snapshot.program_service : "—";
+  const char* ps = g_snapshot.program_service[0] ? g_snapshot.program_service
+                 : (g_snapshot.db_match[0] ? g_snapshot.db_match : "—");
   if (g_listen.station.changed(Signature().add(ps))) {
     M5.Display.fillRect(340, 316, 580, 40, kBg);
-    text(ps, 630, 335, TFT_WHITE, 4);
+    text(ps, 630, 335, g_snapshot.program_service[0] ? TFT_WHITE : kCyan,
+         g_snapshot.program_service[0] ? 4 : 2);
   }
   // Radio text: centred under the station name, wrapped inside the centre
   // column (x 350-910) so it stays clear of RELATIVE LEVEL and STEREO VU.
-  const char* rt = g_snapshot.radio_text[0] ? g_snapshot.radio_text : "RDS text unavailable";
+  const char* rt = g_snapshot.radio_text[0] ? g_snapshot.radio_text
+                 : (g_snapshot.db_match[0] ? g_snapshot.db_match : "RDS text unavailable");
   if (g_listen.radio_text.changed(Signature().add(rt))) {
     M5.Display.fillRect(340, 360, 580, 48, kBg);
     (void)wrapped_centered(rt, 630, 372, 560, 22, 2, TFT_WHITE, 2);

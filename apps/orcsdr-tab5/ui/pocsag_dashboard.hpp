@@ -87,6 +87,7 @@ struct Snapshot {
   size_t scan_count = 0;
   uint32_t scan_frequency_hz = 0;
   uint32_t scan_dwell_ms = 0;   // time on each channel; 0 = not stated
+  char db_match[48]{};
 };
 
 enum class View : uint8_t { live, ids, signal, activity, archive, count };
