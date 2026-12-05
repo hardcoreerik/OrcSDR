@@ -46,8 +46,29 @@ quiet channel, and it dropped 24 decoder ring slices (decode worker 29 % busy si
 
 Neighbour judgement on the device (`RTL_DV WINDOW`, 229 visits across both scans): 7.7 ms per visit (7.5 to 8.1), about
 1 % of one core at these visit rates; no silent channel read as occupied (largest margin 2.3 dB against a 5 dB threshold);
-channel levels 0.0034 to 0.0071 of full scale. Detection of real signals on the device is **not measured**: the cabled
-Pluto test was not run, because the Pluto did not answer on USB or the LAN.
+channel levels 0.0034 to 0.0071 of full scale. Detection of a signal on the device is in the next section.
+
+## Cabled catch test on the Tab5 (2026-12-04): the sweep sees a signal and does not decode it
+
+Pluto TX1, 30 dB pad, cable, the COM17 Tab5's dongle, receiver gain AUTO. A synthetic DMR call (6.4 s, repeating) on
+445.000 MHz for 55 s per run. Level at the dongle about -72 dBm at 60 dB programmed attenuation and -92 dBm at 80 dB,
+estimated from the PA figure measured at 145.5 MHz; not measured at 445 MHz. One run each.
+
+| Run | Visits that saw its energy on 445.000 | Holds | DMR events / identity events |
+|---|---|---|---|
+| Sweep 444.95-445.05 (9 channels), nothing sent | none | 0 | 0 / 0 |
+| Sweep, -72 dBm | 8 (50 dB over neighbours) | **0** | **0 / 0** |
+| Sweep, -92 dBm | 8 (27 dB over neighbours) | **0** | **1 / 0** |
+| Parked on 445.000, -72 dBm | continuous | 1 | 1248 / 158 |
+| Parked on 445.000, -92 dBm | continuous | 1 | 1203 / 147 |
+
+The signal and the receive chain are good, and the neighbour judgement marks the busy channel every time. The range sweep
+still catches nothing. The likely cause is the AUTO decoder rotation spending the DMR turn inside the 600 ms discard after
+each tune: the separate rotation branch (`claude/competent-engelbart-9923f3`, host-tested) targets exactly that. It was
+not in this build, so that is **not yet shown** on the device.
+
+At -72 dBm the neighbour judgement also marked adjacent channels in some visits (445.0125 by 20 dB): a strong signal
+spills into its neighbours.
 
 ## Third-party figures (reported by others, none measured by us)
 
@@ -170,7 +191,7 @@ takes 810 ms instead of 623 ms (host, 8 channels), about 30 % longer per round.
 
 ## Measurements still needed on a Tab5
 
-- Cabled detection test (Pluto, 30 dB pad): bursts of known length and level, counting catches for both quiet rules and for
-  a PC scanner fed the same signal.
+- The cabled sweep test again with the rotation branch merged; then bursts of known length, and a PC scanner fed the same
+  signal.
 - Why MONITOR does not leave a silent channel on its first block, and where its ring drops come from.
 - Time from an accepted retune to the first block that belongs to the new centre; DISCOVER window time on this build.
