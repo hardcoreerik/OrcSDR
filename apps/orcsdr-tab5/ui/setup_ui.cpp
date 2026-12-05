@@ -1,6 +1,7 @@
 #include "setup_ui.hpp"
 #include "text_editor.hpp"
 #include "focus_nav.hpp"
+#include "rf_database.hpp"
 #include <M5Unified.h>
 #include <esp_attr.h>
 #include <algorithm>
@@ -14,13 +15,15 @@ namespace {
 constexpr uint16_t bg=0x0841,panel=0x1082,ink=0xffff,cyan=0x2e7f,green=0x6fe8;
 Hooks g_hooks;
 EXT_RAM_BSS_ATTR Snapshot g_state,g_next;
-enum class View {methods,lookup,coordinates};
+enum class View {methods,lookup,coordinates,area_state,area_county};
 enum class Input {none,password,address,latitude,longitude};
 View g_view=View::methods;
 Input g_input=Input::none;
 uint64_t g_editor_generation=0;
-char g_ssid[33]{},g_error[96]{};
-int g_scroll=0;
+char g_ssid[33]{},g_error[96]{},g_autopop_msg[64]{};
+int g_scroll=0,g_area_page=0;
+uint8_t g_pick_state=0;
+char g_pick_state_abbr[3]{};
 bool g_coordinates_ready=false,g_lookup_allowed=false;
 int32_t g_latitude=0,g_longitude=0;
 
@@ -88,18 +91,62 @@ void accepted(){
 void draw_methods(){
   text("Set receiver location",32,122,5);
   text("Choose a method. Confirm the result to save.",32,180,3);
-  button("USE NETWORK LOCATION",32,220,560,128);
-  text("Approximate area; internet required",48,304,3);
-  button("SEARCH ZIP / ADDRESS",656,220,592,128);
-  text("Find your town, postcode or street",672,304,3);
-  button("CHOOSE ON MAP",32,390,560,128);
-  text("Pan and zoom; works offline",48,474,3);
-  button("ENTER COORDINATES",656,390,592,128);
-  text("Latitude and longitude in degrees",672,474,3);
+  button("USE NETWORK LOCATION",32,220,560,118);
+  text("Approximate area; internet required",48,296,3);
+  button("SEARCH ZIP / ADDRESS",656,220,592,118);
+  text("Find your town, postcode or street",672,296,3);
+  button("CHOOSE ON MAP",32,356,560,118);
+  text("Pan and zoom; works offline",48,432,3);
+  button("ENTER COORDINATES",656,356,592,118);
+  text("Latitude and longitude in degrees",672,432,3);
+  button("US STATE / COUNTY (OFFLINE)",32,492,560,72);
+  if(g_state.state_fips!=0||g_state.location_set){
+    button("AUTO-POPULATE LOCAL PRESETS",656,492,592,72,true);
+  }
   char line[96];
-  if(g_state.location_set)std::snprintf(line,sizeof(line),"Saved: %.6f, %.6f",g_state.latitude_e7/1e7,g_state.longitude_e7/1e7);
+  if(g_autopop_msg[0])strlcpy(line,g_autopop_msg,sizeof(line));
+  else if(g_state.area_label[0]&&g_state.location_set)
+    std::snprintf(line,sizeof(line),"Area: %s (%.4f, %.4f)",g_state.area_label,g_state.latitude_e7/1e7,g_state.longitude_e7/1e7);
+  else if(g_state.area_label[0])std::snprintf(line,sizeof(line),"Area: %s",g_state.area_label);
+  else if(g_state.location_set)std::snprintf(line,sizeof(line),"Saved: %.6f, %.6f",g_state.latitude_e7/1e7,g_state.longitude_e7/1e7);
   else strlcpy(line,"Location not set. You may skip this step.",sizeof(line));
-  text(line,32,562,3,g_state.location_set?green:ink);
+  text(line,32,576,3,(g_state.location_set||g_state.state_fips!=0)?green:ink);
+}
+void draw_area_picker(bool county_mode){
+  static EXT_RAM_BSS_ATTR rf_db::StateInfo states[64];
+  static EXT_RAM_BSS_ATTR rf_db::CountyInfo counties[260];
+  if(!county_mode){
+    const size_t total=rf_db::list_states(states,64);
+    const int pages=std::max(1,static_cast<int>((total+7)/8));
+    g_area_page=std::clamp(g_area_page,0,pages-1);
+    text("Select US State / Territory (Offline)",32,122,4);
+    for(int r=0;r<8;++r){
+      const size_t idx=static_cast<size_t>(g_area_page)*8+static_cast<size_t>(r);
+      if(idx>=total)break;
+      const int bx=(r%2==0)?32:656;
+      const int by=200+(r/2)*84;
+      char lbl[40];std::snprintf(lbl,sizeof(lbl),"%s - %.28s",states[idx].abbr,states[idx].name);
+      button(lbl,bx,by,592,72);
+    }
+    button("PREV",32,548,220,64);button("NEXT",272,548,220,64);
+    char ptxt[32];std::snprintf(ptxt,sizeof(ptxt),"Page %d / %d",g_area_page+1,pages);text(ptxt,520,566,3);
+  } else {
+    const size_t total=rf_db::list_counties(g_pick_state,counties,260);
+    const int pages=std::max(1,static_cast<int>((total+7)/8));
+    g_area_page=std::clamp(g_area_page,0,pages-1);
+    char hdr[64];std::snprintf(hdr,sizeof(hdr),"Select County in %s (Offline)",g_pick_state_abbr[0]?g_pick_state_abbr:"US");
+    text(hdr,32,122,4);
+    for(int r=0;r<8;++r){
+      const size_t idx=static_cast<size_t>(g_area_page)*8+static_cast<size_t>(r);
+      if(idx>=total)break;
+      const int bx=(r%2==0)?32:656;
+      const int by=200+(r/2)*84;
+      button(counties[idx].name,bx,by,592,72);
+    }
+    button("PREV",32,548,220,64);button("NEXT",272,548,220,64);
+    button("WHOLE STATE",520,548,320,64,true);
+    char ptxt[32];std::snprintf(ptxt,sizeof(ptxt),"Page %d / %d",g_area_page+1,pages);text(ptxt,870,566,3);
+  }
 }
 void draw_network(){
   text("Connect to Wi-Fi",32,122,5);text("Optional: connect for address search and map downloads.",32,180,3);
@@ -135,6 +182,8 @@ void draw(Page page){
   if(g_input!=Input::none){text_editor::draw();return;}
   if(page==Page::network)draw_network();
   else if(g_view==View::methods)draw_methods();
+  else if(g_view==View::area_state)draw_area_picker(false);
+  else if(g_view==View::area_county)draw_area_picker(true);
   else if(g_view==View::coordinates){
     text("Enter your coordinates",32,122,5);
     text("Decimal degrees. South and west use minus (-).",32,190,3);
@@ -182,13 +231,60 @@ Result touch(Page page,int x,int y){
     return Result::redraw;
   }
   if(g_view==View::methods){
-    if(hit(x,y,32,220,560,128)){
+    if(hit(x,y,32,220,560,118)){
       g_view=View::lookup;
       g_lookup_allowed=g_hooks.lookup&&g_hooks.lookup(nullptr);
       if(!g_lookup_allowed)strlcpy(g_error,"Network lookup needs Wi-Fi. Back for other methods.",sizeof(g_error));
-    } else if(hit(x,y,656,220,592,128))edit(Input::address,"SETUP: ZIP CODE OR ADDRESS","",63);
-    else if(hit(x,y,32,390,560,128))return Result::picker;
-    else if(hit(x,y,656,390,592,128)){g_view=View::coordinates;g_coordinates_ready=false;edit(Input::latitude,"SETUP: LATITUDE (-90 TO 90)","",16);}
+    } else if(hit(x,y,656,220,592,118))edit(Input::address,"SETUP: ZIP CODE OR ADDRESS","",63);
+    else if(hit(x,y,32,356,560,118))return Result::picker;
+    else if(hit(x,y,656,356,592,118)){g_view=View::coordinates;g_coordinates_ready=false;edit(Input::latitude,"SETUP: LATITUDE (-90 TO 90)","",16);}
+    else if(hit(x,y,32,492,560,72)){g_area_page=0;g_view=View::area_state;}
+    else if((g_state.state_fips!=0||g_state.location_set)&&hit(x,y,656,492,592,72)){
+      if(g_hooks.autopopulate){
+        g_hooks.autopopulate(false,g_autopop_msg,sizeof(g_autopop_msg));
+      }
+    }
+  } else if(g_view==View::area_state){
+    static EXT_RAM_BSS_ATTR rf_db::StateInfo states[64];
+    const size_t total=rf_db::list_states(states,64);
+    const int pages=std::max(1,static_cast<int>((total+7)/8));
+    if(hit(x,y,32,548,220,64)&&g_area_page>0)--g_area_page;
+    else if(hit(x,y,272,548,220,64)&&g_area_page+1<pages)++g_area_page;
+    else for(int r=0;r<8;++r){
+      const size_t idx=static_cast<size_t>(g_area_page)*8+static_cast<size_t>(r);
+      if(idx>=total)break;
+      const int bx=(r%2==0)?32:656;
+      const int by=200+(r/2)*84;
+      if(hit(x,y,bx,by,592,72)){
+        g_pick_state=states[idx].state_fips;
+        strlcpy(g_pick_state_abbr,states[idx].abbr,sizeof(g_pick_state_abbr));
+        g_area_page=0;
+        g_view=View::area_county;
+        break;
+      }
+    }
+  } else if(g_view==View::area_county){
+    static EXT_RAM_BSS_ATTR rf_db::CountyInfo counties[260];
+    const size_t total=rf_db::list_counties(g_pick_state,counties,260);
+    const int pages=std::max(1,static_cast<int>((total+7)/8));
+    if(hit(x,y,32,548,220,64)&&g_area_page>0)--g_area_page;
+    else if(hit(x,y,272,548,220,64)&&g_area_page+1<pages)++g_area_page;
+    else if(hit(x,y,520,548,320,64)){
+      if(g_hooks.save_area)g_hooks.save_area(g_pick_state,0,g_pick_state_abbr);
+      g_autopop_msg[0]=0;g_view=View::methods;
+    } else for(int r=0;r<8;++r){
+      const size_t idx=static_cast<size_t>(g_area_page)*8+static_cast<size_t>(r);
+      if(idx>=total)break;
+      const int bx=(r%2==0)?32:656;
+      const int by=200+(r/2)*84;
+      if(hit(x,y,bx,by,592,72)){
+        char lbl[40];std::snprintf(lbl,sizeof(lbl),"%.28s, %s",counties[idx].name,g_pick_state_abbr);
+        if(g_hooks.save_area)g_hooks.save_area(g_pick_state,counties[idx].county_fips,lbl);
+        if(!g_state.location_set&&g_hooks.save)g_hooks.save(counties[idx].lat_e4*1000,counties[idx].lon_e4*1000);
+        g_autopop_msg[0]=0;g_view=View::methods;
+        break;
+      }
+    }
   } else if(g_view==View::lookup&&g_state.lookup_ready&&g_lookup_allowed&&hit(x,y,680,520,560,80))save(g_state.lookup_latitude_e7,g_state.lookup_longitude_e7);
   else if(g_view==View::coordinates){
     if(hit(x,y,32,260,560,80)){g_coordinates_ready=false;edit(Input::latitude,"SETUP: LATITUDE (-90 TO 90)","",16);}

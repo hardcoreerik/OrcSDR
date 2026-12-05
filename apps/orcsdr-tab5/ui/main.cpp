@@ -139,6 +139,8 @@
 #include "session_journal.hpp"
 #include "serial_p25.hpp"
 #include "serial_rtc.hpp"
+#include "rf_database.hpp"
+#include "rf_autopop.hpp"
 #include "serial_wifi.hpp"
 #include "serial_support.hpp"
 #include "serial_health.hpp"
@@ -803,6 +805,8 @@ constexpr size_t kPocsagDiscoveryMaxChannels = 256;
 EXT_RAM_BSS_ATTR static uint32_t pocsag_discovery_channels_hz[kPocsagDiscoveryMaxChannels];
 static uint32_t pocsag_discovery_dwell_ms = orcsdr::pocsag_scan_list::kDefaultDwellMs;
 static size_t pocsag_discovery_channel_count = 0;
+void format_rf_db_match(uint32_t freq_hz, uint32_t tol_hz, char* out, size_t cap);
+static char rf_db_status_text[64]{};
 constexpr uint32_t kP25MinHz = ESP_RTL_SDR_FREQ_MIN_HZ;
 constexpr uint32_t kP25MaxHz = ESP_RTL_SDR_FREQ_MAX_HZ;
 constexpr uint32_t kP25DefaultHz = 851012500;
@@ -2417,6 +2421,7 @@ void publish_pocsag_snapshot(uint32_t now) {
   snapshot.decoder_stats = pocsag_decoder_instance->stats();
   snapshot.receiving = receiving;
   snapshot.frequency_hz = pocsag_config_frequency_hz;
+  format_rf_db_match(snapshot.frequency_hz, 12500u, snapshot.db_match, sizeof(snapshot.db_match));
   snapshot.candidate_count = pocsag_discovery_channel_count;
   if (active_scan == ActiveScan::pocsag_discovery) {
     const auto scan_progress = scan_engine.progress();
@@ -4214,7 +4219,9 @@ void load_p25_config() {
   char error[64]{};
   if (!ensure_tab5_sd() || g_sd_fs == nullptr) {
     orcsdr::p25config::defaults(&config);
-    p25_profiles = {};
+    p25_profiles.count = 0;
+    p25_profiles.active_index = -1;
+    p25_profiles.active_id[0] = '\0';
     apply_p25_config(config, "SD unavailable; no P25 profile");
     return;
   }
@@ -6481,6 +6488,7 @@ void service_visualizer() {
 orcsdr::rf_lab::Runtime rf_lab_runtime() {
   orcsdr::rf_lab::Runtime runtime{};
   runtime.frequency_hz = rtl_ui_frequency_hz;
+  format_rf_db_match(runtime.frequency_hz, 12500u, runtime.db_match, sizeof(runtime.db_match));
   runtime.sample_rate_sps = rtl_rate_override_sps.load(std::memory_order_relaxed);
   runtime.source_available =
       rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running;
@@ -10050,6 +10058,7 @@ void poll_wifi() {
 orcsdr::fm::Snapshot fm_dashboard_snapshot() {
   orcsdr::fm::Snapshot snapshot;
   snapshot.frequency_hz = rtl_ui_frequency_hz;
+  format_rf_db_match(snapshot.frequency_hz, 100000u, snapshot.db_match, sizeof(snapshot.db_match));
   snapshot.step_hz = rtl_fm_step_hz;
   snapshot.filter_bandwidth_hz =
       rtl_filter_bandwidth_hz.load(std::memory_order_relaxed);
@@ -10256,6 +10265,7 @@ void handle_fm_dashboard_action(const orcsdr::fm::Action& action) {
 orcsdr::am::Snapshot am_dashboard_snapshot() {
   orcsdr::am::Snapshot snapshot{};
   snapshot.frequency_hz = rtl_ui_frequency_hz;
+  format_rf_db_match(snapshot.frequency_hz, 5000u, snapshot.db_match, sizeof(snapshot.db_match));
   snapshot.step_hz = rtl_am_step_hz;
   snapshot.filter_bandwidth_hz = rtl_filter_bandwidth_hz.load(std::memory_order_relaxed);
   snapshot.span_hz = rtl_scope_span_hz.load(std::memory_order_relaxed);
@@ -11614,6 +11624,15 @@ const orcsdr::settings::State& global_settings_state() {
   state.radar_range_nm = adsb_settings.radar_range_nm;
   strlcpy(state.location_label, receiver_location.label, sizeof(state.location_label));
   strlcpy(state.map_pack, receiver_location.map_pack, sizeof(state.map_pack));
+  state.area_state_fips = receiver_location.state_fips;
+  state.area_county_fips = receiver_location.county_fips;
+  strlcpy(state.area_label, receiver_location.area_label, sizeof(state.area_label));
+  state.has_user_presets = fm_preset_count > 0 || orcsdr::am::preset_count() > 0;
+  if (rf_db_status_text[0]) {
+    strlcpy(state.db_status, rf_db_status_text, sizeof(state.db_status));
+  } else {
+    state.db_status[0] = '\0';
+  }
   const auto ip_location = orcsdr::location_estimate::state();
   state.ip_location_busy = ip_location.busy; state.ip_location_ready = ip_location.ready;
   state.ip_latitude_e7 = ip_location.latitude_e7; state.ip_longitude_e7 = ip_location.longitude_e7;
@@ -11740,6 +11759,15 @@ orcsdr::home::Snapshot home_dashboard_snapshot(bool demo) {
   snapshot.mode_active = static_cast<uint8_t>(effective_demod(rtl_ui_band));
   snapshot.mode_suggested = static_cast<uint8_t>(demod_for_mode(step_profile.mode));
   strlcpy(snapshot.band, step_profile.name, sizeof(snapshot.band));
+  {
+    const uint32_t tol_hz =
+        (snapshot.frequency_hz >= 87500000u && snapshot.frequency_hz <= 108000000u)
+            ? 100000u
+            : (snapshot.frequency_hz >= 520000u && snapshot.frequency_hz <= 1710000u)
+                  ? 5000u
+                  : 12500u;
+    format_rf_db_match(snapshot.frequency_hz, tol_hz, snapshot.db_match, sizeof(snapshot.db_match));
+  }
   snapshot.step_adjustable = home_full_range() ? orcsdr::band_profile::has_step_control(step_profile)
                                                : rtl_ui_band == RtlBand::am || rtl_ui_band == RtlBand::shortwave;
   strlcpy(snapshot.mode,
@@ -11959,6 +11987,135 @@ void navigation_restore_screen(orcsdr::screens::Id restore) {
   }
 }
 
+// rf_db_status_text is declared near the top of main.cpp
+
+void format_rf_db_match(uint32_t freq_hz, uint32_t tol_hz, char* out, size_t cap) {
+  if (!out || cap == 0) return;
+  out[0] = '\0';
+  if (freq_hz == 0 || !orcsdr::rf_db::ensure_builtin_loaded()) return;
+  const auto loc = orcsdr::receiver_location::snapshot();
+  orcsdr::rf_db::Match match{};
+  if (!orcsdr::rf_db::lookup_by_freq(freq_hz, loc.state_fips, loc.county_fips, tol_hz, &match)) return;
+  char tmp[96]{};
+  if (match.callsign[0] && match.entity_name[0]) {
+    snprintf(tmp, sizeof(tmp), "%s %s [%s]", match.callsign, match.entity_name,
+             orcsdr::rf_db::source_label(match.source));
+  } else if (match.entity_name[0]) {
+    snprintf(tmp, sizeof(tmp), "%s [%s]", match.entity_name,
+             orcsdr::rf_db::source_label(match.source));
+  } else if (match.callsign[0]) {
+    snprintf(tmp, sizeof(tmp), "%s [%s]", match.callsign,
+             orcsdr::rf_db::source_label(match.source));
+  }
+  strlcpy(out, tmp, cap);
+}
+
+orcsdr::rf_db::TunerRange rf_db_tuner_range() {
+  orcsdr::rf_db::TunerRange range{};
+  range.min_hz = rtl_has_device_capability(ESP_RTL_SDR_CAP_DIRECT_SAMPLING) ? 500000u : 24000000u;
+  range.max_hz = 1766000000u;
+  range.has_e4000_gap = rtl_is_e4000();
+  return range;
+}
+
+bool persist_receiver_area(uint8_t state_fips, uint32_t county_fips, const char* label,
+                           bool autopop_done) {
+  orcsdr::location_store::AreaRecord rec{};
+  rec.state_fips = state_fips;
+  rec.county_fips = county_fips;
+  rec.autopop_done = autopop_done ? 1 : 0;
+  if (label) strlcpy(rec.area_label, label, sizeof(rec.area_label));
+  const bool ok = orcsdr::location_store::save_area(preferences, rec);
+  orcsdr::receiver_location::set_area("US", state_fips, county_fips, rec.area_label, autopop_done);
+  if (ensure_tab5_sd() && g_sd_fs != nullptr) {
+    (void)orcsdr::rf_db::load_sd_overlay(*g_sd_fs, state_fips);
+  }
+  return ok;
+}
+
+bool apply_area_autopop(bool overwrite_confirmed, char* summary, size_t summary_size);
+
+void sync_area_from_coords(int32_t lat_e7, int32_t lon_e7, bool force) {
+  const auto cur = orcsdr::receiver_location::snapshot();
+  if (!force && cur.state_fips != 0) return;
+  if (!orcsdr::rf_db::ensure_builtin_loaded()) return;
+  orcsdr::rf_db::AreaInfo area{};
+  if (orcsdr::rf_db::nearest_county(lat_e7, lon_e7, &area)) {
+    (void)persist_receiver_area(area.state_fips, area.county_fips, area.label, cur.autopop_done);
+    if (force) (void)apply_area_autopop(false, nullptr, 0);
+  }
+}
+
+bool apply_area_autopop(bool overwrite_confirmed, char* summary, size_t summary_size) {
+  if (summary && summary_size > 0) summary[0] = '\0';
+  const auto loc = orcsdr::receiver_location::snapshot();
+  if (loc.state_fips == 0) {
+    if (summary && summary_size > 0) strlcpy(summary, "Pick US state/county first", summary_size);
+    strlcpy(rf_db_status_text, "Pick US state/county first", sizeof(rf_db_status_text));
+    return false;
+  }
+  if (!orcsdr::rf_db::ensure_builtin_loaded()) {
+    if (summary && summary_size > 0) strlcpy(summary, "FCC DB unavailable", summary_size);
+    strlcpy(rf_db_status_text, "FCC DB unavailable", sizeof(rf_db_status_text));
+    return false;
+  }
+  if (ensure_tab5_sd() && g_sd_fs != nullptr) {
+    (void)orcsdr::rf_db::load_sd_overlay(*g_sd_fs, loc.state_fips);
+  }
+  orcsdr::rf_autopop::UserEditedFlags edited{};
+  edited.fm = fm_preset_count > 0;
+  edited.am = orcsdr::am::preset_count() > 0;
+  edited.pocsag = (g_sd_fs != nullptr && g_sd_fs->exists("/orcsdr/pocsag_scan.cfg"));
+  const auto res = orcsdr::rf_autopop::build_for_area(
+      loc.state_fips, loc.county_fips, rf_db_tuner_range(), edited, overwrite_confirmed);
+  if (res.fm_applied && res.fm_count > 0) {
+    orcsdr::fmconfig::Config cfg = fm_config_from_runtime();
+    cfg.preset_count = 0;
+    for (uint8_t i = 0; i < res.fm_count && cfg.preset_count < orcsdr::fmconfig::kMaxPresets; ++i) {
+      cfg.presets_hz[cfg.preset_count++] = res.fm_hz[i];
+    }
+    if (cfg.preset_count > 0) cfg.startup_frequency_hz = cfg.presets_hz[0];
+    apply_fm_config(cfg, "FCC DB autopop");
+    if (ensure_tab5_sd() && g_sd_fs != nullptr) {
+      char err[64]{};
+      (void)orcsdr::fmconfig::save(*g_sd_fs, cfg, err, sizeof(err));
+    }
+  }
+  if (res.am_applied && res.am_count > 0) {
+    (void)orcsdr::am::set_presets(res.am_hz, res.am_count, overwrite_confirmed);
+  }
+  if (res.pocsag_applied && res.pocsag_count > 0) {
+    pocsag_discovery_channel_count = 0;
+    for (uint8_t i = 0; i < res.pocsag_count && pocsag_discovery_channel_count < kPocsagDiscoveryMaxChannels; ++i) {
+      pocsag_discovery_channels_hz[pocsag_discovery_channel_count++] = res.pocsag_hz[i];
+    }
+    pocsag_config_frequency_hz = res.pocsag_hz[0];
+  }
+  (void)persist_receiver_area(loc.state_fips, loc.county_fips, loc.area_label, true);
+  if (res.fm_applied || res.am_applied || res.pocsag_applied) {
+    snprintf(rf_db_status_text, sizeof(rf_db_status_text),
+             "Saved %.18s (FM:%u AM:%u PG:%u)",
+             loc.area_label[0] ? loc.area_label : "area",
+             res.fm_applied ? res.fm_count : 0u,
+             res.am_applied ? res.am_count : 0u,
+             res.pocsag_applied ? res.pocsag_count : 0u);
+  } else {
+    snprintf(rf_db_status_text, sizeof(rf_db_status_text),
+             "Saved %.24s - local DB updated",
+             loc.area_label[0] ? loc.area_label : "area");
+  }
+  if (summary && summary_size > 0) strlcpy(summary, rf_db_status_text, summary_size);
+  return true;
+}
+
+bool setup_save_area(uint8_t state_fips, uint32_t county_fips, const char* area_label) {
+  return persist_receiver_area(state_fips, county_fips, area_label, false);
+}
+
+bool setup_autopopulate(bool overwrite_confirmed, char* summary, size_t summary_size) {
+  return apply_area_autopop(overwrite_confirmed, summary, summary_size);
+}
+
 bool save_map_receiver_location(int32_t latitude, int32_t longitude) {
   if (!orcsdr::receiver_location::valid(true, latitude, longitude)) return false;
   if (!orcsdr::location_store::save(preferences,{true,latitude,longitude})) {
@@ -11971,6 +12128,7 @@ bool save_map_receiver_location(int32_t latitude, int32_t longitude) {
   adsb_settings.latitude_e7 = latitude;
   adsb_settings.longitude_e7 = longitude;
   refresh_adsb_atc_preset();
+  sync_area_from_coords(latitude, longitude, true);
   Serial.println("ORC_MAP_LOCATION_SAVE OK verified");
   return true;
 }
@@ -11999,6 +12157,8 @@ void setup_snapshot(orcsdr::setup_ui::Snapshot* out) {
   }
   const auto location=orcsdr::receiver_location::snapshot();
   out->location_set=location.configured;out->latitude_e7=location.latitude_e7;out->longitude_e7=location.longitude_e7;
+  out->state_fips=location.state_fips;out->county_fips=location.county_fips;
+  strlcpy(out->area_label,location.area_label,sizeof(out->area_label));
   const auto lookup=orcsdr::location_estimate::state();
   out->lookup_busy=lookup.busy;out->lookup_ready=lookup.ready;
   out->lookup_latitude_e7=lookup.latitude_e7;out->lookup_longitude_e7=lookup.longitude_e7;
@@ -12040,7 +12200,7 @@ bool setup_reception(bool pause) {
 void configure_navigation_service() {
   orcsdr::map_screen::configure({navigation_restore_screen,
       save_map_receiver_location, save_map_selection, setup_brand,setup_reception});
-  orcsdr::setup_ui::configure({setup_snapshot,setup_scan,setup_connect,setup_lookup,save_map_receiver_location});
+  orcsdr::setup_ui::configure({setup_snapshot,setup_scan,setup_connect,setup_lookup,save_map_receiver_location,setup_save_area,setup_autopopulate});
   orcsdr::navigation::configure({
       home_dashboard_snapshot,
       navigation_sync_audio,
@@ -14061,14 +14221,18 @@ void handle_global_settings_action(const orcsdr::settings::Action& action) {
           state.location_configured, state.latitude_e7, state.longitude_e7,
           state.location_label, state.map_pack);
       refresh_adsb_atc_preset();
+      sync_area_from_coords(state.latitude_e7, state.longitude_e7, true);
+      update_global_settings();
       adsb_settings_persist_pending.store(true, std::memory_order_release);
       break;
     }
     case orcsdr::settings::ActionKind::location_ip_lookup:
+      rf_db_status_text[0] = '\0';
       (void)orcsdr::location_estimate::request(wifi_connected);
       update_global_settings();
       break;
     case orcsdr::settings::ActionKind::location_query_lookup: {
+      rf_db_status_text[0] = '\0';
       char query[64]{};
       if (orcsdr::settings::take_location_query(query, sizeof(query)))
         (void)orcsdr::location_estimate::request(query, wifi_connected);
@@ -14086,7 +14250,29 @@ void handle_global_settings_action(const orcsdr::settings::Action& action) {
           true, location.latitude_e7, location.longitude_e7,
           settings_location_label, settings_map_pack);
       refresh_adsb_atc_preset();
+      sync_area_from_coords(location.latitude_e7, location.longitude_e7, true);
+      update_global_settings();
       adsb_settings_persist_pending.store(true, std::memory_order_release);
+      break;
+    }
+    case orcsdr::settings::ActionKind::location_area_changed: {
+      const uint8_t st_fips = static_cast<uint8_t>(action.value);
+      const uint32_t co_fips = action.utc;
+      orcsdr::rf_db::AreaInfo area{};
+      if (orcsdr::rf_db::ensure_builtin_loaded() &&
+          orcsdr::rf_db::find_area_names(st_fips, co_fips, &area)) {
+        (void)persist_receiver_area(st_fips, co_fips, area.label, false);
+      } else {
+        (void)persist_receiver_area(st_fips, co_fips, "", false);
+      }
+      (void)apply_area_autopop(false, nullptr, 0);
+      update_global_settings();
+      break;
+    }
+    case orcsdr::settings::ActionKind::location_autopop_refresh: {
+      char summary[64]{};
+      (void)apply_area_autopop(action.value != 0, summary, sizeof(summary));
+      update_global_settings();
       break;
     }
     case orcsdr::settings::ActionKind::range_changed:
@@ -14660,6 +14846,23 @@ __attribute__((noinline)) void load_state() {  // 576-byte frame; kept out of se
   orcsdr::receiver_location::set(
       adsb_settings.location_configured, adsb_settings.latitude_e7,
       adsb_settings.longitude_e7, settings_location_label, settings_map_pack);
+  {
+    (void)orcsdr::rf_db::ensure_builtin_loaded();
+    orcsdr::location_store::AreaRecord stored_area{};
+    if (orcsdr::location_store::load_area(preferences, &stored_area) &&
+        stored_area.state_fips != 0) {
+      orcsdr::receiver_location::set_area("US", stored_area.state_fips,
+                                          stored_area.county_fips,
+                                          stored_area.area_label,
+                                          stored_area.autopop_done != 0);
+    } else if (adsb_settings.location_configured) {
+      sync_area_from_coords(adsb_settings.latitude_e7, adsb_settings.longitude_e7, false);
+    }
+    if (ensure_tab5_sd() && g_sd_fs != nullptr) {
+      (void)orcsdr::rf_db::load_sd_overlay(
+          *g_sd_fs, orcsdr::receiver_location::snapshot().state_fips);
+    }
+  }
   if (preferences.isKey("last_band")) {
     const auto stored_band = static_cast<RtlBand>(
         preferences.getUInt("last_band", static_cast<uint32_t>(RtlBand::fm)));

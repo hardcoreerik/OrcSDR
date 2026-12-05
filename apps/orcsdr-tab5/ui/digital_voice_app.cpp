@@ -28,6 +28,8 @@
 #include "dv_capture.hpp"
 #include "dv_event_log.hpp"
 #include "dv_voice_service.hpp"
+#include "receiver_location.hpp"
+#include "rf_database.hpp"
 #include "screen_controller.hpp"
 
 namespace orcsdr::digital_voice_app {
@@ -1053,7 +1055,19 @@ void note_event(State& st, const dv_radio::Event& e) {
   s.ran = e.ran; s.ran_valid = e.ran_valid;
   {                                                                        // a name for a P25 talkgroup, only when a file on the SD card has one
     const char* nm = (e.protocol == Protocol::p25_phase1 || e.protocol == Protocol::p25_phase2) && e.has_destination ? dv_names::find(e.destination_id) : nullptr;
-    std::snprintf(s.destination_label, sizeof(s.destination_label), "%s", nm ? nm : "");
+    if (nm && nm[0]) {
+      std::snprintf(s.destination_label, sizeof(s.destination_label), "%s", nm);
+    } else if (e.frequency_hz > 0 && orcsdr::rf_db::ensure_builtin_loaded()) {
+      const auto loc = orcsdr::receiver_location::snapshot();
+      orcsdr::rf_db::Match m{};
+      if (orcsdr::rf_db::lookup_by_freq(e.frequency_hz, loc.state_fips, loc.county_fips, 12500u, &m)) {
+        std::snprintf(s.destination_label, sizeof(s.destination_label), "%.10s %.19s", m.callsign, m.entity_name);
+      } else {
+        s.destination_label[0] = '\0';
+      }
+    } else {
+      s.destination_label[0] = '\0';
+    }
   }
   s.ysf_fich_valid = e.ysf_fich_valid; s.ysf_fich_raw = e.ysf_fich_raw;
   std::snprintf(s.ysf_source, sizeof(s.ysf_source), "%s", e.ysf_source);

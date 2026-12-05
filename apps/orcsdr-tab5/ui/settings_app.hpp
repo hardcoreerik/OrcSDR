@@ -89,6 +89,11 @@ struct State {
   int32_t ip_longitude_e7 = 0;
   char ip_location_label[40]{};
   char ip_location_message[48]{};
+  uint8_t area_state_fips = 0;
+  uint32_t area_county_fips = 0;
+  char area_label[40]{};
+  bool has_user_presets = false;
+  char db_status[64]{};
 
   uint8_t brightness = 180;
   uint8_t rotation = 3;
@@ -202,6 +207,8 @@ enum class ActionKind : uint8_t {
   ,clock_ntp_sync         // optional: set the RTC from the network (Wi-Fi must already be connected)
   ,open_local_maps
   ,open_location_picker
+  ,location_area_changed     // value = state_fips, utc = county_fips
+  ,location_autopop_refresh  // value = 1 if overwrite confirmed, else 0
   ,run_setup
   ,forget_paired_computer  // clear the stored serial pairing key (after a second tap to confirm)
 };

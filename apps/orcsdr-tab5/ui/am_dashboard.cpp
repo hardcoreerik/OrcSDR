@@ -363,6 +363,9 @@ void draw_bandwidth_slider() {
 void draw_listen_dynamic() {
   char value[48];
   M5.Display.fillRect(45, 175, 775, 180, kPanel);
+  if (g_snapshot.db_match[0]) {
+    text(g_snapshot.db_match, 430, 192, kGreen, 2);
+  }
   format_khz(value, sizeof(value), g_snapshot.frequency_hz);
   text(value, 390, 245, TFT_WHITE, 8);
   text("kHz", 690, 260, TFT_WHITE, 4);
@@ -929,6 +932,32 @@ uint32_t toggle_scan_spacing() {
 }
 
 uint32_t preset(size_t index) { return index < g_preset_count ? g_presets[index] : 0; }
+
+size_t preset_count() { return g_preset_count; }
+
+size_t set_presets(const uint32_t* freqs_hz, size_t count, bool replace) {
+  if (replace) {
+    g_preset_count = 0;
+    g_preset_page = 0;
+    std::fill(std::begin(g_presets), std::end(g_presets), 0u);
+  }
+  if (freqs_hz != nullptr) {
+    for (size_t i = 0; i < count && g_preset_count < std::size(g_presets); ++i) {
+      const uint32_t hz = freqs_hz[i];
+      if (hz < receiver_bands::kAmBroadcast.min_hz ||
+          hz > receiver_bands::kAmBroadcast.max_hz) {
+        continue;
+      }
+      if (std::find(g_presets, g_presets + g_preset_count, hz) !=
+          g_presets + g_preset_count) {
+        continue;
+      }
+      g_presets[g_preset_count++] = hz;
+    }
+  }
+  persist_presets();
+  return g_preset_count;
+}
 
 void save_current_preset() {
   for (size_t i = 0; i < g_preset_count; ++i)
