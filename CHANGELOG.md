@@ -22,6 +22,9 @@ This is the **project-level release and current-source index**. It links the aut
   on six Tab5 recordings, offline; a 20 dB synthetic signal at low noise in 99 %). A judgement against the neighbouring
   channels of the same block (`own_margin_db`, prototype, not wired; Tab5 CPU cost unmeasured) skips 0-0.9 % on five of
   them and 27.5 % on the sixth.
+- Development tool: `RTL_DV WINDOW ON|OFF|STATUS|DUMP` times the neighbour judgement on the first block of each visit and keeps the last 128 for a serial dump. Off after every boot; it changes nothing the scanner does.
+- Conducted DMR transmit tool (`tools/dmr_pluto/pluto_tx.py`): the 902.2-927.8 MHz window is removed on the owner's instruction (tests are always cabled). Wiring statement, 20 dB attenuation floor, receiver-level check and mute on exit are unchanged.
+- Run on the dev Tab5 (silent cabled input, about 90 s each): before, range and MONITOR scans processed 1 IQ block in 250 and 268 visits; after, 136 blocks in 131 range visits (709 ms each) and 461 in 99 MONITOR visits (941 ms each, 24 decoder ring drops, unexplained). The neighbour judgement costs 7.7 ms per visit. Detection of signals was not tested on the device.
 
 ### Digital voice review fixes
 - A System Fusion or D-STAR stream reset no longer moves the voice queue's read position under a copy in progress; a System Fusion message the voice service still holds is dropped.

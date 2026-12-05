@@ -9,7 +9,7 @@ into the receiver. **Nothing here radiates.** Never connect an antenna to the Pl
 |---|---|
 | `dmr_gen.py` | Builds a BS-mode DMR call (voice LC header x3, N voice superframes with embedded LC, terminator, other slot idle) as 4FSK at 4800 baud from 72-bit AMBE+2 frames in a text file. No voice encoder: content is whatever frames you give it (`test_frames_18.txt` = 18 frames, 3 speech + 15 silence, from our own recorded capture). Writes a label (ids, colour code, slot, every frame sent, SHA-256). |
 | `cu8_loopback.py`, `loopback_test.sh` | **No-RF proof.** Converts the call to a 240 kS/s CU8 (corpus layout) with optional noise and decodes it with the production chain. Result: 144 of 144 frames identical at clean, +30 ... +3 dB; 126 at 0 dB; 36 at -3 dB (wideband SNR over 240 kHz). A software reference curve for weak-signal work. |
-| `pluto_tx.py` | Transmit through OrcAnomaly's safety layer (ISM window 902.2-927.8 MHz only, attenuation floor 20 dB with readback, silence on every exit, 60 s bound). Refuses unless the wiring is stated and the expected level at the receiver is below -20 dBm. `--dry-run` needs no Pluto. |
+| `pluto_tx.py` | Transmit through OrcAnomaly's safety layer (any frequency the board tunes, cabled only; attenuation floor 20 dB with readback, silence on every exit, 60 s bound). Refuses unless the wiring is stated and the expected level at the receiver is below -20 dBm. `--dry-run` needs no Pluto. |
 | `tab5_loop_test.py` | Tab5 side: tune 915.0 MHz, hold, development captures on, sample the voice counters, score against what was sent. |
 | `sweep.py` | Attenuation ladder: for each step the Pluto sends calls while the Tab5 scores them. |
 

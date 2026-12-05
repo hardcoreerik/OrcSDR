@@ -9,7 +9,7 @@ measure next.
 | What | Figure | Evidence |
 |---|---|---|
 | Range or MONITOR sweep, quiet channel, before the 2026-12-04 stall fix | 313 to 383 ms, 77 of 78 range and 94 of 95 MONITOR visits processed no IQ | host test, synthetic IQ |
-| Same, after the fix | 623 ms average (610 to 640), every visit heard; about 1.6 channels/s | host test, synthetic IQ; not run on a Tab5 |
+| Same, after the fix | 623 ms average (610 to 640), every visit heard; about 1.6 channels/s | host test, synthetic IQ; Tab5 figures below |
 | DISCOVER wideband pre-screen | about 0.27 s per window at 2.56 MS/s, loss-free | measured on a Tab5 2026-11-25, older firmware |
 
 DISCOVER steps its window by 0.96 MHz (0.375 x 2.56 MS/s), so 0.27 s per window is about 280 channels of 12.5 kHz per
@@ -25,6 +25,29 @@ second. It only finds occupied channels; each one found is then decoded one at a
 
 For a transmission of length D on a channel visited once every pass of length T, the chance of being on it while it is up
 is at most about D / T (when D < T). A 3 s call in a 10 MHz sequential sweep: under 1 %.
+
+## On the Tab5 (COM17, 2026-12-04)
+
+The dongle was on the Pluto cable through a 30 dB pad with nothing transmitting, so every channel was silent. About 90 s
+per row, `RTL_DV STATUS` counters, one run each. "Before" is the build that was on the unit (PR 279, c26d3a5e); "after" is
+this branch with `main` at c82b46d5 merged, built with `-NxdnBenchVoice`.
+
+| Scan | Visits | IQ blocks processed | ms per visit |
+|---|---|---|---|
+| Range 453-454 MHz, 81 channels, before | 250 | **1** | 399 |
+| Range, after | 131 | 136 | 709 |
+| MONITOR, 5 entries, before | 268 | **1** | 339 |
+| MONITOR, after | 99 | 461 | 941 |
+
+The earlier build scanned without hearing: the stall is confirmed on the device and fixed there. A range pass of those 81
+channels now takes about 57 s (calculated). An earlier 39-visit range run measured about 910 ms per visit from the tuner
+log, so the per-visit time is not steady between runs. MONITOR processes 4.7 blocks per visit where one should decide a
+quiet channel, and it dropped 24 decoder ring slices (decode worker 29 % busy since start); neither is explained.
+
+Neighbour judgement on the device (`RTL_DV WINDOW`, 229 visits across both scans): 7.7 ms per visit (7.5 to 8.1), about
+1 % of one core at these visit rates; no silent channel read as occupied (largest margin 2.3 dB against a 5 dB threshold);
+channel levels 0.0034 to 0.0071 of full scale. Detection of real signals on the device is **not measured**: the cabled
+Pluto test was not run, because the Pluto did not answer on USB or the LAN.
 
 ## Third-party figures (reported by others, none measured by us)
 
@@ -145,9 +168,9 @@ takes 810 ms instead of 623 ms (host, 8 channels), about 30 % longer per round.
 4. **Decoder rotation inside the discard window** (separate work in progress).
 5. **Pre-screen time per window.** 0.27 s measured, of which 120 ms is settle. The rest needs a timing breakdown on a Tab5.
 
-## Measurements still needed on a Tab5 (owner approval required)
+## Measurements still needed on a Tab5
 
-- Pass time and window time of the current build, sequential and DISCOVER, on a fixed span.
-- Time from an accepted retune to the first block that belongs to the new centre.
-- Cabled detection test: bursts of known length and level (30 dB pad confirmed first), counting catches for our two modes
-  and for a PC scanner fed the same signal.
+- Cabled detection test (Pluto, 30 dB pad): bursts of known length and level, counting catches for both quiet rules and for
+  a PC scanner fed the same signal.
+- Why MONITOR does not leave a silent channel on its first block, and where its ring drops come from.
+- Time from an accepted retune to the first block that belongs to the new centre; DISCOVER window time on this build.

@@ -29,6 +29,7 @@
 #include "dv_capture.hpp"
 #include "dv_event_log.hpp"
 #include "dv_voice_service.hpp"
+#include "dv_window_probe.hpp"
 #include "screen_controller.hpp"
 
 namespace orcsdr::digital_voice_app {
@@ -2559,6 +2560,7 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
 #if defined(ESP_PLATFORM)
   if (std::strncmp(arg, "PROBE ", 6) == 0) { if (probe_command(arg + 6, write_line)) return true; }
 #endif
+  if (std::strncmp(arg, "WINDOW", 6) == 0) { dv_window_probe::command(arg + 6, write_line); return true; }   // dev measurement
   if (std::strncmp(arg, "LOG", 3) == 0) {                  // data log: RTL_DV LOG ON | OFF | STATUS
     const char* q = arg + 3;
     while (*q == ' ') ++q;

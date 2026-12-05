@@ -13,6 +13,7 @@
 #include "orcsdr_nxdn/decoder.hpp"
 #include "dv_p25.hpp"
 #include "dv_dstar.hpp"
+#include "dv_window_probe.hpp"
 #include "dv_ysf.hpp"
 #if ORCSDR_NXDN_BENCH_VOICE
 #include "voice_gate.hpp"
@@ -1030,6 +1031,7 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
   g_level_milli.store(static_cast<uint32_t>(level * 1000.0f), std::memory_order_relaxed);
   g_level_micro.store(static_cast<uint32_t>(level * 1000000.0f), std::memory_order_relaxed);   // empty channels read 1 or 2 in thousandths
   g_level_tune.store(g_stream_tune.load(std::memory_order_relaxed), std::memory_order_release);   // after the level it describes
+  dv_window_probe::offer(cu8, bytes, g_stream_tune.load(std::memory_order_relaxed), channel_hz, level, kChannelOffsetHz);   // dev measurement, off unless asked
   if (!worker && (t - st.last_stats_ms >= kStatsPeriodMs ||
                   (st.dmr_sym_total != st.dmr_sym_published && st.dmr_sym_count >= 16u &&
                    (t - st.last_stats_ms >= 50u || st.dmr_sym_published == 0u)))) {

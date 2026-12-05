@@ -12,8 +12,9 @@ operator states, on the command line, exactly what is between TX1 and the receiv
   --chip-fir                      run the board at 600 kS/s through the AD9361's own FIR, so a repeating buffer holds about 6.9 s.
                                   Offset defaults to 100 kHz and the gap to 0.5 s. The rate and filter are put back afterwards.
 
-Frequency: the carrier must lie inside the ISM window OrcAnomaly enforces (902.2-927.8 MHz), so even stray leakage stays in an unlicensed band
-at very low level. LO feedthrough lands 150 kHz below the carrier, the image 300 kHz below it.
+Frequency: any carrier the board can tune. These tests are always cabled (owner, 2026-12-04), so no band window is imposed; the wiring
+statement, the attenuation floor, the level check at the receiver and silence on exit remain. LO feedthrough lands --offset-hz below the
+carrier, the image twice that.
 """
 import argparse, hashlib, json, math, sys, time
 from pathlib import Path
@@ -24,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chip_fir, stream_tx
 
 FS = 2_400_000
-BAND = (902.2e6, 927.8e6)
+TUNE_RANGE = (70e6, 6000e6)      # what the board tunes; not a band plan
 MIN_ATTEN_DB = 20.0
 PA_DBM = 19.0            # this board's onboard PA, about +19 dBm at 0 dB attenuation (memory: feedback_pluto_tx_safety)
 BACKOFF_DB = 6.0         # waveform at half DAC full scale
@@ -63,8 +64,8 @@ def main():
     d = np.load(a.call, allow_pickle=False)
     label = json.loads(str(d['label']))
     lo = a.channel_hz - a.offset_hz
-    if not (BAND[0] <= lo <= BAND[1] and BAND[0] <= a.channel_hz <= BAND[1]):
-        sys.exit(f'refused: carrier {a.channel_hz/1e6:.4f} MHz / LO {lo/1e6:.4f} MHz outside {BAND[0]/1e6}-{BAND[1]/1e6} MHz')
+    if not (TUNE_RANGE[0] <= lo <= TUNE_RANGE[1] and TUNE_RANGE[0] <= a.channel_hz <= TUNE_RANGE[1]):
+        sys.exit(f'refused: carrier {a.channel_hz/1e6:.4f} MHz / LO {lo/1e6:.4f} MHz outside the tuning range {TUNE_RANGE[0]/1e6:.0f}-{TUNE_RANGE[1]/1e6:.0f} MHz')
     if a.atten_db < MIN_ATTEN_DB: sys.exit(f'refused: attenuation {a.atten_db} dB below the {MIN_ATTEN_DB} dB floor')
     if a.seconds > MAX_SECONDS or a.seconds <= 0: sys.exit(f'refused: --seconds must be 0..{MAX_SECONDS}')
     iq = build_buffer(d['baseband'], a.offset_hz, 0.0 if a.once else a.gap_s, fs=fs)
@@ -90,7 +91,7 @@ def main():
         sys.exit(f'refused: expected {level:.1f} dBm at the receiver is above -20 dBm; add attenuation (RTL-SDR input must stay far below +2.5 dBm)')
     sys.path.insert(0, r'F:\Ai\OrcAnomaly')
     from siggen.radio import Pluto, TransmitRefused           # OrcAnomaly's safety layer: band, floor, readback, silence on exit
-    radio = Pluto(a.uri, FS, BAND, MIN_ATTEN_DB, tx_buffer_bytes=stream_tx.BLOCK_SAMPLES * 4 if a.once else len(iq) * 2)
+    radio = Pluto(a.uri, FS, TUNE_RANGE, MIN_ATTEN_DB, tx_buffer_bytes=stream_tx.BLOCK_SAMPLES * 4 if a.once else len(iq) * 2)
     t0 = time.time()
     sdr = None
     try:
