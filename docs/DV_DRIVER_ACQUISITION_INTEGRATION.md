@@ -289,8 +289,11 @@ On the first 38 calls of the block, which both settings ran:
 11 calls were caught only by the previous setting and 5 only by the faster one. That does not show a difference in
 reception, and it does not show there is none.
 
-A receive-only soak of `metadata=1 grace=0 bytes=4096 count=4` (no early cancel) also lost the Tab5 once, after about
-six minutes. No new core dump was written, so its cause is unknown.
+In a receive-only soak of `metadata=1 grace=0 bytes=4096 count=4` (no early cancel) the PC lost contact with the Tab5
+once, after about six minutes: the script stopped getting replies and Windows showed the Tab5's serial port arriving
+again. No boot output was captured and no new core dump was written, so this is not shown to have been a restart, and its
+cause is unknown. The three restarts on the faster setting are shown by the ROM boot banner and reset reason in the
+serial log.
 
 The same soak of `metadata=1 grace=0 bytes=8192 count=4` ran 1,743 visits at about 411 ms each with no restart, but the
 dongle dropped off USB about eleven minutes into the twelve (bulk transfers failed, `Enqueue URB error:
