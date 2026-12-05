@@ -1461,6 +1461,7 @@ EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_corrected[kPocsagDiscoveryMaxC
 EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_messages[kPocsagDiscoveryMaxChannels];
 EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::ChannelState pocsag_channels[kPocsagDiscoveryMaxChannels];
 EXT_RAM_BSS_ATTR static orcsdr::pocsag::ChannelRow pocsag_ui_rows[orcsdr::pocsag::kChannelListCapacity];
+EXT_RAM_BSS_ATTR static orcsdr::pocsag::WatchlistChip pocsag_ui_wl_chips[orcsdr::pocsag::kWatchlistDisplayCapacity];
 EXT_RAM_BSS_ATTR static uint32_t pocsag_watchlist_hz[orcsdr::pocsag_verifier::kWatchlistCapacity];
 EXT_RAM_BSS_ATTR static uint32_t pocsag_fast_tune_list_hz[kPocsagDiscoveryMaxChannels];
 EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::FastScanner pocsag_fast_scanner;
@@ -1475,6 +1476,7 @@ static std::atomic<bool> pocsag_channels_dirty{false};
 static std::atomic<bool> pocsag_ui_force_publish{false};
 static uint16_t pocsag_scan_pass = 0;
 static uint32_t pocsag_channels_revision = 0;
+static uint32_t pocsag_wl_revision = 0;
 static float pocsag_dwell_peak_ratio = 0.0f;
 static float pocsag_dwell_peak_dbfs = -120.0f;
 static char pocsag_scan_source_label[36]{};
@@ -1508,6 +1510,27 @@ uint16_t count_verified_pocsag_channels() {
   return n;
 }
 
+void push_pocsag_watchlist_chips() {
+  const size_t n = std::min(pocsag_watchlist_count, orcsdr::pocsag::kWatchlistDisplayCapacity);
+  for (size_t i = 0; i < n; ++i) {
+    auto& chip = pocsag_ui_wl_chips[i];
+    chip = {};
+    chip.freq_hz = pocsag_watchlist_hz[i];
+    for (size_t j = 0; j < pocsag_discovery_channel_count; ++j) {
+      if (pocsag_channels[j].freq_hz == chip.freq_hz) {
+        const auto& src = pocsag_channels[j];
+        chip.tier = static_cast<uint8_t>(orcsdr::pocsag_verifier::classify(
+            src.valid, src.corrected, src.messages, src.peak_in_channel_ratio));
+        const float pct = std::clamp(src.peak_in_channel_ratio, 0.0f, 1.0f) * 100.0f;
+        chip.ratio_pct = static_cast<uint8_t>(lroundf(pct));
+        strlcpy(chip.callsign, src.callsign, sizeof(chip.callsign));
+        break;
+      }
+    }
+  }
+  orcsdr::pocsag::set_watchlist_chips(pocsag_ui_wl_chips, n, ++pocsag_wl_revision);
+}
+
 void push_pocsag_channel_list() {
   size_t order[orcsdr::pocsag::kChannelListCapacity]{};
   size_t ranked_n = 0;
@@ -1533,6 +1556,7 @@ void push_pocsag_channel_list() {
     strlcpy(dst.label, src.label, sizeof(dst.label));
   }
   orcsdr::pocsag::set_channel_list(pocsag_ui_rows, ranked_n, ++pocsag_channels_revision);
+  push_pocsag_watchlist_chips();
 }
 
 // Forward declarations (defined below in main.cpp)
@@ -2715,6 +2739,7 @@ void publish_pocsag_snapshot(uint32_t now) {
   snapshot.scan_pass = pocsag_scan_pass;
   snapshot.verified_count = count_verified_pocsag_channels();
   snapshot.channels_revision = pocsag_channels_revision;
+  snapshot.watchlist_revision = pocsag_wl_revision;
   strlcpy(snapshot.scan_source, pocsag_scan_source_label, sizeof(snapshot.scan_source));
   if (pocsag_save_status_text[0] && static_cast<int32_t>(millis() - pocsag_save_status_until_ms) < 0) {
     strlcpy(snapshot.save_status, pocsag_save_status_text, sizeof(snapshot.save_status));
@@ -17432,6 +17457,11 @@ void handle_sdr_touch(int32_t x, int32_t y) {
         } else {
           push_pocsag_channel_list();
         }
+        pocsag_ui_force_publish.store(true, std::memory_order_release);
+      } else {
+        strlcpy(pocsag_save_status_text, "Watchlist full (8/8 max) - unstar one",
+                sizeof(pocsag_save_status_text));
+        pocsag_save_status_until_ms = millis() + 3000u;
         pocsag_ui_force_publish.store(true, std::memory_order_release);
       }
     } else if (action == orcsdr::pocsag::Action::multipass_toggled) {

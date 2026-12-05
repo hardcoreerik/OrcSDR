@@ -307,21 +307,52 @@ int main() {
     std::snprintf(rows[1].label, sizeof(rows[1].label), "US VHF default");
     set_channel_list(rows, 2, 1);
 
+    WatchlistChip chips[1]{};
+    chips[0].freq_hz = 931137500u;
+    chips[0].tier = 4;
+    chips[0].ratio_pct = 62;
+    std::snprintf(chips[0].callsign, sizeof(chips[0].callsign), "KNKP219");
+    set_watchlist_chips(chips, 1, 1);
+
     Snapshot ch_snap = make(900);
     ch_snap.candidate_count = 2;
     ch_snap.verified_count = 1;
     ch_snap.watchlist_count = 1;
+    ch_snap.watchlist_revision = 1;
     std::snprintf(ch_snap.scan_source, sizeof(ch_snap.scan_source), "Local DB + defaults");
     set_live_snapshot(ch_snap);
     host::now_ms += 1500;
+    host::reset();
     update();
+    CHECK(host::drew("MONITORING LIST (1 / 8 CH)"));
+    CHECK(host::drew("SCAN & MONITOR"));
 
-    // 3-mode switcher on LIVE: 1-CH (852+10, 516+10), WATCH (958+10, 516+10), MULTI (872, 606)
-    CHECK(handle_touch(862, 526) == Action::mode_single_requested);
-    CHECK(handle_touch(968, 526) == Action::mode_watchlist_requested);
+    // Identical watchlist + snapshot revision bump within same second must emit 0 pushes and 0 direct draws
+    ch_snap.revision = 9001;
+    set_live_snapshot(ch_snap);
+    host::now_ms += 100;
+    host::reset();
+    update();
+    CHECK(host::full_clears == 0);
+    CHECK(host::pushes == 0);
+    CHECK(host::direct.empty());
+
+    // 3-mode switcher on LIVE: 1-CH (852+10, 524+16), WATCH (958+10, 524+16), MULTI (872, 606)
+    CHECK(handle_touch(862, 540) == Action::mode_single_requested);
+    CHECK(handle_touch(968, 540) == Action::mode_watchlist_requested);
     CHECK(handle_touch(872, 606) == Action::multipass_toggled);
 
-    // Open CHANNELS & WATCHLIST sub-view via receiver bar CHANNELS button at (884 + 40, 104 + 24 = 128)
+    // Tapping populated watchlist chip 0 at (56, 550) tunes 1-CH to 931.1375 MHz
+    CHECK(handle_touch(56, 550) == Action::tune_requested);
+    CHECK(orcsdr::pocsag::settings().frequency_hz == 931137500u);
+
+    // Tapping EDIT button at (734, 508) opens CHANNELS & WATCHLIST
+    host::reset();
+    CHECK(handle_touch(734, 508) == Action::none);
+    CHECK(host::drew("CHANNELS & WATCHLIST"));
+    CHECK(handle_touch(1172, 180) == Action::none);  // BACK to LIVE
+
+    // Open CHANNELS & WATCHLIST sub-view via receiver bar CHANNELS button at (884 + 40, 108 + 20 = 128)
     host::reset();
     CHECK(handle_touch(924, 128) == Action::none);
     CHECK(host::drew("CHANNELS & WATCHLIST"));

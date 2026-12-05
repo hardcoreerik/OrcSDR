@@ -95,12 +95,21 @@ struct Snapshot {
   uint16_t scan_pass = 0;
   uint16_t verified_count = 0;
   uint32_t channels_revision = 0;
+  uint32_t watchlist_revision = 0;
   char scan_source[36]{};
   char save_status[40]{};
   char db_match[48]{};
 };
 
 constexpr size_t kChannelListCapacity = 64;
+constexpr size_t kWatchlistDisplayCapacity = 8;
+
+struct WatchlistChip {
+  uint32_t freq_hz = 0;
+  uint8_t tier = 0;      // 0=unknown, 1=quiet, 2=rf, 3=sync, 4=pocsag
+  uint8_t ratio_pct = 0;
+  char callsign[12]{};
+};
 
 struct ChannelRow {
   uint32_t freq_hz = 0;
@@ -141,6 +150,7 @@ void update();
 uint32_t publish_interval_ms();
 void set_live_snapshot(const Snapshot& snapshot);
 void set_channel_list(const ChannelRow* rows, size_t count, uint32_t revision);
+void set_watchlist_chips(const WatchlistChip* chips, size_t count, uint32_t revision);
 Action handle_touch(int32_t x, int32_t y);
 const Settings& settings();
 uint8_t selected_scope();
