@@ -292,6 +292,12 @@ reception, and it does not show there is none.
 A receive-only soak of `metadata=1 grace=0 bytes=4096 count=4` (no early cancel) also lost the Tab5 once, after about
 six minutes. No new core dump was written, so its cause is unknown.
 
+The same soak of `metadata=1 grace=0 bytes=8192 count=4` ran 1,743 visits at about 411 ms each with no restart, but the
+dongle dropped off USB about eleven minutes into the twelve (bulk transfers failed, `Enqueue URB error:
+ESP_ERR_INVALID_STATE`, `usb disconnected`) and had not come back several minutes later. The soak script counted
+restarts only, so its result line reports a clean run; it was not one. Whether the setting, the dongle or the cabling
+caused the drop is not known. The faster-setting control and the second 4 KB soak were not run.
+
 ## Firmware identity
 
 The image on the COM17 Tab5 at the end of this work: `orcsdr_tab5.bin`, 6,094,192 bytes, SHA-256
