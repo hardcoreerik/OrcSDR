@@ -1,0 +1,42 @@
+name: RF Database tests
+
+on:
+  pull_request:
+    paths:
+      - "apps/orcsdr-tab5/core/rf_database.*"
+      - "apps/orcsdr-tab5/core/rf_autopop.*"
+      - "apps/orcsdr-tab5/main/orcsdr_us_fcc.ordb.z"
+      - "apps/orcsdr-tab5/ui/p25_config.*"
+      - "apps/orcsdr-tab5/ui/location_store.*"
+      - "tests/rf_database_tests.cpp"
+      - "tests/wizard_autopop_tests.cpp"
+      - "tests/test_firmware_db_privacy.py"
+      - "tools/fcc_database/**"
+      - "tools/test-rf-database.sh"
+      - ".github/workflows/rf-database-tests.yml"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rf-database-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rf-database-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install 32-bit multilib toolchain for ESP32-P4 size_t overflow tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-multilib
+      - name: Run RF database, privacy, autopop, and 32-bit overflow tests
+        env:
+          RF_DB_REQUIRE_M32: "1"
+        run: bash tools/test-rf-database.sh

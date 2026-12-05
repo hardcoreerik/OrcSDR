@@ -4,6 +4,7 @@
 
 #include "clock_settings.hpp"
 #include "dashboard_audio_control.hpp"
+#include "rf_database.hpp"
 #include "text_editor.hpp"
 
 #include <M5Unified.h>
@@ -91,6 +92,16 @@ void button(const char* label, int x, int y, int w, int h, uint16_t fill) {
   M5.Display.setTextDatum(middle_center);
   const uint8_t size = label && std::strlen(label) * 18 <= static_cast<size_t>(w - 16) ? 3 : 2;
   M5.Display.setTextSize(size);
+  M5.Display.setTextColor(TFT_WHITE, fill);
+  M5.Display.drawString(label, x + w / 2, y + h / 2);
+}
+
+void sized_button(const char* label, int x, int y, int w, int h, uint16_t fill, uint8_t text_size) {
+  orcsdr::focus_nav::note(x, y, w, h);
+  M5.Display.fillRoundRect(x, y, w, h, 8, fill);
+  M5.Display.drawRoundRect(x, y, w, h, 8, TFT_LIGHTGREY);
+  M5.Display.setTextDatum(middle_center);
+  M5.Display.setTextSize(text_size);
   M5.Display.setTextColor(TFT_WHITE, fill);
   M5.Display.drawString(label, x + w / 2, y + h / 2);
 }
@@ -267,6 +278,117 @@ void draw_firmware_updates() {
   }
 }
 
+static uint8_t g_area_edit = 0;  // 0=none, 1=state, 2=county
+static int g_area_page = 0;
+static uint8_t g_area_pick_state = 0;
+static char g_area_pick_abbr[3]{};
+
+bool location_has_unapplied_lookup() {
+  return g_state.ip_location_ready &&
+         (!g_state.location_configured ||
+          g_state.latitude_e7 != g_state.ip_latitude_e7 ||
+          g_state.longitude_e7 != g_state.ip_longitude_e7);
+}
+
+void draw_area_editor() {
+  M5.Display.fillRect(kRailW, kHeaderH, 1280 - kRailW, 720 - kHeaderH, kBg);
+  static EXT_RAM_BSS_ATTR rf_db::StateInfo states[64];
+  static EXT_RAM_BSS_ATTR rf_db::CountyInfo counties[260];
+  if (g_area_edit == 1) {
+    const size_t total = rf_db::list_states(states, 64);
+    const int pages = std::max(1, static_cast<int>((total + 7) / 8));
+    g_area_page = std::clamp(g_area_page, 0, pages - 1);
+    text("PICK US STATE / TERRITORY", 330, 112, kBlue, 3);
+    for (int r = 0; r < 8; ++r) {
+      const size_t idx = static_cast<size_t>(g_area_page) * 8 + static_cast<size_t>(r);
+      if (idx >= total) break;
+      const int bx = (r % 2 == 0) ? 330 : 784;
+      const int by = 175 + (r / 2) * 90;
+      char lbl[36];
+      snprintf(lbl, sizeof(lbl), "%s - %.24s", states[idx].abbr, states[idx].name);
+      button(lbl, bx, by, 434, 74, TFT_NAVY);
+    }
+    button("PREV", 330, 560, 180, 58, TFT_DARKGREY);
+    button("NEXT", 528, 560, 180, 58, TFT_DARKGREY);
+    button("OUTSIDE US / OFF", 722, 560, 264, 58, TFT_DARKGREY);
+    button("CANCEL", 1000, 560, 218, 58, TFT_MAROON);
+  } else {
+    const size_t total = rf_db::list_counties(g_area_pick_state, counties, 260);
+    const int pages = std::max(1, static_cast<int>((total + 7) / 8));
+    g_area_page = std::clamp(g_area_page, 0, pages - 1);
+    char hdr[48];
+    snprintf(hdr, sizeof(hdr), "PICK COUNTY IN %s", g_area_pick_abbr[0] ? g_area_pick_abbr : "US");
+    text(hdr, 330, 112, kBlue, 3);
+    for (int r = 0; r < 8; ++r) {
+      const size_t idx = static_cast<size_t>(g_area_page) * 8 + static_cast<size_t>(r);
+      if (idx >= total) break;
+      const int bx = (r % 2 == 0) ? 330 : 784;
+      const int by = 175 + (r / 2) * 90;
+      button(counties[idx].name, bx, by, 434, 74, TFT_NAVY);
+    }
+    button("PREV", 330, 560, 160, 58, TFT_DARKGREY);
+    button("NEXT", 504, 560, 160, 58, TFT_DARKGREY);
+    button("WHOLE STATE", 680, 560, 260, 58, TFT_DARKGREEN);
+    button("CANCEL", 960, 560, 258, 58, TFT_MAROON);
+  }
+}
+
+void draw_location();
+
+Action handle_area_editor(int x, int y) {
+  static EXT_RAM_BSS_ATTR rf_db::StateInfo states[64];
+  static EXT_RAM_BSS_ATTR rf_db::CountyInfo counties[260];
+  if (g_area_edit == 1) {
+    const size_t total = rf_db::list_states(states, 64);
+    const int pages = std::max(1, static_cast<int>((total + 7) / 8));
+    if (hit(x, y, 1000, 560, 218, 58)) { g_area_edit = 0; draw_location(); return {}; }
+    if (hit(x, y, 722, 560, 264, 58)) {
+      g_area_edit = 0;
+      draw_location();
+      return {ActionKind::location_area_changed, 0, 0u};
+    }
+    if (hit(x, y, 330, 560, 180, 58) && g_area_page > 0) { --g_area_page; draw_area_editor(); return {}; }
+    if (hit(x, y, 528, 560, 180, 58) && g_area_page + 1 < pages) { ++g_area_page; draw_area_editor(); return {}; }
+    for (int r = 0; r < 8; ++r) {
+      const size_t idx = static_cast<size_t>(g_area_page) * 8 + static_cast<size_t>(r);
+      if (idx >= total) break;
+      const int bx = (r % 2 == 0) ? 330 : 784;
+      const int by = 175 + (r / 2) * 90;
+      if (hit(x, y, bx, by, 434, 74)) {
+        g_area_pick_state = states[idx].state_fips;
+        strlcpy(g_area_pick_abbr, states[idx].abbr, sizeof(g_area_pick_abbr));
+        g_area_page = 0;
+        g_area_edit = 2;
+        draw_area_editor();
+        return {};
+      }
+    }
+    return {};
+  }
+  const size_t total = rf_db::list_counties(g_area_pick_state, counties, 260);
+  const int pages = std::max(1, static_cast<int>((total + 7) / 8));
+  if (hit(x, y, 960, 560, 258, 58)) { g_area_edit = 0; draw_location(); return {}; }
+  if (hit(x, y, 330, 560, 160, 58) && g_area_page > 0) { --g_area_page; draw_area_editor(); return {}; }
+  if (hit(x, y, 504, 560, 160, 58) && g_area_page + 1 < pages) { ++g_area_page; draw_area_editor(); return {}; }
+  if (hit(x, y, 680, 560, 260, 58)) {
+    g_area_edit = 0;
+    draw_location();
+    return {ActionKind::location_area_changed, static_cast<int32_t>(g_area_pick_state), 0u};
+  }
+  for (int r = 0; r < 8; ++r) {
+    const size_t idx = static_cast<size_t>(g_area_page) * 8 + static_cast<size_t>(r);
+    if (idx >= total) break;
+    const int bx = (r % 2 == 0) ? 330 : 784;
+    const int by = 175 + (r / 2) * 90;
+    if (hit(x, y, bx, by, 434, 74)) {
+      g_area_edit = 0;
+      draw_location();
+      return {ActionKind::location_area_changed, static_cast<int32_t>(g_area_pick_state), counties[idx].county_fips};
+    }
+  }
+  return {};
+}
+
 void draw_location() {
   text("RECEIVER LOCATION", 330, 115, kBlue, 3);
   char value[48];
@@ -274,16 +396,16 @@ void draw_location() {
   // location; never substitute the independently selected map-pack identity.
   value_row("LOCATION", !g_state.location_configured ? "NOT SET" :
             g_state.location_label[0] ? g_state.location_label : "SAVED LOCATION",
-            165);
+            154);
   snprintf(value, sizeof(value), g_state.location_configured ? "%.7f" : "NOT SET",
            g_state.latitude_e7 / 10000000.0);
-  text("RECEIVER LATITUDE", 330, 230, kMuted, 2);
-  button(value, 820, 204, 398, 54, TFT_NAVY);
+  text("RECEIVER LATITUDE", 330, 209, kMuted, 2);
+  button(value, 820, 192, 398, 50, TFT_NAVY);
   snprintf(value, sizeof(value), g_state.location_configured ? "%.7f" : "NOT SET",
            g_state.longitude_e7 / 10000000.0);
-  text("RECEIVER LONGITUDE", 330, 300, kMuted, 2);
-  button(value, 820, 274, 398, 54, TFT_NAVY);
-  button("CHOOSE LOCATION ON MAP",330,350,888,68,TFT_DARKGREEN);
+  text("RECEIVER LONGITUDE", 330, 271, kMuted, 2);
+  button(value, 820, 254, 398, 50, TFT_NAVY);
+  button("CHOOSE LOCATION ON MAP",330,336,888,58,TFT_DARKGREEN);
   // Stored identities can be full manifest paths. Keep the 24 px display value
   // inside the content column without altering the selected pack identity.
   char pack_summary[43];
@@ -294,16 +416,30 @@ void draw_location() {
     std::memcpy(pack_summary,pack,prefix);
     std::memcpy(pack_summary+prefix,"...",4);
   } else std::snprintf(pack_summary,sizeof(pack_summary),"%s",pack);
-  value_row("MAP PACK", pack_summary, 445);
-  value_row("RF GAIN", "AUTO (READ ONLY)", 495, kMuted);
-  text("INTERNET LOCATION LOOKUP", 330, 550, kBlue, 2);
-  button(g_state.ip_location_busy ? "LOOKING UP..." : "ZIP / ADDRESS", 330, 575, 250, 46,
-         g_state.ip_location_busy ? TFT_DARKGREY : TFT_DARKCYAN);
-  button("IP AREA", 600, 575, 180, 46,
-         g_state.ip_location_busy ? TFT_DARKGREY : TFT_NAVY);
-  if (g_state.ip_location_ready) button("USE RESULT", 800, 575, 240, 46, TFT_DARKGREEN);
-  if (g_state.ip_location_message[0]) text(g_state.ip_location_message, 330, 645, kMuted, 2, middle_left);
-  text("Address search data (c) OpenStreetMap contributors", 330, 682, kMuted, 1);
+  value_row("MAP PACK", pack_summary, 418);
+  value_row("DATABASE AREA", g_state.area_label[0] ? g_state.area_label : "NOT SET", 456,
+            g_state.area_label[0] ? TFT_WHITE : TFT_ORANGE);
+  sized_button(g_state.ip_location_busy ? "LOOKING UP..." : "ZIP / ADDRESS",
+               330, 496, 286, 50, g_state.ip_location_busy ? TFT_DARKGREY : TFT_DARKCYAN, 2);
+  sized_button("IP LOCATION", 631, 496, 286, 50,
+               g_state.ip_location_busy ? TFT_DARKGREY : TFT_NAVY, 2);
+  sized_button("PICK US AREA", 932, 496, 286, 50, TFT_DARKCYAN, 2);
+  if (location_has_unapplied_lookup()) {
+    char apply_lbl[48];
+    if (g_state.ip_location_label[0])
+      snprintf(apply_lbl, sizeof(apply_lbl), "APPLY: %.34s", g_state.ip_location_label);
+    else
+      snprintf(apply_lbl, sizeof(apply_lbl), "APPLY LOOKUP RESULT");
+    sized_button(apply_lbl, 330, 560, 888, 46, TFT_DARKGREEN, 2);
+  } else if (g_state.ip_location_busy && g_state.ip_location_message[0]) {
+    text(g_state.ip_location_message, 330, 582, kBlue, 2, middle_left);
+  } else if (g_state.db_status[0]) {
+    text(g_state.db_status, 330, 582, kGreen, 2, middle_left);
+  } else if (g_state.ip_location_message[0]) {
+    text(g_state.ip_location_message, 330, 582, kMuted, 2, middle_left);
+  }
+  text("Address search data (c) OpenStreetMap contributors", 330, 646, kMuted, 2);
+  text("RF DB: FCC ULS/LMS (Public Domain, 17 USC 105) | US Census 2020", 330, 678, kMuted, 2);
 }
 
 void draw_data_maps() {
@@ -599,7 +735,9 @@ void draw_system() {
   }
   text(g_state.rtc_valid ? "The hardware clock holds UTC; the time zone is only an offset."
                          : "Tap SET CLOCK, or USB: python tools/sync_tab5_rtc.py COMx",
-       330, 660, g_state.rtc_valid ? TFT_LIGHTGREY : TFT_ORANGE, 2);
+       330, 654, g_state.rtc_valid ? TFT_LIGHTGREY : TFT_ORANGE, 2);
+  text("RF DB: FCC ULS/LMS (Public Domain, 17 USC 105) | US Census 2020",
+       330, 686, kMuted, 2);
 }
 
 void draw_content();
@@ -1042,7 +1180,11 @@ void update(const State& state_value) {
        g_state.ip_latitude_e7 != state_value.ip_latitude_e7 ||
        g_state.ip_longitude_e7 != state_value.ip_longitude_e7 ||
        strcmp(g_state.ip_location_label, state_value.ip_location_label) != 0 ||
-       strcmp(g_state.ip_location_message, state_value.ip_location_message) != 0);
+       strcmp(g_state.ip_location_message, state_value.ip_location_message) != 0 ||
+       g_state.area_state_fips != state_value.area_state_fips ||
+       g_state.area_county_fips != state_value.area_county_fips ||
+       strcmp(g_state.area_label, state_value.area_label) != 0 ||
+       strcmp(g_state.db_status, state_value.db_status) != 0);
   const bool companion_changed = g_section == Section::companion &&
       (g_state.web_console_enabled != state_value.web_console_enabled ||
        g_state.web_console_listening != state_value.web_console_listening ||
@@ -1135,6 +1277,11 @@ Action handle_touch(int32_t x, int32_t y) {
     return action;
   }
   if (g_edit != EditField::none) return handle_keypad(x, y);
+  if (g_area_edit != 0) {
+    if (hit(x, y, 720, 13, 126, 46)) { g_area_edit = 0; g_active = false; return {ActionKind::close, 0}; }
+    if (x < kRailW && y >= kRailY) { g_area_edit = 0; }
+    else return handle_area_editor(x, y);
+  }
   if (g_clock_edit) {
     if (hit(x, y, 720, 13, 126, 46)) {   // CLOSE
       g_clock_edit = false;
@@ -1243,19 +1390,25 @@ Action handle_touch(int32_t x, int32_t y) {
       return {};
     }
   } else if (g_section == Section::location_adsb) {
-    if(hit(x,y,330,350,888,68))return {ActionKind::open_location_picker,0};
-    if (hit(x, y, 820, 204, 398, 54)) { start_edit(EditField::latitude); draw_keypad(); }
-    else if (hit(x, y, 820, 274, 398, 54)) { start_edit(EditField::longitude); draw_keypad(); }
-    if (hit(x, y, 330, 575, 250, 46) && !g_state.ip_location_busy) {
+    if(hit(x,y,330,336,888,58))return {ActionKind::open_location_picker,0};
+    if (hit(x, y, 820, 192, 398, 50)) { start_edit(EditField::latitude); draw_keypad(); }
+    else if (hit(x, y, 820, 254, 398, 50)) { start_edit(EditField::longitude); draw_keypad(); }
+    if (hit(x, y, 330, 496, 286, 50) && !g_state.ip_location_busy) {
       g_location_edit = true;
       text_editor::begin("ZIP CODE OR ADDRESS", g_location_query,
                          sizeof(g_location_query) - 1, false, "LOOK UP");
       text_editor::draw();
       return {};
     }
-    if (hit(x, y, 600, 575, 180, 46) && !g_state.ip_location_busy)
+    if (hit(x, y, 631, 496, 286, 50) && !g_state.ip_location_busy)
       return {ActionKind::location_ip_lookup, 0};
-    if (g_state.ip_location_ready && hit(x, y, 800, 575, 240, 46)) {
+    if (hit(x, y, 932, 496, 286, 50)) {
+      g_area_page = 0;
+      g_area_edit = 1;
+      draw_area_editor();
+      return {};
+    }
+    if (location_has_unapplied_lookup() && hit(x, y, 330, 560, 888, 46)) {
       g_state.latitude_e7 = g_state.ip_latitude_e7; g_state.longitude_e7 = g_state.ip_longitude_e7;
       strlcpy(g_state.location_label, g_state.ip_location_label, sizeof(g_state.location_label));
       g_state.location_configured = true; g_latitude_set = g_longitude_set = true;

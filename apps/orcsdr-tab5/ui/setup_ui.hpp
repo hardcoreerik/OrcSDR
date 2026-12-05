@@ -13,6 +13,10 @@ struct Snapshot {
   bool lookup_busy=false,lookup_ready=false;
   int32_t lookup_latitude_e7=0,lookup_longitude_e7=0;
   char lookup_label[40]{},lookup_message[80]{};
+  uint8_t state_fips=0;
+  uint32_t county_fips=0;
+  char area_label[40]{};
+  char autopop_status[64]{};
 };
 struct Hooks {
   void (*snapshot)(Snapshot*)=nullptr;
@@ -20,6 +24,8 @@ struct Hooks {
   bool (*connect)(const char*,const char*)=nullptr;
   bool (*lookup)(const char*)=nullptr; // nullptr requests approximate network area
   bool (*save)(int32_t,int32_t)=nullptr;
+  bool (*save_area)(uint8_t state_fips,uint32_t county_fips,const char* area_label)=nullptr;
+  bool (*autopopulate)(bool overwrite_confirmed,char* summary,size_t summary_size)=nullptr;
 };
 enum class Page {network,location};
 enum class Result {none,redraw,picker};

@@ -46,6 +46,7 @@ struct Snapshot {
   char radio_text[65]{};
   char pi_code[5]{};
   char program_type[17]{};
+  char db_match[48]{};
   char last_error[32]{};
 };
 
