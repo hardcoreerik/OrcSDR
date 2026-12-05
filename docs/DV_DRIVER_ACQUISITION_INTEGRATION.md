@@ -301,9 +301,25 @@ ESP_ERR_INVALID_STATE`, `usb disconnected`) and had not come back several minute
 restarts only, so its result line reports a clean run; it was not one. Whether the setting, the dongle or the cabling
 caused the drop is not known. The faster-setting control and the second 4 KB soak were not run.
 
+## Crash investigation (2026-12-05)
+
+Receive-only soaks with the faster setting reproduced the same assert twice more, with temporary diagnostics in the
+generated USB override. Panic output does not reach the Tab5's USB serial port, so the data came from the core dump: the
+channel interrupt decoded as a normal completion (no halt requested), the channel was already disabled, and its
+descriptor was still marked active, that is, never run. A late channel-disable left over from the previous retune's halt
+would explain this; it is not proven.
+
+An experimental change to OrcSDR's USB patch (not committed) restarts that descriptor instead of asserting and counts
+the restarts (`RTL_DV_ACQ_USB bulk_restarts`). One soak: two restarts counted, no panic, but after 1,222 visits (about
+6.5 minutes) the stream stopped and the Digital Voice screen showed a receiver problem; the driver logged nothing between
+the last applied retune and the stop. A new stream then failed with bulk transfer errors and the dongle disconnected
+25 seconds later. The restarts were not timestamped, so whether they caused the stop is not known. The change is
+therefore not shown to fix anything, and the faster setting stays off.
+
 ## Firmware identity
 
-The image on the COM17 Tab5 at the end of this work: `orcsdr_tab5.bin`, 6,094,192 bytes, SHA-256
+The COM17 Tab5 now runs a build with the experimental USB change above (`orcsdr_tab5.bin` SHA-256 `9E0CA5D451116F01...`),
+on the default acquisition setting. The image described below was the one on the unit before the crash investigation: `orcsdr_tab5.bin`, 6,094,192 bytes, SHA-256
 `7D2C5397491450085251296B18604D882CA3F4BE3D2B19873DB920CA421B8B05` (ELF
 `500866126E23525F1C3FE6649CED983FE46EBD26C38F7B680D515EB3E25D158A`), built with
 `apps/orcsdr-tab5/tools/build-tab5-idf.ps1` from this tree (before it was committed) with the driver at `ba20ba3`.
