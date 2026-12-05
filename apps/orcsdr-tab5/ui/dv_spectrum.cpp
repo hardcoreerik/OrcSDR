@@ -73,7 +73,7 @@ void observer(const rf_analysis::Snapshot& s, const uint8_t*, size_t) {
 
 void configure(uint32_t channel_hz) {
   rf_analysis::Config c{};
-  c.center_hz = channel_hz > static_cast<uint32_t>(dv_radio::kChannelOffsetHz) ? channel_hz - dv_radio::kChannelOffsetHz : channel_hz;
+  c.center_hz = static_cast<uint32_t>(static_cast<int64_t>(channel_hz) - dv_radio::channel_offset_hz());
   c.span_hz = dv_radio::kStreamRate;
   c.sample_rate_sps = dv_radio::kStreamRate;
   c.fft_size = 512;                    // 512 points: 2.1 ms of IQ, RBW about 700 Hz, half the work of 1024 on a core the decoder front end shares

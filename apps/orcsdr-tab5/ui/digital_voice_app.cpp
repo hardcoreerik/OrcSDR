@@ -32,6 +32,7 @@
 #include "dv_voice_service.hpp"
 #include "dv_settle_probe.hpp"
 #include "dv_window_probe.hpp"
+#include "dv_window_reuse.hpp"
 #include "screen_controller.hpp"
 
 namespace orcsdr::digital_voice_app {
@@ -140,6 +141,7 @@ struct State {
   bool visit_sync_logged = false, visit_counted = false;
   uint32_t base_dmr = 0, base_n48 = 0, base_n96 = 0;      // decoder counters when the current channel visit began
   uint8_t mask_override = 0;                   // RTL_DV MASK: forces one mask on every channel
+  bool window_reuse = false;                   // RTL_DV REUSE: range sweeps select captured channels without a retune
   dv::AutoRotation rotation;                   // which decoder set an AUTO channel is on
   dv_p25_follow::Follower p25f;                // P25 trunk following (control channel -> grant's voice channel -> back)
   bool rot_pinned = false;                     // true while on a P25 control channel: the decoder rotation stays on P25 so sync is not reset every 300 ms
@@ -1731,8 +1733,9 @@ void run_scanner(State& st) {
   const dv::ScanStep step = st.scanner.service(now(), in);
   if (step.tune) {
     if (st.disc_phase == 2 && st.last_disc_hz != 0) note_disc_leave(st, st.last_disc_hz, st.visit_had_dv);
-    const bool ok = dv_radio::tune_channel(step.tune_hz);
-    st.scanner.retune_result(ok, now());
+    const bool sweep = st.window_reuse && !st.disc_running && !st.cap_phase && cur_ss.kind == dv::PlanKind::range;
+    const bool ok = dv_radio::tune_channel(step.tune_hz, sweep ? cur_ss.range_step_hz : 0u);
+    st.scanner.retune_result(ok, now(), ok && dv_radio::last_tune_reused());
     if (ok) {
       clear_call(st);                // new channel visit: nothing from the previous channel carries over
       st.visit_had_dv = false;
@@ -2558,6 +2561,7 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
 #if defined(ESP_PLATFORM)
   if (std::strncmp(arg, "PROBE ", 6) == 0) { if (probe_command(arg + 6, write_line)) return true; }
 #endif
+  if (std::strncmp(arg, "REUSE", 5) == 0) { dv_reuse::command(arg + 5, st.window_reuse, dv_radio::window_moves(), write_line); return true; }
   if (std::strncmp(arg, "WINDOW", 6) == 0) { dv_window_probe::command(arg + 6, write_line); return true; }   // dev measurement
   if (std::strncmp(arg, "SETTLE", 6) == 0) { dv_settle_probe::command(arg + 6, write_line); return true; }   // dev measurement
   if (std::strncmp(arg, "LOG", 3) == 0) {                  // data log: RTL_DV LOG ON | OFF | STATUS

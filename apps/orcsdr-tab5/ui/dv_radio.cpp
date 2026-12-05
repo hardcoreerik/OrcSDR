@@ -16,6 +16,7 @@
 #include "dv_settle.hpp"
 #include "dv_settle_probe.hpp"
 #include "dv_window_probe.hpp"
+#include "dv_window_reuse.hpp"
 #include "dv_ysf.hpp"
 #if ORCSDR_NXDN_BENCH_VOICE
 #include "voice_gate.hpp"
@@ -108,6 +109,9 @@ std::atomic<bool> g_running{false}, g_in_offer{false}, g_apply_pending{false};
 std::atomic<uint8_t> g_mask{kMaskAuto};
 std::atomic<uint32_t> g_channel_hz{0}, g_epoch{0}, g_settle_until{0}, g_last_block_ms{0};
 std::atomic<uint32_t> g_tune_ms{0}, g_seen_block_ms{0};   // the last tune request; the last live block, used or not
+std::atomic<int32_t> g_offset_hz{kChannelOffsetHz};       // where the wanted channel sits above the tuned centre
+std::atomic<uint32_t> g_centre_hz{0}, g_window_moves{0};  // the centre last accepted (0 = unknown); channel changes without a retune
+bool g_last_reused = false;                                // UI task only
 std::atomic<uint32_t> g_blocks{0}, g_wrong_rate{0}, g_settle_skipped{0}, g_gaps{0}, g_loss_events{0};
 std::atomic<uint32_t> g_events{0}, g_dropped{0}, g_seq{0};
 std::atomic<uint32_t> g_max_us{0}, g_level_milli{0}, g_level_micro{0};
@@ -400,6 +404,10 @@ void publish_diag(const SignalDiag& d) {
 }
 
 void reset_channelizer() { g_state->channelizer.reset(); }
+void apply_channel_offset() {   // DSP task: take up the offset of the channel now asked for, only if it changed
+  const int32_t want = g_offset_hz.load(std::memory_order_acquire);
+  if (g_state->channelizer.offset_hz() != want) g_state->channelizer.set_offset(want);
+}
 void reset_decoders() {
 #if ORCSDR_NXDN_BENCH_VOICE
   g_state->dec->voice_gate.reset();
@@ -762,6 +770,8 @@ bool start() {
   g_listen_tune = g_listen_ms = 0; g_listen_pairs = 0;
   g_stream_seq = 0;
   g_verified_at = 0; g_identity_at = 0; g_voice_at = 0; g_candidate_tune = 0;
+  g_offset_hz = kChannelOffsetHz;
+  g_state->channelizer.set_offset(kChannelOffsetHz);
   reset_channelizer();
   reset_decoders();
   g_ring_w = g_ring_r = 0; g_reset_gen = g_reset_pos = 0; g_ring_drops = g_ring_fill_max = 0; g_worker_busy_us = 0;
@@ -778,7 +788,7 @@ bool start() {
   g_smp_dmr = g_smp_n48 = g_smp_n96 = g_us_p25 = g_smp_p25 = g_us_ysf = g_smp_ysf = g_us_dstar = g_smp_dstar = 0;
   g_dmr_acq = g_dmr_id = g_dmr_ev = 0;
   g_n48_frames = g_n48_valid = g_n96_frames = g_n96_valid = 0;
-  g_replay = false; g_channel_hz = 0; g_epoch = 0; g_settle_until = 0; g_last_block_ms = 0; g_tune_ms = 0; g_seen_block_ms = 0;
+  g_replay = false; g_channel_hz = 0; g_centre_hz = 0; g_window_moves = 0; g_last_reused = false; g_epoch = 0; g_settle_until = 0; g_last_block_ms = 0; g_tune_ms = 0; g_seen_block_ms = 0;
   g_baseline_acq = g_baseline_n48 = g_baseline_n96 = 0;
   g_last_lost = g_hooks.lost_samples ? g_hooks.lost_samples() : 0;
   g_tune_calls = g_tune_refused = 0;
@@ -826,6 +836,9 @@ void stop() {
 }
 
 bool running() { return g_running.load(std::memory_order_acquire); }
+bool last_tune_reused() { return g_last_reused; }
+int32_t channel_offset_hz() { return g_offset_hz.load(std::memory_order_acquire); }
+uint32_t window_moves() { return g_window_moves.load(std::memory_order_relaxed); }
 void request_decoder_reset() {
   if (!g_state) return;
 #if ORCSDR_NXDN_BENCH_VOICE
@@ -855,17 +868,38 @@ P25Stats dstar_stats_time() { return {g_us_dstar.load(std::memory_order_relaxed)
 P25Stats ysf_stats_time() { return {g_us_ysf.load(std::memory_order_relaxed), g_smp_ysf.load(std::memory_order_relaxed)}; }
 P25Stats p25_stats() { return {g_us_p25.load(std::memory_order_relaxed), g_smp_p25.load(std::memory_order_relaxed)}; }
 
-bool tune_channel(uint32_t channel_hz) {
+bool tune_channel(uint32_t channel_hz, uint32_t window_step_hz) {
+  g_last_reused = false;
   if (!g_running.load() || !g_state || !g_hooks.tune || channel_hz <= static_cast<uint32_t>(kChannelOffsetHz)) return false;
+  // IQ recordings and replays assume the channel 60 kHz above the centre: while recording is on, every channel is retuned.
+  const bool window = window_step_hz != 0 && !g_replay.load() && !g_iq.enabled();
+  if (window && dv_reuse::fits(g_centre_hz.load(), channel_hz)) {
+    // Already inside the captured window: move the channelizer only. The settle gate is left alone, so a hardware retune
+    // that has not landed yet is still waited for.
+    g_tune_gen.fetch_add(1, std::memory_order_acq_rel);
+    g_channel_hz.store(channel_hz, std::memory_order_relaxed);
+    g_offset_hz.store(static_cast<int32_t>(channel_hz - g_centre_hz.load()), std::memory_order_relaxed);
+    g_epoch.fetch_add(1, std::memory_order_relaxed);
+    g_apply_pending.store(true, std::memory_order_release);
+    g_tune_gen.fetch_add(1, std::memory_order_acq_rel);
+    g_window_moves.fetch_add(1, std::memory_order_relaxed);
+    g_last_reused = true;
+    return true;
+  }
+  const uint32_t centre = window ? dv_reuse::centre_above(channel_hz, window_step_hz)
+                                 : channel_hz - static_cast<uint32_t>(kChannelOffsetHz);
   ++g_tune_calls;
-  const bool ok = g_hooks.tune(channel_hz - static_cast<uint32_t>(kChannelOffsetHz), kStreamRate);
+  const bool ok = g_hooks.tune(centre, kStreamRate);
   if (!ok) {
+    g_centre_hz = 0;
     ++g_tune_refused;
     return false;
   }
   g_owns_rate = true;
   g_tune_gen.fetch_add(1, std::memory_order_acq_rel);   // first: from here on, results of the old channel are stale
   g_channel_hz.store(channel_hz, std::memory_order_relaxed);
+  g_centre_hz.store(centre, std::memory_order_relaxed);
+  g_offset_hz.store(static_cast<int32_t>(channel_hz - centre), std::memory_order_relaxed);
   const uint32_t asked = now();
   g_tune_ms.store(asked, std::memory_order_release);
   g_settle_until.store(asked + dv_settle::kFixedMs, std::memory_order_release);   // at the latest: the end of the retune's pause opens it sooner
@@ -1000,6 +1034,7 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
     }
   };
   if (reset || gap) {
+    apply_channel_offset();
     reset_channelizer();
     if (!g_apply_pending.load()) g_epoch.fetch_add(1, std::memory_order_relaxed);
     g_stream_seq.fetch_add(1, std::memory_order_acq_rel);
@@ -1061,7 +1096,7 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
   g_level_milli.store(static_cast<uint32_t>(level * 1000.0f), std::memory_order_relaxed);
   g_level_micro.store(static_cast<uint32_t>(level * 1000000.0f), std::memory_order_relaxed);   // empty channels read 1 or 2 in thousandths
   g_level_tune.store(g_stream_tune.load(std::memory_order_relaxed), std::memory_order_release);   // after the level it describes
-  dv_window_probe::offer(cu8, bytes, g_stream_tune.load(std::memory_order_relaxed), channel_hz, level, kChannelOffsetHz);   // dev measurement, off unless asked
+  dv_window_probe::offer(cu8, bytes, g_stream_tune.load(std::memory_order_relaxed), channel_hz, level, g_offset_hz.load(std::memory_order_relaxed));   // dev measurement, off unless asked
   if (!worker && (t - st.last_stats_ms >= kStatsPeriodMs ||
                   (st.dmr_sym_total != st.dmr_sym_published && st.dmr_sym_count >= 16u &&
                    (t - st.last_stats_ms >= 50u || st.dmr_sym_published == 0u)))) {
@@ -1082,6 +1117,7 @@ bool begin_replay(uint32_t channel_hz) {
   if (!g_running.load() || !g_state || channel_hz == 0) return false;
   g_replay.store(true, std::memory_order_release);
   g_tune_gen.fetch_add(1, std::memory_order_acq_rel);
+  g_centre_hz = 0; g_offset_hz = kChannelOffsetHz; g_last_reused = false;   // recordings have the channel at +60 kHz
   g_channel_hz.store(channel_hz, std::memory_order_relaxed);
   g_settle_until.store(now(), std::memory_order_release);           // a file has no settle time
   g_epoch.fetch_add(1, std::memory_order_relaxed);

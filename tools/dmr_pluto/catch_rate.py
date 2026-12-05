@@ -8,6 +8,7 @@ shuffled. The Tab5 is only asked for status while a call is on the air; its scan
   python catch_rate.py --port COM17 --key <ui key file> --trials 30 --atten-db 60 --physical-pad-db 30 \
       --wiring "TX1 -> 30 dB pad -> cable -> RTL-SDR on the Tab5" --yes-conducted-no-antenna --out catch.jsonl
 """
+import collections
 import argparse, json, math, random, re, sys, threading, time
 from pathlib import Path
 
@@ -50,6 +51,7 @@ class Poller(threading.Thread):
     def __init__(self, tab):
         super().__init__(daemon=True)
         self.tab, self.samples, self.stop, self.error = tab, [], threading.Event(), None
+        self.recent = collections.deque(maxlen=12)       # the last serial lines, for when no status comes
 
     def run(self):
         try:
@@ -60,6 +62,8 @@ class Poller(threading.Thread):
                 ui = status = None
                 while time.monotonic() - asked < 1.5 and not (ui and status):
                     line = self.tab.serial.readline().decode("utf-8", "replace").strip()
+                    if line:
+                        self.recent.append(line[:200])
                     if line.startswith("RTL_DV_UI "):
                         ui = kv(line)
                     elif line.startswith("RTL_DV_STATUS "):
@@ -81,7 +85,7 @@ class Poller(threading.Thread):
                 if s["t"] >= t:
                     return s
             time.sleep(0.1)
-        raise RuntimeError("no complete status from the Tab5")
+        raise RuntimeError("no complete status from the Tab5; last serial lines: " + " | ".join(self.recent))
 
 
 def command(tab, cmd, window=1.5):

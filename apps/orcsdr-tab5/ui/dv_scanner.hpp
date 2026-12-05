@@ -130,7 +130,9 @@ class Scanner {
   void set_control_hold_max_ms(uint32_t ms) noexcept { config_.control_hold_max_ms = ms < 1000 ? 1000 : ms > 60000 ? 60000 : ms; }
   uint32_t control_hold_max_ms() const noexcept { return config_.control_hold_max_ms; }
   void skip(uint32_t now_ms) noexcept;      // go to the next channel now (any active state)
-  void retune_result(bool accepted, uint32_t now_ms) noexcept;   // the answer to the last ScanStep::tune
+  // The answer to the last ScanStep::tune. in_window: the receiver did not retune (the channel was already captured), so
+  // there is nothing to settle and listening starts at once.
+  void retune_result(bool accepted, uint32_t now_ms, bool in_window = false) noexcept;
   void stream_discontinuity(uint32_t now_ms) noexcept;           // IQ gap or reset: listen again on this channel
 
   ScanStep service(uint32_t now_ms, const ScanInputs& in) noexcept;

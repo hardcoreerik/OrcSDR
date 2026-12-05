@@ -117,11 +117,12 @@ void Scanner::skip(uint32_t now_ms) noexcept {
   next_channel(now_ms);
 }
 
-void Scanner::retune_result(bool accepted, uint32_t now_ms) noexcept {
+void Scanner::retune_result(bool accepted, uint32_t now_ms, bool in_window) noexcept {
   if (state_ != ScanState::tuning || !tune_issued_) return;
   if (accepted) {
     refusals_ = 0;
-    state_ = ScanState::settling;
+    state_ = in_window ? ScanState::sampling : ScanState::settling;
+    extended_ = false;
     state_since_ms_ = now_ms;
     tune_ms_ = now_ms;
     return;

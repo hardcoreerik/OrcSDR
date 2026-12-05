@@ -164,7 +164,12 @@ used, an empty-channel visit might fall from about 0.77 s to about 0.45 s. That 
 measured. A shorter fixed time is risky on its own: if the receiver loop applied a retune late, old-centre blocks would be taken as the new
 channel's. Waiting for the pause (the first block after a long gap), or for the receiver to report the retune applied, would avoid that.
 Measured with this dongle and at 240 kS/s only. The rule now built (`dv_settle.hpp`) opens at the end of the pause, drops the first 1/8
-of that block, and keeps the 600 ms wait wherever no pause is seen; it is host tested and compiled, not yet measured on a device.
+of that block, and keeps the 600 ms wait wherever no pause is seen.
+
+**With that rule on the Tab5** (build 2aa8264f, same carrier and sweep, 45 visits): first block on the new centre 249 to 389 ms after the
+request (median 258); discarded blocks per retune fell from about 6.15 to about 0.31. A visit with the signal present fell from about
+1.23 s to about 0.92 s (estimated from block counts, not timed). A delivery stall of 150 ms or more that coincided with a late retune
+could still admit old data; none was seen.
 
 ## A running retune rounds the centre to 5 kHz (confirmed on the Tab5, 2026-12-04)
 
@@ -180,7 +185,48 @@ and the carrier moved by about 10 kHz, not 12.5 kHz, between neighbouring channe
 | 445.0375 | +54654 Hz | +52500 Hz |
 
 So every channel whose centre is not a multiple of 5 kHz (half of a 12.5 kHz raster) is received about 2.5 kHz off. Strong cabled signals
-on such channels have still been decoded. The cost in sensitivity and catch rate is not measured. A fix is built (an app that tunes for itself now sends its centre unrounded); not yet measured on a device.
+on such channels have still been decoded. The cost in sensitivity and catch rate is not measured.
+
+**Fixed** (an app that tunes for itself now sends its centre unrounded) and measured on the Tab5 with the same carrier: the centres are
+exactly 444952500 and 444977500 Hz, and the carrier error on those channels went from about +2.2 kHz to about -0.2 kHz. Channels that
+were never rounded read -414 Hz (445.0000) and -238 Hz (445.0250): the remaining offset of this carrier and dongle.
+
+## Short calls after the two retune fixes (Tab5, cabled, 2026-12-04, incomplete run)
+
+Same `catch_rate.py` settings and the same shuffled call order, build 2aa8264f. **The run stopped after 60 of 120 calls** because the
+harness got no complete status from the Tab5 for 15 s; the cause is not known (the Tab5 answered the cleanup commands that followed).
+No idle holds, no decoder ring drops, every transmission completed.
+
+| Time on air | After (60 calls) | Before, the same first 60 calls | Before, all 120 calls |
+|---|---|---|---|
+| 1.32 s | 2 of 16 | 0 of 16 | 2 of 30 |
+| 2.04 s | 3 of 16 | 0 of 16 | 3 of 30 |
+| 3.48 s | 3 of 14 | 0 of 14 | 4 of 30 |
+| 6.36 s | 7 of 14 | 7 of 14 | 12 of 30 |
+| All | 15 of 60 (25 %) | 7 of 60 (12 %) | 21 of 120 (18 %) |
+
+- Measured: median time per quiet visit fell from 804 ms to 457 ms.
+- Measured: the DMR decoder produced events in 31 of 60 calls, against 17 of the same 60 before.
+- **Not established: a higher catch rate.** 15 against 7 gives p = 0.10 (Fisher), and against all 120 earlier calls p = 0.24. The other
+  60 calls, or a fresh full run, are needed.
+- 16 of the 45 misses had DMR events and no hold, including all 7 missed 6.36 s calls: seeing a call and not holding it is now a large
+  separate loss.
+
+## Window reuse: sweeping inside the captured window (built, host tested, not run on a device)
+
+`RTL_DV REUSE ON` (off after every start of the app). During a range sweep, a channel 12.5 to 90 kHz from the tuned centre is selected
+by moving the channelizer, with no retune and no settle; a new window is placed with the asking channel near its lower edge. Not used by
+DISCOVER, captures, replays or while IQ recording is on.
+
+| 1 MHz of spectrum | Channels | Hardware retunes (calculated by the host test) |
+|---|---|---|
+| 6.25 kHz raster | 160 | 13 |
+| 12.5 kHz raster | 80 | 12 |
+| 25 kHz raster | 40 | 5 |
+
+Every channel still gets its own listening time, so this removes retune cost, not listening. If a retune costs about 0.26 s of a 0.46 s
+quiet visit, a 12.5 kHz sweep might become roughly twice as fast: **a hypothesis until timed on the Tab5.** Channels near the window
+edge rest on one flatness measurement (0.3 dB from 52 to 90 kHz, one dongle).
 
 ## Third-party figures (reported by others, none measured by us)
 

@@ -198,7 +198,12 @@ bool running();
 void set_protocol_mask(uint8_t mask);  // which decoders run (CPU budget); measured on the Tab5: DMR 0.26, NXDN96 0.85, NXDN48 1.29 of one core
 void request_decoder_reset();          // UI task: drop queued samples and restart every decoder (used when the mask changes)
 // UI task: tune the receiver so `channel_hz` lands 60 kHz above the stream centre. True when the owner accepted.
-bool tune_channel(uint32_t channel_hz);
+// window_step_hz 0: the hardware is tuned 60 kHz below the channel. Non-zero (a rising sweep's raster): a channel already
+// inside the captured window is selected without a retune, and a new window starts with the channel near its lower edge.
+bool tune_channel(uint32_t channel_hz, uint32_t window_step_hz = 0);
+bool last_tune_reused();                 // the last accepted tune_channel() moved only the channelizer
+int32_t channel_offset_hz();             // the current channel's offset above the tuned centre
+uint32_t window_moves();                 // channel changes made without a retune since start
 // Replay: feed a recorded 240 kS/s CU8 file (channel 60 kHz above the capture centre) through the same chain WITHOUT touching
 // the receiver. Events are marked replay. Live blocks from the DSP task are ignored while a replay runs.
 bool begin_replay(uint32_t channel_hz);
