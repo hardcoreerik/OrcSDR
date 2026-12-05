@@ -997,12 +997,15 @@ bool lookup_by_freq(uint32_t freq_hz, uint8_t state_fips, uint32_t county_fips,
   if (lookup_in_sd_vec(g_sd_user, Source::sd_user_system, freq_hz, 0, 0, tolerance_hz, out)) {
     return true;
   }
-  if (g_sd_pack_ordb.loaded &&
-      lookup_in_ordb(g_sd_pack_ordb, Source::sd_db_pack, freq_hz, state_fips, county_fips, tolerance_hz, out)) {
-    return true;
-  }
   if (!g_sd_pack_records.empty() &&
       lookup_in_sd_vec(g_sd_pack_records, Source::sd_db_pack, freq_hz, state_fips, county_fips, tolerance_hz, out)) {
+    return true;
+  }
+  if (state_fips == 0 && county_fips == 0) {
+    return false;
+  }
+  if (g_sd_pack_ordb.loaded &&
+      lookup_in_ordb(g_sd_pack_ordb, Source::sd_db_pack, freq_hz, state_fips, county_fips, tolerance_hz, out)) {
     return true;
   }
   return lookup_in_ordb(g_builtin, Source::builtin_fcc, freq_hz, state_fips, county_fips, tolerance_hz, out);
@@ -1053,6 +1056,10 @@ size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter fil
     }
   };
 
+  if (state_fips == 0 && county_fips == 0) {
+    return n;
+  }
+
   if (county_fips != 0) {
     if (g_sd_pack_ordb.loaded) scan_ordb(g_sd_pack_ordb, Source::sd_db_pack, true);
     scan_ordb(g_builtin, Source::builtin_fcc, true);
@@ -1073,21 +1080,25 @@ bool nearest_county(int32_t lat_e7, int32_t lon_e7, AreaInfo* out) {
   const double lon = static_cast<double>(lon_e7) / 1e7;
   const double cos_lat = std::cos(lat * 0.017453292519943295);
 
+  constexpr double kMaxUsCountyDistanceKm = 200.0;
   const OrdbCounty* best = nullptr;
-  double best_d2 = 1e18;
+  double best_km2 = 1e18;
   for (size_t i = 0; i < g_builtin.counties.count; ++i) {
     const OrdbCounty& c = g_builtin.counties[i];
     const double clat = static_cast<double>(c.lat_e4) / 1e4;
     const double clon = static_cast<double>(c.lon_e4) / 1e4;
-    const double dlat = lat - clat;
-    const double dlon = (lon - clon) * cos_lat;
-    const double d2 = dlat * dlat + dlon * dlon;
-    if (d2 < best_d2) {
-      best_d2 = d2;
+    const double dlat_km = (lat - clat) * 111.32;
+    double dlon_deg = lon - clon;
+    if (dlon_deg > 180.0) dlon_deg -= 360.0;
+    else if (dlon_deg < -180.0) dlon_deg += 360.0;
+    const double dlon_km = dlon_deg * 111.32 * cos_lat;
+    const double km2 = dlat_km * dlat_km + dlon_km * dlon_km;
+    if (km2 < best_km2) {
+      best_km2 = km2;
       best = &c;
     }
   }
-  if (!best) return false;
+  if (!best || best_km2 > (kMaxUsCountyDistanceKm * kMaxUsCountyDistanceKm)) return false;
   const uint8_t sfips = static_cast<uint8_t>(best->county_fips / 1000u);
   return find_area_names_locked(sfips, best->county_fips, out);
 }

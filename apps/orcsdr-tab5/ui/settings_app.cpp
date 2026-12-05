@@ -310,6 +310,7 @@ void draw_area_editor() {
     }
     button("PREV", 330, 560, 180, 58, TFT_DARKGREY);
     button("NEXT", 528, 560, 180, 58, TFT_DARKGREY);
+    button("OUTSIDE US / OFF", 722, 560, 264, 58, TFT_DARKGREY);
     button("CANCEL", 1000, 560, 218, 58, TFT_MAROON);
   } else {
     const size_t total = rf_db::list_counties(g_area_pick_state, counties, 260);
@@ -341,6 +342,11 @@ Action handle_area_editor(int x, int y) {
     const size_t total = rf_db::list_states(states, 64);
     const int pages = std::max(1, static_cast<int>((total + 7) / 8));
     if (hit(x, y, 1000, 560, 218, 58)) { g_area_edit = 0; draw_location(); return {}; }
+    if (hit(x, y, 722, 560, 264, 58)) {
+      g_area_edit = 0;
+      draw_location();
+      return {ActionKind::location_area_changed, 0, 0u};
+    }
     if (hit(x, y, 330, 560, 180, 58) && g_area_page > 0) { --g_area_page; draw_area_editor(); return {}; }
     if (hit(x, y, 528, 560, 180, 58) && g_area_page + 1 < pages) { ++g_area_page; draw_area_editor(); return {}; }
     for (int r = 0; r < 8; ++r) {

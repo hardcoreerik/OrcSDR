@@ -420,6 +420,15 @@ int main(int argc, char** argv) {
   CHECK(nearest_county(440520000, -1230867000, &area));
   CHECK(area.state_fips == 41 && area.county_fips == 41039);
   CHECK(std::strstr(area.label, "Lane") != nullptr);
+  CHECK(nearest_county(213069000, -1578583000, &area));
+  CHECK(area.state_fips == 15);  // Honolulu, HI
+  CHECK(nearest_county(612181000, -1499003000, &area));
+  CHECK(area.state_fips == 2);   // Anchorage, AK
+
+  // 3b. International coordinates must NOT snap to US counties
+  CHECK(!nearest_county(515074000, -1278000, &area));     // London, UK
+  CHECK(!nearest_county(356762000, 1396503000, &area));   // Tokyo, JP
+  CHECK(!nearest_county(-338688000, 1512093000, &area));  // Sydney, AU
 
   // 4. Area query & O(log N) builtin lookup
   Match fm_rows[16]{};
@@ -432,6 +441,10 @@ int main(int argc, char** argv) {
   CHECK(lookup_by_freq(fm_rows[0].freq_hz, 41, 41039, 100000u, &m));
   CHECK(m.source == Source::builtin_fcc);
   CHECK(m.callsign[0] != '\0');
+
+  // 4a. International / US-off guard: state_fips == 0 && county_fips == 0 skips US FCC DB
+  CHECK(!lookup_by_freq(fm_rows[0].freq_hz, 0, 0, 100000u, &m));
+  CHECK(query_by_area(0, 0, ServiceFilter::pocsag, TunerRange{}, ps_rows, 16) == 0);
 
   // 4b. Local-radius guard: 94.5 MHz WYYY (Onondaga/Syracuse 36067) must NOT match Albany (36001)
   Match syr_m{};
@@ -494,6 +507,12 @@ int main(int argc, char** argv) {
   CHECK(lookup_by_freq(fm_rows[0].freq_hz, 41, 41039, 100000u, &win_m));
   CHECK(win_m.source == Source::sd_user_system);
   CHECK(std::strcmp(win_m.entity_name, "User Wins") == 0);
+
+  // Even with US FCC off (0, 0), SD user systems remain searchable while US FCC records stay hidden
+  CHECK(lookup_by_freq(460500000u, 0, 0, 12500u, &usr_m));
+  CHECK(usr_m.source == Source::sd_user_system);
+  CHECK(query_by_area(0, 0, ServiceFilter::public_safety, TunerRange{}, ps_rows, 16) == 1);
+  CHECK(query_by_area(0, 0, ServiceFilter::all, TunerRange{}, ps_rows, 16) == 2);
 
   CHECK(std::strstr(attribution_text(), "FCC") != nullptr);
   shutdown();

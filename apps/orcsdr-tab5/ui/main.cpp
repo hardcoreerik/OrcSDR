@@ -12021,12 +12021,14 @@ orcsdr::rf_db::TunerRange rf_db_tuner_range() {
 bool persist_receiver_area(uint8_t state_fips, uint32_t county_fips, const char* label,
                            bool autopop_done) {
   orcsdr::location_store::AreaRecord rec{};
+  strlcpy(rec.country, state_fips != 0 ? "US" : "XX", sizeof(rec.country));
   rec.state_fips = state_fips;
   rec.county_fips = county_fips;
   rec.autopop_done = autopop_done ? 1 : 0;
   if (label) strlcpy(rec.area_label, label, sizeof(rec.area_label));
   const bool ok = orcsdr::location_store::save_area(preferences, rec);
-  orcsdr::receiver_location::set_area("US", state_fips, county_fips, rec.area_label, autopop_done);
+  orcsdr::receiver_location::set_area(rec.country, state_fips, county_fips, rec.area_label,
+                                      autopop_done);
   if (ensure_tab5_sd() && g_sd_fs != nullptr) {
     (void)orcsdr::rf_db::load_sd_overlay(*g_sd_fs, state_fips);
   }
@@ -12043,6 +12045,9 @@ void sync_area_from_coords(int32_t lat_e7, int32_t lon_e7, bool force) {
   if (orcsdr::rf_db::nearest_county(lat_e7, lon_e7, &area)) {
     (void)persist_receiver_area(area.state_fips, area.county_fips, area.label, cur.autopop_done);
     if (force) (void)apply_area_autopop(false, nullptr, 0);
+  } else if (force) {
+    (void)persist_receiver_area(0, 0, "Outside US (SD only)", false);
+    strlcpy(rf_db_status_text, "Outside US - SD database only", sizeof(rf_db_status_text));
   }
 }
 
@@ -14258,6 +14263,12 @@ void handle_global_settings_action(const orcsdr::settings::Action& action) {
     case orcsdr::settings::ActionKind::location_area_changed: {
       const uint8_t st_fips = static_cast<uint8_t>(action.value);
       const uint32_t co_fips = action.utc;
+      if (st_fips == 0 && co_fips == 0) {
+        (void)persist_receiver_area(0, 0, "Outside US (SD only)", false);
+        strlcpy(rf_db_status_text, "US FCC DB off (SD only)", sizeof(rf_db_status_text));
+        update_global_settings();
+        break;
+      }
       orcsdr::rf_db::AreaInfo area{};
       if (orcsdr::rf_db::ensure_builtin_loaded() &&
           orcsdr::rf_db::find_area_names(st_fips, co_fips, &area)) {
@@ -14850,8 +14861,10 @@ __attribute__((noinline)) void load_state() {  // 576-byte frame; kept out of se
     (void)orcsdr::rf_db::ensure_builtin_loaded();
     orcsdr::location_store::AreaRecord stored_area{};
     if (orcsdr::location_store::load_area(preferences, &stored_area) &&
-        stored_area.state_fips != 0) {
-      orcsdr::receiver_location::set_area("US", stored_area.state_fips,
+        (stored_area.state_fips != 0 || stored_area.area_label[0] != '\0' ||
+         std::strcmp(stored_area.country, "XX") == 0)) {
+      orcsdr::receiver_location::set_area(stored_area.state_fips != 0 ? "US" : "XX",
+                                          stored_area.state_fips,
                                           stored_area.county_fips,
                                           stored_area.area_label,
                                           stored_area.autopop_done != 0);
