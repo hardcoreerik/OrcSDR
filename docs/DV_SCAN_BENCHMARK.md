@@ -92,6 +92,61 @@ What this does not show: the test call repeats with 0.3 s gaps for 55 s, so one 
 catch rate for short or occasional calls. One dongle, one frequency, one protocol, estimated levels, and no other scanner
 was fed the same signal.
 
+## Short calls: how often the range sweep catches one (Tab5, cabled, 2026-12-04)
+
+`tools/dmr_pluto/catch_rate.py`: 9-channel range sweep 444.95-445.05 MHz (median 804 ms per visit, about 7 s per pass), AUTO
+decoders, one synthetic DMR call per trial at a random point in the sweep, 30 trials per length in shuffled order, 60 dB
+programmed attenuation (level estimated as above; the 600 kS/s filter path may sit about 6 dB lower). A catch is a rise of the
+scanner's hold counter within 3 s after the call.
+
+| Time on air | Caught | 95 % interval | Missed: DMR decoder heard nothing | Missed: DMR events but no hold |
+|---|---|---|---|---|
+| 1.32 s | 2 of 30 (7 %) | 2-21 % | 28 | 0 |
+| 2.04 s | 3 of 30 (10 %) | 3-26 % | 24 | 3 |
+| 3.48 s | 4 of 30 (13 %) | 5-30 % | 18 | 8 |
+| 6.36 s | 12 of 30 (40 %) | 25-58 % | 6 | 12 |
+
+No holds with nothing on the air, no decoder ring drops, every transmission completed; every catch also gave an identity.
+**This replaces the impression left by the "4 of 4 runs" above**, which used a call repeating for 55 s: ordinary single calls
+are mostly missed.
+
+Two separate losses: the sweep is not on the channel (1 pass in about 7 s, so a short call is often never visited), and, in 23
+of the 99 misses, the DMR decoder saw the call but the scanner did not hold. A hold needs an integrity-checked event, and in
+AUTO the DMR decoder gets one 300 ms turn per visit, less than the 360 ms of a voice superframe; many catches came as the call
+ended, which fits the terminator being the easy proof. That explanation is not proven. Keeping the DMR decoder on the channel
+once it sees sync would at most recover those 23 (to 44 of 120); the rest needs fewer or shorter visits.
+
+## Ten stations at once: Tab5 and a third-party decoder (2026-12-04)
+
+The scene of `tools/dv_pluto/README.md` (ten made-up stations, 25 kHz apart, on a real 445 MHz background that is essentially noise),
+cabled into the COM17 Tab5 at 60 dB programmed attenuation (about -95 dBm per station, estimated), 55 s per run, one run each.
+
+| Tab5 run | What the range sweep did |
+|---|---|
+| AUTO | Held once, on 445.0125 (DMR, station 2), and stayed for the rest of the transmission |
+| Decoders forced to YSF and D-STAR | Held once, on 445.0875 (System Fusion, station 2), and stayed |
+
+**This does not score a sweep.** The scene repeats every 6.99 s and the hold time is longer than the gap, so the first station caught keeps the
+scanner. It shows that both runs identified one real station and that a busy repeating channel hides every other one until the operator moves on.
+NXDN decoders processed nothing in the AUTO run: the empty channels before and after the transmission were left early as quiet, and the rest of
+the time was the DMR hold.
+
+On the empty channels after the transmission, a visit took about 0.77 s and about 70 percent of its IQ blocks were discarded as settle time
+after the tune (block counters, 8 visits). The discard is a fixed 600 ms. How soon samples are really clean after a retune is not measured.
+
+The same stations, cut out of the buffer, FM-demodulated on the PC by an ideal discriminator and given to DSDcc (third party, GPL, run
+separately; no RF, so this compares identity reading, not sensitivity or scanning):
+
+| Station | DSDcc |
+|---|---|
+| DMR 1 (CC1 TS1) | voice on slot 1, colour code 1; no IDs printed |
+| DMR 2 (CC7 TS2) | voice on slot 2, colour code 7, 1002002 > 2002 |
+| System Fusion 1 and 2 | both callsign pairs read |
+| NXDN96 | 3002 > 4002, RAN 12 (only with the input at half level) |
+| NXDN48 | sync only, no identity (DSDcc calls its NXDN support detection only) |
+| D-STAR 1 and 2 | header sync, text unreadable at the levels tried. Our own host check reads both headers; which side is wrong is not known |
+| P25 1 and 2 | not supported by DSDcc |
+
 ## Third-party figures (reported by others, none measured by us)
 
 | Product | Reported figure | Source and caveat |

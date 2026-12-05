@@ -84,7 +84,8 @@ call: 270 voice frames decoded on the Tab5, 0 errors.
 ## Ten-station scene
 
 ```
-python tools/dv_pluto/scene.py build --kit <voice kit> --out <private dir> [--background <capture.npz>] [--snr-db 25]
+python tools/dmr_pluto/inject.py capture --rx-lo-hz 445.0e6 --out <private dir>/bg.npz   # optional real background, RX1
+python tools/dv_pluto/scene.py build --kit <voice kit> --out <private dir> [--background <private dir>/bg.npz] [--snr-db 25]
 python tools/dv_pluto/scene.py extract <private dir>
 sh tools/dv_pluto/verify_scene.sh <private dir>        # in WSL
 python tools/dmr_pluto/pluto_tx.py <private dir>/mix.npz --chip-fir --channel-hz 445.1e6 --atten-db 40 --physical-pad-db 30 --dry-run
@@ -101,12 +102,16 @@ python tools/dmr_pluto/pluto_tx.py <private dir>/mix.npz --chip-fir --channel-hz
 | 445.0375 | NXDN96 | 3002 > 4002, RAN 12 | 184 voice frames qualified; identity not read back |
 | 445.0625 | P25 | NAC 2B2, TG 502, 700202 | NAC read, 198 voice frames, 94 corrected IMBE errors |
 | 445.0875 | YSF | ORC02 > ORC01 | source ORC02 read, 195 voice frames |
-| 445.1125 | D-STAR | ORC04 > ORC03 | header accepted (same test slicer) |
+| 445.1125 | D-STAR | ORC04 > CQCQCQ | header accepted (same test slicer) |
 
 Each station speaks a different 3.96 s stretch of the owner's recordings, and all are on the air at once. **An AUTO range sweep rotates
 only DMR, P25 and NXDN**: it will not decode the four YSF and D-STAR stations. A scan plan with a mode per channel does
 (`scene.py build` prints both commands). The transmitter's mirror images fall on the opposite channel, far below the noise at these levels
 (from the chip's usual image rejection; not measured here).
+
+**The scene is not a sweep score.** It repeats without a break longer than the scanner's hold time, so the first station caught keeps the scanner.
+For catch rates use single calls (`../dmr_pluto/catch_rate.py`). Tab5 and third-party (DSDcc) results: `../../docs/DV_SCAN_BENCHMARK.md`.
+DSDcc reads the `extract` files only after FM demodulation to 48 kS/s 16-bit audio, copied to a folder inside WSL (from `/mnt` it reads too slowly).
 
 ## Limits
 

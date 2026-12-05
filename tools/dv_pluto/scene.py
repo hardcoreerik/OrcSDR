@@ -34,7 +34,7 @@ STATIONS = [
     dict(name="nxdn2", offset_hz=37_500, mode="nxdn96", speech=("orc_testing", 5.0), start_s=0.70, id=dict(src=3002, dst=4002, ran=12)),
     dict(name="p252", offset_hz=62_500, mode="p25", speech=("nasa_smallstep", 6.0), start_s=0.95, id=dict(nac="2B2", tgid=502, src=700202)),
     dict(name="ysf2", offset_hz=87_500, mode="ysf", speech=("orc_noproblem", 5.0), start_s=1.20, id=dict(my="ORC02", ur="ORC01")),
-    dict(name="dstar2", offset_hz=112_500, mode="dstar", speech=("nasa_eagle", 0.5), start_s=0.35, id=dict(my="ORC04", ur="ORC03")),
+    dict(name="dstar2", offset_hz=112_500, mode="dstar", speech=("nasa_eagle", 0.5), start_s=0.35, id=dict(my="ORC04", ur="CQCQCQ")),
 ]
 
 
@@ -101,7 +101,7 @@ def build(a):
         r, n = np.random.default_rng(1), inject.MAX_SAMPLES
         bg, source = (r.standard_normal(n) + 1j * r.standard_normal(n)).astype(np.complex64), "synthetic noise, seed 1"
     iq, label = inject.mix(bg, calls, a.bg_dbfs)
-    for c, s in zip(label["calls"], sorted_like(calls)):
+    for c, s in zip(label["calls"], STATIONS):      # the calls were built, and so mixed, in this order
         c.update(mode=s["mode"], channel_hz=PLAYBACK_LO_HZ + s["offset_hz"], identity=s["id"], speech=list(s["speech"]))
     label.update(background=source, scan=scan_strings())
     np.savez(out / "mix.npz", iq=iq, label=json.dumps(label))
@@ -109,11 +109,6 @@ def build(a):
     print(f"mix.npz: {label['seconds']} s, {len(calls)} stations, peak {20 * np.log10(label['peak']):+.1f} dBFS, background: {source}")
     for key, value in label["scan"].items():
         print(f"{key}: {value}")
-
-
-def sorted_like(calls):
-    by_name = {s["name"]: s for s in STATIONS}
-    return [by_name[c["name"]] for c in calls]
 
 
 def cut_out(iq, truth, fs=inject.FS):

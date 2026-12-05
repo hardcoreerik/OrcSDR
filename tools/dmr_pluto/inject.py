@@ -129,6 +129,7 @@ def capture(a):
         sdr.gain_control_mode_chan0 = "manual"
         sdr.rx_hardwaregain_chan0 = a.rx_gain
         sdr.rx_buffer_size = n                # one buffer, so there is no seam inside the capture
+        sdr._ctx.set_timeout(int(1000 * (2 * n / FS + 10)))    # it takes seconds to fill; the default timeout gives up first
         time.sleep(1.0)
         sdr.rx()                              # the first buffer may hold samples from before the settings
         raw = np.asarray(sdr.rx())
