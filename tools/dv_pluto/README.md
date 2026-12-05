@@ -9,6 +9,7 @@ never connect an antenna to the Pluto TX port. DMR and YSF cabled runs are recor
 |---|---|
 | `dv_modes.py` | Encoded voice (from the external encoder) to 48 kS/s complex baseband: DMR (through `../dmr_pluto/dmr_gen.py`), D-STAR (own header encoder + GMSK), YSF and P25 (C4FM). Writes the `.npz` that `../dmr_pluto/pluto_tx.py` transmits. |
 | `verify.py` | No-RF check of D-STAR and YSF: ideal discriminator and slicer, then `orcsdr_dv_rx_cli`. `--front-end` (YSF) sends the baseband to `orcsdr_ysf_iq_cli` instead. |
+| `scene.py`, `verify_scene.sh` | Ten stations in one buffer for `../dmr_pluto/inject.py`'s mix, and the no-RF check that each one decodes (below). |
 | `cu8_to_cf32.py` | RTL-SDR capture to 48 kS/s baseband for `orcsdr_ysf_iq_cli`. |
 | `disc_wav_to_cf32.py` | 24-bit FM discriminator WAV, FM-modulated back to the same baseband. |
 | `p25_check.cpp` | No-RF check of P25: the unchanged OrcSDR P25 receiver and IMBE adapter, writes the decoded speech. |
@@ -79,6 +80,33 @@ Pluto and Tab5 were recorded together. The Tab5 channel level went from 1 to 255
 rest of the 20 s, while the Pluto read 40 dB attenuation and transmit oscillator on throughout. 1.75 s is exactly 16 MiB of buffer: the board plays
 only that much of a longer repeating buffer. The "missed repeats" above never went on the air. `pluto_tx.py --chip-fir` later played the whole
 call: 270 voice frames decoded on the Tab5, 0 errors.
+
+## Ten-station scene
+
+```
+python tools/dv_pluto/scene.py build --kit <voice kit> --out <private dir> [--background <capture.npz>] [--snr-db 25]
+python tools/dv_pluto/scene.py extract <private dir>
+sh tools/dv_pluto/verify_scene.sh <private dir>        # in WSL
+python tools/dmr_pluto/pluto_tx.py <private dir>/mix.npz --chip-fir --channel-hz 445.1e6 --atten-db 40 --physical-pad-db 30 --dry-run
+```
+
+| Channel MHz | Mode | Identity (made up) | Host check, synthetic noise at 25 dB (2026-12-04) |
+|---|---|---|---|
+| 444.8875 | DMR | 1001001 > 2001, CC1 TS1 | 198 of 198 frames identical to those encoded |
+| 444.9125 | NXDN48 | 3001 > 4001, RAN 3 | 192 voice frames qualified; identity not read back |
+| 444.9375 | P25 | NAC 1A1, TG 501, 700101 | NAC read, 198 voice frames, 127 corrected IMBE errors; TG and source not read back |
+| 444.9625 | YSF | ORC01 > ORCALL | source ORC01 read, 195 voice frames |
+| 444.9875 | D-STAR | ORC03 > CQCQCQ | header accepted (ideal-discriminator test slicer, not the device front end) |
+| 445.0125 | DMR | 1002002 > 2002, CC7 TS2 | 198 of 198 frames identical |
+| 445.0375 | NXDN96 | 3002 > 4002, RAN 12 | 184 voice frames qualified; identity not read back |
+| 445.0625 | P25 | NAC 2B2, TG 502, 700202 | NAC read, 198 voice frames, 94 corrected IMBE errors |
+| 445.0875 | YSF | ORC02 > ORC01 | source ORC02 read, 195 voice frames |
+| 445.1125 | D-STAR | ORC04 > ORC03 | header accepted (same test slicer) |
+
+Each station speaks a different 3.96 s stretch of the owner's recordings, and all are on the air at once. **An AUTO range sweep rotates
+only DMR, P25 and NXDN**: it will not decode the four YSF and D-STAR stations. A scan plan with a mode per channel does
+(`scene.py build` prints both commands). The transmitter's mirror images fall on the opposite channel, far below the noise at these levels
+(from the chip's usual image rejection; not measured here).
 
 ## Limits
 
