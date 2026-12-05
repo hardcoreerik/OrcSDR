@@ -250,6 +250,11 @@ it, and about half of all pings to the board failed. A read of the board then sh
 89.75 dB, the transmit LO powered down and the DDS scales at zero. One call is not a measurement. The sample rate and
 filter were not restored by the tool; a PlutoSDR restart clears them.
 
+A third attempt followed a PlutoSDR restart the same morning. The link answered all 172 pings just after the restart,
+then stopped answering within about three minutes, before the tool could open the board. No call was transmitted. On
+the PC the PlutoSDR sits behind an external USB hub that it shares with another RTL-SDR dongle; whether the hub is the
+cause has not been tested.
+
 ## Firmware identity
 
 The image on the COM17 Tab5 at the end of this work: `orcsdr_tab5.bin`, 6,094,192 bytes, SHA-256
