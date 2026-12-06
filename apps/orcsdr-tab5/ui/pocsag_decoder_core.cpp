@@ -188,14 +188,13 @@ double bessel_i0(double x) {
 
 }  // namespace
 
-// Windowed-sinc low-pass at 192 kS/s: cutoff midway between the 10 kHz edge
-// of the signal (4.5 kHz deviation, data sidebands and some tuning error) and
-// the 18 kHz where a channel 25 kHz away begins (its nearer tone is at
-// 20.5 kHz), Kaiser beta 5.65 for about 60 dB of stop band. Unity gain at DC.
+// Windowed-sinc low-pass at 192 kS/s: 10.5 kHz cutoff keeps +/-6 kHz CFO +
+// +/-4.5 kHz deviation inside the passband while tightening 25 kHz adjacent-
+// channel rejection (>65 dB, Kaiser beta 6.5) and cutting out-of-band FM noise.
 void Decoder::design_channel_filter() {
   constexpr double kRate = 192000.0;
-  constexpr double kCutoff = 14100.0 / kRate;
-  constexpr double kBeta = 5.65;
+  constexpr double kCutoff = 10500.0 / kRate;
+  constexpr double kBeta = 6.5;
   const double mid = (static_cast<double>(kFirTaps) - 1.0) / 2.0;
   double sum = 0.0;
   for (size_t n = 0; n < kFirTaps; ++n) {
@@ -211,6 +210,7 @@ void Decoder::design_channel_filter() {
 
 void Decoder::reset() {
   stats_ = Stats{};
+  flex_.reset();
   active_channel_ = -1;
   held_channel_ = -1;
   held_samples_left_ = 0;
@@ -804,10 +804,21 @@ void Decoder::process_discriminator_sample(float sample, MessageCallback callbac
 
 void Decoder::process_dual_discriminator(float wide, float narrow, MessageCallback callback,
                                          void* context) {
+  process_dual_discriminator_impl(wide, narrow, narrow, callback, context);
+}
+
+void Decoder::process_dual_discriminator_impl(float wide, float narrow_pocsag, float narrow_flex,
+                                              MessageCallback callback, void* context) {
   if (active_channel_ < 0) {
-    sample_idle(narrow);
+    if (configured_baud_ == Baud::auto_detect) {
+      flex_.process_sample(narrow_flex, &stats_, callback, context);
+      if (flex_.locked()) return;
+    }
+    sample_idle(narrow_pocsag);
     size_t winner = 0;
-    if (search_channels(wide, narrow, &winner)) {
+    if (search_channels(wide, narrow_pocsag, &winner)) {
+      flex_.reset();
+      stats_.is_flex = false;
       active_channel_ = static_cast<int>(winner);
       Channel& ch = channels_[winner];
       ch.bit_shift = 0;
@@ -844,7 +855,7 @@ void Decoder::process_dual_discriminator(float wide, float narrow, MessageCallba
   }
 
   bool bit = false;
-  if (!slice_active_channel(wide, narrow, &bit)) return;
+  if (!slice_active_channel(wide, narrow_pocsag, &bit)) return;
   codeword_accum_ = (codeword_accum_ << 1) | (bit ? 1u : 0u);
   if (++codeword_bit_count_ < 32) return;
   codeword_bit_count_ = 0;
@@ -888,8 +899,8 @@ void Decoder::process_cu8(const uint8_t* iq, size_t bytes, MessageCallback callb
   if (!iq) return;
   bytes &= ~static_cast<size_t>(1);
   for (size_t i = 0; i < bytes; i += 2) {
-    const float fi = (static_cast<int>(iq[i]) - 127) / 128.0f;
-    const float fq = (static_cast<int>(iq[i + 1]) - 127) / 128.0f;
+    const float fi = (static_cast<float>(iq[i]) - 127.5f) * (1.0f / 128.0f);
+    const float fq = (static_cast<float>(iq[i + 1]) - 127.5f) * (1.0f / 128.0f);
 
     // One-pole DC blocker: y[n] = x[n] - x[n-1] + R*y[n-1]. The corner is about 15 Hz: a wide notch (the former 0.995 is
     // about 770 Hz) removes one FSK tone entirely when the carrier is off by the deviation, 4.5 kHz.
@@ -958,20 +969,22 @@ void Decoder::process_cu8(const uint8_t* iq, size_t bytes, MessageCallback callb
     narrow_prev_i_ = filtered_i;
     narrow_prev_q_ = filtered_q;
     narrow_primed_ = true;
-    narrow_center_ += centre_rate * (narrow - narrow_center_);
+    if (!flex_.locked()) {
+      narrow_center_ += centre_rate * (narrow - narrow_center_);
+    }
     {
       constexpr float kAlpha = 1.0f / 2048.0f;   // about 53 ms
       power_total_ += kAlpha * (s2_i * s2_i + s2_q * s2_q - power_total_);
       power_in_channel_ += kAlpha * (filtered_i * filtered_i + filtered_q * filtered_q - power_in_channel_);
       if (power_samples_ < 100000u) ++power_samples_;
       if (power_total_ > 2e-5f) stats_.in_channel_ratio = power_in_channel_ / power_total_;
-      // Noise alone gives about 0.15 and a signal on the channel more; below 0.08
+      // Noise alone gives about 0.11 and a signal on the channel more; below 0.08
       // a stronger signal outside the channel is dominating the wide path.
       wide_blocked_ = power_samples_ > 4096u && power_total_ > 2e-5f &&
                       power_in_channel_ < 0.08f * power_total_;
     }
-    process_dual_discriminator(sample - discriminator_center_, narrow - narrow_center_, callback,
-                               context);
+    process_dual_discriminator_impl(sample - discriminator_center_, narrow - narrow_center_, narrow,
+                                    callback, context);
   }
 }
 
@@ -1082,14 +1095,15 @@ bool Decoder::self_check() {
     }
     builder.push_word(kSyncWord);  // following batch's sync, to force finalize
 
-    Decoder decoder;
-    decoder.configure(Baud::auto_detect, Polarity::auto_detect);
+    std::unique_ptr<Decoder> decoder(new (std::nothrow) Decoder());
+    if (!decoder) return false;
+    decoder->configure(Baud::auto_detect, Polarity::auto_detect);
     struct Captured {
       bool got = false;
       Message msg{};
     } captured;
     for (size_t i = 0; i < builder.count; ++i) {
-      decoder.process_discriminator_sample(
+      decoder->process_discriminator_sample(
           samples[i],
           [](const Message& m, void* ctx) {
             auto* c = static_cast<Captured*>(ctx);
@@ -1103,7 +1117,7 @@ bool Decoder::self_check() {
     if (captured.msg.type != MessageType::alpha) return false;
     if (captured.msg.baud != 1200) return false;
     if (std::strncmp(captured.msg.text, "TEST", 4) != 0) return false;
-    if (decoder.stats().codewords_uncorrectable != 0) return false;
+    if (decoder->stats().codewords_uncorrectable != 0) return false;
   }
 
   // Numeric round-trip and inverted-polarity detection, single check.
@@ -1140,14 +1154,15 @@ bool Decoder::self_check() {
     }
     builder.push_word(kSyncWord);
 
-    Decoder decoder;
-    decoder.configure(Baud::auto_detect, Polarity::auto_detect);
+    std::unique_ptr<Decoder> decoder(new (std::nothrow) Decoder());
+    if (!decoder) return false;
+    decoder->configure(Baud::auto_detect, Polarity::auto_detect);
     struct Captured {
       bool got = false;
       Message msg{};
     } captured;
     for (size_t i = 0; i < builder.count; ++i) {
-      decoder.process_discriminator_sample(
+      decoder->process_discriminator_sample(
           samples[i],
           [](const Message& m, void* ctx) {
             auto* c = static_cast<Captured*>(ctx);
@@ -1224,14 +1239,15 @@ bool Decoder::self_check() {
     }
     builder.push_word(kSyncWord);
 
-    Decoder decoder;
-    decoder.configure(Baud::auto_detect, Polarity::auto_detect);
+    std::unique_ptr<Decoder> decoder(new (std::nothrow) Decoder());
+    if (!decoder) return false;
+    decoder->configure(Baud::auto_detect, Polarity::auto_detect);
     struct Captured {
       bool got = false;
       Message msg{};
     } captured;
     for (size_t i = 0; i < builder.count; ++i) {
-      decoder.process_discriminator_sample(
+      decoder->process_discriminator_sample(
           samples[i],
           [](const Message& m, void* ctx) {
             auto* c = static_cast<Captured*>(ctx);

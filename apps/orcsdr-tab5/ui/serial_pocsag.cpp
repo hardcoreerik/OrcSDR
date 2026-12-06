@@ -104,6 +104,11 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
     say(hooks, "RTL_POCSAG_TUNE_OK frequency_hz=%lu\n", static_cast<unsigned long>(clamped));
     return true;
   }
+  if (strcmp(command, "RTL_POCSAG_RELOAD_KEYS") == 0 && authenticated) {
+    const size_t n = hooks.reload_keys ? hooks.reload_keys() : 0;
+    say(hooks, "RTL_POCSAG_KEYS loaded=%u\n", static_cast<unsigned>(n));
+    return true;
+  }
   return false;
 }
 

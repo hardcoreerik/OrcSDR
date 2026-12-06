@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "flex_decoder_core.hpp"
+
 // Hardware-independent POCSAG pager receiver: FSK demodulation, symbol
 // timing/baud detection, BCH(31,21) forward error correction, and batch/
 // codeword framing. No FreeRTOS, M5GFX, USB, SD, or network dependency --
@@ -50,7 +52,7 @@ enum class LockState : uint8_t {
 // practice; a malformed/never-idle stream is truncated rather than allowed
 // to grow this buffer further. Kept modest because this struct is embedded
 // (by value) in bounded arrays elsewhere -- see Snapshot::messages.
-constexpr size_t kMaxMessageChars = 96;
+constexpr size_t kMaxMessageChars = 512;
 // Message codewords kept verbatim per message (40 x 20 bits is more than the
 // 95 characters the text buffer can hold in either format).
 constexpr size_t kMaxRawWords = 40;
@@ -62,6 +64,18 @@ struct Message {
   MessageType type = MessageType::unknown;
   uint16_t baud = 0;
   bool inverted = false;
+  bool is_flex = false;
+  bool flex_has_ssid = false;
+  uint16_t flex_lid = 0;
+  uint8_t flex_cov = 0;
+  bool flex_has_date = false;
+  uint16_t flex_year = 0;
+  uint8_t flex_month = 0;
+  uint8_t flex_day = 0;
+  bool flex_has_time = false;
+  uint8_t flex_hour = 0;
+  uint8_t flex_min = 0;
+  uint8_t flex_sec = 0;
   bool truncated = false;
   // The transmission ended (lost batch sync) before the message ended, so the
   // text is only the part that was received.
@@ -69,6 +83,8 @@ struct Message {
   // The format was chosen by looking at the payload because the function
   // value does not define one.
   bool format_inferred = false;
+  bool encrypted = false;
+  bool decrypted = false;
   uint16_t corrected_bits = 0;
   uint16_t uncorrectable_words = 0;
   char text[kMaxMessageChars] = {};
@@ -111,6 +127,18 @@ struct Stats {
   float in_channel_ratio = 0.0f;
   uint16_t detected_baud = 0;
   bool inverted = false;
+  bool is_flex = false;
+  bool flex_has_ssid = false;
+  uint16_t flex_lid = 0;
+  uint8_t flex_cov = 0;
+  bool flex_has_date = false;
+  uint16_t flex_year = 0;
+  uint8_t flex_month = 0;
+  uint8_t flex_day = 0;
+  bool flex_has_time = false;
+  uint8_t flex_hour = 0;
+  uint8_t flex_min = 0;
+  uint8_t flex_sec = 0;
 
   // Estimated from the FSK mark/space discriminator clusters once locked,
   // not a hardcoded constant.
@@ -205,6 +233,8 @@ class Decoder {
 
   // Feeds one discriminator sample to every enabled search channel; returns
   // true and sets *winner if one achieves sync-word correlation this call.
+  void process_dual_discriminator_impl(float wide, float narrow_pocsag, float narrow_flex,
+                                       MessageCallback callback, void* context);
   bool search_channels(float wide, float narrow, size_t* winner);
   // Feeds one discriminator sample to the active (locked) channel's bit
   // slicer; returns true and sets *bit when a new symbol decision lands.
@@ -332,6 +362,8 @@ class Decoder {
   // once a channel is locked.
   float mark_mean_ = 0.5f;
   float space_mean_ = -0.5f;
+
+  orcsdr::flex::FlexDecoder flex_{};
 };
 
 }  // namespace orcsdr::pocsag

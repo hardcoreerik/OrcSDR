@@ -1,0 +1,962 @@
+#include "flex_decoder_core.hpp"
+#include "pocsag_decoder_core.hpp"
+#include "pocsag_keys.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+#define CHECK(cond)                                                              \
+  do {                                                                           \
+    if (!(cond)) {                                                               \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);       \
+      ++g_failures;                                                              \
+    }                                                                            \
+  } while (0)
+
+uint32_t with_checksum(uint32_t data_upper_bits) {
+  const uint32_t sum = (((data_upper_bits >> 4) & 0xFu) + ((data_upper_bits >> 8) & 0xFu) +
+                        ((data_upper_bits >> 12) & 0xFu) + ((data_upper_bits >> 16) & 0xFu) +
+                        ((data_upper_bits >> 20) & 0x1u)) &
+                       0xFu;
+  return (data_upper_bits & ~0xFu) | ((~sum) & 0xFu);
+}
+
+struct Capture {
+  std::vector<orcsdr::pocsag::Message> msgs;
+};
+
+void on_msg(const orcsdr::pocsag::Message& m, void* ctx) {
+  static_cast<Capture*>(ctx)->msgs.push_back(m);
+}
+
+void push_2fsk_word_bits(std::vector<float>& samples, uint64_t val, int nbits, uint16_t sps,
+                         float amp, bool invert) {
+  const float sign = invert ? -1.0f : 1.0f;
+  for (int i = nbits - 1; i >= 0; --i) {
+    const float sym = ((val >> i) & 1ULL) ? amp : -amp;
+    for (uint16_t k = 0; k < sps; ++k) samples.push_back(sym * sign);
+  }
+}
+
+void push_2fsk_lsb(std::vector<float>& samples, uint32_t val, int nbits, uint16_t sps,
+                   float amp, bool invert) {
+  const float sign = invert ? -1.0f : 1.0f;
+  for (int i = 0; i < nbits; ++i) {
+    const float sym = ((val >> i) & 1u) ? amp : -amp;
+    for (uint16_t k = 0; k < sps; ++k) samples.push_back(sym * sign);
+  }
+}
+
+void build_flex_frame(std::vector<float>& out, uint16_t sync_code, uint8_t levels, uint8_t phases,
+                      uint16_t sps, uint32_t capcode_short, const char* alpha_text, bool invert,
+                      int pre_offset_samples = 0) {
+  const float amp = 0.6f;
+  for (int i = 0; i < pre_offset_samples; ++i) out.push_back(invert ? amp : -amp);
+  // Preamble: 32 alternating bits at 1600 bps (24 sps)
+  push_2fsk_word_bits(out, 0xAAAAAAAAULL, 32, 24, amp, invert);
+  // Sync1 core (64b: ~A1 | 0x5939 | 0x5555 | A1) + A2 (0xA6C6) at 1600 bps (24 sps)
+  const uint64_t sync64 = (static_cast<uint64_t>(sync_code ^ 0xFFFFu) << 48) |
+                          (0x59395555ULL << 16) |
+                          static_cast<uint64_t>(sync_code);
+  push_2fsk_word_bits(out, sync64, 64, 24, amp, invert);
+  push_2fsk_word_bits(out, 0xA6C6ULL, 16, 24, amp, invert);
+  // FIW: cycle 3, frame 42
+  const uint32_t fiw_data = with_checksum((3u << 4) | (42u << 8));
+  push_2fsk_lsb(out, orcsdr::flex::FlexDecoder::encode_codeword(fiw_data), 32, 24, amp, invert);
+  // Sync2: 40 symbols @ 24 sps or 80 symbols @ 12 sps
+  const uint16_t sync2_syms = (sps == 24) ? 40u : 80u;
+  for (uint16_t i = 0; i < sync2_syms; ++i) {
+    const float sym = (i & 1u) ? amp : -amp;
+    for (uint16_t k = 0; k < sps; ++k) out.push_back(sym * (invert ? -1.0f : 1.0f));
+  }
+
+  // Prepare Phase 0..phases-1 words (88 words/phase)
+  uint32_t words[4][88]{};
+  // BIW: addr_start=1 ((0)+1), vec_start=2 (field=2)
+  words[0][0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (2u << 10)));
+  // Short address
+  words[0][1] = orcsdr::flex::FlexDecoder::encode_codeword(capcode_short + 0x8000u);
+  // Alpha vector: type=5, start=3, len=5
+  const uint32_t mw_start = 3, mw_len = 5;
+  words[0][2] = orcsdr::flex::FlexDecoder::encode_codeword(
+      with_checksum((5u << 4) | (mw_start << 7) | (mw_len << 14)));
+  // Alpha header word 0: initial fragment (frag == 3 in bits 11..12, cont == 0 in bit 10)
+  uint32_t hdr_upper = (3u << 11);
+  // Word 1 (words[0][4]): bits 0..6 = 7-bit signature S, bits 7..20 = first 2 chars.
+  // Words 2..4 (words[0][5..7]): remaining chars packed 3 per word.
+  char padded[12]{};
+  std::snprintf(padded, sizeof(padded), "%s", alpha_text);
+  const size_t slen = std::strlen(padded);
+  padded[slen] = 0x03;  // ETX
+  uint32_t body_raw[4]{};
+  {
+    const uint32_t c0 = static_cast<uint8_t>(padded[0]);
+    const uint32_t c1 = (1u <= slen) ? static_cast<uint8_t>(padded[1]) : 0u;
+    uint32_t sig_sum = (c0 & 0x7Fu) + ((1u <= slen) ? (c1 & 0x7Fu) : 0u);
+    for (uint8_t wi = 0; wi < 3; ++wi) {
+      uint32_t d = 0;
+      for (int c = 0; c < 3; ++c) {
+        const size_t idx = 2u + wi * 3u + static_cast<size_t>(c);
+        const uint8_t ch = (idx <= slen) ? static_cast<uint8_t>(padded[idx]) : 0x00u;
+        if (ch != 0x03u) sig_sum += (ch & 0x7Fu);
+        d |= (static_cast<uint32_t>(ch & 0x7Fu) << (c * 7));
+      }
+      body_raw[1 + wi] = d;
+    }
+    const uint32_t sig = (~sig_sum) & 0x7Fu;
+    body_raw[0] = sig | ((c0 & 0x7Fu) << 7) | ((c1 & 0x7Fu) << 14);
+  }
+  {
+    uint32_t k_sum = (hdr_upper & 0xFFu) + ((hdr_upper >> 8) & 0xFFu) + ((hdr_upper >> 16) & 0x1Fu);
+    for (int i = 0; i < 4; ++i) {
+      k_sum += (body_raw[i] & 0xFFu) + ((body_raw[i] >> 8) & 0xFFu) + ((body_raw[i] >> 16) & 0x1Fu);
+    }
+    words[0][3] = orcsdr::flex::FlexDecoder::encode_codeword(hdr_upper | ((~k_sum) & 0x3FFu));
+    for (int i = 0; i < 4; ++i) words[0][4 + i] = orcsdr::flex::FlexDecoder::encode_codeword(body_raw[i]);
+  }
+  for (uint8_t p = 0; p < phases; ++p) {
+    for (uint8_t i = (p == 0 ? 8 : 0); i < 88; ++i) {
+      words[p][i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+    }
+    if (p > 0) {
+      // Valid empty BIW on extra phases (addr_start=1, vec_start=1)
+      words[p][0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (1u << 10)));
+    }
+  }
+
+  // Transmit 11 interleaved blocks (8 codewords x 32 bits = 256 bits/block/phase)
+  const float sign = invert ? -1.0f : 1.0f;
+  auto level4_amp = [&](uint8_t msb, uint8_t lsb) -> float {
+    if (msb == 0 && lsb == 0) return -amp;
+    if (msb == 0 && lsb == 1) return -amp * 0.3333f;
+    if (msb == 1 && lsb == 1) return amp * 0.3333f;
+    return amp;
+  };
+  for (int blk = 0; blk < 11; ++blk) {
+    for (int bit_k = 0; bit_k < 256; ++bit_k) {
+      const int w = blk * 8 + (bit_k & 7);
+      const int b = bit_k >> 3;
+      if (levels == 2) {
+        if (phases == 1) {
+          const float sym = ((words[0][w] >> b) & 1u) ? amp : -amp;
+          for (uint16_t k = 0; k < sps; ++k) out.push_back(sym * sign);
+        } else {
+          for (int p = 0; p < 2; ++p) {
+            const float sym = ((words[p][w] >> b) & 1u) ? amp : -amp;
+            for (uint16_t k = 0; k < sps; ++k) out.push_back(sym * sign);
+          }
+        }
+      } else {
+        if (phases == 2) {
+          const uint8_t msb = static_cast<uint8_t>((words[0][w] >> b) & 1u);
+          const uint8_t lsb = static_cast<uint8_t>((words[1][w] >> b) & 1u);
+          const float sym = level4_amp(msb, lsb);
+          for (uint16_t k = 0; k < sps; ++k) out.push_back(sym * sign);
+        } else {
+          for (int pair = 0; pair < 2; ++pair) {
+            const uint8_t msb = static_cast<uint8_t>((words[pair * 2][w] >> b) & 1u);
+            const uint8_t lsb = static_cast<uint8_t>((words[pair * 2 + 1][w] >> b) & 1u);
+            const float sym = level4_amp(msb, lsb);
+            for (uint16_t k = 0; k < sps; ++k) out.push_back(sym * sign);
+          }
+        }
+      }
+    }
+  }
+}
+
+void run_flex_mode_test(uint16_t sync_code, uint16_t expected_baud, uint8_t levels, uint8_t phases,
+                        uint16_t sps, bool invert, const char* text, int pre_offset_samples = 0) {
+  std::vector<float> samples;
+  build_flex_frame(samples, sync_code, levels, phases, sps, 123456u, text, invert, pre_offset_samples);
+  for (int i = 0; i < 400; ++i) samples.push_back(0.0f);
+
+  orcsdr::pocsag::Decoder dec;
+  Capture cap;
+  for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+
+  CHECK(cap.msgs.size() == 1);
+  if (!cap.msgs.empty()) {
+    CHECK(cap.msgs[0].is_flex);
+    CHECK(cap.msgs[0].baud == expected_baud);
+    CHECK(cap.msgs[0].capcode == 123456u);
+    CHECK(cap.msgs[0].type == orcsdr::pocsag::MessageType::alpha);
+    CHECK(!cap.msgs[0].incomplete);
+    CHECK(cap.msgs[0].uncorrectable_words == 0);
+    CHECK(std::strcmp(cap.msgs[0].text, text) == 0);
+  }
+  CHECK(dec.stats().is_flex);
+  CHECK(dec.stats().batches_synced == 1);
+  CHECK(dec.stats().codewords_uncorrectable == 0);
+}
+
+}  // namespace
+
+int main() {
+  // 1. BCH(31,21) + even parity tests
+  {
+    const uint32_t d = 0x15A3Cu;
+    const uint32_t cw = orcsdr::flex::FlexDecoder::encode_codeword(d);
+    uint32_t out = 0;
+    CHECK(orcsdr::flex::FlexDecoder::correct_codeword(cw, &out) == 0 && out == d);
+    CHECK(orcsdr::flex::FlexDecoder::correct_codeword(cw ^ (1u << 5), &out) == 1 && out == d);
+    CHECK(orcsdr::flex::FlexDecoder::correct_codeword(cw ^ (1u << 3) ^ (1u << 27), &out) == 2 &&
+          out == d);
+    CHECK(orcsdr::flex::FlexDecoder::correct_codeword(cw ^ (1u << 1) ^ (1u << 9) ^ (1u << 22),
+                                                      &out) < 0);
+  }
+
+  // 2. All 4 FLEX modes, normal & inverted polarity, plus half-symbol timing offset
+  run_flex_mode_test(0x870Cu, 1600, 2, 1, 24, false, "FLEX1600");
+  run_flex_mode_test(0x870Cu, 1600, 2, 1, 24, true, "INV1600");
+  run_flex_mode_test(0xB068u, 3200, 4, 2, 24, false, "FLEX32_4");
+  run_flex_mode_test(0xB068u, 3200, 4, 2, 24, false, "OFF32_4", 12);
+  run_flex_mode_test(0x7B18u, 3200, 2, 2, 12, false, "FLEX32_2");
+  run_flex_mode_test(0xDEA0u, 6400, 4, 4, 12, false, "FLEX6400");
+  run_flex_mode_test(0xDEA0u, 6400, 4, 4, 12, true, "INV6400");
+
+  // 3. Continuation fragment (frag == 0) keeps all 3 chars of Word 1, and numeric (vtype=3)
+  // uses 3-bit length even when upper vector bits (17..20) are non-zero.
+  {
+    std::vector<float> samples;
+    const float amp = 0.6f;
+    push_2fsk_word_bits(samples, 0xAAAAAAAAULL, 32, 24, amp, false);
+    const uint64_t sync64 = (static_cast<uint64_t>(0x870Cu ^ 0xFFFFu) << 48) |
+                            (0x59395555ULL << 16) | 0x870Cu;
+    push_2fsk_word_bits(samples, sync64, 64, 24, amp, false);
+    push_2fsk_word_bits(samples, 0xA6C6ULL, 16, 24, amp, false);
+    push_2fsk_lsb(samples, orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((1u << 4) | (5u << 8))), 32, 24, amp, false);
+    for (uint16_t i = 0; i < 40; ++i) {
+      const float sym = (i & 1u) ? amp : -amp;
+      for (uint16_t k = 0; k < 24; ++k) samples.push_back(sym);
+    }
+    uint32_t w[88]{};
+    // 2 messages: addr 1,2 -> vec 3,4
+    w[0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (3u << 10)));
+    w[1] = orcsdr::flex::FlexDecoder::encode_codeword(111111u + 0x8000u);
+    w[2] = orcsdr::flex::FlexDecoder::encode_codeword(222222u + 0x8000u);
+    // Alpha continuation (frag=0 in bits 11..12, cont=0 in bit 10): start=5, len=3
+    w[3] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((5u << 4) | (5u << 7) | (3u << 14)));
+    const uint32_t b1 = static_cast<uint32_t>('A') | (static_cast<uint32_t>('B') << 7) |
+                        (static_cast<uint32_t>('C') << 14);
+    const uint32_t b2 = 0x03u;
+    {
+      const uint32_t ks = (b1 & 0xFFu) + ((b1 >> 8) & 0xFFu) + ((b1 >> 16) & 0x1Fu) +
+                          (b2 & 0xFFu) + ((b2 >> 8) & 0xFFu) + ((b2 >> 16) & 0x1Fu);
+      w[5] = orcsdr::flex::FlexDecoder::encode_codeword((~ks) & 0x3FFu);  // frag == 0, cont == 0
+    }
+    w[6] = orcsdr::flex::FlexDecoder::encode_codeword(b1);
+    w[7] = orcsdr::flex::FlexDecoder::encode_codeword(b2);
+    // Numeric (vtype=3): start=8, 3-bit len=1 (-> 2 words: w[8], w[9]), 2 header bits K5K4 + 9 digits "123456789" + space (0xC)
+    // Pack 21-bit stream: bits 0..1 = K5K4, nibbles 1,2,3,4 in bits 2..17, low 3 bits of '5' in bits 18..20;
+    // w[9]: bit 0 = MSB of '5', nibbles 6,7,8,9 in bits 1..16, nibble 0xC (space) in bits 17..20.
+    const uint32_t n0_payload = (1u << 2) | (2u << 6) | (3u << 10) | (4u << 14) | ((5u & 0x7u) << 18);
+    const uint32_t n1 = ((5u >> 3) & 0x1u) | (6u << 1) | (7u << 5) | (8u << 9) | (9u << 13) | (0xCu << 17);
+    const uint32_t nks = ((n0_payload & 0xFFu) + ((n0_payload >> 8) & 0xFFu) + ((n0_payload >> 16) & 0x1Fu) +
+                          (n1 & 0xFFu) + ((n1 >> 8) & 0xFFu) + ((n1 >> 16) & 0x1Fu)) & 0xFFu;
+    const uint32_t nk6 = (~((nks & 0x3Fu) + (nks >> 6))) & 0x3Fu;
+    w[4] = orcsdr::flex::FlexDecoder::encode_codeword(
+        with_checksum((3u << 4) | (8u << 7) | (1u << 14) | ((nk6 & 0xFu) << 17)));
+    w[8] = orcsdr::flex::FlexDecoder::encode_codeword(n0_payload | ((nk6 >> 4) & 0x3u));
+    w[9] = orcsdr::flex::FlexDecoder::encode_codeword(n1);
+    for (int i = 10; i < 88; ++i) w[i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+    for (int blk = 0; blk < 11; ++blk) {
+      for (int bit_k = 0; bit_k < 256; ++bit_k) {
+        const float sym = ((w[blk * 8 + (bit_k & 7)] >> (bit_k >> 3)) & 1u) ? amp : -amp;
+        for (uint16_t k = 0; k < 24; ++k) samples.push_back(sym);
+      }
+    }
+    for (int i = 0; i < 400; ++i) samples.push_back(0.0f);
+    orcsdr::pocsag::Decoder dec;
+    Capture cap;
+    for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+    CHECK(cap.msgs.size() == 2);
+    if (cap.msgs.size() == 2) {
+      CHECK(cap.msgs[0].type == orcsdr::pocsag::MessageType::alpha);
+      CHECK(cap.msgs[0].incomplete);
+      CHECK(cap.msgs[0].uncorrectable_words == 0);
+      CHECK(std::strcmp(cap.msgs[0].text, "ABC") == 0);
+      CHECK(cap.msgs[1].type == orcsdr::pocsag::MessageType::numeric);
+      CHECK(cap.msgs[1].uncorrectable_words == 0);
+      CHECK(std::strcmp(cap.msgs[1].text, "123456789") == 0);
+    }
+  }
+
+  // 3b. Long address (Set 1-2, header in Vy) 2-frame fragment reassembly + temp group bad-S check
+  {
+    auto push_raw_1600 = [&](std::vector<float>& out, uint8_t frame_no, const uint32_t w[88]) {
+      const float amp = 0.6f;
+      push_2fsk_word_bits(out, 0xAAAAAAAAULL, 32, 24, amp, false);
+      const uint64_t sync64 = (static_cast<uint64_t>(0x870Cu ^ 0xFFFFu) << 48) |
+                              (0x59395555ULL << 16) | 0x870Cu;
+      push_2fsk_word_bits(out, sync64, 64, 24, amp, false);
+      push_2fsk_word_bits(out, 0xA6C6ULL, 16, 24, amp, false);
+      push_2fsk_lsb(out, orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((2u << 4) | (static_cast<uint32_t>(frame_no) << 8))),
+                    32, 24, amp, false);
+      for (uint16_t i = 0; i < 40; ++i) {
+        const float sym = (i & 1u) ? amp : -amp;
+        for (uint16_t k = 0; k < 24; ++k) out.push_back(sym);
+      }
+      for (int blk = 0; blk < 11; ++blk) {
+        for (int bit_k = 0; bit_k < 256; ++bit_k) {
+          const float sym = ((w[blk * 8 + (bit_k & 7)] >> (bit_k >> 3)) & 1u) ? amp : -amp;
+          for (uint16_t k = 0; k < 24; ++k) out.push_back(sym);
+        }
+      }
+      for (int i = 0; i < 400; ++i) out.push_back(0.0f);
+    };
+
+    auto pack_alpha_words = [](const char* s, bool with_sig, uint32_t sig_val, uint32_t* out_words) -> uint8_t {
+      const size_t slen = std::strlen(s);
+      size_t idx = 0;
+      uint8_t nwords = 0;
+      if (with_sig) {
+        const uint8_t c0 = (idx < slen) ? static_cast<uint8_t>(s[idx++]) : 0x03u;
+        const uint8_t c1 = (idx < slen) ? static_cast<uint8_t>(s[idx++]) : (idx == slen ? (idx++, 0x03u) : 0x00u);
+        out_words[nwords++] = (sig_val & 0x7Fu) | (static_cast<uint32_t>(c0 & 0x7Fu) << 7) |
+                              (static_cast<uint32_t>(c1 & 0x7Fu) << 14);
+      }
+      while (idx <= slen) {
+        uint32_t d = 0;
+        for (int c = 0; c < 3; ++c) {
+          uint8_t ch = 0x00u;
+          if (idx < slen) ch = static_cast<uint8_t>(s[idx++]);
+          else if (idx == slen) { ch = 0x03u; ++idx; }
+          d |= (static_cast<uint32_t>(ch & 0x7Fu) << (c * 7));
+        }
+        out_words[nwords++] = d;
+      }
+      return nwords;
+    };
+
+    const uint32_t la1 = 100u;
+    const uint32_t la2 = 2097150u;
+    const uint64_t expected_long_cc = 100ULL + 1ULL * 32768ULL + 2068480ULL;
+    const char* part1 = "rapid response room 438, ";
+    const char* part2 = "south tower.";
+    uint32_t combined_sig_sum = 0;
+    for (const char* p = part1; *p; ++p) combined_sig_sum += static_cast<uint8_t>(*p);
+    for (const char* p = part2; *p; ++p) combined_sig_sum += static_cast<uint8_t>(*p);
+    const uint32_t combined_sig = (~combined_sig_sum) & 0x7Fu;
+
+    std::vector<float> samples;
+    // Frame 6: Long addr initial fragment (frag=3, cont=1, msg_n=7) + Temp group bad-S
+    {
+      uint32_t w[88]{};
+      w[0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (4u << 10)));
+      w[1] = orcsdr::flex::FlexDecoder::encode_codeword(la1);
+      w[2] = orcsdr::flex::FlexDecoder::encode_codeword(la2);
+      w[3] = orcsdr::flex::FlexDecoder::encode_codeword(0x1F7800u);  // Temp group 0
+      uint32_t body1[16]{};
+      const uint8_t bw1 = pack_alpha_words(part1, true, combined_sig, body1);
+      w[4] = orcsdr::flex::FlexDecoder::encode_codeword(
+          with_checksum((5u << 4) | (7u << 7) | (static_cast<uint32_t>(bw1 + 1u) << 14)));
+      const uint32_t hdr_u = (3u << 11) | (1u << 10) | (7u << 13);
+      uint32_t ks = (hdr_u & 0xFFu) + ((hdr_u >> 8) & 0xFFu) + ((hdr_u >> 16) & 0x1Fu);
+      for (uint8_t k = 0; k < bw1; ++k) {
+        ks += (body1[k] & 0xFFu) + ((body1[k] >> 8) & 0xFFu) + ((body1[k] >> 16) & 0x1Fu);
+        w[7 + k] = orcsdr::flex::FlexDecoder::encode_codeword(body1[k]);
+      }
+      w[5] = orcsdr::flex::FlexDecoder::encode_codeword(hdr_u | ((~ks) & 0x3FFu));
+
+      const uint8_t tg_start = static_cast<uint8_t>(7u + bw1);
+      w[6] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((5u << 4) | (static_cast<uint32_t>(tg_start) << 7) | (3u << 14)));
+      const uint32_t thdr_u = (3u << 11);
+      const uint32_t tb0 = 0x00u | (static_cast<uint32_t>('O') << 7) | (static_cast<uint32_t>('K') << 14);
+      const uint32_t tb1 = 0x03u;
+      const uint32_t tks = (thdr_u & 0xFFu) + ((thdr_u >> 8) & 0xFFu) + ((thdr_u >> 16) & 0x1Fu) +
+                           (tb0 & 0xFFu) + ((tb0 >> 8) & 0xFFu) + ((tb0 >> 16) & 0x1Fu) +
+                           (tb1 & 0xFFu) + ((tb1 >> 8) & 0xFFu) + ((tb1 >> 16) & 0x1Fu);
+      w[tg_start] = orcsdr::flex::FlexDecoder::encode_codeword(thdr_u | ((~tks) & 0x3FFu));
+      w[tg_start + 1] = orcsdr::flex::FlexDecoder::encode_codeword(tb0);
+      w[tg_start + 2] = orcsdr::flex::FlexDecoder::encode_codeword(tb1);
+      for (int i = tg_start + 3; i < 88; ++i) w[i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+      push_raw_1600(samples, 6, w);
+    }
+    // Frame 7: Long addr continuation (frag=0, cont=0, msg_n=7)
+    {
+      uint32_t w[88]{};
+      w[0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (3u << 10)));
+      w[1] = orcsdr::flex::FlexDecoder::encode_codeword(la1);
+      w[2] = orcsdr::flex::FlexDecoder::encode_codeword(la2);
+      uint32_t body2[16]{};
+      const uint8_t bw2 = pack_alpha_words(part2, false, 0, body2);
+      w[3] = orcsdr::flex::FlexDecoder::encode_codeword(
+          with_checksum((5u << 4) | (5u << 7) | (static_cast<uint32_t>(bw2 + 1u) << 14)));
+      const uint32_t hdr_u = (0u << 11) | (0u << 10) | (7u << 13);
+      uint32_t ks = (hdr_u & 0xFFu) + ((hdr_u >> 8) & 0xFFu) + ((hdr_u >> 16) & 0x1Fu);
+      for (uint8_t k = 0; k < bw2; ++k) {
+        ks += (body2[k] & 0xFFu) + ((body2[k] >> 8) & 0xFFu) + ((body2[k] >> 16) & 0x1Fu);
+        w[5 + k] = orcsdr::flex::FlexDecoder::encode_codeword(body2[k]);
+      }
+      w[4] = orcsdr::flex::FlexDecoder::encode_codeword(hdr_u | ((~ks) & 0x3FFu));
+      for (int i = 5 + bw2; i < 88; ++i) w[i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+      push_raw_1600(samples, 7, w);
+    }
+
+    orcsdr::pocsag::Decoder dec;
+    Capture cap;
+    for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+    CHECK(cap.msgs.size() == 2);
+    if (cap.msgs.size() == 2) {
+      CHECK(cap.msgs[0].capcode == (0x1F7800u - 0x8000u));
+      CHECK(cap.msgs[0].uncorrectable_words > 0);
+      CHECK(std::strcmp(cap.msgs[0].text, "OK") == 0);
+      CHECK(cap.msgs[1].capcode == static_cast<uint32_t>(expected_long_cc));
+      CHECK(!cap.msgs[1].incomplete);
+      CHECK(!cap.msgs[1].encrypted);
+      CHECK(cap.msgs[1].uncorrectable_words == 0);
+      CHECK(std::strcmp(cap.msgs[1].text, "rapid response room 438, south tower.") == 0);
+    }
+  }
+
+  // 3c. Encrypted 6-bit armored payload vs plain text detection
+  {
+    auto send_single_alpha = [](const char* text, orcsdr::pocsag::Message* out_msg) {
+      std::vector<float> samples;
+      const float amp = 0.6f;
+      push_2fsk_word_bits(samples, 0xAAAAAAAAULL, 32, 24, amp, false);
+      const uint64_t sync64 = (static_cast<uint64_t>(0x870Cu ^ 0xFFFFu) << 48) |
+                              (0x59395555ULL << 16) | 0x870Cu;
+      push_2fsk_word_bits(samples, sync64, 64, 24, amp, false);
+      push_2fsk_word_bits(samples, 0xA6C6ULL, 16, 24, amp, false);
+      push_2fsk_lsb(samples, orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((4u << 4) | (8u << 8))),
+                    32, 24, amp, false);
+      for (uint16_t i = 0; i < 40; ++i) {
+        const float sym = (i & 1u) ? amp : -amp;
+        for (uint16_t k = 0; k < 24; ++k) samples.push_back(sym);
+      }
+      const size_t slen = std::strlen(text);
+      uint32_t sig_sum = 0;
+      for (size_t i = 0; i < slen; ++i) sig_sum += static_cast<uint8_t>(text[i]);
+      uint32_t body[16]{};
+      size_t idx = 0;
+      uint8_t bw = 0;
+      const uint8_t c0 = static_cast<uint8_t>(text[idx++]);
+      const uint8_t c1 = (idx < slen) ? static_cast<uint8_t>(text[idx++]) : 0x03u;
+      body[bw++] = ((~sig_sum) & 0x7Fu) | (static_cast<uint32_t>(c0) << 7) | (static_cast<uint32_t>(c1) << 14);
+      while (idx <= slen) {
+        uint32_t d = 0;
+        for (int c = 0; c < 3; ++c) {
+          uint8_t ch = 0x00u;
+          if (idx < slen) ch = static_cast<uint8_t>(text[idx++]);
+          else if (idx == slen) { ch = 0x03u; ++idx; }
+          d |= (static_cast<uint32_t>(ch & 0x7Fu) << (c * 7));
+        }
+        body[bw++] = d;
+      }
+      uint32_t w[88]{};
+      w[0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (2u << 10)));
+      w[1] = orcsdr::flex::FlexDecoder::encode_codeword(123456u + 0x8000u);
+      w[2] = orcsdr::flex::FlexDecoder::encode_codeword(
+          with_checksum((5u << 4) | (3u << 7) | (static_cast<uint32_t>(bw + 1u) << 14)));
+      const uint32_t hdr_u = (3u << 11);
+      uint32_t ks = (hdr_u & 0xFFu) + ((hdr_u >> 8) & 0xFFu) + ((hdr_u >> 16) & 0x1Fu);
+      for (uint8_t k = 0; k < bw; ++k) {
+        ks += (body[k] & 0xFFu) + ((body[k] >> 8) & 0xFFu) + ((body[k] >> 16) & 0x1Fu);
+        w[4 + k] = orcsdr::flex::FlexDecoder::encode_codeword(body[k]);
+      }
+      w[3] = orcsdr::flex::FlexDecoder::encode_codeword(hdr_u | ((~ks) & 0x3FFu));
+      for (int i = 4 + bw; i < 88; ++i) w[i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+      for (int blk = 0; blk < 11; ++blk) {
+        for (int bit_k = 0; bit_k < 256; ++bit_k) {
+          const float sym = ((w[blk * 8 + (bit_k & 7)] >> (bit_k >> 3)) & 1u) ? amp : -amp;
+          for (uint16_t k = 0; k < 24; ++k) samples.push_back(sym);
+        }
+      }
+      for (int i = 0; i < 400; ++i) samples.push_back(0.0f);
+      orcsdr::pocsag::Decoder dec;
+      Capture cap;
+      for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+      if (cap.msgs.size() == 1) { *out_msg = cap.msgs[0]; return true; }
+      return false;
+    };
+
+    orcsdr::pocsag::Message enc{}, plain{};
+    CHECK(send_single_alpha("1`ZP3Jl;<8:S^NladQ4>61", &enc));
+    CHECK(enc.encrypted);
+    CHECK(enc.uncorrectable_words == 0);
+    CHECK(send_single_alpha("Sys 38 Non Encrypted #147644", &plain));
+    CHECK(!plain.encrypted);
+    CHECK(plain.uncorrectable_words == 0);
+  }
+
+  // 3d. Long single-frame (>64 words, bit 20 set in vw) + Chase-2 3-bit soft recovery + DC-offset Sync1
+  {
+    // Chase-2 3-bit recovery test
+    const uint32_t d = 0x12345u;
+    const uint32_t cw = orcsdr::flex::FlexDecoder::encode_codeword(d);
+    const uint32_t corrupted = cw ^ (1u << 2) ^ (1u << 14) ^ (1u << 27);
+    uint32_t out = 0;
+    CHECK(orcsdr::flex::FlexDecoder::correct_codeword(corrupted, &out) < 0);
+    uint8_t conf[32]{};
+    std::memset(conf, 220, sizeof(conf));
+    conf[2] = 10;
+    conf[14] = 12;
+    conf[27] = 8;
+    CHECK(orcsdr::flex::FlexDecoder::correct_codeword_soft(corrupted, conf, &out) == 3 && out == d);
+  }
+  {
+    // Long single-frame 210-char message (mw_len=72, bit 20 set in vw) + +0.16f DC offset on 3200/4-FSK
+    std::vector<float> samples;
+    const float amp = 0.6f;
+    push_2fsk_word_bits(samples, 0xAAAAAAAAULL, 32, 24, amp, false);
+    const uint64_t sync64 = (static_cast<uint64_t>(0xB068u ^ 0xFFFFu) << 48) |
+                            (0x59395555ULL << 16) | 0xB068u;
+    push_2fsk_word_bits(samples, sync64, 64, 24, amp, false);
+    push_2fsk_word_bits(samples, 0xA6C6ULL, 16, 24, amp, false);
+    push_2fsk_lsb(samples, orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((5u << 4) | (9u << 8))),
+                  32, 24, amp, false);
+    for (uint16_t i = 0; i < 40; ++i) {
+      const float sym = (i & 1u) ? amp : -amp;
+      for (uint16_t k = 0; k < 24; ++k) samples.push_back(sym);
+    }
+    char long_msg[211]{};
+    for (int i = 0; i < 210; ++i) long_msg[i] = static_cast<char>('A' + (i % 26));
+    uint32_t sig_sum = 0;
+    for (int i = 0; i < 210; ++i) sig_sum += static_cast<uint8_t>(long_msg[i]);
+    uint32_t words[2][88]{};
+    words[0][0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (2u << 10)));
+    words[0][1] = orcsdr::flex::FlexDecoder::encode_codeword(444444u + 0x8000u);
+    uint32_t body[80]{};
+    body[0] = ((~sig_sum) & 0x7Fu) | (static_cast<uint32_t>(long_msg[0]) << 7) |
+              (static_cast<uint32_t>(long_msg[1]) << 14);
+    size_t idx = 2;
+    uint8_t bw = 1;
+    while (idx <= 210) {
+      uint32_t d = 0;
+      for (int c = 0; c < 3; ++c) {
+        uint8_t ch = 0x00u;
+        if (idx < 210) ch = static_cast<uint8_t>(long_msg[idx++]);
+        else if (idx == 210) { ch = 0x03u; ++idx; }
+        d |= (static_cast<uint32_t>(ch & 0x7Fu) << (c * 7));
+      }
+      body[bw++] = d;
+    }
+    // mw_start = 3, mw_len = bw + 1 (>= 64 so bit 20 of vw is set!)
+    words[0][2] = orcsdr::flex::FlexDecoder::encode_codeword(
+        with_checksum((5u << 4) | (3u << 7) | (static_cast<uint32_t>(bw + 1u) << 14)));
+    const uint32_t hdr_u = (3u << 11);
+    uint32_t ks = (hdr_u & 0xFFu) + ((hdr_u >> 8) & 0xFFu) + ((hdr_u >> 16) & 0x1Fu);
+    for (uint8_t k = 0; k < bw; ++k) {
+      ks += (body[k] & 0xFFu) + ((body[k] >> 8) & 0xFFu) + ((body[k] >> 16) & 0x1Fu);
+      words[0][4 + k] = orcsdr::flex::FlexDecoder::encode_codeword(body[k]);
+    }
+    words[0][3] = orcsdr::flex::FlexDecoder::encode_codeword(hdr_u | ((~ks) & 0x3FFu));
+    for (int i = 4 + bw; i < 88; ++i) words[0][i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+    words[1][0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (1u << 10)));
+    for (int i = 1; i < 88; ++i) words[1][i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+
+    auto level4_amp = [&](uint8_t msb, uint8_t lsb) -> float {
+      if (msb == 0 && lsb == 0) return -amp;
+      if (msb == 0 && lsb == 1) return -amp * 0.3333f;
+      if (msb == 1 && lsb == 1) return amp * 0.3333f;
+      return amp;
+    };
+    for (int blk = 0; blk < 11; ++blk) {
+      for (int bit_k = 0; bit_k < 256; ++bit_k) {
+        const int w = blk * 8 + (bit_k & 7);
+        const int b = bit_k >> 3;
+        const float sym = level4_amp(static_cast<uint8_t>((words[0][w] >> b) & 1u),
+                                     static_cast<uint8_t>((words[1][w] >> b) & 1u));
+        for (uint16_t k = 0; k < 24; ++k) samples.push_back(sym);
+      }
+    }
+    for (int i = 0; i < 400; ++i) samples.push_back(0.0f);
+    // Shift all samples by +0.16f to simulate carrier offset during Sync1 & payload
+    orcsdr::pocsag::Decoder dec;
+    Capture cap;
+    for (int i = 0; i < 38400 / 2; ++i) dec.process_discriminator_sample(0.16f, on_msg, &cap);
+    for (float s : samples) dec.process_discriminator_sample(s + 0.16f, on_msg, &cap);
+    CHECK(cap.msgs.size() == 1);
+    if (cap.msgs.size() == 1) {
+      CHECK(cap.msgs[0].capcode == 444444u);
+      CHECK(!cap.msgs[0].truncated);
+      CHECK(cap.msgs[0].uncorrectable_words == 0);
+      CHECK(std::strcmp(cap.msgs[0].text, long_msg) == 0);
+    }
+  }
+
+  // 3e. BIW metadata (SSID1, Date, Time), Short Instruction (vtype=1) group enrollment, and HEX/Binary (vtype=6)
+  {
+    auto push_raw_1600 = [&](std::vector<float>& out, uint8_t frame_no, const uint32_t w[88]) {
+      const float amp = 0.6f;
+      push_2fsk_word_bits(out, 0xAAAAAAAAULL, 32, 24, amp, false);
+      const uint64_t sync64 = (static_cast<uint64_t>(0x870Cu ^ 0xFFFFu) << 48) |
+                              (0x59395555ULL << 16) | 0x870Cu;
+      push_2fsk_word_bits(out, sync64, 64, 24, amp, false);
+      push_2fsk_word_bits(out, 0xA6C6ULL, 16, 24, amp, false);
+      push_2fsk_lsb(out, orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((6u << 4) | (static_cast<uint32_t>(frame_no) << 8))),
+                    32, 24, amp, false);
+      for (uint16_t i = 0; i < 40; ++i) {
+        const float sym = (i & 1u) ? amp : -amp;
+        for (uint16_t k = 0; k < 24; ++k) out.push_back(sym);
+      }
+      for (int blk = 0; blk < 11; ++blk) {
+        for (int bit_k = 0; bit_k < 256; ++bit_k) {
+          const float sym = ((w[blk * 8 + (bit_k & 7)] >> (bit_k >> 3)) & 1u) ? amp : -amp;
+          for (uint16_t k = 0; k < 24; ++k) out.push_back(sym);
+        }
+      }
+      for (int i = 0; i < 400; ++i) out.push_back(0.0f);
+    };
+
+    std::vector<float> samples;
+    // Frame 9: BIW2/3/4 (addr_start=4: SSID1 LID=123 CZ=7, Date 2026-12-06, Time 14:35:15) + 2 Short Instructions enrolling 300001 & 300002 into slot 2 for frame 10
+    {
+      uint32_t w[88]{};
+      w[0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((3u << 8) | (6u << 10)));  // addr_start=4, vec_start=6
+      w[1] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 4) | (123u << 7) | (7u << 16)));
+      // Date 2026-12-06: year_raw = 2026 - 1994 = 32 -> wraps to 0 in 5 bits (year 0+1994=1994 -> +32 = 2026)
+      w[2] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((1u << 4) | (0u << 7) | (6u << 12) | (12u << 17)));
+      // Time 14:35:15 -> sec_idx = 2 (2 * 7.5 = 15 s)
+      w[3] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((2u << 4) | (14u << 7) | (35u << 12) | (2u << 18)));
+      w[4] = orcsdr::flex::FlexDecoder::encode_codeword(300001u + 0x8000u);
+      w[5] = orcsdr::flex::FlexDecoder::encode_codeword(300002u + 0x8000u);
+      // vtype=1 (Short Instruction), instr_type=0, target_frame=10, group_slot=2
+      w[6] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((1u << 4) | (0u << 7) | (10u << 10) | (2u << 17)));
+      w[7] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((1u << 4) | (0u << 7) | (10u << 10) | (2u << 17)));
+      for (int i = 8; i < 88; ++i) w[i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+      push_raw_1600(samples, 9, w);
+    }
+    // Frame 10: Temp group 2 (0x1F7802) alpha "TEAM" + short addr 555555 HEX "DEADBEEF1234"
+    {
+      uint32_t w[88]{};
+      w[0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (3u << 10)));  // addr_start=1, vec_start=3
+      w[1] = orcsdr::flex::FlexDecoder::encode_codeword(0x1F7802u);
+      w[2] = orcsdr::flex::FlexDecoder::encode_codeword(555555u + 0x8000u);
+      // Vector 0 (slot 3): alpha "TEAM" at 5..7 (hdr + 2 body words = mw_len 3)
+      w[3] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((5u << 4) | (5u << 7) | (3u << 14)));
+      {
+        const uint32_t sig = (~('T' + 'E' + 'A' + 'M')) & 0x7Fu;
+        const uint32_t b0 = sig | (static_cast<uint32_t>('T') << 7) | (static_cast<uint32_t>('E') << 14);
+        const uint32_t b1 = static_cast<uint32_t>('A') | (static_cast<uint32_t>('M') << 7) | (0x03u << 14);
+        const uint32_t hdr_u = (3u << 11);
+        const uint32_t ks = (hdr_u & 0xFFu) + ((hdr_u >> 8) & 0xFFu) + ((hdr_u >> 16) & 0x1Fu) +
+                            (b0 & 0xFFu) + ((b0 >> 8) & 0xFFu) + ((b0 >> 16) & 0x1Fu) +
+                            (b1 & 0xFFu) + ((b1 >> 8) & 0xFFu) + ((b1 >> 16) & 0x1Fu);
+        w[5] = orcsdr::flex::FlexDecoder::encode_codeword(hdr_u | ((~ks) & 0x3FFu));
+        w[6] = orcsdr::flex::FlexDecoder::encode_codeword(b0);
+        w[7] = orcsdr::flex::FlexDecoder::encode_codeword(b1);
+      }
+      // Vector 1 (slot 4): vtype=6 (HEX/Binary) "DEADBEEF1234" (6 bytes = 48 bits -> 3 data words: 21+21+6 bits + fill)
+      const uint8_t hex_bytes[6] = {0xED, 0xDA, 0xEB, 0xFE, 0x21, 0x43};  // nibbles LSB-first -> D E A D B E E F 1 2 3 4
+      uint32_t hdata[3]{};
+      for (int b = 0; b < 48; ++b) {
+        const uint8_t bit = (hex_bytes[b / 8] >> (b % 8)) & 1u;
+        if (bit) hdata[b / 21] |= (1u << (b % 21));
+      }
+      // Last data bit (b=47, bit 5 of hdata[2]) is 0 -> fill bits 6..20 of hdata[2] with inverse (1)!
+      for (int b = 6; b < 21; ++b) hdata[2] |= (1u << b);
+      uint32_t hsig_sum = 0;
+      for (uint8_t by : hex_bytes) hsig_sum += by;
+      const uint32_t hdr2 = ((~hsig_sum) & 0xFFu) << 13;
+      const uint32_t h_hdr1_u = (3u << 13) | (5u << 15);  // frag=3, cont=0, msg_n=5
+      uint32_t hks = (h_hdr1_u & 0xFFu) + ((h_hdr1_u >> 8) & 0xFFu) + ((h_hdr1_u >> 16) & 0x1Fu) +
+                     (hdr2 & 0xFFu) + ((hdr2 >> 8) & 0xFFu) + ((hdr2 >> 16) & 0x1Fu);
+      for (int i = 0; i < 3; ++i) hks += (hdata[i] & 0xFFu) + ((hdata[i] >> 8) & 0xFFu) + ((hdata[i] >> 16) & 0x1Fu);
+      w[4] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((6u << 4) | (8u << 7) | (5u << 14)));
+      w[8] = orcsdr::flex::FlexDecoder::encode_codeword(h_hdr1_u | ((~hks) & 0xFFFu));
+      w[9] = orcsdr::flex::FlexDecoder::encode_codeword(hdr2);
+      for (int i = 0; i < 3; ++i) w[10 + i] = orcsdr::flex::FlexDecoder::encode_codeword(hdata[i]);
+      for (int i = 13; i < 88; ++i) w[i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+      push_raw_1600(samples, 10, w);
+    }
+
+    orcsdr::pocsag::Decoder dec;
+    Capture cap;
+    for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+    CHECK(dec.stats().flex_has_ssid && dec.stats().flex_lid == 123 && dec.stats().flex_cov == 7);
+    CHECK(dec.stats().flex_has_date && dec.stats().flex_year == 2026 && dec.stats().flex_month == 12 &&
+          dec.stats().flex_day == 6);
+    CHECK(dec.stats().flex_has_time && dec.stats().flex_hour == 14 && dec.stats().flex_min == 35 &&
+          dec.stats().flex_sec == 15);
+    CHECK(cap.msgs.size() == 3);
+    if (cap.msgs.size() == 3) {
+      CHECK(cap.msgs[0].capcode == 300001u && std::strcmp(cap.msgs[0].text, "TEAM") == 0 &&
+            cap.msgs[0].uncorrectable_words == 0);
+      CHECK(cap.msgs[1].capcode == 300002u && std::strcmp(cap.msgs[1].text, "TEAM") == 0 &&
+            cap.msgs[1].uncorrectable_words == 0);
+      CHECK(cap.msgs[2].capcode == 555555u && cap.msgs[2].type == orcsdr::pocsag::MessageType::raw &&
+            cap.msgs[2].uncorrectable_words == 0 && std::strcmp(cap.msgs[2].text, "DEADBEEF1234") == 0);
+    }
+  }
+
+  // 4. Noise-only produces 0 FLEX locks and 0 messages
+  {
+    orcsdr::pocsag::Decoder dec;
+    Capture cap;
+    uint32_t rng = 0x12345678u;
+    for (int i = 0; i < 38400 * 2; ++i) {
+      rng = rng * 1664525u + 1013904223u;
+      const float s = (static_cast<int32_t>(rng >> 16) - 32768) / 32768.0f * 0.25f;
+      dec.process_discriminator_sample(s, on_msg, &cap);
+    }
+    CHECK(cap.msgs.empty());
+    CHECK(dec.stats().batches_synced == 0);
+  }
+
+  // 5. User-supplied AES-128/256 key ring & 6-bit armor decryption
+  {
+    // NIST FIPS-197 Appendix B (AES-128)
+    const uint8_t k128[16] = {0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6,
+                              0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c};
+    const uint8_t pt128[16] = {0x32, 0x43, 0xf6, 0xa8, 0x88, 0x5a, 0x30, 0x8d,
+                               0x31, 0x31, 0x98, 0xa2, 0xe0, 0x37, 0x07, 0x34};
+    const uint8_t exp128[16] = {0x39, 0x25, 0x84, 0x1d, 0x02, 0xdc, 0x09, 0xfb,
+                                0xdc, 0x11, 0x85, 0x97, 0x19, 0x6a, 0x0b, 0x32};
+    uint8_t out[16]{}, rt[16]{};
+    orcsdr::pocsag_keys::aes_encrypt_block(k128, 16, pt128, out);
+    CHECK(std::memcmp(out, exp128, 16) == 0);
+    orcsdr::pocsag_keys::aes_decrypt_block(k128, 16, out, rt);
+    CHECK(std::memcmp(rt, pt128, 16) == 0);
+
+    // NIST FIPS-197 Appendix C.3 (AES-256)
+    uint8_t k256[32]{}, pt256[16]{};
+    for (int i = 0; i < 32; ++i) k256[i] = static_cast<uint8_t>(i);
+    for (int i = 0; i < 16; ++i) pt256[i] = static_cast<uint8_t>(i * 0x11);
+    const uint8_t exp256[16] = {0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf,
+                                0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49, 0x60, 0x89};
+    orcsdr::pocsag_keys::aes_encrypt_block(k256, 32, pt256, out);
+    CHECK(std::memcmp(out, exp256, 16) == 0);
+    orcsdr::pocsag_keys::aes_decrypt_block(k256, 32, out, rt);
+    CHECK(std::memcmp(rt, pt256, 16) == 0);
+
+    // Parse config + end-to-end AES-256 CBC-prefix -> 6-bit armor -> FLEX frame -> KeyRing
+    const char* cfg =
+        "# Test user key ring\n"
+        "bad_line_ignored\n"
+        "123456,aes128,ecb,000102030405060708090a0b0c0d0e0f\n"
+        "987654,aes256,cbc_prefix,000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n";
+    orcsdr::pocsag_keys::KeyRing ring;
+    CHECK(ring.load_from_text(cfg, std::strlen(cfg)) == 2);
+
+    const char* secret_plain = "UNIT TEST: AES-256 FLEX PAGE OK";
+    const size_t plen = std::strlen(secret_plain);
+    const uint8_t pad = static_cast<uint8_t>(16u - (plen % 16u));
+    uint8_t padded[64]{};
+    std::memcpy(padded, secret_plain, plen);
+    for (size_t i = 0; i < pad; ++i) padded[plen + i] = pad;
+    const size_t ct_blocks = (plen + pad) / 16u;
+
+    uint8_t iv_and_ct[64]{};
+    for (int i = 0; i < 16; ++i) iv_and_ct[i] = static_cast<uint8_t>(0xA0 + i);
+    uint8_t prev[16]{};
+    std::memcpy(prev, iv_and_ct, 16);
+    for (size_t b = 0; b < ct_blocks; ++b) {
+      uint8_t xored[16]{};
+      for (int i = 0; i < 16; ++i) xored[i] = padded[b * 16 + i] ^ prev[i];
+      orcsdr::pocsag_keys::aes_encrypt_block(k256, 32, xored, &iv_and_ct[(b + 1) * 16]);
+      std::memcpy(prev, &iv_and_ct[(b + 1) * 16], 16);
+    }
+    const size_t total_ct_bytes = (ct_blocks + 1u) * 16u;
+
+    // 6-bit '0'..'o' armor
+    char armored[128]{};
+    size_t arm_len = 0;
+    uint32_t acc = 0;
+    int bits = 0;
+    for (size_t i = 0; i < total_ct_bytes; ++i) {
+      acc = (acc << 8) | iv_and_ct[i];
+      bits += 8;
+      while (bits >= 6) {
+        bits -= 6;
+        armored[arm_len++] = static_cast<char>(0x30u + ((acc >> bits) & 0x3Fu));
+      }
+    }
+    if (bits > 0) {
+      armored[arm_len++] = static_cast<char>(0x30u + ((acc << (6 - bits)) & 0x3Fu));
+    }
+    armored[arm_len] = '\0';
+
+    std::vector<float> samples;
+    {
+      const float amp = 0.6f;
+      push_2fsk_word_bits(samples, 0xAAAAAAAAULL, 32, 24, amp, false);
+      const uint64_t sync64 = (static_cast<uint64_t>(0x870Cu ^ 0xFFFFu) << 48) |
+                              (0x59395555ULL << 16) | 0x870Cu;
+      push_2fsk_word_bits(samples, sync64, 64, 24, amp, false);
+      push_2fsk_word_bits(samples, 0xA6C6ULL, 16, 24, amp, false);
+      push_2fsk_lsb(samples, orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((4u << 4) | (8u << 8))),
+                    32, 24, amp, false);
+      for (uint16_t i = 0; i < 40; ++i) {
+        const float sym = (i & 1u) ? amp : -amp;
+        for (uint16_t k = 0; k < 24; ++k) samples.push_back(sym);
+      }
+      uint32_t sig_sum = 0;
+      for (size_t i = 0; i < arm_len; ++i) sig_sum += static_cast<uint8_t>(armored[i]);
+      uint32_t body[32]{};
+      size_t idx = 0;
+      uint8_t bw = 0;
+      const uint8_t c0 = static_cast<uint8_t>(armored[idx++]);
+      const uint8_t c1 = (idx < arm_len) ? static_cast<uint8_t>(armored[idx++]) : 0x03u;
+      body[bw++] = ((~sig_sum) & 0x7Fu) | (static_cast<uint32_t>(c0) << 7) | (static_cast<uint32_t>(c1) << 14);
+      while (idx <= arm_len) {
+        uint32_t d = 0;
+        for (int c = 0; c < 3; ++c) {
+          uint8_t ch = 0x00u;
+          if (idx < arm_len) ch = static_cast<uint8_t>(armored[idx++]);
+          else if (idx == arm_len) { ch = 0x03u; ++idx; }
+          d |= (static_cast<uint32_t>(ch & 0x7Fu) << (c * 7));
+        }
+        body[bw++] = d;
+      }
+      uint32_t w[88]{};
+      w[0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (2u << 10)));
+      w[1] = orcsdr::flex::FlexDecoder::encode_codeword(987654u + 0x8000u);
+      w[2] = orcsdr::flex::FlexDecoder::encode_codeword(
+          with_checksum((5u << 4) | (3u << 7) | (static_cast<uint32_t>(bw + 1u) << 14)));
+      const uint32_t hdr_u = (3u << 11);
+      uint32_t ks = (hdr_u & 0xFFu) + ((hdr_u >> 8) & 0xFFu) + ((hdr_u >> 16) & 0x1Fu);
+      for (uint8_t k = 0; k < bw; ++k) {
+        ks += (body[k] & 0xFFu) + ((body[k] >> 8) & 0xFFu) + ((body[k] >> 16) & 0x1Fu);
+        w[4 + k] = orcsdr::flex::FlexDecoder::encode_codeword(body[k]);
+      }
+      w[3] = orcsdr::flex::FlexDecoder::encode_codeword(hdr_u | ((~ks) & 0x3FFu));
+      for (int i = 4 + bw; i < 88; ++i) w[i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+      for (int blk = 0; blk < 11; ++blk) {
+        for (int bit_k = 0; bit_k < 256; ++bit_k) {
+          const int wi = blk * 8 + (bit_k & 7);
+          const int bi = bit_k >> 3;
+          const float sym = ((w[wi] >> bi) & 1u) ? amp : -amp;
+          for (uint16_t k = 0; k < 24; ++k) samples.push_back(sym);
+        }
+      }
+      for (int i = 0; i < 400; ++i) samples.push_back(0.0f);
+    }
+    orcsdr::pocsag::Decoder dec;
+    Capture cap;
+    for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+    CHECK(cap.msgs.size() == 1);
+    if (cap.msgs.size() == 1) {
+      CHECK(cap.msgs[0].encrypted);
+      char dec_out[orcsdr::pocsag::kMaxMessageChars]{};
+      uint16_t dec_len = 0;
+      CHECK(ring.try_decrypt(cap.msgs[0].capcode, cap.msgs[0].text, cap.msgs[0].text_length,
+                             dec_out, sizeof(dec_out), &dec_len));
+      CHECK(std::strcmp(dec_out, secret_plain) == 0);
+      // Wrong capcode must not decrypt
+      CHECK(!ring.try_decrypt(123456u, cap.msgs[0].text, cap.msgs[0].text_length,
+                              dec_out, sizeof(dec_out), &dec_len));
+    }
+
+    // LSB-first 6-bit '0'..'o' armor (matching real OTA paging): 64 bytes -> 86 chars (4 trailing 0 pad bits)
+    {
+      const char* lsb_plain = "UNIT TEST: LSB-FIRST 6-BIT ARMOR 64-BYTE AES-256";
+      const size_t lplen = std::strlen(lsb_plain);  // 48 bytes -> +16 PKCS#7 pad? Wait: 48-byte? Make it 33..47 bytes so +pad = 48 + 16 IV = 64B
+      const uint8_t lpad = static_cast<uint8_t>(16u - (lplen % 16u));
+      uint8_t lpadded[64]{};
+      std::memcpy(lpadded, lsb_plain, lplen);
+      for (size_t i = 0; i < lpad; ++i) lpadded[lplen + i] = lpad;
+      const size_t lblocks = (lplen + lpad) / 16u;  // 4 blocks if lplen=48 -> 64+16=80; let's use 47-char string -> 48+16=64B
+      uint8_t l_iv_ct[96]{};
+      for (int i = 0; i < 16; ++i) l_iv_ct[i] = static_cast<uint8_t>(0xB0 + i);
+      uint8_t lprev[16]{};
+      std::memcpy(lprev, l_iv_ct, 16);
+      for (size_t b = 0; b < lblocks; ++b) {
+        uint8_t xored[16]{};
+        for (int i = 0; i < 16; ++i) xored[i] = lpadded[b * 16 + i] ^ lprev[i];
+        orcsdr::pocsag_keys::aes_encrypt_block(k256, 32, xored, &l_iv_ct[(b + 1) * 16]);
+        std::memcpy(lprev, &l_iv_ct[(b + 1) * 16], 16);
+      }
+      const size_t l_total = (lblocks + 1u) * 16u;
+      char larmored[144]{};
+      size_t larm_len = 0;
+      uint32_t lacc = 0;
+      int lbits = 0;
+      for (size_t i = 0; i < l_total; ++i) {
+        lacc |= static_cast<uint32_t>(l_iv_ct[i]) << lbits;
+        lbits += 8;
+        while (lbits >= 6) {
+          larmored[larm_len++] = static_cast<char>(0x30u + (lacc & 0x3Fu));
+          lacc >>= 6;
+          lbits -= 6;
+        }
+      }
+      if (lbits > 0) larmored[larm_len++] = static_cast<char>(0x30u + (lacc & 0x3Fu));
+      larmored[larm_len] = '\0';
+
+      std::vector<float> lsamples;
+      const float amp = 0.6f;
+      push_2fsk_word_bits(lsamples, 0xAAAAAAAAULL, 32, 24, amp, false);
+      const uint64_t sync64 = (static_cast<uint64_t>(0x870Cu ^ 0xFFFFu) << 48) |
+                              (0x59395555ULL << 16) | 0x870Cu;
+      push_2fsk_word_bits(lsamples, sync64, 64, 24, amp, false);
+      push_2fsk_word_bits(lsamples, 0xA6C6ULL, 16, 24, amp, false);
+      push_2fsk_lsb(lsamples, orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((4u << 4) | (8u << 8))),
+                    32, 24, amp, false);
+      for (uint16_t i = 0; i < 40; ++i) {
+        const float sym = (i & 1u) ? amp : -amp;
+        for (uint16_t k = 0; k < 24; ++k) lsamples.push_back(sym);
+      }
+      uint32_t lsig_sum = 0;
+      for (size_t i = 0; i < larm_len; ++i) lsig_sum += static_cast<uint8_t>(larmored[i]);
+      uint32_t lbody[48]{};
+      size_t lidx = 0;
+      uint8_t lbw = 0;
+      const uint8_t lc0 = static_cast<uint8_t>(larmored[lidx++]);
+      const uint8_t lc1 = (lidx < larm_len) ? static_cast<uint8_t>(larmored[lidx++]) : 0x03u;
+      lbody[lbw++] = ((~lsig_sum) & 0x7Fu) | (static_cast<uint32_t>(lc0) << 7) | (static_cast<uint32_t>(lc1) << 14);
+      while (lidx <= larm_len) {
+        uint32_t d = 0;
+        for (int c = 0; c < 3; ++c) {
+          uint8_t ch = 0x00u;
+          if (lidx < larm_len) ch = static_cast<uint8_t>(larmored[lidx++]);
+          else if (lidx == larm_len) { ch = 0x03u; ++lidx; }
+          d |= (static_cast<uint32_t>(ch & 0x7Fu) << (c * 7));
+        }
+        lbody[lbw++] = d;
+      }
+      uint32_t lw[88]{};
+      lw[0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (2u << 10)));
+      lw[1] = orcsdr::flex::FlexDecoder::encode_codeword(987654u + 0x8000u);
+      lw[2] = orcsdr::flex::FlexDecoder::encode_codeword(
+          with_checksum((5u << 4) | (3u << 7) | (static_cast<uint32_t>(lbw + 1u) << 14)));
+      const uint32_t lhdr_u = (3u << 11);
+      uint32_t lks = (lhdr_u & 0xFFu) + ((lhdr_u >> 8) & 0xFFu) + ((lhdr_u >> 16) & 0x1Fu);
+      for (uint8_t k = 0; k < lbw; ++k) {
+        lks += (lbody[k] & 0xFFu) + ((lbody[k] >> 8) & 0xFFu) + ((lbody[k] >> 16) & 0x1Fu);
+        lw[4 + k] = orcsdr::flex::FlexDecoder::encode_codeword(lbody[k]);
+      }
+      lw[3] = orcsdr::flex::FlexDecoder::encode_codeword(lhdr_u | ((~lks) & 0x3FFu));
+      for (int i = 4 + lbw; i < 88; ++i) lw[i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+      for (int blk = 0; blk < 11; ++blk) {
+        for (int bit_k = 0; bit_k < 256; ++bit_k) {
+          const int wi = blk * 8 + (bit_k & 7);
+          const int bi = bit_k >> 3;
+          const float sym = ((lw[wi] >> bi) & 1u) ? amp : -amp;
+          for (uint16_t k = 0; k < 24; ++k) lsamples.push_back(sym);
+        }
+      }
+      for (int i = 0; i < 400; ++i) lsamples.push_back(0.0f);
+
+      orcsdr::pocsag::Decoder ldec;
+      Capture lcap;
+      for (float s : lsamples) ldec.process_discriminator_sample(s, on_msg, &lcap);
+      CHECK(lcap.msgs.size() == 1);
+      if (lcap.msgs.size() == 1) {
+        CHECK(lcap.msgs[0].encrypted);
+        char ldec_out[orcsdr::pocsag::kMaxMessageChars]{};
+        uint16_t ldec_len = 0;
+        CHECK(ring.try_decrypt(lcap.msgs[0].capcode, lcap.msgs[0].text, lcap.msgs[0].text_length,
+                               ldec_out, sizeof(ldec_out), &ldec_len));
+        CHECK(std::strcmp(ldec_out, lsb_plain) == 0);
+        CHECK(!ring.try_decrypt(123456u, lcap.msgs[0].text, lcap.msgs[0].text_length,
+                                ldec_out, sizeof(ldec_out), &ldec_len));
+      }
+    }
+  }
+
+  if (g_failures != 0) {
+    std::fprintf(stderr, "FLEX_DECODER_TESTS FAILED (%d failures)\n", g_failures);
+    return 1;
+  }
+  std::printf("FLEX_DECODER_TESTS PASS\n");
+  return 0;
+}

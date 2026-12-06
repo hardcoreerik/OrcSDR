@@ -24,19 +24,23 @@ constexpr uint16_t kCyan = 0x04ff;
 constexpr uint16_t kGreen = 0x6fe8;
 constexpr uint16_t kYellow = 0xffe0;
 constexpr uint16_t kRed = 0xf800;
+constexpr uint16_t kPurple = 0xB3DF;
 constexpr uint16_t kMuted = 0x9cf3;
 constexpr int kHeaderH = 100;
 constexpr int kTabsY = 646;
-constexpr int kTabW = 256;
+constexpr int kTabCount = 6;
+constexpr int tab_x(int i) { return (i * 1280) / kTabCount; }
+constexpr int tab_w(int i) { return tab_x(i + 1) - tab_x(i); }
 // The receiver row (frequency; tap to tune) sits under the status-bar divider on every tab, so the frequency is
 // not in the status bar itself.
-constexpr int kRowY = kHeaderH + 8, kRowH = 40;
-// Content area between the receiver row and tab bar, with a 10px gap above and a
+constexpr int kRowY = kHeaderH + 4, kRowH = 48;
+// Content area between the receiver row and tab bar, with a 6px gap above and a
 // 12px bottom margin so cards never overlap the tab strip.
-constexpr int kBodyY = kRowY + kRowH + 10;
+constexpr int kBodyY = kRowY + kRowH + 6;
 constexpr int kContentH = kTabsY - kBodyY - 12;
 constexpr int kListRows = 12;   // rows the IDs and Session lists show: everything the snapshot retains
 constexpr int kListPitch = 32;
+constexpr size_t kWrapLineCap = 96;
 // The widest card: the session list. Everything repainted on a live tick is composed off screen (pocsag_canvas.hpp).
 constexpr size_t kLargestCardPixels = 740u * static_cast<size_t>(kContentH);
 Ink ink;
@@ -110,6 +114,52 @@ bool g_entry_rejected = false;
 char g_entry[16] = {};
 uint32_t g_row_hz = 0;
 bool g_row_scanning = false;
+uint8_t g_row_mode = 0;
+uint8_t g_row_wl_count = 0;
+bool g_row_holding = false;
+uint32_t g_row_db_hash = 0;
+bool g_channels_open = false;
+size_t g_channels_page = 0;
+uint8_t g_selected_scope = 0;
+uint32_t g_toggled_wl_hz = 0;
+
+struct ChannelStore {
+  ChannelRow rows[kChannelListCapacity]{};
+  size_t count = 0;
+  uint32_t revision = 0;
+  WatchlistChip watchlist[kWatchlistDisplayCapacity]{};
+  size_t watchlist_count = 0;
+  uint32_t watchlist_revision = 0;
+};
+ChannelStore* g_channel_store = nullptr;
+
+struct PageHistoryStore {
+  DisplayMessage items[kPageHistoryCapacity]{};
+  size_t count = 0;
+  uint32_t revision = 0;
+};
+PageHistoryStore* g_page_history = nullptr;
+uint8_t g_pages_filter = 0;  // 0=ALL, 1=FLEX, 2=POCSAG, 3=ALPHA, 4=NUM
+size_t g_pages_page = 0;
+size_t g_pages_selected = 0;
+
+bool ensure_page_history() {
+  if (!g_page_history) {
+    void* memory = heap_caps_malloc(sizeof(PageHistoryStore), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!memory) memory = heap_caps_malloc(sizeof(PageHistoryStore), MALLOC_CAP_8BIT);
+    if (memory) g_page_history = new (memory) PageHistoryStore();
+  }
+  return g_page_history != nullptr;
+}
+
+bool ensure_channel_store() {
+  if (!g_channel_store) {
+    void* memory = heap_caps_malloc(sizeof(ChannelStore), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!memory) memory = heap_caps_malloc(sizeof(ChannelStore), MALLOC_CAP_8BIT);
+    if (memory) g_channel_store = new (memory) ChannelStore();
+  }
+  return g_channel_store != nullptr;
+}
 
 Snapshot& live_snapshot() {
   return *g_snapshot;
@@ -135,7 +185,7 @@ void card(int x, int y, int w, int h) {
 
 void preview(const char* value, int x, int y, int width, uint16_t color = TFT_WHITE,
              int size = 1) {
-  char line[kMaxMessageChars];
+  char line[kWrapLineCap];
   snprintf(line, sizeof(line), "%s", value);
   for (char* p = line; *p; ++p) if (*p < ' ') *p = ' ';
   ink.setFont(size == 1 ? &fonts::DejaVu18 : &fonts::DejaVu24);
@@ -185,6 +235,9 @@ const char* message_quality(const DisplayMessage& m, uint16_t* color) {
   if (m.uncorrectable_words) { *color = kRed; return "UNCORRECTABLE"; }
   if (m.incomplete) { *color = kRed; return "INCOMPLETE"; }
   if (m.truncated) { *color = kYellow; return "TRUNCATED"; }
+  if (m.decrypted) { *color = kCyan; return "DECRYPTED"; }
+  if (m.encrypted) { *color = kPurple; return "ENCRYPTED"; }
+  if (m.is_flex && m.type == MessageType::raw) { *color = kCyan; return "HEX / BINARY"; }
   if (m.type == MessageType::raw) { *color = kYellow; return "FORMAT UNKNOWN"; }
   if (m.format_inferred) { *color = kYellow; return "FORMAT GUESSED"; }
   if (m.corrected_bits) { *color = kYellow; return "FEC CORRECTED"; }
@@ -212,9 +265,15 @@ void tab_icon(int index, int x, int y, uint16_t color) {
       ink.drawLine(x - 6, y - 8, x + 4, y + 2, color);
       ink.drawLine(x + 4, y + 2, x + 16, y - 12, color);
       break;
-    default:  // ARCHIVE
+    case 4:  // SESSION
       ink.drawRoundRect(x - 16, y - 10, 32, 22, 3, color);
       ink.drawFastHLine(x - 16, y - 2, 32, color);
+      break;
+    default:  // PAGES (stacked pages)
+      ink.drawRoundRect(x - 13, y - 11, 22, 24, 2, color);
+      ink.drawFastHLine(x - 8, y - 4, 12, color);
+      ink.drawFastHLine(x - 8, y + 2, 12, color);
+      ink.drawFastHLine(x - 8, y + 8, 8, color);
       break;
   }
 }
@@ -246,7 +305,17 @@ void draw_header_live_values() {
   });
 }
 
-// The receiver's frequency, on every tab, under the status bar. Tapping it opens the frequency editor.
+// The receiver's frequency, on every tab, under the status bar. Shows current mode + prominent CHANNELS & KEYPAD buttons.
+constexpr int kRowChanBtnX = 884, kRowChanBtnW = 196;
+constexpr int kRowKeypadBtnX = 1090, kRowKeypadBtnW = 160;
+
+uint32_t row_db_hash(const char* s) {
+  uint32_t h = 2166136261u;
+  if (!s) return h;
+  for (size_t i = 0; s[i] && i < 48; ++i) h = (h ^ static_cast<uint8_t>(s[i])) * 16777619u;
+  return h;
+}
+
 void draw_receiver_row() {
   compose(20, kRowY, 1240, kRowH, kBg, [&] {
     const Snapshot& snapshot = live_snapshot();
@@ -254,13 +323,55 @@ void draw_receiver_row() {
                         : snapshot.frequency_hz ? snapshot.frequency_hz : g_settings.frequency_hz;
     g_row_hz = hz;
     g_row_scanning = snapshot.scanning;
+    g_row_mode = snapshot.monitor_mode;
+    g_row_wl_count = snapshot.watchlist_count;
+    g_row_holding = snapshot.scan_holding;
+    g_row_db_hash = row_db_hash(snapshot.db_match);
     card(20, kRowY, 1240, kRowH);
-    text("RECEIVER", 44, kRowY + kRowH / 2, kMuted, 1, middle_left);
+
+    char mode_lbl[16];
+    uint16_t mode_col = kCyan;
+    uint16_t mode_fill = 0x0928;
+    if (snapshot.scan_holding) {
+      snprintf(mode_lbl, sizeof(mode_lbl), "HOLD");
+      mode_col = kGreen;
+      mode_fill = 0x0320;
+    } else if (snapshot.monitor_mode == 2 || (snapshot.scanning && snapshot.monitor_mode != 1)) {
+      snprintf(mode_lbl, sizeof(mode_lbl), "DISCOVER");
+      mode_col = kYellow;
+      mode_fill = 0x4200;
+    } else if (snapshot.monitor_mode == 1) {
+      snprintf(mode_lbl, sizeof(mode_lbl), "WATCH %u", static_cast<unsigned>(snapshot.watchlist_count));
+      mode_col = kGreen;
+      mode_fill = 0x0320;
+    } else {
+      snprintf(mode_lbl, sizeof(mode_lbl), "1-CH");
+      mode_col = kCyan;
+      mode_fill = 0x0928;
+    }
+    ink.fillRoundRect(32, kRowY + 6, 118, kRowH - 12, 7, mode_fill);
+    ink.drawRoundRect(32, kRowY + 6, 118, kRowH - 12, 7, mode_col);
+    text(mode_lbl, 91, kRowY + kRowH / 2, mode_col, 1);
+
     char freq[24];
     snprintf(freq, sizeof(freq), "%.4f MHz", hz / 1000000.0);
-    text(freq, 190, kRowY + kRowH / 2, TFT_WHITE, 2, middle_left);
-    text(snapshot.scanning ? "SCANNING" : "TAP TO TUNE", 1236, kRowY + kRowH / 2,
-         snapshot.scanning ? kYellow : kMuted, 1, middle_right);
+    text(freq, 166, kRowY + kRowH / 2, TFT_WHITE, 2, middle_left);
+
+    if (!snapshot.scanning && snapshot.db_match[0]) {
+      preview(snapshot.db_match, 360, kRowY + kRowH / 2, 500, kGreen);
+    }
+
+    ink.fillRoundRect(kRowChanBtnX, kRowY + 4, kRowChanBtnW, kRowH - 8, 8, TFT_DARKCYAN);
+    ink.drawRoundRect(kRowChanBtnX, kRowY + 4, kRowChanBtnW, kRowH - 8, 8, kCyan);
+    ink.drawRoundRect(kRowChanBtnX + 1, kRowY + 5, kRowChanBtnW - 2, kRowH - 10, 7, kCyan);
+    text("CHANNELS", kRowChanBtnX + kRowChanBtnW / 2, kRowY + kRowH / 2, TFT_WHITE, 2);
+
+    ink.fillRoundRect(kRowKeypadBtnX, kRowY + 4, kRowKeypadBtnW, kRowH - 8, 8,
+                      snapshot.scanning ? kPanel : 0x1A6E);
+    ink.drawRoundRect(kRowKeypadBtnX, kRowY + 4, kRowKeypadBtnW, kRowH - 8, 8,
+                      snapshot.scanning ? kBorder : TFT_WHITE);
+    text("KEYPAD", kRowKeypadBtnX + kRowKeypadBtnW / 2, kRowY + kRowH / 2,
+         snapshot.scanning ? kMuted : TFT_WHITE, 2);
   });
 }
 
@@ -271,7 +382,7 @@ void draw_header() {
   // logo and title are drawn oversized on every tab except the first.
   ink.setFont(nullptr);
   ink.setTextSize(1);
-  audio_header::draw_brand("POCSAG PAGER MONITOR");
+  audio_header::draw_brand("POCSAG/FLEX MONITOR");
   ink.drawFastVLine(370, 12, 76, kBorder);
   draw_header_live_values();
   audio_header::draw_home_button();
@@ -282,36 +393,47 @@ void draw_header() {
 }
 
 void draw_tabs() {
-  static constexpr const char* labels[] = {"LIVE", "IDS", "SIGNAL", "ACTIVITY", "SESSION"};
+  static constexpr const char* labels[] = {"LIVE", "IDS", "SIGNAL", "ACTIVITY", "SESSION", "PAGES"};
   ink.fillRect(0, kTabsY, 1280, 74, kBg);
   ink.drawFastHLine(0, kTabsY, 1280, kBorder);
-  for (int i = 0; i < 5; ++i) {
+  for (int i = 0; i < kTabCount; ++i) {
+    const int x0 = tab_x(i);
+    const int w = tab_w(i);
     const bool selected = static_cast<int>(g_view) == i;
     if (selected) {
-      ink.fillRect(i * kTabW, kTabsY + 1, kTabW, 73, 0x08a4);
-      ink.fillRect(i * kTabW, kTabsY + 1, kTabW, 3, kCyan);
+      ink.fillRect(x0, kTabsY + 1, w, 73, 0x08a4);
+      ink.fillRect(x0, kTabsY + 1, w, 3, kCyan);
     }
-    if (i) ink.drawFastVLine(i * kTabW, kTabsY, 74, kBorder);
+    if (i) ink.drawFastVLine(x0, kTabsY, 74, kBorder);
     const uint16_t color = selected ? kCyan : TFT_LIGHTGREY;
-    tab_icon(i, i * kTabW + 68, kTabsY + 38, color);
-    text(labels[i], i * kTabW + 96, kTabsY + 39, color, 1, middle_left);
+    tab_icon(i, x0 + 46, kTabsY + 38, color);
+    text(labels[i], x0 + 74, kTabsY + 39, color, 1, middle_left);
   }
 }
 
 // ---- LIVE: the page feed ---------------------------------------------------------------------------------------
-// Left: the newest page, big, over the earlier pages. Right: how the receiver is doing (lock, rate, filter, channel
-// energy, counters), the last codewords, and FIND PAGERS. Each region repaints only when what it shows changed.
+// Left: newest page, earlier pages, and the 8-channel monitoring list. Right: receiver status, last codewords,
+// and SCAN & MONITOR controls. Each region repaints only when what it shows changed.
 constexpr int kLeftX = 20, kLeftW = 800;
-constexpr int kHeroX = kLeftX, kHeroY = kBodyY, kHeroW = kLeftW, kHeroH = 172;
-constexpr int kFeedX = kLeftX, kFeedY = kHeroY + kHeroH + 12, kFeedW = kLeftW, kFeedH = kBodyY + kContentH - kFeedY;
-constexpr int kFeedRowY0 = kFeedY + 48, kFeedRowH = 44, kFeedRows = 5;
+constexpr int kHeroX = kLeftX, kHeroY = kBodyY, kHeroW = kLeftW, kHeroH = 156;
+constexpr int kFeedX = kLeftX, kFeedY = kHeroY + kHeroH + 12, kFeedW = kLeftW, kFeedH = 152;
+constexpr int kFeedRowY0 = kFeedY + 38, kFeedRowH = 36, kFeedRows = 3;
+constexpr int kWatchX = kLeftX, kWatchY = kFeedY + kFeedH + 12, kWatchW = kLeftW;
+constexpr int kWatchH = kBodyY + kContentH - kWatchY;
+constexpr int kWatchEditBtnX = kWatchX + kWatchW - 106, kWatchEditBtnY = kWatchY + 8, kWatchEditBtnW = 90,
+              kWatchEditBtnH = 26;
+constexpr int kWatchGridX = kWatchX + 16, kWatchGridY = kWatchY + 40, kWatchGapX = 10, kWatchGapY = 8;
+constexpr int kWatchChipW = (kWatchW - 32 - 3 * kWatchGapX) / 4, kWatchChipH = 44;
 constexpr int kRightX = 836, kRightW = 424;
-constexpr int kStatusX = kRightX, kStatusY = kBodyY, kStatusW = kRightW, kStatusH = 232;
+constexpr int kStatusX = kRightX, kStatusY = kBodyY, kStatusW = kRightW, kStatusH = 216;
 constexpr int kFecX = kRightX, kFecY = kStatusY + kStatusH + 12, kFecW = kRightW, kFecH = 92;
 constexpr int kScanCardX = kRightX, kScanCardY = kFecY + kFecH + 12, kScanCardW = kRightW;
 constexpr int kScanCardH = kBodyY + kContentH - kScanCardY;
-constexpr int kScanButtonW = kScanCardW - 32, kScanButtonH = 50;
-constexpr int kScanButtonX = kScanCardX + 16, kScanButtonY = kScanCardY + 14;
+constexpr int kMode1ChBtnX = kScanCardX + 16, kModeBtnY = kScanCardY + 34, kMode1ChBtnW = 98, kModeBtnH = 42;
+constexpr int kModeWatchBtnX = kMode1ChBtnX + kMode1ChBtnW + 8, kModeWatchBtnW = 134;
+constexpr int kScanButtonX = kModeWatchBtnX + kModeWatchBtnW + 8, kScanButtonY = kModeBtnY, kScanButtonW = 144, kScanButtonH = kModeBtnH;
+constexpr int kMultiBtnX = kScanCardX + 16, kMultiBtnY = kScanCardY + 98, kMultiBtnW = 190, kMultiBtnH = 36;
+constexpr int kChanBtnX = kMultiBtnX + kMultiBtnW + 12, kChanBtnY = kMultiBtnY, kChanBtnW = 190, kChanBtnH = 36;
 
 uint16_t type_color(MessageType type) {
   switch (type) {
@@ -332,7 +454,7 @@ void age_label(uint64_t timestamp_ms, char* out, size_t size) {
 
 // Greedy word wrap of a page's text into at most max_lines lines of the given pixel width (the font must be set).
 // Control characters become spaces; text that does not fit ends in "...".
-size_t wrap_text(const char* source, int width, size_t max_lines, char (*lines)[kMaxMessageChars]) {
+size_t wrap_text(const char* source, int width, size_t max_lines, char (*lines)[kWrapLineCap]) {
   size_t line_count = 0;
   size_t length = std::strlen(source);
   size_t pos = 0;
@@ -340,7 +462,7 @@ size_t wrap_text(const char* source, int width, size_t max_lines, char (*lines)[
     size_t n = 0;
     size_t last_space = 0;
     char* line = lines[line_count];
-    while (pos + n < length && n + 1 < kMaxMessageChars) {
+    while (pos + n < length && n + 1 < kWrapLineCap) {
       char c = source[pos + n];
       if (c < ' ') c = ' ';
       line[n] = c;
@@ -363,7 +485,7 @@ size_t wrap_text(const char* source, int width, size_t max_lines, char (*lines)[
     char* last = lines[line_count - 1];
     size_t n = std::strlen(last);
     while (n > 0 && ink.textWidth(last) + ink.textWidth("...") > width) last[--n] = '\0';
-    if (n + 4 < kMaxMessageChars) std::strcat(last, "...");
+    if (n + 4 < kWrapLineCap) std::strcat(last, "...");
   }
   return line_count;
 }
@@ -377,13 +499,14 @@ void draw_type_chip(int x, int y, int w, int h, MessageType type) {
 
 // The rate / function / age line of the hero; repainted alone every second while the page is young.
 void draw_hero_detail(const DisplayMessage& m) {
-  compose(kHeroX + 480, kHeroY + 40, kHeroW - 480 - 16, 36, kPanel, [&] {
-    ink.fillRect(kHeroX + 480, kHeroY + 40, kHeroW - 480 - 16, 36, kPanel);
+  compose(kHeroX + 480, kHeroY + 36, kHeroW - 480 - 16, 32, kPanel, [&] {
+    ink.fillRect(kHeroX + 480, kHeroY + 36, kHeroW - 480 - 16, 32, kPanel);
     char age[16];
     age_label(m.timestamp_ms, age, sizeof(age));
     char detail[64];
-    snprintf(detail, sizeof(detail), "%u bps  FUNC %u  %s ago", m.baud, m.function, age);
-    text(detail, kHeroX + kHeroW - 24, kHeroY + 58, kMuted, 1, middle_right);
+    snprintf(detail, sizeof(detail), "%s%u bps  FUNC %u  %s ago",
+             m.is_flex ? "FLEX " : "", m.baud, m.function, age);
+    text(detail, kHeroX + kHeroW - 24, kHeroY + 52, kMuted, 1, middle_right);
   });
 }
 
@@ -393,16 +516,16 @@ void draw_hero_region(const Snapshot& snapshot) {
     card(kHeroX, kHeroY, kHeroW, kHeroH);
     const Stats& stats = snapshot.decoder_stats;
     if (snapshot.scanning) {
-      ink.fillRoundRect(kHeroX + 8, kHeroY + 12, 6, kHeroH - 24, 3, kYellow);
-      text("SCANNING FOR PAGERS", kHeroX + 32, kHeroY + 26, kYellow, 1, middle_left);
+      ink.fillRoundRect(kHeroX + 8, kHeroY + 10, 6, kHeroH - 20, 3, kYellow);
+      text("SCANNING FOR PAGERS", kHeroX + 32, kHeroY + 24, kYellow, 1, middle_left);
       char freq[24];
       snprintf(freq, sizeof(freq), "%.4f MHz", snapshot.scan_frequency_hz / 1000000.0);
-      text(freq, kHeroX + 32, kHeroY + 78, TFT_WHITE, 3, middle_left);
+      text(freq, kHeroX + 32, kHeroY + 72, TFT_WHITE, 3, middle_left);
       char label[40];
       snprintf(label, sizeof(label), "CHANNEL %u OF %u", static_cast<unsigned>(snapshot.scan_index + 1),
                static_cast<unsigned>(snapshot.scan_count));
-      text(label, kHeroX + kHeroW - 24, kHeroY + 26, kMuted, 1, middle_right);
-      const int bar_x = kHeroX + 32, bar_y = kHeroY + 128, bar_w = kHeroW - 64, bar_h = 14;
+      text(label, kHeroX + kHeroW - 24, kHeroY + 24, kMuted, 1, middle_right);
+      const int bar_x = kHeroX + 32, bar_y = kHeroY + 118, bar_w = kHeroW - 64, bar_h = 14;
       ink.drawRoundRect(bar_x, bar_y, bar_w, bar_h, 4, kBorder);
       const int fill_w = snapshot.scan_count
           ? static_cast<int>(static_cast<uint64_t>(snapshot.scan_index + 1) * (bar_w - 4) / snapshot.scan_count) : 0;
@@ -411,44 +534,44 @@ void draw_hero_region(const Snapshot& snapshot) {
     }
     if (snapshot.message_count == 0) {
       const uint16_t accent = stats.lock == LockState::locked ? kGreen : kMuted;
-      ink.fillRoundRect(kHeroX + 8, kHeroY + 12, 6, kHeroH - 24, 3, accent);
-      text("NEWEST PAGE", kHeroX + 32, kHeroY + 26, kCyan, 1, middle_left);
+      ink.fillRoundRect(kHeroX + 8, kHeroY + 10, 6, kHeroH - 20, 3, accent);
+      text("NEWEST PAGE", kHeroX + 32, kHeroY + 24, kCyan, 1, middle_left);
       if (snapshot.db_match[0]) {
-        text(snapshot.db_match, kHeroX + kHeroW - 24, kHeroY + 26, kGreen, 1, middle_right);
+        text(snapshot.db_match, kHeroX + kHeroW - 24, kHeroY + 24, kGreen, 1, middle_right);
       }
       text(stats.lock == LockState::locked ? "LISTENING - SYNCED" : "WAITING FOR A PAGE", kHeroX + 32,
-           kHeroY + 82, stats.lock == LockState::locked ? kGreen : TFT_WHITE, 3, middle_left);
+           kHeroY + 74, stats.lock == LockState::locked ? kGreen : TFT_WHITE, 3, middle_left);
       char detail[96];
       snprintf(detail, sizeof(detail), "%lu batches synced   %lu codewords seen   %lu sync losses",
                static_cast<unsigned long>(stats.batches_synced), static_cast<unsigned long>(stats.codewords_total),
                static_cast<unsigned long>(stats.sync_losses));
-      text(detail, kHeroX + 32, kHeroY + 136, kMuted, 1, middle_left);
+      text(detail, kHeroX + 32, kHeroY + 124, kMuted, 1, middle_left);
       return;
     }
     const DisplayMessage& m = snapshot.messages[0];
     const uint16_t accent = type_color(m.type);
-    ink.fillRoundRect(kHeroX + 8, kHeroY + 12, 6, kHeroH - 24, 3, accent);
-    text("NEWEST PAGE", kHeroX + 32, kHeroY + 24, kCyan, 1, middle_left);
+    ink.fillRoundRect(kHeroX + 8, kHeroY + 10, 6, kHeroH - 20, 3, accent);
+    text("NEWEST PAGE", kHeroX + 32, kHeroY + 22, kCyan, 1, middle_left);
     uint16_t quality_color = kGreen;
     const char* quality = message_quality(m, &quality_color);
-    text(quality, kHeroX + kHeroW - 24, kHeroY + 24, quality_color, 1, middle_right);
-    draw_type_chip(kHeroX + 32, kHeroY + 44, 104, 28, m.type);
+    text(quality, kHeroX + kHeroW - 24, kHeroY + 22, quality_color, 1, middle_right);
+    draw_type_chip(kHeroX + 32, kHeroY + 38, 104, 26, m.type);
     char meta[48];
     snprintf(meta, sizeof(meta), "CAPCODE %lu", static_cast<unsigned long>(m.capcode));
-    text(meta, kHeroX + 152, kHeroY + 58, TFT_WHITE, 2, middle_left);
+    text(meta, kHeroX + 152, kHeroY + 51, TFT_WHITE, 2, middle_left);
     draw_hero_detail(m);
     const bool numeric = m.type == MessageType::numeric;
     ink.setFont(numeric ? &fonts::DejaVu40 : &fonts::DejaVu24);
-    char lines[3][kMaxMessageChars];
+    char lines[3][kWrapLineCap];
     const size_t line_count = m.text_length ? wrap_text(m.text, kHeroW - 64, numeric ? 1 : 3, lines) : 0;
     if (line_count == 0) {
-      text(m.type == MessageType::tone_only ? "TONE ONLY - no message" : "(no text)", kHeroX + 32, kHeroY + 116,
+      text(m.type == MessageType::tone_only ? "TONE ONLY - no message" : "(no text)", kHeroX + 32, kHeroY + 106,
            kMuted, 2, middle_left);
       return;
     }
-    const int line_h = numeric ? 48 : 30;
+    const int line_h = numeric ? 42 : 24;
     for (size_t i = 0; i < line_count; ++i)
-      text(lines[i], kHeroX + 32, kHeroY + 100 + static_cast<int>(i) * line_h, TFT_WHITE, numeric ? 3 : 2,
+      text(lines[i], kHeroX + 32, kHeroY + 88 + static_cast<int>(i) * line_h, TFT_WHITE, numeric ? 3 : 2,
            middle_left);
   });
 }
@@ -486,11 +609,11 @@ void draw_feed_row(const Snapshot& snapshot, size_t row) {
 void draw_feed_region(const Snapshot& snapshot) {
   compose(kFeedX, kFeedY, kFeedW, kFeedH, kBg, [&] {
     card(kFeedX, kFeedY, kFeedW, kFeedH);
-    text("EARLIER PAGES", kFeedX + 24, kFeedY + 24, kCyan, 1, middle_left);
+    text("EARLIER PAGES", kFeedX + 24, kFeedY + 20, kCyan, 1, middle_left);
     char count[32];
     snprintf(count, sizeof(count), "%lu this session",
              static_cast<unsigned long>(snapshot.decoder_stats.messages_decoded));
-    text(count, kFeedX + kFeedW - 24, kFeedY + 24, kMuted, 1, middle_right);
+    text(count, kFeedX + kFeedW - 24, kFeedY + 20, kMuted, 1, middle_right);
     for (size_t row = 0; row < static_cast<size_t>(kFeedRows); ++row) draw_feed_row(snapshot, row);
     if (snapshot.message_count <= 1)   // after the rows: they clear their own rectangles
       text(snapshot.message_count == 0 ? "Pages appear here as they are decoded" : "No earlier pages yet",
@@ -502,29 +625,32 @@ void draw_status_region(const Snapshot& snapshot) {
   compose(kStatusX, kStatusY, kStatusW, kStatusH, kBg, [&] {
     const Stats& stats = snapshot.decoder_stats;
     card(kStatusX, kStatusY, kStatusW, kStatusH);
-    text("RECEIVER", kStatusX + 20, kStatusY + 24, kCyan, 1, middle_left);
+    text("RECEIVER", kStatusX + 20, kStatusY + 20, kCyan, 1, middle_left);
     // Lock pill and rate.
     const bool locked = stats.lock == LockState::locked;
-    ink.fillRoundRect(kStatusX + 20, kStatusY + 42, 150, 38, 19, locked ? TFT_DARKGREEN : TFT_DARKGREY);
-    text(lock_state_label(stats.lock), kStatusX + 95, kStatusY + 61, lock_state_color(stats.lock), 1);
+    ink.fillRoundRect(kStatusX + 20, kStatusY + 36, 150, 36, 18, locked ? TFT_DARKGREEN : TFT_DARKGREY);
+    text(lock_state_label(stats.lock), kStatusX + 95, kStatusY + 54, lock_state_color(stats.lock), 1);
     char value[40];
-    if (stats.detected_baud) snprintf(value, sizeof(value), "%u bps", stats.detected_baud);
-    else snprintf(value, sizeof(value), "-- bps");
-    text(value, kStatusX + kStatusW - 20, kStatusY + 61, TFT_WHITE, 2, middle_right);
+    if (stats.detected_baud) {
+      snprintf(value, sizeof(value), "%s%u bps", stats.is_flex ? "FLEX " : "", stats.detected_baud);
+    } else {
+      snprintf(value, sizeof(value), "-- bps");
+    }
+    text(value, kStatusX + kStatusW - 20, kStatusY + 54, TFT_WHITE, 2, middle_right);
     // Polarity and filter path, as the decoder resolved them.
-    text("POLARITY", kStatusX + 20, kStatusY + 104, kMuted, 1, middle_left);
-    text(stats.detected_baud ? (stats.inverted ? "INVERTED" : "NORMAL") : "--", kStatusX + 128, kStatusY + 104,
+    text("POLARITY", kStatusX + 20, kStatusY + 94, kMuted, 1, middle_left);
+    text(stats.detected_baud ? (stats.inverted ? "INVERTED" : "NORMAL") : "--", kStatusX + 128, kStatusY + 94,
          TFT_WHITE, 1, middle_left);
-    text("FILTER", kStatusX + 236, kStatusY + 104, kMuted, 1, middle_left);
-    text(stats.detected_baud ? (stats.narrow_filter ? "NARROW" : "WIDE") : "--", kStatusX + 310, kStatusY + 104,
+    text("FILTER", kStatusX + 236, kStatusY + 94, kMuted, 1, middle_left);
+    text(stats.detected_baud ? (stats.narrow_filter ? "NARROW" : "WIDE") : "--", kStatusX + 310, kStatusY + 94,
          TFT_WHITE, 1, middle_left);
     // Share of the received power inside the channel filter: about 15% for noise alone, high for a signal on the
     // channel, very low when a strong neighbouring channel dominates.
-    text("CHANNEL ENERGY", kStatusX + 20, kStatusY + 136, kMuted, 1, middle_left);
+    text("CHANNEL ENERGY", kStatusX + 20, kStatusY + 122, kMuted, 1, middle_left);
     const float ratio = std::clamp(stats.in_channel_ratio, 0.0f, 1.0f);
     snprintf(value, sizeof(value), "%.0f%%", static_cast<double>(ratio * 100.0f));
-    text(value, kStatusX + kStatusW - 20, kStatusY + 136, TFT_WHITE, 1, middle_right);
-    const int bar_x = kStatusX + 20, bar_y = kStatusY + 152, bar_w = kStatusW - 40, bar_h = 12;
+    text(value, kStatusX + kStatusW - 20, kStatusY + 122, TFT_WHITE, 1, middle_right);
+    const int bar_x = kStatusX + 20, bar_y = kStatusY + 138, bar_w = kStatusW - 40, bar_h = 10;
     ink.fillRoundRect(bar_x, bar_y, bar_w, bar_h, 4, kBg);
     ink.drawRoundRect(bar_x, bar_y, bar_w, bar_h, 4, kBorder);
     const uint16_t bar_color = ratio < 0.08f ? kRed : ratio < 0.22f ? kMuted : ratio < 0.45f ? kCyan : kGreen;
@@ -539,9 +665,9 @@ void draw_status_region(const Snapshot& snapshot) {
     const int cell_w = (kStatusW - 40) / 4;
     for (int i = 0; i < 4; ++i) {
       const int cx = kStatusX + 20 + i * cell_w + cell_w / 2;
-      text(counters[i].label, cx, kStatusY + 188, kMuted, 1);
+      text(counters[i].label, cx, kStatusY + 170, kMuted, 1);
       snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(counters[i].value));
-      text(value, cx, kStatusY + 214, counters[i].color, 2);
+      text(value, cx, kStatusY + 195, counters[i].color, 2);
     }
   });
 }
@@ -568,29 +694,188 @@ void draw_fec_region(const Snapshot& snapshot) {
   });
 }
 
+uint16_t watch_tier_color(uint8_t tier) {
+  switch (tier) {
+    case 4: return kGreen;
+    case 3: return kCyan;
+    case 2: return kYellow;
+    case 1: return kMuted;
+    default: return TFT_LIGHTGREY;
+  }
+}
+
+void draw_watch_region(const Snapshot& snapshot) {
+  compose(kWatchX, kWatchY, kWatchW, kWatchH, kBg, [&] {
+    card(kWatchX, kWatchY, kWatchW, kWatchH);
+    const size_t wl_count = g_channel_store
+        ? std::min(g_channel_store->watchlist_count, kWatchlistDisplayCapacity)
+        : std::min<size_t>(snapshot.watchlist_count, kWatchlistDisplayCapacity);
+
+    char hdr[36];
+    snprintf(hdr, sizeof(hdr), "MONITORING LIST (%u / 8 CH)", static_cast<unsigned>(wl_count));
+    text(hdr, kWatchX + 20, kWatchY + 20, kCyan, 1, middle_left);
+
+    char hint[44];
+    uint16_t hint_col = kMuted;
+    if (wl_count == 0) {
+      snprintf(hint, sizeof(hint), "Tap EDIT or CHANNELS to select");
+    } else if (wl_count <= 4) {
+      snprintf(hint, sizeof(hint), "FAST ~%.1fs/cyc (1-4 optimal)", wl_count * 0.15);
+      hint_col = kGreen;
+    } else {
+      snprintf(hint, sizeof(hint), "~%.1fs/cyc (>4 slower scan)", wl_count * 0.15);
+      hint_col = kYellow;
+    }
+    text(hint, kWatchX + 340, kWatchY + 20, hint_col, 1, middle_left);
+
+    ink.fillRoundRect(kWatchEditBtnX, kWatchEditBtnY, kWatchEditBtnW, kWatchEditBtnH, 6, 0x0928);
+    ink.drawRoundRect(kWatchEditBtnX, kWatchEditBtnY, kWatchEditBtnW, kWatchEditBtnH, 6, kCyan);
+    text("EDIT", kWatchEditBtnX + kWatchEditBtnW / 2, kWatchEditBtnY + kWatchEditBtnH / 2, kCyan, 1);
+
+    const uint32_t active_hz = snapshot.scanning
+        ? snapshot.scan_frequency_hz
+        : (snapshot.frequency_hz ? snapshot.frequency_hz : g_settings.frequency_hz);
+
+    for (size_t i = 0; i < kWatchlistDisplayCapacity; ++i) {
+      const int col = static_cast<int>(i % 4);
+      const int row = static_cast<int>(i / 4);
+      const int cx = kWatchGridX + col * (kWatchChipW + kWatchGapX);
+      const int cy = kWatchGridY + row * (kWatchChipH + kWatchGapY);
+
+      if (g_channel_store && i < wl_count) {
+        const WatchlistChip& chip = g_channel_store->watchlist[i];
+        const bool is_active = chip.freq_hz != 0 && chip.freq_hz == active_hz;
+        const uint16_t tcol = watch_tier_color(chip.tier);
+        const uint16_t fill = is_active ? (snapshot.scan_holding ? 0x0320 : 0x0928) : kBg;
+        const uint16_t border = is_active ? (snapshot.scanning ? kYellow : kCyan) : (chip.tier >= 2 ? tcol : kBorder);
+        ink.fillRoundRect(cx, cy, kWatchChipW, kWatchChipH, 6, fill);
+        ink.drawRoundRect(cx, cy, kWatchChipW, kWatchChipH, 6, border);
+
+        char fbuf[16];
+        snprintf(fbuf, sizeof(fbuf), "%.4f", chip.freq_hz / 1000000.0);
+        text(fbuf, cx + 8, cy + 13, TFT_WHITE, 1, middle_left);
+
+        char badge[12];
+        if (chip.tier == 4) snprintf(badge, sizeof(badge), "POCSAG");
+        else if (chip.tier == 3) snprintf(badge, sizeof(badge), "SYNC");
+        else if (chip.tier == 2) snprintf(badge, sizeof(badge), "RF %u%%", static_cast<unsigned>(chip.ratio_pct));
+        else if (chip.tier == 1) snprintf(badge, sizeof(badge), "QUIET");
+        else snprintf(badge, sizeof(badge), "WATCH");
+        text(badge, cx + kWatchChipW - 8, cy + 13, tcol, 1, middle_right);
+
+        char sub_lbl[20];
+        if (chip.callsign[0]) snprintf(sub_lbl, sizeof(sub_lbl), "%s", chip.callsign);
+        else snprintf(sub_lbl, sizeof(sub_lbl), "Slot %u", static_cast<unsigned>(i + 1));
+        text(sub_lbl, cx + 8, cy + 31, is_active ? kCyan : TFT_LIGHTGREY, 1, middle_left);
+      } else {
+        ink.fillRoundRect(cx, cy, kWatchChipW, kWatchChipH, 6, kBg);
+        ink.drawRoundRect(cx, cy, kWatchChipW, kWatchChipH, 6, 0x2945);
+        text("+ ADD CH", cx + kWatchChipW / 2, cy + kWatchChipH / 2, kMuted, 1);
+      }
+    }
+  });
+}
+
 void draw_scan_region(const Snapshot& snapshot) {
   compose(kScanCardX, kScanCardY, kScanCardW, kScanCardH, kBg, [&] {
     card(kScanCardX, kScanCardY, kScanCardW, kScanCardH);
+    text("SCAN & MONITOR", kScanCardX + 16, kScanCardY + 18, kCyan, 1, middle_left);
+    text("1-4 FAST / 8 MAX", kScanCardX + kScanCardW - 16, kScanCardY + 18, kMuted, 1, middle_right);
     const bool scanning = snapshot.scanning;
-    ink.fillRoundRect(kScanButtonX, kScanButtonY, kScanButtonW, kScanButtonH, 10,
-                             scanning ? kRed : TFT_DARKCYAN);
-    char label[40];
-    if (scanning) snprintf(label, sizeof(label), "STOP  %u / %u", static_cast<unsigned>(snapshot.scan_index + 1),
-                           static_cast<unsigned>(snapshot.scan_count));
-    else snprintf(label, sizeof(label), "FIND PAGERS  (%u FREQS)", static_cast<unsigned>(snapshot.candidate_count));
-    text(label, kScanButtonX + kScanButtonW / 2, kScanButtonY + kScanButtonH / 2, TFT_WHITE, 1);
-    char note[48];
-    if (!scanning) snprintf(note, sizeof(note), "Visits the channels in pocsag_scan.cfg");
-    else if (!snapshot.scan_dwell_ms) snprintf(note, sizeof(note), "Listening on each channel");
-    else snprintf(note, sizeof(note), "Listening %g s on each channel", snapshot.scan_dwell_ms / 1000.0);
-    text(note, kScanCardX + kScanCardW / 2, kScanButtonY + kScanButtonH + 22, kMuted, 1);
+    const bool is_discover = scanning && snapshot.monitor_mode == 2;
+    const bool is_watch = snapshot.monitor_mode == 1;
+    const bool is_single = !is_discover && !is_watch;
+
+    // 1-CH button
+    ink.fillRoundRect(kMode1ChBtnX, kModeBtnY, kMode1ChBtnW, kModeBtnH, 7,
+                      is_single ? 0x0928 : kBg);
+    ink.drawRoundRect(kMode1ChBtnX, kModeBtnY, kMode1ChBtnW, kModeBtnH, 7,
+                      is_single ? kCyan : kBorder);
+    text("1-CH", kMode1ChBtnX + kMode1ChBtnW / 2, kModeBtnY + kModeBtnH / 2,
+         is_single ? kCyan : TFT_LIGHTGREY, 1);
+
+    // WATCH (N) button
+    char watch_lbl[20];
+    snprintf(watch_lbl, sizeof(watch_lbl), "WATCH (%u)", static_cast<unsigned>(snapshot.watchlist_count));
+    ink.fillRoundRect(kModeWatchBtnX, kModeBtnY, kModeWatchBtnW, kModeBtnH, 7,
+                      is_watch ? 0x0320 : kBg);
+    ink.drawRoundRect(kModeWatchBtnX, kModeBtnY, kModeWatchBtnW, kModeBtnH, 7,
+                      is_watch ? kGreen : (snapshot.watchlist_count > 0 ? kBorder : kMuted));
+    text(watch_lbl, kModeWatchBtnX + kModeWatchBtnW / 2, kModeBtnY + kModeBtnH / 2,
+         is_watch ? kGreen : TFT_LIGHTGREY, 1);
+
+    // DISCOVER / STOP button
+    ink.fillRoundRect(kScanButtonX, kScanButtonY, kScanButtonW, kScanButtonH, 7,
+                      scanning ? kRed : TFT_DARKCYAN);
+    char disc_lbl[24];
+    if (scanning) {
+      snprintf(disc_lbl, sizeof(disc_lbl), "STOP %u/%u",
+               static_cast<unsigned>(snapshot.scan_index + 1),
+               static_cast<unsigned>(std::max<size_t>(1, snapshot.scan_count)));
+    } else {
+      snprintf(disc_lbl, sizeof(disc_lbl), "DISCOVER");
+    }
+    text(disc_lbl, kScanButtonX + kScanButtonW / 2, kScanButtonY + kScanButtonH / 2, TFT_WHITE, 1);
+
+    char note[64];
+    uint16_t note_col = kMuted;
+    if (snapshot.scan_holding) {
+      snprintf(note, sizeof(note), "HOLDING on carrier - decoding");
+      note_col = kGreen;
+    } else if (is_watch && scanning) {
+      const double cyc_s = snapshot.watchlist_count * 0.15;
+      if (snapshot.watchlist_count > 4) {
+        snprintf(note, sizeof(note), "Watch %u ch (~%.1fs/cyc, >4 slow)",
+                 static_cast<unsigned>(snapshot.watchlist_count), cyc_s);
+        note_col = kYellow;
+      } else {
+        snprintf(note, sizeof(note), "Fast watch %u ch (~%.1fs/cyc)",
+                 static_cast<unsigned>(snapshot.watchlist_count), cyc_s);
+        note_col = kGreen;
+      }
+    } else if (scanning) {
+      snprintf(note, sizeof(note), "Pass %u (%u/%u) fast probe",
+               static_cast<unsigned>(std::max<uint16_t>(1, snapshot.scan_pass)),
+               static_cast<unsigned>(snapshot.scan_index + 1),
+               static_cast<unsigned>(snapshot.scan_count));
+      note_col = kYellow;
+    } else {
+      const char* src = snapshot.scan_source[0] ? snapshot.scan_source : "Local DB";
+      if (snapshot.verified_count > 0) {
+        snprintf(note, sizeof(note), "%s - %u verified", src, static_cast<unsigned>(snapshot.verified_count));
+        note_col = kGreen;
+      } else {
+        snprintf(note, sizeof(note), "1-CH monitor | %s", src);
+      }
+    }
+    text(note, kScanCardX + kScanCardW / 2, kModeBtnY + kModeBtnH + 11, note_col, 1);
+
+    // Secondary row: MULTI-PASS toggle + CHANNELS / VERIFIED button
+    ink.fillRoundRect(kMultiBtnX, kMultiBtnY, kMultiBtnW, kMultiBtnH, 7,
+                      snapshot.scan_multipass ? 0x0928 : kBg);
+    ink.drawRoundRect(kMultiBtnX, kMultiBtnY, kMultiBtnW, kMultiBtnH, 7,
+                      snapshot.scan_multipass ? kCyan : kBorder);
+    text(snapshot.scan_multipass ? "MULTI: ON" : "MULTI: OFF",
+         kMultiBtnX + kMultiBtnW / 2, kMultiBtnY + kMultiBtnH / 2,
+         snapshot.scan_multipass ? kCyan : TFT_LIGHTGREY, 1);
+
+    const bool has_ver = snapshot.verified_count > 0;
+    ink.fillRoundRect(kChanBtnX, kChanBtnY, kChanBtnW, kChanBtnH, 7,
+                      has_ver ? 0x0320 : kBg);
+    ink.drawRoundRect(kChanBtnX, kChanBtnY, kChanBtnW, kChanBtnH, 7,
+                      has_ver ? kGreen : kCyan);
+    char chan_lbl[24];
+    if (has_ver) snprintf(chan_lbl, sizeof(chan_lbl), "VERIFIED (%u)", static_cast<unsigned>(snapshot.verified_count));
+    else snprintf(chan_lbl, sizeof(chan_lbl), "CHANNELS (%u)", static_cast<unsigned>(snapshot.candidate_count));
+    text(chan_lbl, kChanBtnX + kChanBtnW / 2, kChanBtnY + kChanBtnH / 2,
+         has_ver ? kGreen : kCyan, 1);
   });
 }
 
 // Region keys: a region repaints only when its key changes, so a quiet screen does not flash every second.
 struct LiveKeys {
-  uint32_t hero = 0, hero_age = 0, status = 0, fec = 0, scan = 0, feed_rows[kFeedRows] = {}, feed_ages[kFeedRows] = {},
-           feed = 0;
+  uint32_t hero = 0, hero_age = 0, status = 0, fec = 0, scan = 0, watch = 0,
+           feed_rows[kFeedRows] = {}, feed_ages[kFeedRows] = {}, feed = 0;
   bool valid = false;
 };
 LiveKeys g_live_keys;
@@ -608,7 +893,8 @@ uint32_t message_key(const DisplayMessage& m) {
   h = mix(h, m.capcode);
   h = mix(h, m.text_length);
   h = mix(h, (m.function) | (static_cast<uint32_t>(m.type) << 4) | (m.truncated ? 0x100u : 0) |
-                 (m.incomplete ? 0x200u : 0) | (m.format_inferred ? 0x400u : 0));
+                 (m.incomplete ? 0x200u : 0) | (m.format_inferred ? 0x400u : 0) |
+                 (m.encrypted ? 0x800u : 0) | (m.decrypted ? 0x1000u : 0));
   h = mix(h, (static_cast<uint32_t>(m.corrected_bits) << 16) | m.uncorrectable_words);
   return h;
 }
@@ -649,7 +935,21 @@ LiveKeys compute_live_keys(const Snapshot& snapshot) {
   h = 2166136261u;
   h = mix(h, snapshot.scanning ? 1u : 0u); h = mix(h, static_cast<uint32_t>(snapshot.scan_index));
   h = mix(h, static_cast<uint32_t>(snapshot.scan_count)); h = mix(h, static_cast<uint32_t>(snapshot.candidate_count));
+  h = mix(h, snapshot.scan_multipass ? 1u : 0u); h = mix(h, static_cast<uint32_t>(snapshot.scan_pass));
+  h = mix(h, static_cast<uint32_t>(snapshot.verified_count));
+  h = mix(h, snapshot.monitor_mode); h = mix(h, snapshot.discover_scope);
+  h = mix(h, snapshot.watchlist_count); h = mix(h, snapshot.scan_holding ? 1u : 0u);
+  for (size_t i = 0; snapshot.scan_source[i] && i < sizeof(snapshot.scan_source); ++i) {
+    h = mix(h, static_cast<uint8_t>(snapshot.scan_source[i]));
+  }
   k.scan = h;
+  h = 2166136261u;
+  h = mix(h, snapshot.watchlist_revision);
+  h = mix(h, snapshot.watchlist_count);
+  h = mix(h, snapshot.scanning ? 1u : 0u);
+  h = mix(h, snapshot.scan_holding ? 1u : 0u);
+  h = mix(h, snapshot.scanning ? snapshot.scan_frequency_hz : snapshot.frequency_hz);
+  k.watch = h;
   k.valid = true;
   return k;
 }
@@ -659,6 +959,7 @@ void draw_live() {
   const Snapshot& snapshot = live_snapshot();
   draw_hero_region(snapshot);
   draw_feed_region(snapshot);
+  draw_watch_region(snapshot);
   draw_status_region(snapshot);
   draw_fec_region(snapshot);
   draw_scan_region(snapshot);
@@ -680,6 +981,7 @@ void update_live() {
       if (now.feed_ages[row] != g_live_keys.feed_ages[row] && row + 1 < snapshot.message_count)
         draw_feed_age(snapshot.messages[row + 1], kFeedRowY0 + static_cast<int>(row) * kFeedRowH + kFeedRowH / 2);
   }
+  if (now.watch != g_live_keys.watch) draw_watch_region(snapshot);
   if (now.status != g_live_keys.status) draw_status_region(snapshot);
   if (now.fec != g_live_keys.fec) draw_fec_region(snapshot);
   if (now.scan != g_live_keys.scan) draw_scan_region(snapshot);
@@ -770,14 +1072,15 @@ void draw_sig_details(const Snapshot& snapshot) {
     char value[64];
     snprintf(value, sizeof(value), "CAPCODE %lu", static_cast<unsigned long>(m.capcode));
     text(value, kSgLX + 20, kSgDetY + 50, TFT_WHITE, 1, middle_left);
-    snprintf(value, sizeof(value), "%u bps / %s / FUNC %u", m.baud, message_type_label(m.type), m.function);
+    snprintf(value, sizeof(value), "%s %u bps / %s / FUNC %u",
+           m.is_flex ? "FLEX" : "POCSAG", m.baud, message_type_label(m.type), m.function);
     text(value, kSgLX + 20, kSgDetY + 76, kMuted, 1, middle_left);
     uint16_t quality_color = kGreen;
     const char* quality = message_quality(m, &quality_color);
     snprintf(value, sizeof(value), "%s / fixed %u / bad %u", quality, m.corrected_bits, m.uncorrectable_words);
     text(value, kSgLX + 20, kSgDetY + 102, quality_color, 1, middle_left);
     ink.setFont(&fonts::DejaVu18);
-    char lines[2][kMaxMessageChars];
+    char lines[2][kWrapLineCap];
     const size_t line_count = m.text_length ? wrap_text(m.text, kSgLW - 40, 2, lines) : 0;
     for (size_t i = 0; i < line_count; ++i)
       text(lines[i], kSgLX + 20, kSgDetY + 136 + static_cast<int>(i) * 26, TFT_WHITE, 1, middle_left);
@@ -952,6 +1255,23 @@ void draw_sig_health(const Stats& stats) {
   compose(kSgRX, kBodyY, kSgRW, kSgHealthH, kBg, [&] {
     card(kSgRX, kBodyY, kSgRW, kSgHealthH);
     text("DECODER HEALTH", kSgRX + 20, kBodyY + 22, kCyan, 1, middle_left);
+    if (stats.flex_has_ssid || stats.flex_has_time) {
+      char net_info[40]{};
+      if (stats.flex_has_ssid && stats.flex_has_time) {
+        snprintf(net_info, sizeof(net_info), "LID %u CZ %u %02u:%02u:%02u",
+                 static_cast<unsigned>(stats.flex_lid), static_cast<unsigned>(stats.flex_cov),
+                 static_cast<unsigned>(stats.flex_hour), static_cast<unsigned>(stats.flex_min),
+                 static_cast<unsigned>(stats.flex_sec));
+      } else if (stats.flex_has_ssid) {
+        snprintf(net_info, sizeof(net_info), "LID %u CZ %u",
+                 static_cast<unsigned>(stats.flex_lid), static_cast<unsigned>(stats.flex_cov));
+      } else {
+        snprintf(net_info, sizeof(net_info), "OTA %02u:%02u:%02u",
+                 static_cast<unsigned>(stats.flex_hour), static_cast<unsigned>(stats.flex_min),
+                 static_cast<unsigned>(stats.flex_sec));
+      }
+      text(net_info, kSgRX + kSgRW - 20, kBodyY + 22, kCyan, 1, middle_right);
+    }
     const uint32_t scored = stats.codewords_valid + stats.codewords_corrected + stats.codewords_uncorrectable;
     const float ratio = std::clamp(stats.in_channel_ratio, 0.0f, 1.0f);
     const float corrected_share = scored ? static_cast<float>(stats.codewords_valid + stats.codewords_corrected) / scored : 0.0f;
@@ -1012,6 +1332,9 @@ SigKeys compute_sig_keys(const Snapshot& snapshot) {
   h = mix(2166136261u, s.codewords_valid);
   h = mix(h, s.codewords_corrected); h = mix(h, s.codewords_uncorrectable); h = mix(h, s.corrected_bit_count);
   h = mix(h, static_cast<uint32_t>(std::clamp(s.in_channel_ratio, 0.0f, 1.0f) * 50.0f));
+  h = mix(h, (s.flex_has_ssid ? 0x10000u : 0u) | (static_cast<uint32_t>(s.flex_lid) << 5) | s.flex_cov);
+  h = mix(h, (s.flex_has_time ? 0x100000u : 0u) | (static_cast<uint32_t>(s.flex_hour) << 12) |
+                 (static_cast<uint32_t>(s.flex_min) << 6) | s.flex_sec);
   k.health = h;
   k.ctl = mix(mix(2166136261u, g_settings.baud_bps), static_cast<uint32_t>(g_settings.polarity_mode));
   k.valid = true;
@@ -1312,7 +1635,8 @@ void draw_archive_detail() {
   char value[64];
   snprintf(value, sizeof(value), "CAPCODE %lu", static_cast<unsigned long>(m.capcode));
   text(value, 800, 236, TFT_WHITE, 1, middle_left);
-  snprintf(value, sizeof(value), "%u bps / %s / FUNC %u", m.baud, message_type_label(m.type), m.function);
+  snprintf(value, sizeof(value), "%s %u bps / %s / FUNC %u",
+           m.is_flex ? "FLEX" : "POCSAG", m.baud, message_type_label(m.type), m.function);
   text(value, 800, 274, kMuted, 1, middle_left);
   {
     uint16_t quality_color = kGreen;
@@ -1323,7 +1647,7 @@ void draw_archive_detail() {
   text("MESSAGE TEXT", 800, 362, kCyan, 1, middle_left);
   // Word-wrapped to the detail card, as many lines as fit; a longer text ends in "...".
   ink.setFont(&fonts::DejaVu18);
-  char lines[7][kMaxMessageChars];
+  char lines[7][kWrapLineCap];
   const size_t line_count = m.text_length ? wrap_text(m.text, 440, 7, lines) : 0;
   for (size_t i = 0; i < line_count; ++i)
     text(lines[i], 800, 400 + static_cast<int>(i) * 26, TFT_WHITE, 1, middle_left);
@@ -1331,6 +1655,182 @@ void draw_archive_detail() {
 void draw_archive() {
   draw_archive_list();
   draw_archive_detail();
+}
+
+// ---- PAGES: full 96-page PSRAM history browser with protocol/type filters -------------------------------
+constexpr int kPagesRowsPerPage = 10;
+constexpr int kPagesRowY0 = 248;
+constexpr int kPagesRowPitch = 36;
+constexpr int kPagesPrevX = 590, kPagesNextX = 700, kPagesNavY = 170, kPagesNavW = 46, kPagesNavH = 28;
+constexpr int kPagesSaveX = 416, kPagesSaveY = 170, kPagesSaveW = 160, kPagesSaveH = 28;
+constexpr int kPagesFilterY = 206, kPagesFilterH = 30, kPagesFilterCount = 6;
+constexpr int kPagesFilterX0 = 34, kPagesFilterW = 112, kPagesFilterGap = 8;
+
+const DisplayMessage* pages_source(size_t* out_count, uint32_t* out_rev) {
+  if (g_page_history && g_page_history->count > 0) {
+    *out_count = g_page_history->count;
+    *out_rev = g_page_history->revision;
+    return g_page_history->items;
+  }
+  const auto& snap = live_snapshot();
+  *out_count = std::min(snap.message_count, kRecentMessageCapacity);
+  *out_rev = snap.revision;
+  return snap.messages;
+}
+
+bool page_matches_filter(const DisplayMessage& m, uint8_t filter) {
+  switch (filter) {
+    case 1: return !m.encrypted && m.text_length > 0;
+    case 2: return m.encrypted;
+    case 3: return m.is_flex;
+    case 4: return !m.is_flex;
+    case 5: return m.type == MessageType::numeric;
+    default: return true;
+  }
+}
+
+size_t collect_filtered_pages(size_t* out_indices, size_t max_out) {
+  size_t src_count = 0;
+  uint32_t rev = 0;
+  const DisplayMessage* src = pages_source(&src_count, &rev);
+  size_t n = 0;
+  for (size_t i = 0; i < src_count && n < max_out; ++i) {
+    if (page_matches_filter(src[i], g_pages_filter)) out_indices[n++] = i;
+  }
+  return n;
+}
+
+void draw_pages_list() {
+  static constexpr const char* kFilterLabels[kPagesFilterCount] = {"ALL", "PLAIN", "ENCR", "FLEX", "POC", "NUM"};
+  size_t src_count = 0;
+  uint32_t rev = 0;
+  const DisplayMessage* src = pages_source(&src_count, &rev);
+  size_t filtered[kPageHistoryCapacity]{};
+  const size_t total = collect_filtered_pages(filtered, kPageHistoryCapacity);
+  const size_t page_count = std::max<size_t>(1, (total + kPagesRowsPerPage - 1) / kPagesRowsPerPage);
+  if (g_pages_page >= page_count) g_pages_page = page_count - 1;
+  if (total > 0 && g_pages_selected >= total) g_pages_selected = total - 1;
+
+  compose(20, kBodyY, 740, kContentH, kBg, [&] {
+    card(20, kBodyY, 740, kContentH);
+    char hdr[40];
+    snprintf(hdr, sizeof(hdr), "ALL PAGES (%u)", static_cast<unsigned>(total));
+    text(hdr, 40, 184, kCyan, 1, middle_left);
+
+    const bool has_pages = (src_count > 0);
+    ink.fillRoundRect(kPagesSaveX, kPagesSaveY, kPagesSaveW, kPagesSaveH, 6,
+                      has_pages ? 0x0928 : 0x1082);
+    ink.drawRoundRect(kPagesSaveX, kPagesSaveY, kPagesSaveW, kPagesSaveH, 6,
+                      has_pages ? kCyan : kBorder);
+    text("SAVE TO SD", kPagesSaveX + kPagesSaveW / 2, kPagesSaveY + kPagesSaveH / 2,
+         has_pages ? TFT_WHITE : kMuted, 1);
+
+    ink.fillRoundRect(kPagesPrevX, kPagesNavY, kPagesNavW, kPagesNavH, 6, 0x18E3);
+    ink.drawRoundRect(kPagesPrevX, kPagesNavY, kPagesNavW, kPagesNavH, 6, kBorder);
+    text("<", kPagesPrevX + kPagesNavW / 2, kPagesNavY + kPagesNavH / 2, TFT_WHITE, 1);
+
+    char pg_lbl[20];
+    snprintf(pg_lbl, sizeof(pg_lbl), "%u/%u", static_cast<unsigned>(g_pages_page + 1),
+             static_cast<unsigned>(page_count));
+    text(pg_lbl, 668, kPagesNavY + kPagesNavH / 2, kMuted, 1);
+
+    ink.fillRoundRect(kPagesNextX, kPagesNavY, kPagesNavW, kPagesNavH, 6, 0x18E3);
+    ink.drawRoundRect(kPagesNextX, kPagesNavY, kPagesNavW, kPagesNavH, 6, kBorder);
+    text(">", kPagesNextX + kPagesNavW / 2, kPagesNavY + kPagesNavH / 2, TFT_WHITE, 1);
+
+    for (int f = 0; f < kPagesFilterCount; ++f) {
+      const int fx = kPagesFilterX0 + f * (kPagesFilterW + kPagesFilterGap);
+      const bool sel = (g_pages_filter == static_cast<uint8_t>(f));
+      ink.fillRoundRect(fx, kPagesFilterY, kPagesFilterW, kPagesFilterH, 6, sel ? 0x0928 : 0x1082);
+      ink.drawRoundRect(fx, kPagesFilterY, kPagesFilterW, kPagesFilterH, 6, sel ? kCyan : kBorder);
+      text(kFilterLabels[f], fx + kPagesFilterW / 2, kPagesFilterY + kPagesFilterH / 2,
+           sel ? kCyan : TFT_LIGHTGREY, 1);
+    }
+
+    if (total == 0) {
+      text("No matching pages yet", 390, 430, kMuted, 1);
+      return;
+    }
+
+    const size_t start = g_pages_page * kPagesRowsPerPage;
+    for (int r = 0; r < kPagesRowsPerPage; ++r) {
+      const size_t fi = start + static_cast<size_t>(r);
+      if (fi >= total) break;
+      const DisplayMessage& m = src[filtered[fi]];
+      const int ry = kPagesRowY0 + r * kPagesRowPitch;
+      if (fi == g_pages_selected) {
+        ink.fillRoundRect(30, ry, 720, kPagesRowPitch - 2, 5, 0x0928);
+        ink.drawRoundRect(30, ry, 720, kPagesRowPitch - 2, 5, kCyan);
+      }
+      const int cy = ry + (kPagesRowPitch - 2) / 2;
+      ink.fillRoundRect(38, ry + 5, 52, kPagesRowPitch - 12, 4, m.is_flex ? 0x0320 : 0x0928);
+      text(m.is_flex ? "FLEX" : "POC", 64, cy, m.is_flex ? kGreen : kCyan, 1);
+
+      char code[16];
+      snprintf(code, sizeof(code), "%lu", static_cast<unsigned long>(m.capcode));
+      text(code, 98, cy, TFT_WHITE, 1, middle_left);
+
+      uint16_t qcol = kGreen;
+      (void)message_quality(m, &qcol);
+      ink.fillCircle(206, cy, 4, qcol);
+
+      preview(m.text_length ? m.text : "(no text)", 220, cy, 515);
+    }
+  });
+}
+
+void draw_pages_detail() {
+  size_t src_count = 0;
+  uint32_t rev = 0;
+  const DisplayMessage* src = pages_source(&src_count, &rev);
+  size_t filtered[kPageHistoryCapacity]{};
+  const size_t total = collect_filtered_pages(filtered, kPageHistoryCapacity);
+  if (total > 0 && g_pages_selected >= total) g_pages_selected = total - 1;
+
+  compose(776, kBodyY, 484, kContentH, kBg, [&] {
+    card(776, kBodyY, 484, kContentH);
+    text("PAGE DETAILS", 798, 184, kCyan, 1, middle_left);
+    const auto& snap = live_snapshot();
+    if (snap.save_status[0]) {
+      const bool warn = (std::strncmp(snap.save_status, "No ", 3) == 0 ||
+                         std::strncmp(snap.save_status, "Save failed", 11) == 0);
+      text(snap.save_status, 1246, 184, warn ? kYellow : kGreen, 1, middle_right);
+    }
+    if (total == 0) {
+      text("Select a page to inspect", 1018, 410, kMuted, 1);
+      return;
+    }
+    const DisplayMessage& m = src[filtered[g_pages_selected]];
+    char value[64];
+    snprintf(value, sizeof(value), "CAPCODE %lu", static_cast<unsigned long>(m.capcode));
+    text(value, 800, 232, TFT_WHITE, 1, middle_left);
+
+    snprintf(value, sizeof(value), "%s %u bps / %s / F%u",
+             m.is_flex ? "FLEX" : "POCSAG", m.baud, message_type_label(m.type), m.function);
+    text(value, 800, 268, kMuted, 1, middle_left);
+
+    uint16_t quality_color = kGreen;
+    const char* quality = message_quality(m, &quality_color);
+    snprintf(value, sizeof(value), "%s / fixed %u / bad %u", quality, m.corrected_bits, m.uncorrectable_words);
+    text(value, 800, 304, quality_color, 1, middle_left);
+    if (m.decrypted) {
+      text("Decrypted via SD key", 800, 328, kCyan, 1, middle_left);
+    } else if (m.encrypted && m.uncorrectable_words == 0) {
+      text("Sender-encrypted (RF clean)", 800, 328, kMuted, 1, middle_left);
+    }
+
+    text("MESSAGE TEXT", 800, 356, kCyan, 1, middle_left);
+    ink.setFont(&fonts::DejaVu18);
+    char lines[9][kWrapLineCap];
+    const size_t line_count = m.text_length ? wrap_text(m.text, 440, 9, lines) : 0;
+    for (size_t i = 0; i < line_count; ++i)
+      text(lines[i], 800, 390 + static_cast<int>(i) * 24, TFT_WHITE, 1, middle_left);
+  });
+}
+
+void draw_pages() {
+  draw_pages_list();
+  draw_pages_detail();
 }
 
 // The inputs of each card of the IDs, Activity and Session tabs: a card is repainted only when its own change.
@@ -1385,6 +1885,21 @@ CardKeys compute_card_keys() {
     for (size_t i = 0; i < count; ++i) k.first = mix(k.first, page_id(snapshot.messages[i]));
     k.second = count ? message_key(snapshot.messages[selected]) : 1u;
     if (count) k.second = mix(k.second, page_id(snapshot.messages[selected]));
+  } else if (g_view == View::pages) {
+    size_t src_count = 0;
+    uint32_t rev = 0;
+    const DisplayMessage* src = pages_source(&src_count, &rev);
+    size_t filtered[kPageHistoryCapacity]{};
+    const size_t total = collect_filtered_pages(filtered, kPageHistoryCapacity);
+    const size_t sel = total ? std::min(g_pages_selected, total - 1) : 0;
+    k.first = mix(mix(mix(2166136261u, static_cast<uint32_t>(total)),
+                      static_cast<uint32_t>(g_pages_filter)),
+                  static_cast<uint32_t>((g_pages_page << 12) | sel));
+    const size_t start = g_pages_page * kPagesRowsPerPage;
+    for (size_t r = 0; r < kPagesRowsPerPage && start + r < total; ++r)
+      k.first = mix(k.first, page_id(src[filtered[start + r]]));
+    k.second = total ? mix(message_key(src[filtered[sel]]), page_id(src[filtered[sel]])) : 1u;
+    k.second = mix_text(k.second, snapshot.save_status);
   }
   return k;
 }
@@ -1403,18 +1918,242 @@ void update_cards() {
   } else if (g_view == View::archive) {
     if (first) compose(20, kBodyY, 740, kContentH, kBg, [] { draw_archive_list(); });
     if (second) compose(776, kBodyY, 484, kContentH, kBg, [] { draw_archive_detail(); });
+  } else if (g_view == View::pages) {
+    if (first) draw_pages_list();
+    if (second) draw_pages_detail();
   }
   g_card_keys = now;
 }
 
+// ---- CHANNELS & WATCHLIST sub-view --------------------------------------------------------------------------------
+constexpr int kChanX = 20, kChanW = 1240;
+constexpr int kChanBarY = kBodyY, kChanBarH = 44;
+constexpr int kScopeBarY = kBodyY + 48, kScopeBarH = 34;
+constexpr int kScopeCount = 7;
+constexpr int kScopeBtnW = 170, kScopeBtnGap = 8;
+constexpr int kChanRowY0 = kBodyY + 88, kChanRowH = 48, kChanRowsPerPage = 8;
+constexpr int kSaveBtnX = 816, kSaveBtnY = kChanBarY + 4, kSaveBtnW = 184, kSaveBtnH = 36;
+constexpr int kPrevBtnX = 1008, kNextBtnX = 1078, kPageBtnW = 64, kBackBtnX = 1152, kBackBtnW = 96;
+constexpr int kStarHitW = 54;
+
+struct ChanKeys {
+  uint32_t bar = 0;
+  uint32_t scope = 0;
+  uint32_t rows[kChanRowsPerPage]{};
+  bool valid = false;
+};
+ChanKeys g_chan_keys;
+
+const char* chan_tier_text(uint8_t tier) {
+  switch (tier) {
+    case 3: return "VERIFIED";
+    case 2: return "WEAK";
+    case 1: return "RF ONLY";
+    default: return "QUIET";
+  }
+}
+
+uint16_t chan_tier_color(uint8_t tier) {
+  switch (tier) {
+    case 3: return kGreen;
+    case 2: return kYellow;
+    case 1: return kCyan;
+    default: return kMuted;
+  }
+}
+
+uint32_t mix_str(uint32_t h, const char* s, size_t max_len) {
+  if (!s) return h;
+  for (size_t i = 0; s[i] && i < max_len; ++i) h = mix(h, static_cast<uint8_t>(s[i]));
+  return h;
+}
+
+ChanKeys compute_chan_keys(const Snapshot& snapshot) {
+  ChanKeys k;
+  uint32_t h = 2166136261u;
+  const size_t total = g_channel_store ? g_channel_store->count : 0;
+  h = mix(h, static_cast<uint32_t>(total));
+  h = mix(h, static_cast<uint32_t>(g_channels_page));
+  h = mix(h, snapshot.verified_count);
+  h = mix(h, snapshot.scan_pass);
+  h = mix(h, snapshot.scanning ? 1u : 0u);
+  h = mix(h, snapshot.watchlist_count);
+  h = mix_str(h, snapshot.scan_source, sizeof(snapshot.scan_source));
+  h = mix_str(h, snapshot.save_status, sizeof(snapshot.save_status));
+  k.bar = h;
+  k.scope = mix(2166136261u, snapshot.discover_scope);
+
+  const uint32_t active_hz = snapshot.scanning ? snapshot.scan_frequency_hz
+                             : (snapshot.frequency_hz ? snapshot.frequency_hz : g_settings.frequency_hz);
+  for (int r = 0; r < kChanRowsPerPage; ++r) {
+    const size_t idx = g_channels_page * static_cast<size_t>(kChanRowsPerPage) + static_cast<size_t>(r);
+    uint32_t rh = 2166136261u;
+    if (g_channel_store && idx < g_channel_store->count) {
+      const ChannelRow& row = g_channel_store->rows[idx];
+      rh = mix(rh, row.freq_hz);
+      rh = mix(rh, row.tier);
+      rh = mix(rh, row.passes);
+      rh = mix(rh, row.valid);
+      rh = mix(rh, row.messages);
+      rh = mix(rh, row.peak_ratio_pct);
+      rh = mix(rh, row.in_watchlist ? 1u : 0u);
+      rh = mix(rh, static_cast<uint32_t>(static_cast<int32_t>(row.peak_dbfs_x10)));
+      rh = mix(rh, row.freq_hz == active_hz ? 1u : 0u);
+      rh = mix_str(rh, row.callsign, sizeof(row.callsign));
+      rh = mix_str(rh, row.label, sizeof(row.label));
+    }
+    k.rows[r] = rh;
+  }
+  k.valid = true;
+  return k;
+}
+
+void draw_channels_bar(const Snapshot& snapshot) {
+  compose(kChanX, kChanBarY, kChanW, kChanBarH, kBg, [&] {
+    card(kChanX, kChanBarY, kChanW, kChanBarH);
+    text("CHANNELS & WATCHLIST", kChanX + 20, kChanBarY + 14, kCyan, 1, middle_left);
+    const size_t total = g_channel_store ? g_channel_store->count : 0;
+    const size_t pages = std::max<size_t>(1, (total + kChanRowsPerPage - 1) / kChanRowsPerPage);
+    char sub[112];
+    uint16_t sub_col = kMuted;
+    if (snapshot.save_status[0]) {
+      snprintf(sub, sizeof(sub), "%s", snapshot.save_status);
+      sub_col = (std::strncmp(snapshot.save_status, "Watchlist full", 14) == 0) ? kYellow : kGreen;
+    } else {
+      snprintf(sub, sizeof(sub),
+               "Watchlist: %u/8 selected (1-4 best) - Tap [*] to select, row to listen (p.%u/%u)",
+               static_cast<unsigned>(snapshot.watchlist_count),
+               static_cast<unsigned>(g_channels_page + 1), static_cast<unsigned>(pages));
+    }
+    text(sub, kChanX + 20, kChanBarY + 32, sub_col, 1, middle_left);
+
+    const bool can_save = snapshot.verified_count > 0;
+    ink.fillRoundRect(kSaveBtnX, kSaveBtnY, kSaveBtnW, kSaveBtnH, 7, can_save ? 0x0320 : kBg);
+    ink.drawRoundRect(kSaveBtnX, kSaveBtnY, kSaveBtnW, kSaveBtnH, 7, can_save ? kGreen : kBorder);
+    text("SAVE VERIFIED", kSaveBtnX + kSaveBtnW / 2, kSaveBtnY + kSaveBtnH / 2,
+         can_save ? kGreen : kMuted, 1);
+
+    const bool can_prev = g_channels_page > 0;
+    ink.fillRoundRect(kPrevBtnX, kSaveBtnY, kPageBtnW, kSaveBtnH, 7, kBg);
+    ink.drawRoundRect(kPrevBtnX, kSaveBtnY, kPageBtnW, kSaveBtnH, 7, can_prev ? kCyan : kBorder);
+    text("<", kPrevBtnX + kPageBtnW / 2, kSaveBtnY + kSaveBtnH / 2, can_prev ? kCyan : kMuted, 1);
+
+    const bool can_next = (g_channels_page + 1) < pages;
+    ink.fillRoundRect(kNextBtnX, kSaveBtnY, kPageBtnW, kSaveBtnH, 7, kBg);
+    ink.drawRoundRect(kNextBtnX, kSaveBtnY, kPageBtnW, kSaveBtnH, 7, can_next ? kCyan : kBorder);
+    text(">", kNextBtnX + kPageBtnW / 2, kSaveBtnY + kSaveBtnH / 2, can_next ? kCyan : kMuted, 1);
+
+    ink.fillRoundRect(kBackBtnX, kSaveBtnY, kBackBtnW, kSaveBtnH, 7, TFT_DARKGREY);
+    ink.drawRoundRect(kBackBtnX, kSaveBtnY, kBackBtnW, kSaveBtnH, 7, kBorder);
+    text("BACK", kBackBtnX + kBackBtnW / 2, kSaveBtnY + kSaveBtnH / 2, TFT_WHITE, 1);
+  });
+}
+
+void draw_channels_scope_bar(const Snapshot& snapshot) {
+  compose(kChanX, kScopeBarY, kChanW, kScopeBarH, kBg, [&] {
+    static constexpr const char* kScopeNames[kScopeCount] = {
+        "LOCAL DB", "WATCHLIST", "152/158 VHF", "454/462 UHF", "931 MHz", "929 MHz", "INTL/HAM"};
+    for (int i = 0; i < kScopeCount; ++i) {
+      const int bx = kChanX + i * (kScopeBtnW + kScopeBtnGap);
+      const bool active = snapshot.discover_scope == static_cast<uint8_t>(i);
+      ink.fillRoundRect(bx, kScopeBarY, kScopeBtnW, kScopeBarH, 6, active ? 0x0928 : kPanel);
+      ink.drawRoundRect(bx, kScopeBarY, kScopeBtnW, kScopeBarH, 6, active ? kCyan : kBorder);
+      text(kScopeNames[i], bx + kScopeBtnW / 2, kScopeBarY + kScopeBarH / 2,
+           active ? kCyan : TFT_LIGHTGREY, 1);
+    }
+  });
+}
+
+void draw_channels_row(const Snapshot& snapshot, int r) {
+  const int y = kChanRowY0 + r * kChanRowH;
+  compose(kChanX, y, kChanW, kChanRowH - 4, kBg, [&] {
+    const size_t idx = g_channels_page * static_cast<size_t>(kChanRowsPerPage) + static_cast<size_t>(r);
+    if (!g_channel_store || idx >= g_channel_store->count) {
+      ink.fillRect(kChanX, y, kChanW, kChanRowH - 4, kBg);
+      return;
+    }
+    const ChannelRow& row = g_channel_store->rows[idx];
+    const uint32_t active_hz = snapshot.scanning ? snapshot.scan_frequency_hz
+                               : (snapshot.frequency_hz ? snapshot.frequency_hz : g_settings.frequency_hz);
+    const bool is_active = row.freq_hz == active_hz;
+    const uint16_t fill = is_active ? 0x08a4 : kPanel;
+    const uint16_t border = is_active ? (snapshot.scanning ? kYellow : kCyan) : kBorder;
+    ink.fillRoundRect(kChanX, y, kChanW, kChanRowH - 4, 8, fill);
+    ink.drawRoundRect(kChanX, y, kChanW, kChanRowH - 4, 8, border);
+    const int cy = y + (kChanRowH - 4) / 2;
+
+    // Watchlist toggle star box on left
+    ink.fillRoundRect(kChanX + 8, y + 5, 38, kChanRowH - 14, 6, row.in_watchlist ? 0x0320 : 0x18E3);
+    ink.drawRoundRect(kChanX + 8, y + 5, 38, kChanRowH - 14, 6, row.in_watchlist ? kGreen : kBorder);
+    text(row.in_watchlist ? "*" : "+", kChanX + 27, cy, row.in_watchlist ? kYellow : TFT_LIGHTGREY, 2);
+
+    char freq[24];
+    snprintf(freq, sizeof(freq), "%.4f MHz", row.freq_hz / 1000000.0);
+    text(freq, kChanX + 58, cy, TFT_WHITE, 2, middle_left);
+
+    char desc[48];
+    if (row.callsign[0] && row.label[0]) snprintf(desc, sizeof(desc), "%s - %s", row.callsign, row.label);
+    else if (row.callsign[0]) snprintf(desc, sizeof(desc), "%s", row.callsign);
+    else snprintf(desc, sizeof(desc), "%s", row.label[0] ? row.label : "Candidate");
+    preview(desc, kChanX + 258, cy, 480, row.callsign[0] ? kCyan : TFT_LIGHTGREY);
+
+    const uint16_t tcol = chan_tier_color(row.tier);
+    ink.fillRoundRect(kChanX + 754, y + 8, 124, 28, 14, kBg);
+    ink.drawRoundRect(kChanX + 754, y + 8, 124, 28, 14, tcol);
+    text(chan_tier_text(row.tier), kChanX + 816, cy, tcol, 1);
+
+    char counts[32];
+    snprintf(counts, sizeof(counts), "V:%lu M:%lu",
+             static_cast<unsigned long>(row.valid), static_cast<unsigned long>(row.messages));
+    text(counts, kChanX + 898, cy, row.messages > 0 ? kGreen : TFT_LIGHTGREY, 1, middle_left);
+
+    char rf[24];
+    if (row.passes > 0) {
+      snprintf(rf, sizeof(rf), "%u%% RF (P%u)", static_cast<unsigned>(row.peak_ratio_pct),
+               static_cast<unsigned>(row.passes));
+    } else {
+      snprintf(rf, sizeof(rf), "untested");
+    }
+    text(rf, kChanX + kChanW - 16, cy, row.peak_ratio_pct >= 30 ? kCyan : kMuted, 1, middle_right);
+  });
+}
+
+void draw_channels_view() {
+  const Snapshot& snapshot = live_snapshot();
+  const size_t total = g_channel_store ? g_channel_store->count : 0;
+  const size_t pages = std::max<size_t>(1, (total + kChanRowsPerPage - 1) / kChanRowsPerPage);
+  if (g_channels_page >= pages) g_channels_page = pages - 1;
+  draw_channels_bar(snapshot);
+  draw_channels_scope_bar(snapshot);
+  for (int r = 0; r < kChanRowsPerPage; ++r) draw_channels_row(snapshot, r);
+  g_chan_keys = compute_chan_keys(snapshot);
+}
+
+void update_channels_view() {
+  const Snapshot& snapshot = live_snapshot();
+  if (!g_chan_keys.valid) { draw_channels_view(); return; }
+  const ChanKeys now = compute_chan_keys(snapshot);
+  if (now.bar != g_chan_keys.bar) draw_channels_bar(snapshot);
+  if (now.scope != g_chan_keys.scope) draw_channels_scope_bar(snapshot);
+  for (int r = 0; r < kChanRowsPerPage; ++r) {
+    if (now.rows[r] != g_chan_keys.rows[r]) draw_channels_row(snapshot, r);
+  }
+  g_chan_keys = now;
+}
+
 void redraw_content() {
   ink.fillRect(0, kBodyY - 4, 1280, kTabsY - kBodyY + 4, kBg);
+  if (g_channels_open) {
+    draw_channels_view();
+    return;
+  }
   switch (g_view) {
     case View::live: draw_live(); break;
     case View::ids: draw_ids(); break;
     case View::signal: draw_signal(); break;
     case View::activity: draw_activity(); break;
     case View::archive: draw_archive(); break;
+    case View::pages: draw_pages(); break;
     default: break;
   }
   g_card_keys = compute_card_keys();
@@ -1490,9 +2229,12 @@ void enter(const Settings& settings_value) {
   g_settings = settings_value;
   g_view = View::live;
   g_keypad = false;
+  g_channels_open = false;
+  g_channels_page = 0;
   g_entry_rejected = false;
   g_entry[0] = '\0';
   ensure_painted();
+  ensure_channel_store();
   if (!ensure_live_snapshot()) {
     g_active = false;
     g_live = false;
@@ -1505,6 +2247,7 @@ void enter(const Settings& settings_value) {
 void leave() {
   g_active = false;
   g_keypad = false;
+  g_channels_open = false;
   M5.Display.setFont(nullptr);
   g_off.release();
   if (g_before_demo) {   // the sample pages must not be what the next entry shows
@@ -1540,10 +2283,16 @@ void update() {
     const Snapshot& live = live_snapshot();
     const uint32_t hz = live.scanning ? live.scan_frequency_hz
                         : live.frequency_hz ? live.frequency_hz : g_settings.frequency_hz;
-    if (hz != g_row_hz || live.scanning != g_row_scanning) draw_receiver_row();
+    if (hz != g_row_hz || live.scanning != g_row_scanning ||
+        live.monitor_mode != g_row_mode || live.watchlist_count != g_row_wl_count ||
+        live.scan_holding != g_row_holding || row_db_hash(live.db_match) != g_row_db_hash) {
+      draw_receiver_row();
+    }
   }
   // No view clears anything on screen here: each card that changes is composed off screen and copied over.
-  if (g_view == View::live) {
+  if (g_channels_open) {
+    update_channels_view();
+  } else if (g_view == View::live) {
     update_live();
   } else if (g_view == View::signal) {
     update_signal();
@@ -1560,6 +2309,30 @@ void set_live_snapshot(const Snapshot& snapshot) {
     heap_caps_free(g_before_demo);
     g_before_demo = nullptr;
   }
+}
+
+void set_channel_list(const ChannelRow* rows, size_t count, uint32_t revision) {
+  if (!ensure_channel_store()) return;
+  const size_t n = std::min(count, kChannelListCapacity);
+  for (size_t i = 0; i < n; ++i) g_channel_store->rows[i] = rows[i];
+  g_channel_store->count = n;
+  g_channel_store->revision = revision;
+}
+
+void set_watchlist_chips(const WatchlistChip* chips, size_t count, uint32_t revision) {
+  if (!ensure_channel_store()) return;
+  const size_t n = std::min(count, kWatchlistDisplayCapacity);
+  for (size_t i = 0; i < n; ++i) g_channel_store->watchlist[i] = chips[i];
+  g_channel_store->watchlist_count = n;
+  g_channel_store->watchlist_revision = revision;
+}
+
+void set_page_history(const DisplayMessage* pages, size_t count, uint32_t revision) {
+  if (!ensure_page_history()) return;
+  const size_t n = std::min(count, kPageHistoryCapacity);
+  for (size_t i = 0; i < n; ++i) g_page_history->items[i] = pages[i];
+  g_page_history->count = n;
+  g_page_history->revision = revision;
 }
 
 Action handle_touch(int32_t x, int32_t y) {
@@ -1606,7 +2379,14 @@ Action handle_touch(int32_t x, int32_t y) {
     }
     return Action::none;
   }
-  // The receiver row (frequency) opens the editor, not while a scan is moving it.
+  // Top receiver bar: CHANNELS button opens LOCAL CHANNELS & WATCHLIST from any tab;
+  // tapping anywhere else on the bar opens the frequency keypad (when not scanning).
+  if (hit(x, y, kRowChanBtnX, kRowY, kRowChanBtnW, kRowH)) {
+    g_channels_open = true;
+    g_channels_page = 0;
+    redraw_content();
+    return Action::none;
+  }
   if (!live_snapshot().scanning && g_settings.max_frequency_hz > g_settings.min_frequency_hz &&
       hit(x, y, 20, kRowY, 1240, kRowH)) {
     g_keypad = true;
@@ -1614,9 +2394,102 @@ Action handle_touch(int32_t x, int32_t y) {
     redraw();
     return Action::none;
   }
+  if (g_channels_open) {
+    if (hit(x, y, kBackBtnX, kSaveBtnY, kBackBtnW, kSaveBtnH)) {
+      g_channels_open = false;
+      redraw_content();
+      return Action::none;
+    }
+    if (hit(x, y, kSaveBtnX, kSaveBtnY, kSaveBtnW, kSaveBtnH)) {
+      return Action::save_verified_requested;
+    }
+    for (int i = 0; i < kScopeCount; ++i) {
+      const int bx = kChanX + i * (kScopeBtnW + kScopeBtnGap);
+      if (hit(x, y, bx, kScopeBarY, kScopeBtnW, kScopeBarH)) {
+        g_selected_scope = static_cast<uint8_t>(i);
+        g_channels_page = 0;
+        return Action::scope_changed;
+      }
+    }
+    const size_t total = g_channel_store ? g_channel_store->count : 0;
+    const size_t pages = std::max<size_t>(1, (total + kChanRowsPerPage - 1) / kChanRowsPerPage);
+    if (hit(x, y, kPrevBtnX, kSaveBtnY, kPageBtnW, kSaveBtnH) && g_channels_page > 0) {
+      --g_channels_page;
+      update_channels_view();
+      return Action::none;
+    }
+    if (hit(x, y, kNextBtnX, kSaveBtnY, kPageBtnW, kSaveBtnH) && (g_channels_page + 1) < pages) {
+      ++g_channels_page;
+      update_channels_view();
+      return Action::none;
+    }
+    if (x >= kChanX && x < kChanX + kChanW && y >= kChanRowY0 && y < kChanRowY0 + kChanRowsPerPage * kChanRowH) {
+      const size_t r = static_cast<size_t>((y - kChanRowY0) / kChanRowH);
+      const size_t idx = g_channels_page * static_cast<size_t>(kChanRowsPerPage) + r;
+      if (g_channel_store && idx < g_channel_store->count) {
+        if (x < kChanX + kStarHitW) {
+          g_toggled_wl_hz = g_channel_store->rows[idx].freq_hz;
+          return Action::watchlist_toggled;
+        }
+        g_settings.frequency_hz = g_channel_store->rows[idx].freq_hz;
+        g_channels_open = false;
+        redraw();
+        return Action::tune_requested;
+      }
+      return Action::none;
+    }
+    if (y >= kTabsY && y < 720 && x >= 0 && x < 1280) {
+      g_channels_open = false;
+      g_view = static_cast<View>(std::clamp<int>((x * kTabCount) / 1280, 0, kTabCount - 1));
+      redraw();
+    }
+    return Action::none;
+  }
+  if (g_view == View::live &&
+      hit(x, y, kMode1ChBtnX, kModeBtnY, kMode1ChBtnW, kModeBtnH))
+    return Action::mode_single_requested;
+  if (g_view == View::live &&
+      hit(x, y, kModeWatchBtnX, kModeBtnY, kModeWatchBtnW, kModeBtnH))
+    return Action::mode_watchlist_requested;
   if (g_view == View::live &&
       hit(x, y, kScanButtonX, kScanButtonY, kScanButtonW, kScanButtonH))
     return live_snapshot().scanning ? Action::scan_cancelled : Action::scan_requested;
+  if (g_view == View::live &&
+      hit(x, y, kMultiBtnX, kMultiBtnY, kMultiBtnW, kMultiBtnH))
+    return Action::multipass_toggled;
+  if (g_view == View::live &&
+      hit(x, y, kChanBtnX, kChanBtnY, kChanBtnW, kChanBtnH)) {
+    g_channels_open = true;
+    g_channels_page = 0;
+    redraw_content();
+    return Action::none;
+  }
+  if (g_view == View::live &&
+      hit(x, y, kWatchEditBtnX, kWatchEditBtnY, kWatchEditBtnW, kWatchEditBtnH)) {
+    g_channels_open = true;
+    g_channels_page = 0;
+    redraw_content();
+    return Action::none;
+  }
+  if (g_view == View::live && x >= kWatchGridX && y >= kWatchGridY &&
+      y < kWatchGridY + 2 * kWatchChipH + kWatchGapY) {
+    for (size_t i = 0; i < kWatchlistDisplayCapacity; ++i) {
+      const int col = static_cast<int>(i % 4);
+      const int row = static_cast<int>(i / 4);
+      const int cx = kWatchGridX + col * (kWatchChipW + kWatchGapX);
+      const int cy = kWatchGridY + row * (kWatchChipH + kWatchGapY);
+      if (hit(x, y, cx, cy, kWatchChipW, kWatchChipH)) {
+        if (g_channel_store && i < g_channel_store->watchlist_count && g_channel_store->watchlist[i].freq_hz != 0) {
+          g_settings.frequency_hz = g_channel_store->watchlist[i].freq_hz;
+          return Action::tune_requested;
+        }
+        g_channels_open = true;
+        g_channels_page = 0;
+        redraw_content();
+        return Action::none;
+      }
+    }
+  }
   if (g_view == View::signal) {
     Action signal_action = Action::none;
     if (signal_touch(x, y, &signal_action)) return signal_action;
@@ -1643,8 +2516,54 @@ Action handle_touch(int32_t x, int32_t y) {
     }
     return Action::none;
   }
+  if (g_view == View::pages) {
+    if (hit(x, y, kPagesSaveX, kPagesSaveY, kPagesSaveW, kPagesSaveH))
+      return Action::save_pages_requested;
+    if (hit(x, y, kPagesPrevX, kPagesNavY, kPagesNavW, kPagesNavH)) {
+      if (g_pages_page > 0) {
+        --g_pages_page;
+        g_pages_selected = g_pages_page * kPagesRowsPerPage;
+        update_cards();
+      }
+      return Action::none;
+    }
+    if (hit(x, y, kPagesNextX, kPagesNavY, kPagesNavW, kPagesNavH)) {
+      size_t filtered[kPageHistoryCapacity]{};
+      const size_t total = collect_filtered_pages(filtered, kPageHistoryCapacity);
+      const size_t page_count = std::max<size_t>(1, (total + kPagesRowsPerPage - 1) / kPagesRowsPerPage);
+      if (g_pages_page + 1 < page_count) {
+        ++g_pages_page;
+        g_pages_selected = g_pages_page * kPagesRowsPerPage;
+        update_cards();
+      }
+      return Action::none;
+    }
+    for (int f = 0; f < kPagesFilterCount; ++f) {
+      const int fx = kPagesFilterX0 + f * (kPagesFilterW + kPagesFilterGap);
+      if (hit(x, y, fx, kPagesFilterY, kPagesFilterW, kPagesFilterH)) {
+        if (g_pages_filter != static_cast<uint8_t>(f)) {
+          g_pages_filter = static_cast<uint8_t>(f);
+          g_pages_page = 0;
+          g_pages_selected = 0;
+          update_cards();
+        }
+        return Action::none;
+      }
+    }
+    if (x >= 30 && x < 750 && y >= kPagesRowY0 && y < kPagesRowY0 + kPagesRowsPerPage * kPagesRowPitch) {
+      size_t filtered[kPageHistoryCapacity]{};
+      const size_t total = collect_filtered_pages(filtered, kPageHistoryCapacity);
+      const size_t r = static_cast<size_t>((y - kPagesRowY0) / kPagesRowPitch);
+      const size_t idx = g_pages_page * kPagesRowsPerPage + r;
+      if (idx < total) {
+        g_pages_selected = idx;
+        update_cards();
+      }
+      return Action::none;
+    }
+  }
   if (y >= kTabsY && y < 720 && x >= 0 && x < 1280) {
-    g_view = static_cast<View>(constrain(x / kTabW, 0, 4));
+    g_view = static_cast<View>(std::clamp<int>((x * kTabCount) / 1280, 0, kTabCount - 1));
     redraw();
     return Action::none;
   }
@@ -1714,6 +2633,10 @@ void load_demo_snapshot(uint32_t frequency_hz) {
 
 const Settings& settings() { return g_settings; }
 
+uint8_t selected_scope() { return g_selected_scope; }
+
+uint32_t toggled_watchlist_hz() { return g_toggled_wl_hz; }
+
 uint8_t view() { return static_cast<uint8_t>(g_view); }
 
 bool active() { return g_active; }
@@ -1723,7 +2646,7 @@ bool keypad_open() { return g_active && g_keypad; }
 bool self_check() {
   // Runs before the splash: validate layout without drawing or seeding
   // the live dashboard with synthetic messages.
-  return static_cast<uint8_t>(View::count) == 5 && kTabW * 5 == 1280 &&
+  return static_cast<uint8_t>(View::count) == kTabCount && tab_x(kTabCount) == 1280 &&
          kHeaderH < kTabsY && kTabsY < 720 && kContentH > 0 &&
          audio_header::self_check();
 }
@@ -1733,11 +2656,11 @@ bool interaction_check() {
   const Settings saved = g_settings;
   const View saved_view = g_view;
   bool ok = self_check() && g_active && g_view == saved_view;
-  for (int i = 0; i < 5; ++i) {
-    ok = handle_touch(i * kTabW + 128, 680) == Action::none &&
+  for (int i = 0; i < kTabCount; ++i) {
+    ok = handle_touch(tab_x(i) + tab_w(i) / 2, 680) == Action::none &&
          static_cast<int>(g_view) == i && ok;
   }
-  (void)handle_touch(640, 680);
+  (void)handle_touch(tab_x(2) + tab_w(2) / 2, 680);
   // Every segment selects its own value; tapping the one already selected changes nothing.
   for (int i = 3; i >= 0; --i) {
     const int x = kSgRX + 16 + i * (kSgBaudSegW + 6) + kSgBaudSegW / 2;
@@ -1751,7 +2674,7 @@ bool interaction_check() {
     ok = handle_touch(x, kSgPolY + kSgSegH / 2) == (differs ? Action::settings_changed : Action::none) && ok;
     ok = g_settings.polarity_mode == i && ok;
   }
-  (void)handle_touch(128, 680);
+  (void)handle_touch(tab_x(0) + tab_w(0) / 2, 680);
   ok = handle_touch(kScanButtonX + 10, kScanButtonY + 10) ==
        (live_snapshot().scanning ? Action::scan_cancelled : Action::scan_requested) && ok;
   g_settings = saved;

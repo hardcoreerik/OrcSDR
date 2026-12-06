@@ -1070,6 +1070,75 @@ size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter fil
   return n;
 }
 
+size_t query_pocsag_nearby(uint8_t state_fips, uint32_t county_fips, float radius_km,
+                           const TunerRange& tuner, Match* out, size_t cap) {
+  if (!out || cap == 0) return 0;
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  ensure_builtin_loaded_locked();
+  size_t n = 0;
+
+  auto push_unique = [&](const Match& m) {
+    if (n >= cap || m.out_of_range) return;
+    for (size_t i = 0; i < n; ++i) {
+      const uint32_t diff = out[i].freq_hz > m.freq_hz ? (out[i].freq_hz - m.freq_hz)
+                                                       : (m.freq_hz - out[i].freq_hz);
+      if (diff <= 2500u) return;
+    }
+    out[n++] = m;
+  };
+
+  for (const auto& r : g_sd_user) {
+    if (r.category != Category::pocsag) continue;
+    Match m{};
+    fill_match_from_sd(r, Source::sd_user_system, &m);
+    m.out_of_range = !tuner.allows(m.freq_hz);
+    push_unique(m);
+  }
+
+  if (state_fips == 0 && county_fips == 0) return n;
+
+  int32_t user_lat_e4 = 0, user_lon_e4 = 0;
+  const bool have_user_pos =
+      (county_fips != 0) &&
+      ((g_sd_pack_ordb.loaded &&
+        find_county_centroid(g_sd_pack_ordb, county_fips, &user_lat_e4, &user_lon_e4)) ||
+       find_county_centroid(g_builtin, county_fips, &user_lat_e4, &user_lon_e4));
+
+  // Pass 0: exact county, Pass 1: nearby counties (<= radius_km), Pass 2: statewide
+  auto scan_pass = [&](const OrdbStore& store, Source src, int pass) {
+    if (!store.loaded) return;
+    for (size_t i = 0; i < store.records.count && n < cap; ++i) {
+      const OrdbRecord& r = store.records[i];
+      if (static_cast<Category>(r.category) != Category::pocsag) continue;
+      if (pass == 0) {
+        if (county_fips == 0 || r.county_fips != county_fips) continue;
+      } else if (pass == 1) {
+        if (!have_user_pos || r.county_fips == 0 || r.county_fips == county_fips) continue;
+        int32_t rec_lat_e4 = 0, rec_lon_e4 = 0;
+        const bool found_c =
+            find_county_centroid(store, r.county_fips, &rec_lat_e4, &rec_lon_e4) ||
+            find_county_centroid(g_builtin, r.county_fips, &rec_lat_e4, &rec_lon_e4);
+        if (!found_c || !within_local_radius_km(user_lat_e4, user_lon_e4, rec_lat_e4, rec_lon_e4, radius_km)) {
+          continue;
+        }
+      } else {
+        if (r.state_fips != state_fips) continue;
+      }
+      Match m{};
+      fill_match_from_ordb(store, r, src, &m);
+      m.out_of_range = !tuner.allows(m.freq_hz);
+      push_unique(m);
+    }
+  };
+
+  for (int pass = 0; pass < 3 && n < cap; ++pass) {
+    if (pass == 1 && !have_user_pos) continue;
+    if (g_sd_pack_ordb.loaded) scan_pass(g_sd_pack_ordb, Source::sd_db_pack, pass);
+    scan_pass(g_builtin, Source::builtin_fcc, pass);
+  }
+  return n;
+}
+
 bool nearest_county(int32_t lat_e7, int32_t lon_e7, AreaInfo* out) {
   if (!out) return false;
   std::lock_guard<std::mutex> lock(g_db_mutex);
