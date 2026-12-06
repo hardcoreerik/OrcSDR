@@ -137,6 +137,7 @@ enum class Action : uint8_t {
   scan_cancelled,
   multipass_toggled,
   save_verified_requested,
+  save_pages_requested,
   mode_single_requested,
   mode_watchlist_requested,
   scope_changed,

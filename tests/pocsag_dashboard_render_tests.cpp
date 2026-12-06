@@ -418,6 +418,14 @@ int main() {
     // FLEX filter pill (index 1: x = 34 + 144 = 178)
     (void)handle_touch(200, 220);
     CHECK(content_shows("ALL PAGES (8)"));
+    // SAVE TO SD button at (416, 170, 160, 28)
+    CHECK(handle_touch(436, 184) == Action::save_pages_requested);
+    Snapshot save_snap = make(43);
+    std::snprintf(save_snap.save_status, sizeof(save_snap.save_status), "Saved 15 pages to SD");
+    set_live_snapshot(save_snap);
+    host::now_ms += 1100;
+    update();
+    CHECK(content_shows("Saved 15 pages to SD"));
     leave();
   }
 

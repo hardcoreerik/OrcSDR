@@ -118,7 +118,7 @@ bool valid_4bit_checksum(uint32_t data21) {
   return ((~sum) & 0xFu) == (data21 & 0xFu);
 }
 
-constexpr char kFlexNumericChars[17] = "0123456789 U -][";
+constexpr char kFlexNumericChars[17] = "0123456789.U -][";
 
 }  // namespace
 
@@ -333,23 +333,38 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
     const uint32_t aw = phases_[phase][i];
     if (aw == 0x000000u || aw == 0x1FFFFFu) continue;
 
+    const uint8_t addr_slot = i;
     bool is_long = false;
     uint32_t capcode = 0;
-    if (aw >= 0x008001u && aw <= 0x1E7FFFu) {
+    if ((aw >= 0x008001u && aw <= 0x1E0000u) || (aw >= 0x1F0001u && aw <= 0x1F7FFEu)) {
       capcode = aw - 0x008000u;
-    } else if (aw >= 0x1E8000u && aw <= 0x1FFFFEu) {
-      if (i + 1 >= vec_start || !phase_word_valid_[phase][i + 1]) continue;
-      const uint32_t aw2 = phases_[phase][i + 1];
-      const uint64_t long_cc = static_cast<uint64_t>(aw2 ^ 0x1FFFFFu) * 32768ULL +
-                               static_cast<uint64_t>(aw) + 2068480ULL;
-      capcode = static_cast<uint32_t>(std::min<uint64_t>(long_cc, 0xFFFFFFFFULL));
+    } else if ((aw >= 0x000001u && aw <= 0x008000u) || (aw >= 0x1F7FFFu && aw <= 0x1FFFFEu)) {
+      // Long address: always consume the second address word so aw2 is never
+      // misparsed as a separate address on the next iteration.
       is_long = true;
+      ++i;
+      if (addr_slot + 1u >= vec_start || !phase_word_valid_[phase][addr_slot + 1u]) continue;
+      const uint32_t aw2 = phases_[phase][addr_slot + 1u];
+      uint64_t long_cc = 0;
+      if (aw >= 0x000001u && aw <= 0x008000u && aw2 >= 0x1F7FFFu && aw2 <= 0x1FFFFEu) {
+        long_cc = static_cast<uint64_t>(aw) +
+                  (2097151ULL - static_cast<uint64_t>(aw2)) * 32768ULL + 2068480ULL;
+      } else if (aw >= 0x000001u && aw <= 0x008000u && aw2 >= 0x1E0001u && aw2 <= 0x1F0000u) {
+        long_cc = static_cast<uint64_t>(aw) +
+                  (static_cast<uint64_t>(aw2) - 1933312ULL) * 32768ULL + 2068480ULL;
+      } else if (aw >= 0x1F7FFFu && aw <= 0x1FFFFEu && aw2 >= 0x1E0001u && aw2 <= 0x1F0000u) {
+        long_cc = static_cast<uint64_t>(aw - 2064383u) +
+                  (static_cast<uint64_t>(aw2) - 1867776ULL) * 32768ULL + 2068479ULL;
+      } else {
+        continue;
+      }
+      if (long_cc > 4297068542ULL) continue;
+      capcode = static_cast<uint32_t>(std::min<uint64_t>(long_cc, 0xFFFFFFFFULL));
     } else {
       continue;
     }
 
-    const uint8_t vec_idx = static_cast<uint8_t>(vec_start + (i - addr_start));
-    if (is_long) ++i;  // consume second address word for next loop iteration
+    const uint8_t vec_idx = static_cast<uint8_t>(vec_start + (addr_slot - addr_start));
     if (vec_idx >= 88 || !phase_word_valid_[phase][vec_idx]) continue;
     const uint32_t vw = phases_[phase][vec_idx];
     if (!valid_4bit_checksum(vw)) continue;
@@ -373,41 +388,92 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
     }
 
     if (vtype == 5) {
-      // Alphanumeric: mw_start is header word 0 (bits 10..11 = fragment index; 3 = initial).
-      if (mw_start >= 88 || mw_len < 2 || !phase_word_valid_[phase][mw_start]) continue;
-      const uint8_t end = static_cast<uint8_t>(std::min<int>(88, mw_start + mw_len));
+      // Alphanumeric (Section 3.10.1.3):
+      // Short addr: header at mw_start, body at mw_start+1 .. + (mw_len-1).
+      // Long addr: header at vec_idx+1 (Vy), body at mw_start .. + (mw_len-1).
+      const uint8_t hdr_idx = is_long ? static_cast<uint8_t>(vec_idx + 1u) : mw_start;
+      const uint8_t body_start = is_long ? mw_start : static_cast<uint8_t>(mw_start + 1u);
+      const uint8_t body_len = (mw_len >= 1u) ? static_cast<uint8_t>(mw_len - 1u) : 0u;
+      if (hdr_idx >= 88 || !phase_word_valid_[phase][hdr_idx] || body_len == 0 || body_start >= 88) {
+        continue;
+      }
+      const uint8_t end = static_cast<uint8_t>(std::min<int>(88, body_start + body_len));
       size_t out_len = 0;
-      uint16_t corr_bits = phase_word_errs_[phase][mw_start];
+      uint16_t corr_bits = phase_word_errs_[phase][hdr_idx];
       uint16_t bad_words = 0;
-      const uint8_t frag = static_cast<uint8_t>((phases_[phase][mw_start] >> 10) & 0x3u);
+      const uint32_t hdr = phases_[phase][hdr_idx];
+      const uint8_t cont = static_cast<uint8_t>((hdr >> 10) & 0x1u);
+      const uint8_t frag = static_cast<uint8_t>((hdr >> 11) & 0x3u);
+
+      // Verify 10-bit fragment K checksum across header (K zeroed) + body words.
+      uint32_t k_sum = 0;
+      bool k_bch_ok = true;
+      {
+        const uint32_t dw = hdr & ~0x3FFu;
+        k_sum += (dw & 0xFFu) + ((dw >> 8) & 0xFFu) + ((dw >> 16) & 0x1Fu);
+      }
+      for (uint8_t wi = body_start; wi < end; ++wi) {
+        if (!phase_word_valid_[phase][wi]) {
+          k_bch_ok = false;
+          continue;
+        }
+        const uint32_t dw = phases_[phase][wi];
+        k_sum += (dw & 0xFFu) + ((dw >> 8) & 0xFFu) + ((dw >> 16) & 0x1Fu);
+      }
+      if (k_bch_ok && (((~k_sum) & 0x3FFu) != (hdr & 0x3FFu))) {
+        ++bad_words;
+      }
+
+      uint32_t sig_sum = 0;
+      uint8_t rx_sig = 0;
       bool done = false;
-      for (uint8_t wi = static_cast<uint8_t>(mw_start + 1u); wi < end && !done; ++wi) {
+      for (uint8_t wi = body_start; wi < end; ++wi) {
         if (!phase_word_valid_[phase][wi]) {
           ++bad_words;
-          if (out_len + 1 < pocsag::kMaxMessageChars) msg.text[out_len++] = '?';
+          if (!done && out_len + 1 < pocsag::kMaxMessageChars) msg.text[out_len++] = '?';
           continue;
         }
         corr_bits += phase_word_errs_[phase][wi];
         const uint32_t w = phases_[phase][wi];
-        // On the initial fragment (frag == 3), bits 0..6 of word 1 carry the 7-bit
-        // message signature; bits 7..20 carry the first two 7-bit ASCII characters.
-        const int c_start = (wi == static_cast<uint8_t>(mw_start + 1u) && frag == 3u) ? 1 : 0;
+        // On the initial fragment (frag == 3), bits 0..6 of first body word carry
+        // the 7-bit message signature S; bits 7..20 carry the first two 7-bit chars.
+        const bool is_sig_word = (wi == body_start && frag == 3u);
+        if (is_sig_word) rx_sig = static_cast<uint8_t>(w & 0x7Fu);
+        const int c_start = is_sig_word ? 1 : 0;
         for (int c = c_start; c < 3; ++c) {
           const uint8_t ch = static_cast<uint8_t>((w >> (c * 7)) & 0x7Fu);
-          if (ch == 0x03 || ch == 0x04 || ch == 0x00) {
+          if (ch != 0x03u) sig_sum += ch;
+          if (done) continue;
+          if (ch == 0x03u || ch == 0x04u || ch == 0x00u) {
             done = true;
-            break;
+            continue;
           }
-          if (out_len + 1 < pocsag::kMaxMessageChars) {
-            msg.text[out_len++] = (ch >= 0x20 && ch <= 0x7E) ? static_cast<char>(ch) : ' ';
-          } else {
-            msg.truncated = true;
+          if (ch >= 0x20u && ch <= 0x7Eu) {
+            if (ch == ' ' && out_len == 0) continue;
+            if (out_len + 1 < pocsag::kMaxMessageChars) {
+              msg.text[out_len++] = static_cast<char>(ch);
+            } else {
+              msg.truncated = true;
+            }
+          } else if (ch == '\r' || ch == '\n' || ch == '\t') {
+            if (out_len > 0 && msg.text[out_len - 1] != ' ') {
+              if (out_len + 1 < pocsag::kMaxMessageChars) {
+                msg.text[out_len++] = ' ';
+              } else {
+                msg.truncated = true;
+              }
+            }
           }
         }
+      }
+      while (out_len > 0 && msg.text[out_len - 1] == ' ') --out_len;
+      if (frag == 3u && cont == 0u && bad_words == 0) {
+        if (((~sig_sum) & 0x7Fu) != rx_sig) ++bad_words;
       }
       msg.text[out_len] = '\0';
       msg.text_length = static_cast<uint16_t>(out_len);
       msg.type = pocsag::MessageType::alpha;
+      msg.incomplete = (cont == 1u || frag != 3u);
       msg.corrected_bits = corr_bits;
       msg.uncorrectable_words = bad_words;
       if (stats) {
@@ -416,31 +482,64 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
       }
       if (callback) callback(msg, context);
     } else if (vtype == 3 || vtype == 4 || vtype == 7) {
-      // Numeric: 3-bit length field in bits 14..16 (1..8 codewords).
+      // Numeric (Section 3.9.5 / 3.10.1.1): 3-bit length field in bits 14..16 (1..8 codewords).
       const uint8_t num_len = static_cast<uint8_t>(((vw >> 14) & 0x7u) + 1u);
-      if (mw_start >= 88) continue;
-      const uint8_t end = static_cast<uint8_t>(std::min<int>(88, mw_start + num_len));
+      const uint8_t body0_idx = is_long ? static_cast<uint8_t>(vec_idx + 1u) : mw_start;
+      const uint8_t rem_start = is_long ? mw_start : static_cast<uint8_t>(mw_start + 1u);
+      const uint8_t rem_count = static_cast<uint8_t>(num_len - 1u);
+      if (body0_idx >= 88) continue;
+      if (rem_count > 0 && static_cast<int>(rem_start) + rem_count > 88) continue;
+
       size_t out_len = 0;
       uint16_t corr_bits = 0;
       uint16_t bad_words = 0;
-      uint8_t nibble_skip = (vtype == 4) ? 2 : 0;
-      for (uint8_t wi = mw_start; wi < end; ++wi) {
+
+      // Verify 6-bit numeric K checksum: K5K4 in body0 bits 0..1, K3..K0 in vw bits 17..20.
+      uint32_t k_sum = 0;
+      bool k_bch_ok = phase_word_valid_[phase][body0_idx];
+      if (k_bch_ok) {
+        const uint32_t dw = phases_[phase][body0_idx] & ~0x3u;
+        k_sum += (dw & 0xFFu) + ((dw >> 8) & 0xFFu) + ((dw >> 16) & 0x1Fu);
+      }
+      for (uint8_t r = 0; r < rem_count; ++r) {
+        const uint8_t wi = static_cast<uint8_t>(rem_start + r);
         if (!phase_word_valid_[phase][wi]) {
-          ++bad_words;
+          k_bch_ok = false;
           continue;
         }
-        corr_bits += phase_word_errs_[phase][wi];
-        uint32_t w = phases_[phase][wi];
-        // 21 bits = 5 full 4-bit nibbles (1st word may carry 1 header bit)
-        for (int k = 0; k < 5; ++k) {
-          const uint8_t nib = static_cast<uint8_t>((w >> (k * 4)) & 0xFu);
-          if (nibble_skip > 0) {
-            --nibble_skip;
-            continue;
+        const uint32_t dw = phases_[phase][wi];
+        k_sum += (dw & 0xFFu) + ((dw >> 8) & 0xFFu) + ((dw >> 16) & 0x1Fu);
+      }
+      if (k_bch_ok) {
+        k_sum &= 0xFFu;
+        const uint32_t expected_k = (~((k_sum & 0x3Fu) + (k_sum >> 6))) & 0x3Fu;
+        const uint32_t rx_k =
+            ((phases_[phase][body0_idx] & 0x3u) << 4) | ((vw >> 17) & 0xFu);
+        if (rx_k != expected_k) ++bad_words;
+      }
+
+      uint8_t digit = 0;
+      int bit_countdown = (vtype == 7) ? (4 + 10) : (4 + 2);
+      for (uint8_t step = 0; step < num_len; ++step) {
+        const uint8_t wi = (step == 0) ? body0_idx : static_cast<uint8_t>(rem_start + step - 1u);
+        const bool w_ok = phase_word_valid_[phase][wi];
+        if (w_ok) {
+          corr_bits += phase_word_errs_[phase][wi];
+        } else {
+          ++bad_words;
+        }
+        uint32_t w = w_ok ? phases_[phase][wi] : 0u;
+        for (int k = 0; k < 21; ++k) {
+          digit = static_cast<uint8_t>((digit >> 1) & 0x0Fu);
+          if (w & 1u) digit ^= 0x08u;
+          w >>= 1;
+          if (--bit_countdown == 0) {
+            const char ch = w_ok ? kFlexNumericChars[digit] : '?';
+            if (!(ch == ' ' && out_len == 0)) {
+              if (out_len + 1 < pocsag::kMaxMessageChars) msg.text[out_len++] = ch;
+            }
+            bit_countdown = 4;
           }
-          const char ch = kFlexNumericChars[nib];
-          if (ch == ' ' && out_len == 0) continue;
-          if (out_len + 1 < pocsag::kMaxMessageChars) msg.text[out_len++] = ch;
         }
       }
       while (out_len > 0 && msg.text[out_len - 1] == ' ') --out_len;

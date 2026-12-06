@@ -1636,6 +1636,7 @@ constexpr int kPagesRowsPerPage = 10;
 constexpr int kPagesRowY0 = 248;
 constexpr int kPagesRowPitch = 36;
 constexpr int kPagesPrevX = 590, kPagesNextX = 700, kPagesNavY = 170, kPagesNavW = 46, kPagesNavH = 28;
+constexpr int kPagesSaveX = 416, kPagesSaveY = 170, kPagesSaveW = 160, kPagesSaveH = 28;
 constexpr int kPagesFilterY = 206, kPagesFilterH = 30, kPagesFilterCount = 5;
 constexpr int kPagesFilterX0 = 34, kPagesFilterW = 136, kPagesFilterGap = 8;
 
@@ -1688,6 +1689,14 @@ void draw_pages_list() {
     char hdr[40];
     snprintf(hdr, sizeof(hdr), "ALL PAGES (%u)", static_cast<unsigned>(total));
     text(hdr, 40, 184, kCyan, 1, middle_left);
+
+    const bool has_pages = (src_count > 0);
+    ink.fillRoundRect(kPagesSaveX, kPagesSaveY, kPagesSaveW, kPagesSaveH, 6,
+                      has_pages ? 0x0928 : 0x1082);
+    ink.drawRoundRect(kPagesSaveX, kPagesSaveY, kPagesSaveW, kPagesSaveH, 6,
+                      has_pages ? kCyan : kBorder);
+    text("SAVE TO SD", kPagesSaveX + kPagesSaveW / 2, kPagesSaveY + kPagesSaveH / 2,
+         has_pages ? TFT_WHITE : kMuted, 1);
 
     ink.fillRoundRect(kPagesPrevX, kPagesNavY, kPagesNavW, kPagesNavH, 6, 0x18E3);
     ink.drawRoundRect(kPagesPrevX, kPagesNavY, kPagesNavW, kPagesNavH, 6, kBorder);
@@ -1754,6 +1763,12 @@ void draw_pages_detail() {
   compose(776, kBodyY, 484, kContentH, kBg, [&] {
     card(776, kBodyY, 484, kContentH);
     text("PAGE DETAILS", 798, 184, kCyan, 1, middle_left);
+    const auto& snap = live_snapshot();
+    if (snap.save_status[0]) {
+      const bool warn = (std::strncmp(snap.save_status, "No ", 3) == 0 ||
+                         std::strncmp(snap.save_status, "Save failed", 11) == 0);
+      text(snap.save_status, 1246, 184, warn ? kYellow : kGreen, 1, middle_right);
+    }
     if (total == 0) {
       text("Select a page to inspect", 1018, 410, kMuted, 1);
       return;
@@ -1852,6 +1867,7 @@ CardKeys compute_card_keys() {
     for (size_t r = 0; r < kPagesRowsPerPage && start + r < total; ++r)
       k.first = mix(k.first, page_id(src[filtered[start + r]]));
     k.second = total ? mix(message_key(src[filtered[sel]]), page_id(src[filtered[sel]])) : 1u;
+    k.second = mix_text(k.second, snapshot.save_status);
   }
   return k;
 }
@@ -2469,6 +2485,8 @@ Action handle_touch(int32_t x, int32_t y) {
     return Action::none;
   }
   if (g_view == View::pages) {
+    if (hit(x, y, kPagesSaveX, kPagesSaveY, kPagesSaveW, kPagesSaveH))
+      return Action::save_pages_requested;
     if (hit(x, y, kPagesPrevX, kPagesNavY, kPagesNavW, kPagesNavH)) {
       if (g_pages_page > 0) {
         --g_pages_page;

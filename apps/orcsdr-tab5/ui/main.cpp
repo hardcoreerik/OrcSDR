@@ -2676,6 +2676,114 @@ void print_pocsag_messages() {
   heap_caps_free(copy);
 }
 
+void save_pocsag_pages_to_sd() {
+  if (!pocsag_messages) {
+    strlcpy(pocsag_save_status_text, "No pages to save", sizeof(pocsag_save_status_text));
+    pocsag_save_status_until_ms = millis() + 4000u;
+    pocsag_ui_force_publish.store(true, std::memory_order_release);
+    return;
+  }
+  if (!ensure_tab5_sd() || !orcsdr::storage::mounted()) {
+    strlcpy(pocsag_save_status_text, "No SD card", sizeof(pocsag_save_status_text));
+    pocsag_save_status_until_ms = millis() + 6000u;
+    pocsag_ui_force_publish.store(true, std::memory_order_release);
+    return;
+  }
+  auto* copy = static_cast<PocsagStoredMessage*>(
+      heap_caps_malloc(sizeof(PocsagStoredMessage) * kPocsagMessageCount,
+                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!copy) {
+    strlcpy(pocsag_save_status_text, "Save failed", sizeof(pocsag_save_status_text));
+    pocsag_save_status_until_ms = millis() + 6000u;
+    pocsag_ui_force_publish.store(true, std::memory_order_release);
+    return;
+  }
+  portENTER_CRITICAL(&pocsag_messages_mux);
+  const size_t count = std::min(pocsag_message_count, kPocsagMessageCount);
+  for (size_t i = 0; i < count; ++i) {
+    copy[i] = pocsag_messages[(pocsag_message_write + kPocsagMessageCount - 1 - i) % kPocsagMessageCount];
+  }
+  portEXIT_CRITICAL(&pocsag_messages_mux);
+  if (count == 0) {
+    heap_caps_free(copy);
+    strlcpy(pocsag_save_status_text, "No pages to save", sizeof(pocsag_save_status_text));
+    pocsag_save_status_until_ms = millis() + 4000u;
+    pocsag_ui_force_publish.store(true, std::memory_order_release);
+    return;
+  }
+
+  auto& fs = orcsdr::storage::filesystem();
+  (void)fs.mkdir("/orcsdr");
+  (void)fs.mkdir("/orcsdr/pocsag");
+  char path[64]{};
+  const time_t now_epoch = time(nullptr);
+  if (now_epoch > 1700000000) {
+    struct tm tm_utc{};
+    gmtime_r(&now_epoch, &tm_utc);
+    snprintf(path, sizeof(path), "/orcsdr/pocsag/pages_%04d%02d%02d_%02d%02d%02d.csv",
+             tm_utc.tm_year + 1900, tm_utc.tm_mon + 1, tm_utc.tm_mday,
+             tm_utc.tm_hour, tm_utc.tm_min, tm_utc.tm_sec);
+  } else {
+    snprintf(path, sizeof(path), "/orcsdr/pocsag/pages_%lus.csv",
+             static_cast<unsigned long>(millis() / 1000u));
+  }
+
+  bool ok = false;
+  File out = fs.open(path, FILE_WRITE);
+  if (out) {
+    ok = true;
+    out.print("index,uptime_ms,freq_hz,protocol,baud,inverted,capcode,function,type,quality,"
+              "corrected_bits,bad_words,truncated,incomplete,text\n");
+    for (size_t i = 0; i < count; ++i) {
+      const PocsagStoredMessage& m = copy[i];
+      const char* proto = m.is_flex ? "FLEX" : "POCSAG";
+      const char* type = m.type == orcsdr::pocsag::MessageType::alpha ? "alpha"
+                         : m.type == orcsdr::pocsag::MessageType::numeric ? "numeric"
+                         : m.type == orcsdr::pocsag::MessageType::tone_only ? "tone"
+                         : m.type == orcsdr::pocsag::MessageType::raw ? "raw" : "unknown";
+      const char* quality = m.uncorrectable_words ? "UNCORRECTABLE"
+                            : m.incomplete ? "INCOMPLETE"
+                            : m.corrected_bits ? "FEC" : "CLEAN";
+      char quoted[orcsdr::pocsag::kMaxMessageChars * 2 + 4]{};
+      size_t qp = 0;
+      quoted[qp++] = '"';
+      const size_t tlen = std::min<size_t>(m.text_length, sizeof(m.text) - 1);
+      for (size_t j = 0; j < tlen && qp + 3 < sizeof(quoted); ++j) {
+        char c = m.text[j];
+        if (c == '\r' || c == '\n') c = ' ';
+        if (c == '"') quoted[qp++] = '"';
+        quoted[qp++] = c;
+      }
+      quoted[qp++] = '"';
+      quoted[qp] = '\0';
+      char line[320]{};
+      const int n = snprintf(
+          line, sizeof(line), "%u,%lu,%lu,%s,%u,%u,%lu,%u,%s,%s,%u,%u,%u,%u,%s\n",
+          static_cast<unsigned>(i), static_cast<unsigned long>(m.timestamp_ms),
+          static_cast<unsigned long>(pocsag_config_frequency_hz), proto,
+          static_cast<unsigned>(m.baud), m.inverted ? 1u : 0u,
+          static_cast<unsigned long>(m.capcode), static_cast<unsigned>(m.function),
+          type, quality, static_cast<unsigned>(m.corrected_bits),
+          static_cast<unsigned>(m.uncorrectable_words), m.truncated ? 1u : 0u,
+          m.incomplete ? 1u : 0u, quoted);
+      if (n <= 0 || out.write(reinterpret_cast<const uint8_t*>(line), static_cast<size_t>(n)) != static_cast<size_t>(n)) {
+        ok = false;
+        break;
+      }
+    }
+    out.flush();
+    out.close();
+  }
+  heap_caps_free(copy);
+
+  snprintf(pocsag_save_status_text, sizeof(pocsag_save_status_text),
+           ok ? "Saved %u pages to SD" : "Save failed", static_cast<unsigned>(count));
+  pocsag_save_status_until_ms = millis() + 6000u;
+  pocsag_ui_force_publish.store(true, std::memory_order_release);
+  Serial.printf("RTL_POCSAG_SAVE_PAGES count=%u path=\"%s\" ok=%d\n",
+                static_cast<unsigned>(count), path, ok ? 1 : 0);
+}
+
 void publish_pocsag_snapshot(uint32_t now) {
   if (!pocsag_decoder_instance || !pocsag_identity_table || !pocsag_messages) return;
   static uint32_t last_sample_ms = 0;
@@ -17500,6 +17608,8 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       pocsag_ui_force_publish.store(true, std::memory_order_release);
     } else if (action == orcsdr::pocsag::Action::save_verified_requested) {
       save_verified_pocsag_channels();
+    } else if (action == orcsdr::pocsag::Action::save_pages_requested) {
+      save_pocsag_pages_to_sd();
     } else if (action == orcsdr::pocsag::Action::settings_changed) {
       const auto& settings = orcsdr::pocsag::settings();
       pocsag_baud_bps.store(settings.baud_bps, std::memory_order_relaxed);
