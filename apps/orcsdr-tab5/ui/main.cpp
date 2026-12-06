@@ -212,6 +212,7 @@
 #include "p25_voice.hpp"
 #include "pocsag_dashboard.hpp"
 #include "pocsag_decoder_core.hpp"
+#include "pocsag_keys.hpp"
 #include "pocsag_home_vfo.hpp"
 #include "pocsag_scan_list.hpp"
 #include "pocsag_store.hpp"
@@ -2525,6 +2526,7 @@ struct PocsagStoredMessage {
   bool incomplete = false;
   bool format_inferred = false;
   bool encrypted = false;
+  bool decrypted = false;
   uint16_t corrected_bits = 0;
   uint16_t uncorrectable_words = 0;
   char text[orcsdr::pocsag::kMaxMessageChars]{};
@@ -2533,6 +2535,9 @@ struct PocsagStoredMessage {
 PocsagStoredMessage* pocsag_messages = nullptr;
 orcsdr::pocsag::DisplayMessage* pocsag_page_history_buf = nullptr;
 orcsdr::pocsag::Snapshot* pocsag_snapshot_scratch = nullptr;
+orcsdr::pocsag_keys::KeyRing* pocsag_key_ring = nullptr;
+char* pocsag_decrypt_scratch = nullptr;
+bool pocsag_keys_loaded = false;
 
 // Allocates the PSRAM-backed POCSAG state. Idempotent -- safe to call more
 // than once (e.g. if a future boot path calls the surrounding init function
@@ -2572,9 +2577,40 @@ void allocate_pocsag_state() {
                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (memory) pocsag_snapshot_scratch = new (memory) orcsdr::pocsag::Snapshot();
   }
+  if (!pocsag_key_ring) {
+    void* memory = heap_caps_malloc(sizeof(orcsdr::pocsag_keys::KeyRing),
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (memory) pocsag_key_ring = new (memory) orcsdr::pocsag_keys::KeyRing();
+  }
+  if (!pocsag_decrypt_scratch) {
+    pocsag_decrypt_scratch = static_cast<char*>(
+        heap_caps_malloc(orcsdr::pocsag::kMaxMessageChars, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  }
   if (!pocsag_decoder_instance || !pocsag_identity_table || !pocsag_messages ||
-      !pocsag_page_history_buf || !pocsag_snapshot_scratch)
+      !pocsag_page_history_buf || !pocsag_snapshot_scratch || !pocsag_key_ring ||
+      !pocsag_decrypt_scratch)
     Serial.println("RTL_POCSAG_PSRAM_ALLOC_FAIL");
+}
+
+size_t load_pocsag_keys_from_sd() {
+  pocsag_keys_loaded = true;
+  if (!pocsag_key_ring) return 0;
+  pocsag_key_ring->clear();
+  if (!ensure_tab5_sd() || !orcsdr::storage::mounted()) return 0;
+  auto& fs = orcsdr::storage::filesystem();
+  if (!fs.exists("/orcsdr/pocsag_keys.cfg")) return 0;
+  File f = fs.open("/orcsdr/pocsag_keys.cfg", FILE_READ);
+  if (!f) return 0;
+  constexpr size_t kMaxCfgBytes = 16384;
+  char* buf = static_cast<char*>(heap_caps_malloc(kMaxCfgBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  size_t loaded = 0;
+  if (buf) {
+    const size_t n = f.read(reinterpret_cast<uint8_t*>(buf), kMaxCfgBytes);
+    loaded = pocsag_key_ring->load_from_text(buf, n);
+    heap_caps_free(buf);
+  }
+  f.close();
+  return loaded;
 }
 size_t pocsag_message_write = 0;
 size_t pocsag_message_count = 0;
@@ -2583,6 +2619,14 @@ std::atomic<uint32_t> pocsag_message_revision{0};
 
 void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   if (!pocsag_identity_table || !pocsag_messages) return;  // PSRAM alloc failed
+  bool was_decrypted = false;
+  uint16_t dec_len = 0;
+  if (msg.encrypted && msg.uncorrectable_words == 0 && pocsag_key_ring &&
+      pocsag_decrypt_scratch && pocsag_key_ring->count() > 0) {
+    was_decrypted = pocsag_key_ring->try_decrypt(
+        msg.capcode, msg.text, msg.text_length,
+        pocsag_decrypt_scratch, orcsdr::pocsag::kMaxMessageChars, &dec_len);
+  }
   portENTER_CRITICAL(&pocsag_messages_mux);
   // record_hit() is a short, bounded O(kMaxIdentities) scan -- cheap enough
   // to run inside the same critical section already guarding the message
@@ -2601,11 +2645,17 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   slot.truncated = msg.truncated;
   slot.incomplete = msg.incomplete;
   slot.format_inferred = msg.format_inferred;
-  slot.encrypted = msg.encrypted;
+  slot.encrypted = was_decrypted ? false : msg.encrypted;
+  slot.decrypted = was_decrypted;
   slot.corrected_bits = msg.corrected_bits;
   slot.uncorrectable_words = msg.uncorrectable_words;
-  slot.text_length = msg.text_length;
-  memcpy(slot.text, msg.text, sizeof(slot.text));
+  if (was_decrypted) {
+    slot.text_length = dec_len;
+    memcpy(slot.text, pocsag_decrypt_scratch, dec_len + 1u);
+  } else {
+    slot.text_length = msg.text_length;
+    memcpy(slot.text, msg.text, sizeof(slot.text));
+  }
   pocsag_message_write = (pocsag_message_write + 1) % kPocsagMessageCount;
   if (pocsag_message_count < kPocsagMessageCount) ++pocsag_message_count;
   portEXIT_CRITICAL(&pocsag_messages_mux);
@@ -2652,6 +2702,9 @@ void print_pocsag_status() {
     Serial.printf(" flex_time=%02u:%02u:%02u", static_cast<unsigned>(stats.flex_hour),
                   static_cast<unsigned>(stats.flex_min), static_cast<unsigned>(stats.flex_sec));
   }
+  if (pocsag_key_ring) {
+    Serial.printf(" keys=%u", static_cast<unsigned>(pocsag_key_ring->count()));
+  }
   Serial.println();
 }
 
@@ -2689,12 +2742,12 @@ void print_pocsag_messages() {
                        : m.type == orcsdr::pocsag::MessageType::raw ? "raw" : "unknown";
     orcsdr::serial_pocsag::escape_text(m.text, m.text_length, text, kEscCap);
     Serial.printf("RTL_POCSAG_MESSAGE index=%u age_ms=%lu capcode=%lu function=%u type=%s baud=%u inverted=%u "
-                  "corrected_bits=%u bad_words=%u truncated=%u incomplete=%u inferred=%u encrypted=%u text=\"%s\"\n",
+                  "corrected_bits=%u bad_words=%u truncated=%u incomplete=%u inferred=%u encrypted=%u decrypted=%u text=\"%s\"\n",
                   static_cast<unsigned>(i), static_cast<unsigned long>(millis() - m.timestamp_ms),
                   static_cast<unsigned long>(m.capcode), static_cast<unsigned>(m.function), type,
                   static_cast<unsigned>(m.baud), m.inverted ? 1u : 0u, static_cast<unsigned>(m.corrected_bits),
                   static_cast<unsigned>(m.uncorrectable_words), m.truncated ? 1u : 0u, m.incomplete ? 1u : 0u,
-                  m.format_inferred ? 1u : 0u, m.encrypted ? 1u : 0u, text);
+                  m.format_inferred ? 1u : 0u, m.encrypted ? 1u : 0u, m.decrypted ? 1u : 0u, text);
   }
   heap_caps_free(text);
   heap_caps_free(copy);
@@ -2771,6 +2824,7 @@ void save_pocsag_pages_to_sd() {
                          : m.type == orcsdr::pocsag::MessageType::raw ? "raw" : "unknown";
       const char* quality = m.uncorrectable_words ? "UNCORRECTABLE"
                             : m.incomplete ? "INCOMPLETE"
+                            : m.decrypted ? "DECRYPTED"
                             : m.encrypted ? "ENCRYPTED"
                             : m.corrected_bits ? "FEC" : "CLEAN";
       size_t qp = 0;
@@ -2867,6 +2921,7 @@ void publish_pocsag_snapshot(uint32_t now) {
     dm.incomplete = stored.incomplete;
     dm.format_inferred = stored.format_inferred;
     dm.encrypted = stored.encrypted;
+    dm.decrypted = stored.decrypted;
     dm.corrected_bits = stored.corrected_bits;
     dm.uncorrectable_words = stored.uncorrectable_words;
     memcpy(dm.text, stored.text, sizeof(dm.text));
@@ -2906,6 +2961,9 @@ void publish_pocsag_snapshot(uint32_t now) {
   snapshot.monitor_mode = pocsag_monitor_mode.load(std::memory_order_relaxed);
   snapshot.discover_scope = pocsag_discover_scope.load(std::memory_order_relaxed);
   snapshot.watchlist_count = static_cast<uint8_t>(pocsag_watchlist_count);
+  snapshot.key_count = pocsag_key_ring
+      ? static_cast<uint8_t>(std::min<size_t>(pocsag_key_ring->count(), 255u))
+      : 0u;
   snapshot.scan_pass = pocsag_scan_pass;
   snapshot.verified_count = count_verified_pocsag_channels();
   snapshot.channels_revision = pocsag_channels_revision;
@@ -6724,6 +6782,7 @@ void draw_adsb_dashboard(bool static_panel) {
 void draw_pocsag_dashboard(bool static_panel) {
   if (!static_panel && !orcsdr::screens::may_draw(orcsdr::screens::Id::pocsag)) return;
   if (!static_panel) orcsdr::screens::note_visible_update(orcsdr::screens::Id::pocsag);
+  if (!pocsag_keys_loaded) (void)load_pocsag_keys_from_sd();
   pocsag_dashboard_settings.frequency_hz = pocsag_config_frequency_hz;
   pocsag_dashboard_settings.min_frequency_hz = kRtlBrowseMinHz;
   pocsag_dashboard_settings.max_frequency_hz = kRtlBrowseMaxHz;
@@ -19916,6 +19975,7 @@ static constexpr orcsdr::serial_pocsag::Hooks kSerialPocsagHooks{
       return clamped;
     },
     print_pocsag_messages,
+    load_pocsag_keys_from_sd,
 };
 
 // The RTL_ACARS STATUS/SELFTEST/ARCHIVETEST, RTL_AIS STATUS/BENCH/TEST and RTL_DROPLOG commands live in

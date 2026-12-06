@@ -41,6 +41,7 @@ struct DisplayMessage {
   bool incomplete = false;       // transmission ended before the message did
   bool format_inferred = false;  // numeric/alpha chosen by looking at the payload
   bool encrypted = false;        // sender-armored ciphertext (passes FEC/checksums)
+  bool decrypted = false;        // decrypted via user-supplied /orcsdr/pocsag_keys.cfg
   uint16_t corrected_bits = 0;
   uint16_t uncorrectable_words = 0;
   char text[kMaxMessageChars] = {};
@@ -95,6 +96,7 @@ struct Snapshot {
   uint8_t monitor_mode = 0;    // 0=1-CH, 1=WATCHLIST, 2=DISCOVER
   uint8_t discover_scope = 0;  // 0..6 matching pocsag_verifier::DiscoverScope
   uint8_t watchlist_count = 0;
+  uint8_t key_count = 0;
   uint16_t scan_pass = 0;
   uint16_t verified_count = 0;
   uint32_t channels_revision = 0;

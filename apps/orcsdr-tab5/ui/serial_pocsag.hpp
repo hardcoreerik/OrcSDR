@@ -26,6 +26,7 @@ struct Hooks {
   // Clamps to the POCSAG band, records it as the POCSAG frequency, queues the band switch; returns the clamped value.
   uint32_t (*tune)(uint32_t frequency_hz) = nullptr;
   void (*print_messages)() = nullptr;               // the whole RTL_POCSAG MESSAGES reply (decoded pages: authenticated)
+  size_t (*reload_keys)() = nullptr;                // optional: reloads /orcsdr/pocsag_keys.cfg, returns loaded key count
 };
 
 // Page text as it appears between the quotes of an RTL_POCSAG_MESSAGE line: anything that is not printable ASCII, and

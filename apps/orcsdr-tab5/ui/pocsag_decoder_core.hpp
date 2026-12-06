@@ -84,6 +84,7 @@ struct Message {
   // value does not define one.
   bool format_inferred = false;
   bool encrypted = false;
+  bool decrypted = false;
   uint16_t corrected_bits = 0;
   uint16_t uncorrectable_words = 0;
   char text[kMaxMessageChars] = {};
@@ -232,6 +233,8 @@ class Decoder {
 
   // Feeds one discriminator sample to every enabled search channel; returns
   // true and sets *winner if one achieves sync-word correlation this call.
+  void process_dual_discriminator_impl(float wide, float narrow_pocsag, float narrow_flex,
+                                       MessageCallback callback, void* context);
   bool search_channels(float wide, float narrow, size_t* winner);
   // Feeds one discriminator sample to the active (locked) channel's bit
   // slicer; returns true and sets *bit when a new symbol decision lands.

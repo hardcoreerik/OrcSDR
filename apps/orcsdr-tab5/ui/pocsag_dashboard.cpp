@@ -235,6 +235,7 @@ const char* message_quality(const DisplayMessage& m, uint16_t* color) {
   if (m.uncorrectable_words) { *color = kRed; return "UNCORRECTABLE"; }
   if (m.incomplete) { *color = kRed; return "INCOMPLETE"; }
   if (m.truncated) { *color = kYellow; return "TRUNCATED"; }
+  if (m.decrypted) { *color = kCyan; return "DECRYPTED"; }
   if (m.encrypted) { *color = kPurple; return "ENCRYPTED"; }
   if (m.is_flex && m.type == MessageType::raw) { *color = kCyan; return "HEX / BINARY"; }
   if (m.type == MessageType::raw) { *color = kYellow; return "FORMAT UNKNOWN"; }
@@ -893,7 +894,7 @@ uint32_t message_key(const DisplayMessage& m) {
   h = mix(h, m.text_length);
   h = mix(h, (m.function) | (static_cast<uint32_t>(m.type) << 4) | (m.truncated ? 0x100u : 0) |
                  (m.incomplete ? 0x200u : 0) | (m.format_inferred ? 0x400u : 0) |
-                 (m.encrypted ? 0x800u : 0));
+                 (m.encrypted ? 0x800u : 0) | (m.decrypted ? 0x1000u : 0));
   h = mix(h, (static_cast<uint32_t>(m.corrected_bits) << 16) | m.uncorrectable_words);
   return h;
 }
@@ -1812,7 +1813,9 @@ void draw_pages_detail() {
     const char* quality = message_quality(m, &quality_color);
     snprintf(value, sizeof(value), "%s / fixed %u / bad %u", quality, m.corrected_bits, m.uncorrectable_words);
     text(value, 800, 304, quality_color, 1, middle_left);
-    if (m.encrypted && m.uncorrectable_words == 0) {
+    if (m.decrypted) {
+      text("Decrypted via SD key", 800, 328, kCyan, 1, middle_left);
+    } else if (m.encrypted && m.uncorrectable_words == 0) {
       text("Sender-encrypted (RF clean)", 800, 328, kMuted, 1, middle_left);
     }
 

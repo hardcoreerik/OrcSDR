@@ -1187,6 +1187,13 @@ void FlexDecoder::on_payload_symbol(float soft, pocsag::Stats* stats,
     if (levels_ == 2) {
       const uint8_t bit = (centered >= 0.0f) ? 1u : 0u;
       const uint8_t conf = quant_conf(std::fabs(centered) / env_safe);
+      const float expected_level = bit ? outer_env_ : -outer_env_;
+      const float err = std::clamp(centered - expected_level, -0.25f * env_safe, 0.25f * env_safe);
+      dc_center_ += 0.002f * pol * err;
+      const float mag = std::fabs(centered);
+      if (mag > outer_env_ * 0.60f && mag < outer_env_ * 1.40f) {
+        outer_env_ += 0.002f * (mag - outer_env_);
+      }
       if (num_phases_ == 1) {
         push_phase_bit(0, bit, conf);
         ++block_bit_;
@@ -1206,6 +1213,10 @@ void FlexDecoder::on_payload_symbol(float soft, pocsag::Stats* stats,
       const float thr = outer_env_ * 0.6667f;
       const uint8_t msb = (centered >= 0.0f) ? 1u : 0u;
       const uint8_t lsb = (centered >= -thr && centered < thr) ? 1u : 0u;
+      const float level_mag = lsb ? (outer_env_ * 0.3333f) : outer_env_;
+      const float expected_level = msb ? level_mag : -level_mag;
+      const float err = std::clamp(centered - expected_level, -0.25f * env_safe, 0.25f * env_safe);
+      dc_center_ += 0.002f * pol * err;
       const uint8_t conf_msb = quant_conf(mag / env_safe);
       const uint8_t conf_lsb = quant_conf(std::fabs(mag - thr) / env_safe);
       if (num_phases_ == 2) {

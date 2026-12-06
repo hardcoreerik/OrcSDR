@@ -1,5 +1,6 @@
 #include "flex_decoder_core.hpp"
 #include "pocsag_decoder_core.hpp"
+#include "pocsag_keys.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -699,6 +700,151 @@ int main() {
     }
     CHECK(cap.msgs.empty());
     CHECK(dec.stats().batches_synced == 0);
+  }
+
+  // 5. User-supplied AES-128/256 key ring & 6-bit armor decryption
+  {
+    // NIST FIPS-197 Appendix B (AES-128)
+    const uint8_t k128[16] = {0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6,
+                              0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c};
+    const uint8_t pt128[16] = {0x32, 0x43, 0xf6, 0xa8, 0x88, 0x5a, 0x30, 0x8d,
+                               0x31, 0x31, 0x98, 0xa2, 0xe0, 0x37, 0x07, 0x34};
+    const uint8_t exp128[16] = {0x39, 0x25, 0x84, 0x1d, 0x02, 0xdc, 0x09, 0xfb,
+                                0xdc, 0x11, 0x85, 0x97, 0x19, 0x6a, 0x0b, 0x32};
+    uint8_t out[16]{}, rt[16]{};
+    orcsdr::pocsag_keys::aes_encrypt_block(k128, 16, pt128, out);
+    CHECK(std::memcmp(out, exp128, 16) == 0);
+    orcsdr::pocsag_keys::aes_decrypt_block(k128, 16, out, rt);
+    CHECK(std::memcmp(rt, pt128, 16) == 0);
+
+    // NIST FIPS-197 Appendix C.3 (AES-256)
+    uint8_t k256[32]{}, pt256[16]{};
+    for (int i = 0; i < 32; ++i) k256[i] = static_cast<uint8_t>(i);
+    for (int i = 0; i < 16; ++i) pt256[i] = static_cast<uint8_t>(i * 0x11);
+    const uint8_t exp256[16] = {0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf,
+                                0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49, 0x60, 0x89};
+    orcsdr::pocsag_keys::aes_encrypt_block(k256, 32, pt256, out);
+    CHECK(std::memcmp(out, exp256, 16) == 0);
+    orcsdr::pocsag_keys::aes_decrypt_block(k256, 32, out, rt);
+    CHECK(std::memcmp(rt, pt256, 16) == 0);
+
+    // Parse config + end-to-end AES-256 CBC-prefix -> 6-bit armor -> FLEX frame -> KeyRing
+    const char* cfg =
+        "# Test user key ring\n"
+        "bad_line_ignored\n"
+        "123456,aes128,ecb,000102030405060708090a0b0c0d0e0f\n"
+        "987654,aes256,cbc_prefix,000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n";
+    orcsdr::pocsag_keys::KeyRing ring;
+    CHECK(ring.load_from_text(cfg, std::strlen(cfg)) == 2);
+
+    const char* secret_plain = "UNIT TEST: AES-256 FLEX PAGE OK";
+    const size_t plen = std::strlen(secret_plain);
+    const uint8_t pad = static_cast<uint8_t>(16u - (plen % 16u));
+    uint8_t padded[64]{};
+    std::memcpy(padded, secret_plain, plen);
+    for (size_t i = 0; i < pad; ++i) padded[plen + i] = pad;
+    const size_t ct_blocks = (plen + pad) / 16u;
+
+    uint8_t iv_and_ct[64]{};
+    for (int i = 0; i < 16; ++i) iv_and_ct[i] = static_cast<uint8_t>(0xA0 + i);
+    uint8_t prev[16]{};
+    std::memcpy(prev, iv_and_ct, 16);
+    for (size_t b = 0; b < ct_blocks; ++b) {
+      uint8_t xored[16]{};
+      for (int i = 0; i < 16; ++i) xored[i] = padded[b * 16 + i] ^ prev[i];
+      orcsdr::pocsag_keys::aes_encrypt_block(k256, 32, xored, &iv_and_ct[(b + 1) * 16]);
+      std::memcpy(prev, &iv_and_ct[(b + 1) * 16], 16);
+    }
+    const size_t total_ct_bytes = (ct_blocks + 1u) * 16u;
+
+    // 6-bit '0'..'o' armor
+    char armored[128]{};
+    size_t arm_len = 0;
+    uint32_t acc = 0;
+    int bits = 0;
+    for (size_t i = 0; i < total_ct_bytes; ++i) {
+      acc = (acc << 8) | iv_and_ct[i];
+      bits += 8;
+      while (bits >= 6) {
+        bits -= 6;
+        armored[arm_len++] = static_cast<char>(0x30u + ((acc >> bits) & 0x3Fu));
+      }
+    }
+    if (bits > 0) {
+      armored[arm_len++] = static_cast<char>(0x30u + ((acc << (6 - bits)) & 0x3Fu));
+    }
+    armored[arm_len] = '\0';
+
+    std::vector<float> samples;
+    {
+      const float amp = 0.6f;
+      push_2fsk_word_bits(samples, 0xAAAAAAAAULL, 32, 24, amp, false);
+      const uint64_t sync64 = (static_cast<uint64_t>(0x870Cu ^ 0xFFFFu) << 48) |
+                              (0x59395555ULL << 16) | 0x870Cu;
+      push_2fsk_word_bits(samples, sync64, 64, 24, amp, false);
+      push_2fsk_word_bits(samples, 0xA6C6ULL, 16, 24, amp, false);
+      push_2fsk_lsb(samples, orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((4u << 4) | (8u << 8))),
+                    32, 24, amp, false);
+      for (uint16_t i = 0; i < 40; ++i) {
+        const float sym = (i & 1u) ? amp : -amp;
+        for (uint16_t k = 0; k < 24; ++k) samples.push_back(sym);
+      }
+      uint32_t sig_sum = 0;
+      for (size_t i = 0; i < arm_len; ++i) sig_sum += static_cast<uint8_t>(armored[i]);
+      uint32_t body[32]{};
+      size_t idx = 0;
+      uint8_t bw = 0;
+      const uint8_t c0 = static_cast<uint8_t>(armored[idx++]);
+      const uint8_t c1 = (idx < arm_len) ? static_cast<uint8_t>(armored[idx++]) : 0x03u;
+      body[bw++] = ((~sig_sum) & 0x7Fu) | (static_cast<uint32_t>(c0) << 7) | (static_cast<uint32_t>(c1) << 14);
+      while (idx <= arm_len) {
+        uint32_t d = 0;
+        for (int c = 0; c < 3; ++c) {
+          uint8_t ch = 0x00u;
+          if (idx < arm_len) ch = static_cast<uint8_t>(armored[idx++]);
+          else if (idx == arm_len) { ch = 0x03u; ++idx; }
+          d |= (static_cast<uint32_t>(ch & 0x7Fu) << (c * 7));
+        }
+        body[bw++] = d;
+      }
+      uint32_t w[88]{};
+      w[0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (2u << 10)));
+      w[1] = orcsdr::flex::FlexDecoder::encode_codeword(987654u + 0x8000u);
+      w[2] = orcsdr::flex::FlexDecoder::encode_codeword(
+          with_checksum((5u << 4) | (3u << 7) | (static_cast<uint32_t>(bw + 1u) << 14)));
+      const uint32_t hdr_u = (3u << 11);
+      uint32_t ks = (hdr_u & 0xFFu) + ((hdr_u >> 8) & 0xFFu) + ((hdr_u >> 16) & 0x1Fu);
+      for (uint8_t k = 0; k < bw; ++k) {
+        ks += (body[k] & 0xFFu) + ((body[k] >> 8) & 0xFFu) + ((body[k] >> 16) & 0x1Fu);
+        w[4 + k] = orcsdr::flex::FlexDecoder::encode_codeword(body[k]);
+      }
+      w[3] = orcsdr::flex::FlexDecoder::encode_codeword(hdr_u | ((~ks) & 0x3FFu));
+      for (int i = 4 + bw; i < 88; ++i) w[i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+      for (int blk = 0; blk < 11; ++blk) {
+        for (int bit_k = 0; bit_k < 256; ++bit_k) {
+          const int wi = blk * 8 + (bit_k & 7);
+          const int bi = bit_k >> 3;
+          const float sym = ((w[wi] >> bi) & 1u) ? amp : -amp;
+          for (uint16_t k = 0; k < 24; ++k) samples.push_back(sym);
+        }
+      }
+      for (int i = 0; i < 400; ++i) samples.push_back(0.0f);
+    }
+    orcsdr::pocsag::Decoder dec;
+    Capture cap;
+    for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+    CHECK(cap.msgs.size() == 1);
+    if (cap.msgs.size() == 1) {
+      CHECK(cap.msgs[0].encrypted);
+      char dec_out[orcsdr::pocsag::kMaxMessageChars]{};
+      uint16_t dec_len = 0;
+      CHECK(ring.try_decrypt(cap.msgs[0].capcode, cap.msgs[0].text, cap.msgs[0].text_length,
+                             dec_out, sizeof(dec_out), &dec_len));
+      CHECK(std::strcmp(dec_out, secret_plain) == 0);
+      // Wrong capcode must not decrypt
+      CHECK(!ring.try_decrypt(123456u, cap.msgs[0].text, cap.msgs[0].text_length,
+                              dec_out, sizeof(dec_out), &dec_len));
+    }
   }
 
   if (g_failures != 0) {
