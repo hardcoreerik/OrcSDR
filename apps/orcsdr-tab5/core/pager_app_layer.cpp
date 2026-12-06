@@ -1,5 +1,6 @@
 #include "pager_app_layer.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace orcsdr::pager_app {
@@ -12,6 +13,11 @@ int hex_nibble(char c) {
   return -1;
 }
 
+bool is_rare_armor_punct(unsigned char c) {
+  return c == '<' || c == '>' || c == '[' || c == '\\' ||
+         c == ']' || c == '^' || c == '`';
+}
+
 struct ArmorStats {
   bool all_in_range = false;
   uint8_t unique_symbols = 0;
@@ -19,12 +25,18 @@ struct ArmorStats {
   uint16_t lower = 0;
   uint16_t digit = 0;
   uint16_t punct = 0;
+  uint16_t rare_punct = 0;
+  uint16_t max_upper_run = 0;
+  uint16_t max_digit_run = 0;
+  uint16_t kv_delims = 0;
 };
 
 ArmorStats analyze_armor0x30(const char* s, size_t len) {
   ArmorStats st{};
   if (!s || len == 0) return st;
   uint64_t seen_mask = 0;
+  uint16_t cur_upper = 0;
+  uint16_t cur_digit = 0;
   st.all_in_range = true;
   for (size_t i = 0; i < len; ++i) {
     const unsigned char c = static_cast<unsigned char>(s[i]);
@@ -33,10 +45,27 @@ ArmorStats analyze_armor0x30(const char* s, size_t len) {
       return st;
     }
     seen_mask |= (1ULL << (c - 0x30u));
-    if (c >= 'A' && c <= 'Z') ++st.upper;
-    else if (c >= 'a' && c <= 'o') ++st.lower;
-    else if (c >= '0' && c <= '9') ++st.digit;
-    else ++st.punct;
+    if (c >= 'A' && c <= 'Z') {
+      ++st.upper;
+      ++cur_upper;
+      cur_digit = 0;
+      st.max_upper_run = std::max(st.max_upper_run, cur_upper);
+    } else if (c >= 'a' && c <= 'o') {
+      ++st.lower;
+      cur_upper = 0;
+      cur_digit = 0;
+    } else if (c >= '0' && c <= '9') {
+      ++st.digit;
+      ++cur_digit;
+      cur_upper = 0;
+      st.max_digit_run = std::max(st.max_digit_run, cur_digit);
+    } else {
+      ++st.punct;
+      if (is_rare_armor_punct(c)) ++st.rare_punct;
+      if (c == '=' || c == ';' || c == ':') ++st.kv_delims;
+      cur_upper = 0;
+      cur_digit = 0;
+    }
   }
   uint8_t uniq = 0;
   uint64_t m = seen_mask;
@@ -62,13 +91,15 @@ bool is_printable_plain_text(const char* s, size_t len) {
 bool is_armor0x30_candidate(const char* s, size_t len, const ArmorStats& st) {
   (void)s;
   if (len < 16u || !st.all_in_range) return false;
-  // Require non-trivial symbol diversity so ordinary uppercase words or pure
-  // digits in 0x30..0x6F are not misclassified as 6-bit binary armor.
-  if (st.punct >= 2u && st.upper >= 1u && st.digit >= 1u) return true;
-  if (st.unique_symbols >= 16u && (st.punct >= 1u || (st.upper >= 2u && st.lower >= 1u && st.digit >= 1u))) {
-    return true;
+  // Reject uppercase/numeric words, serials, and structured KEY=VAL strings
+  // that happen to stay inside 0x30..0x6F.
+  if (st.upper == 0 || st.lower == 0 || st.digit == 0 || st.punct == 0) return false;
+  if (st.rare_punct == 0) {
+    if (len < 40u && (st.max_upper_run >= 8u || st.max_digit_run >= 10u)) return false;
+    if (st.kv_delims == st.punct && len < 48u) return false;
+    return len >= 21u && st.punct >= 3u && st.upper >= 2u && st.lower >= 2u && st.digit >= 2u;
   }
-  return false;
+  return st.unique_symbols >= 12u;
 }
 
 struct DecodeContext {
@@ -77,6 +108,7 @@ struct DecodeContext {
   size_t len;
   bool incomplete;
   bool frag_gap;
+  bool truncated;
   uint8_t* out_bytes;
   size_t out_cap;
   ArmorStats armor_stats;
@@ -126,7 +158,8 @@ AppResult decode_numeric(const DecodeContext& ctx) {
   r.format = PayloadFormat::readable_text;
   r.security = SecurityClass::plain_text;
   r.error = ctx.incomplete ? DecodeError::incomplete_fragments
-                           : (ctx.frag_gap ? DecodeError::fragment_gap : DecodeError::ok);
+                           : (ctx.frag_gap ? DecodeError::fragment_gap
+                                           : (ctx.truncated ? DecodeError::truncated_payload : DecodeError::ok));
   r.decoded_bytes = static_cast<uint16_t>(ctx.len);
   return r;
 }
@@ -150,6 +183,11 @@ AppResult decode_flex_binary(const DecodeContext& ctx) {
     r.error = DecodeError::fragment_gap;
     return r;
   }
+  if (ctx.truncated) {
+    r.format = PayloadFormat::malformed;
+    r.error = DecodeError::truncated_payload;
+    return r;
+  }
   uint8_t scratch[512]{};
   uint8_t* dst = (ctx.out_bytes && ctx.out_cap > 0) ? ctx.out_bytes : scratch;
   const size_t cap = (ctx.out_bytes && ctx.out_cap > 0) ? ctx.out_cap : sizeof(scratch);
@@ -166,21 +204,17 @@ AppResult decode_flex_binary(const DecodeContext& ctx) {
   return r;
 }
 
-AppResult decode_armor_common(const DecodeContext& ctx, SecurityClass target_sec) {
+AppResult decode_armor_common(const DecodeContext& ctx, bool force_secure_vec) {
   AppResult r{};
   r.transport = TransportEncoding::armor64_0x30_lsb;
   r.protocol = AppProtocol::unknown_opaque;
-  r.security = target_sec;
   r.unique_symbols = ctx.armor_stats.unique_symbols;
 
-  if (ctx.incomplete) {
+  if (ctx.incomplete || ctx.frag_gap || ctx.truncated) {
     r.format = PayloadFormat::malformed;
-    r.error = DecodeError::incomplete_fragments;
-    return r;
-  }
-  if (ctx.frag_gap) {
-    r.format = PayloadFormat::malformed;
-    r.error = DecodeError::fragment_gap;
+    r.security = force_secure_vec ? SecurityClass::secure_vector : SecurityClass::candidate_encoded_data;
+    r.error = ctx.incomplete ? DecodeError::incomplete_fragments
+                             : (ctx.frag_gap ? DecodeError::fragment_gap : DecodeError::truncated_payload);
     return r;
   }
 
@@ -196,10 +230,21 @@ AppResult decode_armor_common(const DecodeContext& ctx, SecurityClass target_sec
     r.padding_valid = true;
     r.decoded_bytes = static_cast<uint16_t>(out_len);
     r.aligned16 = (out_len % 16u) == 0;
-    r.format = r.aligned16 ? PayloadFormat::binary_block16 : PayloadFormat::binary_unaligned;
+    const bool decoded_text = is_printable_plain_text(reinterpret_cast<const char*>(dst), out_len);
+    if (decoded_text) {
+      r.format = PayloadFormat::encoded_text;
+      r.security = force_secure_vec ? SecurityClass::secure_vector : SecurityClass::encoded_app_data;
+    } else if (r.aligned16 && out_len >= 16u) {
+      r.format = PayloadFormat::binary_block16;
+      r.security = force_secure_vec ? SecurityClass::secure_vector : SecurityClass::opaque_app_data;
+    } else {
+      r.format = PayloadFormat::binary_unaligned;
+      r.security = force_secure_vec ? SecurityClass::secure_vector : SecurityClass::candidate_encoded_data;
+    }
   } else {
     r.padding_valid = false;
     r.format = PayloadFormat::malformed;
+    r.security = force_secure_vec ? SecurityClass::secure_vector : SecurityClass::candidate_encoded_data;
   }
   return r;
 }
@@ -210,7 +255,7 @@ bool probe_flex_secure(const DecodeContext& ctx) {
 
 AppResult decode_flex_secure(const DecodeContext& ctx) {
   if (is_armor0x30_candidate(ctx.text, ctx.len, ctx.armor_stats)) {
-    return decode_armor_common(ctx, SecurityClass::secure_vector);
+    return decode_armor_common(ctx, true);
   }
   AppResult r{};
   r.transport = TransportEncoding::text_ascii7;
@@ -223,6 +268,9 @@ AppResult decode_flex_secure(const DecodeContext& ctx) {
   } else if (ctx.frag_gap) {
     r.format = PayloadFormat::malformed;
     r.error = DecodeError::fragment_gap;
+  } else if (ctx.truncated) {
+    r.format = PayloadFormat::malformed;
+    r.error = DecodeError::truncated_payload;
   } else {
     r.format = is_printable_plain_text(ctx.text, ctx.len) ? PayloadFormat::readable_text
                                                            : PayloadFormat::binary_unaligned;
@@ -240,8 +288,7 @@ bool probe_armor64_0x30(const DecodeContext& ctx) {
 }
 
 AppResult decode_armor64_0x30(const DecodeContext& ctx) {
-  // Never assume encryption solely from 0x30..0x6F armor or 16-byte alignment.
-  return decode_armor_common(ctx, SecurityClass::opaque_app_data);
+  return decode_armor_common(ctx, false);
 }
 
 bool probe_plain_text(const DecodeContext& ctx) {
@@ -255,7 +302,8 @@ AppResult decode_plain_text(const DecodeContext& ctx) {
   r.format = PayloadFormat::readable_text;
   r.security = SecurityClass::plain_text;
   r.error = ctx.incomplete ? DecodeError::incomplete_fragments
-                           : (ctx.frag_gap ? DecodeError::fragment_gap : DecodeError::ok);
+                           : (ctx.frag_gap ? DecodeError::fragment_gap
+                                           : (ctx.truncated ? DecodeError::truncated_payload : DecodeError::ok));
   r.decoded_bytes = static_cast<uint16_t>(ctx.len);
   r.unique_symbols = ctx.armor_stats.unique_symbols;
   return r;
@@ -324,8 +372,6 @@ DecodeError unpack_armor64_0x30_lsb(const char* in, size_t in_len,
   if (out_len) *out_len = 0;
   if (out_pad_bits) *out_pad_bits = 0;
   if (!in || in_len == 0) return DecodeError::empty_input;
-  // 4 chars = 24 bits (0 pad), 2 chars = 12 bits (4 pad), 3 chars = 18 bits (2 pad).
-  // 1 mod 4 chars = 6 bits (cannot encode a whole byte).
   if ((in_len % 4u) == 1u) {
     for (size_t i = 0; i < in_len; ++i) {
       if (!is_armor0x30_char(in[i])) return DecodeError::invalid_char;
@@ -413,6 +459,7 @@ DecodeError unpack_hex(const char* in, size_t in_len,
 AppResult classify_and_decode(VectorType vec,
                                 const char* raw_text, size_t raw_len,
                                 bool incomplete, bool frag_gap,
+                                bool truncated,
                                 uint8_t* out_bytes, size_t out_cap) {
   DecodeContext ctx{};
   ctx.vec = vec;
@@ -420,6 +467,7 @@ AppResult classify_and_decode(VectorType vec,
   ctx.len = raw_len;
   ctx.incomplete = incomplete;
   ctx.frag_gap = frag_gap;
+  ctx.truncated = truncated;
   ctx.out_bytes = out_bytes;
   ctx.out_cap = out_cap;
   ctx.armor_stats = analyze_armor0x30(raw_text, raw_len);
@@ -471,6 +519,7 @@ const char* transport_name(TransportEncoding enc) {
 const char* payload_format_name(PayloadFormat fmt) {
   switch (fmt) {
     case PayloadFormat::readable_text: return "TEXT";
+    case PayloadFormat::encoded_text: return "ENC TEXT";
     case PayloadFormat::binary_block16: return "BIN16";
     case PayloadFormat::binary_unaligned: return "BIN";
     case PayloadFormat::malformed: return "MALFORMED";
@@ -481,14 +530,18 @@ const char* payload_format_name(PayloadFormat fmt) {
 const char* security_class_badge(SecurityClass sec, TransportEncoding enc) {
   switch (sec) {
     case SecurityClass::plain_text: return "TEXT";
+    case SecurityClass::candidate_encoded_data:
+      return (enc == TransportEncoding::armor64_0x30_lsb) ? "CAND A64" : "CAND DATA";
     case SecurityClass::encoded_app_data: return "APP DATA";
     case SecurityClass::opaque_app_data:
       return (enc == TransportEncoding::armor64_0x30_lsb) ? "OPAQUE A64" : "OPAQUE";
     case SecurityClass::secure_vector: return "SECURE VEC";
     case SecurityClass::encrypted_documented: return "ENCRYPTED";
     case SecurityClass::key_unavailable: return "NO KEY";
+    case SecurityClass::decrypt_candidate: return "CAND DEC";
+    case SecurityClass::decrypt_app_valid: return "APP VALID";
+    case SecurityClass::decrypt_authenticated: return "AUTH DEC";
     case SecurityClass::decrypt_failed: return "DEC FAIL";
-    case SecurityClass::decrypted_user_key: return "DECRYPTED";
     default: return "UNKNOWN";
   }
 }
@@ -496,13 +549,16 @@ const char* security_class_badge(SecurityClass sec, TransportEncoding enc) {
 const char* security_class_detail(SecurityClass sec) {
   switch (sec) {
     case SecurityClass::plain_text: return "Readable text";
-    case SecurityClass::encoded_app_data: return "Encoded application data";
-    case SecurityClass::opaque_app_data: return "Opaque app data (format unknown)";
+    case SecurityClass::candidate_encoded_data: return "Candidate 6-bit armor (unverified)";
+    case SecurityClass::encoded_app_data: return "Decoded 6-bit text / binary data";
+    case SecurityClass::opaque_app_data: return "Opaque app data (protocol unknown)";
     case SecurityClass::secure_vector: return "FLEX SECURE vector (vtype=0)";
     case SecurityClass::encrypted_documented: return "Encrypted (documented format)";
     case SecurityClass::key_unavailable: return "Encrypted (key unavailable)";
+    case SecurityClass::decrypt_candidate: return "Candidate plaintext (unauthenticated)";
+    case SecurityClass::decrypt_app_valid: return "App-validated (unauthenticated)";
+    case SecurityClass::decrypt_authenticated: return "Authenticated plaintext";
     case SecurityClass::decrypt_failed: return "Decryption failed (user key)";
-    case SecurityClass::decrypted_user_key: return "Decrypted (user key, mech unverified)";
     default: return "Unknown";
   }
 }
@@ -516,13 +572,17 @@ const char* decode_error_name(DecodeError err) {
     case DecodeError::length_overflow: return "OVERFLOW";
     case DecodeError::incomplete_fragments: return "INCOMPLETE";
     case DecodeError::fragment_gap: return "FRAG_GAP";
+    case DecodeError::truncated_payload: return "TRUNCATED";
     case DecodeError::malformed_payload: return "MALFORMED";
     default: return "UNKNOWN";
   }
 }
 
 bool is_security_flagged(SecurityClass sec) {
-  return sec != SecurityClass::plain_text && sec != SecurityClass::decrypted_user_key;
+  return sec != SecurityClass::plain_text &&
+         sec != SecurityClass::decrypt_candidate &&
+         sec != SecurityClass::decrypt_app_valid &&
+         sec != SecurityClass::decrypt_authenticated;
 }
 
 }  // namespace orcsdr::pager_app

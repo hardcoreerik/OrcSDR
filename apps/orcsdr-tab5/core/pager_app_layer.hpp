@@ -45,6 +45,7 @@ enum class AppProtocol : uint8_t {
 enum class PayloadFormat : uint8_t {
   empty = 0,
   readable_text,
+  encoded_text,
   binary_block16,
   binary_unaligned,
   malformed,
@@ -52,13 +53,16 @@ enum class PayloadFormat : uint8_t {
 
 enum class SecurityClass : uint8_t {
   plain_text = 0,
+  candidate_encoded_data,
   encoded_app_data,
   opaque_app_data,
   secure_vector,
   encrypted_documented,
   key_unavailable,
+  decrypt_candidate,
+  decrypt_app_valid,
+  decrypt_authenticated,
   decrypt_failed,
-  decrypted_user_key,
 };
 
 enum class DecodeError : uint8_t {
@@ -69,6 +73,7 @@ enum class DecodeError : uint8_t {
   length_overflow,
   incomplete_fragments,
   fragment_gap,
+  truncated_payload,
   malformed_payload,
 };
 
@@ -126,6 +131,7 @@ DecodeError unpack_hex(const char* in, size_t in_len,
 AppResult classify_and_decode(VectorType vec,
                                 const char* raw_text, size_t raw_len,
                                 bool incomplete, bool frag_gap,
+                                bool truncated = false,
                                 uint8_t* out_bytes = nullptr, size_t out_cap = 0);
 
 const char* vector_type_name(VectorType vec);
@@ -136,7 +142,7 @@ const char* security_class_detail(SecurityClass sec);
 const char* decode_error_name(DecodeError err);
 
 // True for classes that should appear under the UI's OPAQ/SEC filter
-// (opaque app data, secure vectors, documented encryption, decrypt failures).
+// (candidate/opaque app data, secure vectors, documented encryption, decrypt failures).
 bool is_security_flagged(SecurityClass sec);
 
 }  // namespace orcsdr::pager_app

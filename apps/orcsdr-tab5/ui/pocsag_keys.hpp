@@ -11,18 +11,71 @@
 
 namespace orcsdr::pocsag_keys {
 
-enum class Cipher : uint8_t { aes128, aes256 };
+enum class Cipher : uint8_t { aes128, aes192, aes256 };
 enum class Mode : uint8_t { ecb, cbc, cbc_prefix };
+enum class PaddingMode : uint8_t { pkcs7 = 0, none, null_pad };
+
+enum class DecryptStatus : uint8_t {
+  not_attempted = 0,
+  no_applicable_key,
+  unsupported_algorithm,
+  unsupported_mode,
+  invalid_transport,
+  invalid_ciphertext_length,
+  invalid_padding,
+  candidate_plaintext,
+  application_validated_plaintext,
+  authenticated_plaintext,
+  authentication_failed,
+  malformed_app_payload,
+  output_buffer_overflow,
+  internal_error,
+};
+
+struct DecryptResult {
+  DecryptStatus status = DecryptStatus::not_attempted;
+  size_t raw_len = 0;
+  size_t display_len = 0;
+  bool is_binary = false;
+  bool printable_ascii = false;
+  bool authenticated = false;  // Always false for unauthenticated AES-ECB/CBC.
+  bool matched_wildcard = false;
+  uint32_t matched_capcode = 0;
+  Cipher cipher_used = Cipher::aes128;
+  Mode mode_used = Mode::ecb;
+  PaddingMode padding_used = PaddingMode::pkcs7;
+};
 
 struct KeyEntry {
   uint32_t capcode = 0;
   bool wildcard = false;
   Cipher cipher = Cipher::aes128;
   Mode mode = Mode::cbc_prefix;
+  PaddingMode padding = PaddingMode::pkcs7;
   uint8_t key[32]{};
   uint8_t iv[16]{};
   bool has_iv = false;
 };
+
+inline const char* decrypt_status_name(DecryptStatus st) {
+  switch (st) {
+    case DecryptStatus::not_attempted: return "NOT_ATTEMPTED";
+    case DecryptStatus::no_applicable_key: return "NO_KEY";
+    case DecryptStatus::unsupported_algorithm: return "UNSUP_ALG";
+    case DecryptStatus::unsupported_mode: return "UNSUP_MODE";
+    case DecryptStatus::invalid_transport: return "BAD_TRANSPORT";
+    case DecryptStatus::invalid_ciphertext_length: return "BAD_CT_LEN";
+    case DecryptStatus::invalid_padding: return "BAD_PAD";
+    case DecryptStatus::candidate_plaintext: return "CANDIDATE_PT";
+    case DecryptStatus::application_validated_plaintext: return "APP_VALID_PT";
+    case DecryptStatus::authenticated_plaintext: return "AUTH_PT";
+    case DecryptStatus::authentication_failed: return "AUTH_FAIL";
+    case DecryptStatus::malformed_app_payload: return "MALFORMED_APP";
+    case DecryptStatus::output_buffer_overflow: return "BUF_OVERFLOW";
+    case DecryptStatus::internal_error: return "INTERNAL_ERR";
+    default: return "UNKNOWN";
+  }
+}
 
 namespace detail {
 
@@ -77,7 +130,7 @@ inline uint8_t gmul(uint8_t a, uint8_t b) {
 }
 
 inline void key_expansion(const uint8_t* key, size_t key_bytes, uint8_t rk[240], int* out_nr) {
-  const int nk = (key_bytes == 32) ? 8 : 4;
+  const int nk = (key_bytes == 32) ? 8 : ((key_bytes == 24) ? 6 : 4);
   const int nr = nk + 6;
   *out_nr = nr;
   std::memcpy(rk, key, static_cast<size_t>(nk * 4));
@@ -181,8 +234,12 @@ inline bool iequals(const char* a, size_t alen, const char* b) {
   return true;
 }
 
-  // Unpackers moved to orcsdr::pager_app (unpack_armor64_0x30_lsb, unpack_hex)
-  // so transport decoding and cryptographic decryption stay cleanly separated.
+inline bool parse_padding(const char* s, size_t len, PaddingMode* out) {
+  if (iequals(s, len, "pkcs7")) { *out = PaddingMode::pkcs7; return true; }
+  if (iequals(s, len, "none")) { *out = PaddingMode::none; return true; }
+  if (iequals(s, len, "null")) { *out = PaddingMode::null_pad; return true; }
+  return false;
+}
 
 }  // namespace detail
 
@@ -221,7 +278,35 @@ inline void aes_decrypt_block(const uint8_t* key, size_t key_bytes, const uint8_
   detail::add_round_key(out, rk);
 }
 
-// Bounded (PSRAM-friendly) key ring for user-supplied AES-128/256 keys
+// Stage 3: Strict padding validation per configured PaddingMode.
+// Never silently falls back from invalid PKCS#7 to null-stripping.
+inline DecryptStatus unpad_strict(PaddingMode mode, const uint8_t* pt, size_t pt_len, size_t* out_len) {
+  if (!pt || pt_len == 0 || !out_len) return DecryptStatus::internal_error;
+  *out_len = 0;
+  if (mode == PaddingMode::none) {
+    *out_len = pt_len;
+    return DecryptStatus::candidate_plaintext;
+  }
+  if (mode == PaddingMode::null_pad) {
+    size_t n = pt_len;
+    while (n > 0 && pt[n - 1] == 0x00u) --n;
+    if (n == 0) return DecryptStatus::invalid_padding;
+    *out_len = n;
+    return DecryptStatus::candidate_plaintext;
+  }
+  if (mode == PaddingMode::pkcs7) {
+    const uint8_t pad = pt[pt_len - 1];
+    if (pad < 1u || pad > 16u || pt_len < pad) return DecryptStatus::invalid_padding;
+    for (size_t i = 0; i < pad; ++i) {
+      if (pt[pt_len - 1u - i] != pad) return DecryptStatus::invalid_padding;
+    }
+    *out_len = pt_len - pad;
+    return DecryptStatus::candidate_plaintext;
+  }
+  return DecryptStatus::unsupported_mode;
+}
+
+// Bounded (PSRAM-friendly) key ring for user-supplied AES-128/192/256 keys
 // loaded from /orcsdr/pocsag_keys.cfg on SD card. Never logs or exposes keys.
 class KeyRing {
  public:
@@ -241,9 +326,12 @@ class KeyRing {
   }
 
   // Parses /orcsdr/pocsag_keys.cfg text:
-  //   capcode,cipher,mode,hex_key[,hex_iv]
-  // where capcode is decimal or '*', cipher is aes128|aes256,
-  // mode is ecb|cbc|cbc_prefix. Returns number of valid keys loaded.
+  //   capcode,cipher,mode,hex_key[,hex_iv_or_padding[,padding]]
+  // where capcode is decimal or '*', cipher is aes128|aes192|aes256,
+  // mode is ecb|cbc|cbc_prefix, padding is pkcs7|none|null (default pkcs7).
+  // Note: cbc_prefix is retained only for explicit user-configured test keys.
+  // Observed 931.8625 MHz FLEX 0x30..0x6F payloads share identical initial blocks
+  // across capcodes, which contradicts random-IV CBC prefix framing.
   size_t load_from_text(const char* text, size_t length) {
     clear();
     if (!text || length == 0) return 0;
@@ -263,11 +351,11 @@ class KeyRing {
       }
       if (line_len == 0 || line[0] == '#') continue;
 
-      const char* f_ptr[5]{};
-      size_t f_len[5]{};
+      const char* f_ptr[6]{};
+      size_t f_len[6]{};
       int nf = 0;
       size_t start = 0;
-      for (size_t i = 0; i <= line_len && nf < 5; ++i) {
+      for (size_t i = 0; i <= line_len && nf < 6; ++i) {
         if (i == line_len || line[i] == ',') {
           const char* fp = line + start;
           size_t fl = i - start;
@@ -298,23 +386,33 @@ class KeyRing {
       }
 
       if (detail::iequals(f_ptr[1], f_len[1], "aes128")) entry.cipher = Cipher::aes128;
+      else if (detail::iequals(f_ptr[1], f_len[1], "aes192")) entry.cipher = Cipher::aes192;
       else if (detail::iequals(f_ptr[1], f_len[1], "aes256")) entry.cipher = Cipher::aes256;
       else continue;
 
-      // Note: cbc_prefix is retained only for explicit user-configured test keys.
-      // Observed 931.8625 MHz FLEX 0x30..0x6F payloads share identical initial blocks
-      // across capcodes, which contradicts random-IV CBC prefix framing.
       if (detail::iequals(f_ptr[2], f_len[2], "ecb")) entry.mode = Mode::ecb;
       else if (detail::iequals(f_ptr[2], f_len[2], "cbc")) entry.mode = Mode::cbc;
       else if (detail::iequals(f_ptr[2], f_len[2], "cbc_prefix")) entry.mode = Mode::cbc_prefix;
       else continue;
 
-      const size_t key_bytes = (entry.cipher == Cipher::aes256) ? 32u : 16u;
+      const size_t key_bytes = (entry.cipher == Cipher::aes256)
+                                   ? 32u
+                                   : ((entry.cipher == Cipher::aes192) ? 24u : 16u);
       if (!detail::parse_hex(f_ptr[3], f_len[3], entry.key, key_bytes)) continue;
 
       if (nf >= 5 && f_len[4] > 0) {
-        if (!detail::parse_hex(f_ptr[4], f_len[4], entry.iv, 16u)) continue;
-        entry.has_iv = true;
+        PaddingMode pm{};
+        if (detail::parse_padding(f_ptr[4], f_len[4], &pm)) {
+          entry.padding = pm;
+        } else if (f_len[4] == 1 && f_ptr[4][0] == '-') {
+          entry.has_iv = false;
+        } else {
+          if (!detail::parse_hex(f_ptr[4], f_len[4], entry.iv, 16u)) continue;
+          entry.has_iv = true;
+        }
+      }
+      if (nf >= 6 && f_len[5] > 0) {
+        if (!detail::parse_padding(f_ptr[5], f_len[5], &entry.padding)) continue;
       }
 
       add_entry(entry);
@@ -329,38 +427,102 @@ class KeyRing {
     return false;
   }
 
-  // Attempts to decrypt a payload using ONLY the transport encoding identified
-  // by pager_app::classify_and_decode (no silent LSB/MSB guessing).
-  // Returns true ONLY if decryption yields valid printable ASCII plaintext.
-  bool try_decrypt_transport(uint32_t capcode, pager_app::TransportEncoding transport,
-                             const char* in_text, uint16_t in_len,
-                             char* out_text, uint16_t out_cap, uint16_t* out_len) const {
-    if (count_ == 0 || !in_text || in_len == 0) return false;
+  // Separated cryptographic transformation + padding + formatting pipeline.
+  // Never claims authenticated_plaintext for legacy unauthenticated AES-ECB/CBC.
+  // Preserves raw binary plaintext in out_raw without requiring printable ASCII.
+  DecryptResult decrypt_transport(uint32_t capcode, pager_app::TransportEncoding transport,
+                                  const char* in_text, size_t in_len,
+                                  uint8_t* out_raw, size_t out_raw_cap,
+                                  char* out_display = nullptr, size_t out_display_cap = 0) const {
+    DecryptResult res{};
+    if (!in_text || in_len == 0) {
+      res.status = DecryptStatus::malformed_app_payload;
+      return res;
+    }
+
+    // Stage 1: Transport decoding (strictly matching pre-classified transport).
     uint8_t ct[512]{};
     size_t ct_len = 0;
     if (transport == pager_app::TransportEncoding::armor64_0x30_lsb) {
       uint8_t pad = 0;
-      if (pager_app::unpack_armor64_0x30_lsb(in_text, in_len, ct, sizeof(ct), &ct_len, &pad) !=
-          pager_app::DecodeError::ok) {
-        return false;
+      const auto err = pager_app::unpack_armor64_0x30_lsb(in_text, in_len, ct, sizeof(ct), &ct_len, &pad);
+      if (err == pager_app::DecodeError::length_overflow) {
+        res.status = DecryptStatus::output_buffer_overflow;
+        return res;
+      }
+      if (err != pager_app::DecodeError::ok) {
+        res.status = DecryptStatus::malformed_app_payload;
+        return res;
       }
     } else if (transport == pager_app::TransportEncoding::hex) {
-      if (pager_app::unpack_hex(in_text, in_len, ct, sizeof(ct), &ct_len) !=
-          pager_app::DecodeError::ok) {
-        return false;
+      const auto err = pager_app::unpack_hex(in_text, in_len, ct, sizeof(ct), &ct_len);
+      if (err == pager_app::DecodeError::length_overflow) {
+        res.status = DecryptStatus::output_buffer_overflow;
+        return res;
+      }
+      if (err != pager_app::DecodeError::ok) {
+        res.status = DecryptStatus::malformed_app_payload;
+        return res;
       }
     } else {
-      return false;
+      res.status = DecryptStatus::invalid_transport;
+      return res;
     }
-    if (ct_len < 16u || (ct_len % 16u) != 0) return false;
+
+    if (ct_len < 16u || (ct_len % 16u) != 0) {
+      res.status = DecryptStatus::invalid_ciphertext_length;
+      return res;
+    }
+
+    if (count_ == 0 || !has_key_for(capcode)) {
+      res.status = DecryptStatus::no_applicable_key;
+      return res;
+    }
+
+    DecryptResult best_failure{};
+    best_failure.status = DecryptStatus::no_applicable_key;
+
+    // Stage 2 & 3: Exact capcode keys first, then wildcard keys.
     for (size_t pass = 0; pass < 2; ++pass) {
       const bool want_wild = (pass == 1);
       for (size_t i = 0; i < count_; ++i) {
         const KeyEntry& e = entries_[i];
         if (e.wildcard != want_wild) continue;
         if (!e.wildcard && e.capcode != capcode) continue;
-        if (try_entry(e, ct, ct_len, out_text, out_cap, out_len)) return true;
+
+        DecryptResult attempt = try_entry_structured(
+            e, ct, ct_len, out_raw, out_raw_cap, out_display, out_display_cap);
+        if (attempt.status == DecryptStatus::candidate_plaintext ||
+            attempt.status == DecryptStatus::application_validated_plaintext ||
+            attempt.status == DecryptStatus::authenticated_plaintext) {
+          return attempt;
+        }
+        // Surface overflow or invalid_ciphertext_length/invalid_padding deterministically.
+        if (attempt.status == DecryptStatus::output_buffer_overflow) return attempt;
+        if (best_failure.status == DecryptStatus::no_applicable_key ||
+            attempt.status == DecryptStatus::invalid_padding) {
+          best_failure = attempt;
+        }
       }
+    }
+    return best_failure;
+  }
+
+  // Compatibility wrapper returning true only on valid unpadded candidate/validated
+  // printable plaintext that fits out_text without truncation.
+  bool try_decrypt_transport(uint32_t capcode, pager_app::TransportEncoding transport,
+                             const char* in_text, uint16_t in_len,
+                             char* out_text, uint16_t out_cap, uint16_t* out_len) const {
+    if (!out_text || out_cap < 2u) return false;
+    uint8_t raw[512]{};
+    const DecryptResult r = decrypt_transport(
+        capcode, transport, in_text, in_len, raw, sizeof(raw), out_text, out_cap);
+    if ((r.status == DecryptStatus::candidate_plaintext ||
+         r.status == DecryptStatus::application_validated_plaintext ||
+         r.status == DecryptStatus::authenticated_plaintext) &&
+        r.printable_ascii && !r.is_binary) {
+      if (out_len) *out_len = static_cast<uint16_t>(r.display_len);
+      return true;
     }
     return false;
   }
@@ -378,13 +540,35 @@ class KeyRing {
   }
 
  private:
-  bool try_entry(const KeyEntry& entry, const uint8_t* ct, size_t ct_len,
-                 char* out_text, uint16_t out_cap, uint16_t* out_len) const {
-    if (!ct || ct_len < 16 || (ct_len % 16u) != 0 || !out_text || out_cap < 2) return false;
-    uint8_t pt[512]{};
-    if (ct_len > sizeof(pt)) return false;
+  DecryptResult try_entry_structured(const KeyEntry& entry, const uint8_t* ct, size_t ct_len,
+                                     uint8_t* out_raw, size_t out_raw_cap,
+                                     char* out_display, size_t out_display_cap) const {
+    DecryptResult res{};
+    res.matched_wildcard = entry.wildcard;
+    res.matched_capcode = entry.capcode;
+    res.cipher_used = entry.cipher;
+    res.mode_used = entry.mode;
+    res.padding_used = entry.padding;
+    res.authenticated = false;
 
-    const size_t key_bytes = (entry.cipher == Cipher::aes256) ? 32u : 16u;
+    if (!ct || ct_len < 16u || (ct_len % 16u) != 0) {
+      res.status = DecryptStatus::invalid_ciphertext_length;
+      return res;
+    }
+    if (entry.mode == Mode::cbc_prefix && ct_len < 32u) {
+      res.status = DecryptStatus::invalid_ciphertext_length;
+      return res;
+    }
+
+    uint8_t pt[512]{};
+    if (ct_len > sizeof(pt)) {
+      res.status = DecryptStatus::output_buffer_overflow;
+      return res;
+    }
+
+    const size_t key_bytes = (entry.cipher == Cipher::aes256)
+                                 ? 32u
+                                 : ((entry.cipher == Cipher::aes192) ? 24u : 16u);
     size_t pt_len = 0;
 
     if (entry.mode == Mode::ecb) {
@@ -392,11 +576,10 @@ class KeyRing {
         aes_decrypt_block(entry.key, key_bytes, ct + off, pt + off);
       }
       pt_len = ct_len;
-    } else {
+    } else if (entry.mode == Mode::cbc || entry.mode == Mode::cbc_prefix) {
       uint8_t prev[16]{};
       size_t start_off = 0;
       if (entry.mode == Mode::cbc_prefix) {
-        if (ct_len < 32u) return false;
         std::memcpy(prev, ct, 16u);
         start_off = 16u;
       } else {
@@ -411,42 +594,77 @@ class KeyRing {
         std::memcpy(prev, ct + off, 16u);
         pt_len += 16u;
       }
+    } else {
+      res.status = DecryptStatus::unsupported_mode;
+      return res;
     }
 
-    if (pt_len == 0) return false;
+    size_t unpadded_len = 0;
+    const DecryptStatus pad_st = unpad_strict(entry.padding, pt, pt_len, &unpadded_len);
+    if (pad_st != DecryptStatus::candidate_plaintext) {
+      res.status = pad_st;
+      return res;
+    }
+    if (unpadded_len == 0) {
+      res.status = DecryptStatus::invalid_padding;
+      return res;
+    }
 
-    const uint8_t pad = pt[pt_len - 1];
-    if (pad >= 1u && pad <= 16u && pt_len >= pad) {
-      bool pkcs7_ok = true;
-      for (size_t i = 0; i < pad; ++i) {
-        if (pt[pt_len - 1 - i] != pad) {
-          pkcs7_ok = false;
-          break;
-        }
+    // Stage 4: Check raw buffer capacity without silent truncation.
+    if (out_raw) {
+      if (unpadded_len > out_raw_cap) {
+        res.status = DecryptStatus::output_buffer_overflow;
+        return res;
       }
-      if (pkcs7_ok) pt_len -= pad;
+      std::memcpy(out_raw, pt, unpadded_len);
     }
-    while (pt_len > 0 && pt[pt_len - 1] == 0x00u) --pt_len;
-    if (pt_len == 0) return false;
+    res.raw_len = unpadded_len;
 
-    uint16_t n = 0;
-    for (size_t i = 0; i < pt_len; ++i) {
+    // Stage 5: Inspect plaintext without rejecting binary payloads.
+    bool all_printable = true;
+    for (size_t i = 0; i < unpadded_len; ++i) {
       const uint8_t ch = pt[i];
-      if (ch >= 0x20u && ch <= 0x7Eu) {
-        if (n + 1u < out_cap) out_text[n++] = static_cast<char>(ch);
-      } else if (ch == '\r' || ch == '\n' || ch == '\t') {
-        if (n == 0 || out_text[n - 1] != ' ') {
-          if (n + 1u < out_cap) out_text[n++] = ' ';
-        }
-      } else {
-        return false;
+      if (!((ch >= 0x20u && ch <= 0x7Eu) || ch == '\r' || ch == '\n' || ch == '\t')) {
+        all_printable = false;
+        break;
       }
     }
-    while (n > 0 && out_text[n - 1] == ' ') --n;
-    if (n == 0) return false;
-    out_text[n] = '\0';
-    if (out_len) *out_len = n;
-    return true;
+    res.printable_ascii = all_printable;
+    res.is_binary = !all_printable;
+
+    if (out_display && out_display_cap > 0) {
+      if (all_printable) {
+        if (unpadded_len + 1u > out_display_cap) {
+          res.status = DecryptStatus::output_buffer_overflow;
+          return res;
+        }
+        for (size_t i = 0; i < unpadded_len; ++i) {
+          const uint8_t ch = pt[i];
+          out_display[i] = (ch == '\r' || ch == '\n' || ch == '\t') ? ' ' : static_cast<char>(ch);
+        }
+        out_display[unpadded_len] = '\0';
+        res.display_len = unpadded_len;
+      } else {
+        // Bounded hex preview for binary plaintext (overflow-checked).
+        static constexpr char kHex[17] = "0123456789ABCDEF";
+        const size_t need = 4u + unpadded_len * 2u + 1u;  // "BIN:" + hex + NUL
+        if (need > out_display_cap) {
+          res.status = DecryptStatus::output_buffer_overflow;
+          return res;
+        }
+        std::memcpy(out_display, "BIN:", 4u);
+        for (size_t i = 0; i < unpadded_len; ++i) {
+          out_display[4u + i * 2u] = kHex[(pt[i] >> 4) & 0xFu];
+          out_display[4u + i * 2u + 1u] = kHex[pt[i] & 0xFu];
+        }
+        out_display[4u + unpadded_len * 2u] = '\0';
+        res.display_len = 4u + unpadded_len * 2u;
+      }
+    }
+
+    // Legacy AES-ECB/CBC has no MAC/AEAD: never report authenticated_plaintext.
+    res.status = DecryptStatus::candidate_plaintext;
+    return res;
   }
 
   KeyEntry entries_[kMaxKeys]{};
