@@ -549,6 +549,50 @@ int main() {
     leave();
   }
 
+  // Tapping a page row on PAGES updates the displayed frequency to match the highlighted page (without retuning).
+  {
+    Settings settings{};
+    settings.frequency_hz = 152007500;
+    enter(settings);
+    set_live_snapshot(make(50));
+    DisplayMessage hist[3]{};
+    hist[0].capcode = 8101;
+    hist[0].frequency_hz = 931862500u;
+    hist[0].is_flex = true;
+    hist[0].type = MessageType::alpha;
+    std::snprintf(hist[0].text, sizeof(hist[0].text), "PAGE ZERO");
+    hist[0].text_length = 9;
+    hist[1].capcode = 8102;
+    hist[1].frequency_hz = 929612500u;
+    hist[1].is_flex = true;
+    hist[1].type = MessageType::alpha;
+    std::snprintf(hist[1].text, sizeof(hist[1].text), "PAGE ONE");
+    hist[1].text_length = 8;
+    set_page_history(hist, 2, 50);
+
+    // Switch to PAGES tab (index 1) -> shows row 0 frequency 931.8625 MHz
+    CHECK(handle_touch((1 * 1280) / 5 + 100, 683) == Action::none);
+    CHECK(content_shows("931.8625 MHz"));
+
+    // Tap row 1 (kPagesRowY0=248, kPagesRowPitch=36 -> row 1 y=284..320) -> updates to 929.6125 MHz, no retune
+    CHECK(handle_touch(200, 296) == Action::none);
+    CHECK(content_shows("929.6125 MHz"));
+    CHECK(content_shows("PAGE ONE"));
+
+    // Live update must preserve highlighted page's frequency on PAGES without direct M5.Display writes
+    Snapshot next = make(51);
+    next.frequency_hz = 152007500u;
+    set_live_snapshot(next);
+    host::now_ms += 1100;
+    update();
+    CHECK(content_shows("929.6125 MHz"));
+
+    // Switching back to LIVE restores the receiver's live frequency
+    CHECK(handle_touch(100, 683) == Action::none);
+    CHECK(content_shows("152.0075 MHz"));
+    leave();
+  }
+
   // SIGNAL non-blocking popups (Message Details + absorbed Activity) & header (i) 3-page info guide.
   {
     Settings settings{};

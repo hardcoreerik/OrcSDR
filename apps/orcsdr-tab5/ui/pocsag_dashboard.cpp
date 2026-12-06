@@ -377,17 +377,24 @@ uint32_t row_db_hash(const char* s) {
   return h;
 }
 
+void resolve_receiver_row_display(const Snapshot& snapshot, uint32_t* out_hz,
+                                  const char** out_label, bool* out_from_page);
+
 void draw_receiver_row() {
   compose(20, kRowY, 1240, kRowH, kBg, [&] {
     const Snapshot& snapshot = live_snapshot();
-    const uint32_t hz = snapshot.scanning ? snapshot.scan_frequency_hz
-                        : snapshot.frequency_hz ? snapshot.frequency_hz : g_settings.frequency_hz;
+    uint32_t hz = 0;
+    const char* label = nullptr;
+    bool from_page = false;
+    resolve_receiver_row_display(snapshot, &hz, &label, &from_page);
+    const uint32_t live_hz = snapshot.scanning ? snapshot.scan_frequency_hz
+                             : snapshot.frequency_hz ? snapshot.frequency_hz : g_settings.frequency_hz;
     g_row_hz = hz;
     g_row_scanning = snapshot.scanning;
     g_row_mode = snapshot.monitor_mode;
     g_row_wl_count = snapshot.watchlist_count;
     g_row_holding = snapshot.scan_holding;
-    g_row_db_hash = row_db_hash(snapshot.db_match);
+    g_row_db_hash = row_db_hash(label);
     card(20, kRowY, 1240, kRowH);
 
     char mode_lbl[16];
@@ -420,10 +427,10 @@ void draw_receiver_row() {
 
     char freq[24];
     snprintf(freq, sizeof(freq), "%.4f MHz", hz / 1000000.0);
-    text(freq, 170, kRowY + kRowH / 2, TFT_WHITE, 2, middle_left);
+    text(freq, 170, kRowY + kRowH / 2, (from_page && hz != live_hz) ? kCyan : TFT_WHITE, 2, middle_left);
 
-    if (!snapshot.scanning && snapshot.db_match[0]) {
-      preview(snapshot.db_match, 364, kRowY + kRowH / 2, 504, kGreen);
+    if (label && label[0]) {
+      preview(label, 364, kRowY + kRowH / 2, 504, kGreen);
     }
 
     const bool scanning = snapshot.scanning;
@@ -1912,6 +1919,47 @@ size_t collect_filtered_pages(size_t* out_indices, size_t max_out) {
   return n;
 }
 
+uint32_t selected_page_frequency_hz() {
+  if (g_view != View::pages) return 0;
+  size_t src_count = 0;
+  uint32_t rev = 0;
+  const DisplayMessage* src = pages_source(&src_count, &rev);
+  size_t filtered[kPageHistoryCapacity]{};
+  const size_t total = collect_filtered_pages(filtered, kPageHistoryCapacity);
+  if (total == 0) return 0;
+  const size_t sel = std::min(g_pages_selected, total - 1);
+  return src[filtered[sel]].frequency_hz;
+}
+
+const char* channel_label_for_freq(uint32_t hz) {
+  if (hz == 0 || !g_channel_store) return nullptr;
+  for (size_t i = 0; i < g_channel_store->count; ++i) {
+    const auto& row = g_channel_store->rows[i];
+    const uint32_t d = (row.freq_hz > hz) ? (row.freq_hz - hz) : (hz - row.freq_hz);
+    if (d <= 2500u && row.label[0] != '\0') return row.label;
+  }
+  return nullptr;
+}
+
+void resolve_receiver_row_display(const Snapshot& snapshot, uint32_t* out_hz,
+                                  const char** out_label, bool* out_from_page) {
+  const uint32_t live_hz = snapshot.scanning ? snapshot.scan_frequency_hz
+                           : snapshot.frequency_hz ? snapshot.frequency_hz : g_settings.frequency_hz;
+  const uint32_t page_hz = selected_page_frequency_hz();
+  if (page_hz != 0) {
+    *out_hz = page_hz;
+    *out_from_page = true;
+    const char* ch_lbl = channel_label_for_freq(page_hz);
+    if (ch_lbl) *out_label = ch_lbl;
+    else if (page_hz == live_hz && snapshot.db_match[0]) *out_label = snapshot.db_match;
+    else *out_label = nullptr;
+    return;
+  }
+  *out_hz = live_hz;
+  *out_from_page = false;
+  *out_label = (!snapshot.scanning && snapshot.db_match[0]) ? snapshot.db_match : nullptr;
+}
+
 void draw_pages_list() {
   static constexpr const char* kFilterLabels[kPagesFilterCount] = {"ALL", "PLAIN", "OPAQ", "FLEX", "POC", "NUM"};
   size_t src_count = 0;
@@ -2039,6 +2087,11 @@ void draw_pages_detail() {
     char value[64];
     snprintf(value, sizeof(value), "CAPCODE %lu", static_cast<unsigned long>(m.capcode));
     text(value, 800, 232, TFT_WHITE, 1, middle_left);
+    if (m.frequency_hz > 0) {
+      char fbuf[24];
+      snprintf(fbuf, sizeof(fbuf), "%.4f MHz", m.frequency_hz / 1000000.0);
+      text(fbuf, 1246, 232, kCyan, 1, middle_right);
+    }
 
     snprintf(value, sizeof(value), "%s %u bps / %s / F%u",
              m.is_flex ? "FLEX" : "POCSAG", m.baud, message_type_label(m.type), m.function);
@@ -3020,11 +3073,13 @@ void update() {
   draw_header_live_values();
   {
     const Snapshot& live = live_snapshot();
-    const uint32_t hz = live.scanning ? live.scan_frequency_hz
-                        : live.frequency_hz ? live.frequency_hz : g_settings.frequency_hz;
+    uint32_t hz = 0;
+    const char* label = nullptr;
+    bool from_page = false;
+    resolve_receiver_row_display(live, &hz, &label, &from_page);
     if (hz != g_row_hz || live.scanning != g_row_scanning ||
         live.monitor_mode != g_row_mode || live.watchlist_count != g_row_wl_count ||
-        live.scan_holding != g_row_holding || row_db_hash(live.db_match) != g_row_db_hash) {
+        live.scan_holding != g_row_holding || row_db_hash(label) != g_row_db_hash) {
       draw_receiver_row();
     }
   }
@@ -3483,6 +3538,7 @@ Action handle_touch(int32_t x, int32_t y) {
       g_pages_page = 0;
       g_pages_selected = 0;
       update_cards();
+      draw_receiver_row();
       return Action::none;
     }
     if (hit(x, y, kPagesSaveX, kPagesSaveY, kPagesSaveW, kPagesSaveH))
@@ -3498,6 +3554,7 @@ Action handle_touch(int32_t x, int32_t y) {
         g_pages_page = 0;
         g_pages_selected = 0;
         update_cards();
+        draw_receiver_row();
         return Action::clear_pages_requested;
       }
       g_clear_confirm_until_ms = now_ms + 3000u;
@@ -3509,6 +3566,7 @@ Action handle_touch(int32_t x, int32_t y) {
         --g_pages_page;
         g_pages_selected = g_pages_page * kPagesRowsPerPage;
         update_cards();
+        draw_receiver_row();
       }
       return Action::none;
     }
@@ -3520,6 +3578,7 @@ Action handle_touch(int32_t x, int32_t y) {
         ++g_pages_page;
         g_pages_selected = g_pages_page * kPagesRowsPerPage;
         update_cards();
+        draw_receiver_row();
       }
       return Action::none;
     }
@@ -3531,6 +3590,7 @@ Action handle_touch(int32_t x, int32_t y) {
           g_pages_page = 0;
           g_pages_selected = 0;
           update_cards();
+          draw_receiver_row();
         }
         return Action::none;
       }
@@ -3543,6 +3603,7 @@ Action handle_touch(int32_t x, int32_t y) {
       if (idx < total) {
         g_pages_selected = idx;
         update_cards();
+        draw_receiver_row();
       }
       return Action::none;
     }
