@@ -51,6 +51,7 @@ struct Hooks {
   bool (*hide_channel)(uint32_t freq_hz, bool hidden) = nullptr;
   bool (*set_channel_notes)(uint32_t freq_hz, const char* notes) = nullptr;
   bool (*open_channel_detail)(uint32_t freq_hz) = nullptr;
+  void (*print_appstats)() = nullptr;
 };
 
 // Page text as it appears between the quotes of an RTL_POCSAG_MESSAGE line: anything that is not printable ASCII, and

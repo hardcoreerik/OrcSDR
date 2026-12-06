@@ -480,10 +480,15 @@ int main() {
 
     orcsdr::pocsag::Message enc{}, plain{};
     CHECK(send_single_alpha("1`ZP3Jl;<8:S^NladQ4>61", &enc));
-    CHECK(enc.encrypted);
+    CHECK(!enc.encrypted);
+    CHECK(enc.app.transport == orcsdr::pager_app::TransportEncoding::armor64_0x30_lsb);
+    CHECK(enc.app.security == orcsdr::pager_app::SecurityClass::opaque_app_data);
+    CHECK(enc.app.decoded_bytes == 16);
+    CHECK(enc.app.aligned16);
     CHECK(enc.uncorrectable_words == 0);
     CHECK(send_single_alpha("Sys 38 Non Encrypted #147644", &plain));
     CHECK(!plain.encrypted);
+    CHECK(plain.app.security == orcsdr::pager_app::SecurityClass::plain_text);
     CHECK(plain.uncorrectable_words == 0);
   }
 
@@ -835,15 +840,19 @@ int main() {
     for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
     CHECK(cap.msgs.size() == 1);
     if (cap.msgs.size() == 1) {
-      CHECK(cap.msgs[0].encrypted);
+      CHECK(!cap.msgs[0].encrypted);
       char dec_out[orcsdr::pocsag::kMaxMessageChars]{};
       uint16_t dec_len = 0;
-      CHECK(ring.try_decrypt(cap.msgs[0].capcode, cap.msgs[0].text, cap.msgs[0].text_length,
-                             dec_out, sizeof(dec_out), &dec_len));
-      CHECK(std::strcmp(dec_out, secret_plain) == 0);
-      // Wrong capcode must not decrypt
-      CHECK(!ring.try_decrypt(123456u, cap.msgs[0].text, cap.msgs[0].text_length,
+      // KeyRing no longer silently falls back to MSB-first packing; explicit MSB unpack works.
+      CHECK(!ring.try_decrypt(cap.msgs[0].capcode, cap.msgs[0].text, cap.msgs[0].text_length,
                               dec_out, sizeof(dec_out), &dec_len));
+      uint8_t msb_bytes[64]{};
+      size_t msb_len = 0;
+      uint8_t msb_pad = 0;
+      CHECK(orcsdr::pager_app::unpack_armor64_0x30_msb(
+                cap.msgs[0].text, cap.msgs[0].text_length, msb_bytes, sizeof(msb_bytes),
+                &msb_len, &msb_pad) == orcsdr::pager_app::DecodeError::ok);
+      CHECK(msb_len == 48);
     }
 
     // LSB-first 6-bit '0'..'o' armor (matching real OTA paging): 64 bytes -> 86 chars (4 trailing 0 pad bits)
@@ -941,14 +950,197 @@ int main() {
       for (float s : lsamples) ldec.process_discriminator_sample(s, on_msg, &lcap);
       CHECK(lcap.msgs.size() == 1);
       if (lcap.msgs.size() == 1) {
-        CHECK(lcap.msgs[0].encrypted);
+        CHECK(!lcap.msgs[0].encrypted);
+        CHECK(lcap.msgs[0].app.transport == orcsdr::pager_app::TransportEncoding::armor64_0x30_lsb);
+        CHECK(lcap.msgs[0].app.security == orcsdr::pager_app::SecurityClass::opaque_app_data);
+        CHECK(lcap.msgs[0].app.decoded_bytes == l_total);
+        CHECK(lcap.msgs[0].app.aligned16);
         char ldec_out[orcsdr::pocsag::kMaxMessageChars]{};
         uint16_t ldec_len = 0;
-        CHECK(ring.try_decrypt(lcap.msgs[0].capcode, lcap.msgs[0].text, lcap.msgs[0].text_length,
-                               ldec_out, sizeof(ldec_out), &ldec_len));
+        CHECK(ring.try_decrypt_transport(
+                  lcap.msgs[0].capcode, lcap.msgs[0].app.transport,
+                  lcap.msgs[0].text, lcap.msgs[0].text_length,
+                  ldec_out, sizeof(ldec_out), &ldec_len));
         CHECK(std::strcmp(ldec_out, lsb_plain) == 0);
-        CHECK(!ring.try_decrypt(123456u, lcap.msgs[0].text, lcap.msgs[0].text_length,
-                                ldec_out, sizeof(ldec_out), &ldec_len));
+        CHECK(!ring.try_decrypt_transport(
+                  123456u, lcap.msgs[0].app.transport,
+                  lcap.msgs[0].text, lcap.msgs[0].text_length,
+                  ldec_out, sizeof(ldec_out), &ldec_len));
+      }
+    }
+  }
+
+  // 8. FLEX vtype=0 SECURE vector + multi-fragment armor64 + missing/dup/OOO fragments
+  {
+    auto append_alpha_frame = [&](std::vector<float>& samples, uint8_t vtype, uint32_t capcode,
+                                  uint8_t msg_n, uint8_t frag, uint8_t cont,
+                                  const char* txt, uint8_t rx_sig_override, bool use_override) {
+      const float amp = 0.6f;
+      push_2fsk_word_bits(samples, 0xAAAAAAAAULL, 32, 24, amp, false);
+      const uint64_t sync64 = (static_cast<uint64_t>(0x870Cu ^ 0xFFFFu) << 48) |
+                              (0x59395555ULL << 16) | 0x870Cu;
+      push_2fsk_word_bits(samples, sync64, 64, 24, amp, false);
+      push_2fsk_word_bits(samples, 0xA6C6ULL, 16, 24, amp, false);
+      push_2fsk_lsb(samples, orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((4u << 4) | (1u << 8))),
+                    32, 24, amp, false);
+      for (uint16_t i = 0; i < 40; ++i) {
+        const float sym = (i & 1u) ? amp : -amp;
+        for (uint16_t k = 0; k < 24; ++k) samples.push_back(sym);
+      }
+      const size_t tlen = std::strlen(txt);
+      uint32_t sig_sum = 0;
+      for (size_t i = 0; i < tlen; ++i) sig_sum += static_cast<uint8_t>(txt[i]);
+      uint32_t body[32]{};
+      uint8_t bw = 0;
+      size_t idx = 0;
+      if (frag == 3u) {
+        const uint8_t sig7 = use_override ? rx_sig_override : static_cast<uint8_t>((~sig_sum) & 0x7Fu);
+        const uint8_t c0 = (idx < tlen) ? static_cast<uint8_t>(txt[idx++]) : 0x03u;
+        const uint8_t c1 = (idx < tlen) ? static_cast<uint8_t>(txt[idx++]) : 0x03u;
+        body[bw++] = sig7 | (static_cast<uint32_t>(c0 & 0x7Fu) << 7) | (static_cast<uint32_t>(c1 & 0x7Fu) << 14);
+      }
+      while (idx < tlen || (idx == tlen && bw == 0)) {
+        uint32_t d = 0;
+        for (int c = 0; c < 3; ++c) {
+          uint8_t ch = 0x03u;
+          if (idx < tlen) ch = static_cast<uint8_t>(txt[idx++]);
+          else if (idx == tlen) { ch = 0x03u; ++idx; }
+          else ch = 0x00u;
+          d |= (static_cast<uint32_t>(ch & 0x7Fu) << (c * 7));
+        }
+        body[bw++] = d;
+      }
+      if (idx == tlen) {
+        body[bw++] = 0x03u;
+      }
+      uint32_t w[88]{};
+      w[0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (2u << 10)));
+      w[1] = orcsdr::flex::FlexDecoder::encode_codeword(capcode + 0x8000u);
+      w[2] = orcsdr::flex::FlexDecoder::encode_codeword(
+          with_checksum((static_cast<uint32_t>(vtype) << 4) | (3u << 7) | (static_cast<uint32_t>(bw + 1u) << 14)));
+      const uint32_t hdr_u = (static_cast<uint32_t>(cont & 1u) << 10) |
+                             (static_cast<uint32_t>(frag & 3u) << 11) |
+                             (static_cast<uint32_t>(msg_n & 0x3Fu) << 13);
+      uint32_t ks = (hdr_u & 0xFFu) + ((hdr_u >> 8) & 0xFFu) + ((hdr_u >> 16) & 0x1Fu);
+      for (uint8_t k = 0; k < bw; ++k) {
+        ks += (body[k] & 0xFFu) + ((body[k] >> 8) & 0xFFu) + ((body[k] >> 16) & 0x1Fu);
+        w[4 + k] = orcsdr::flex::FlexDecoder::encode_codeword(body[k]);
+      }
+      w[3] = orcsdr::flex::FlexDecoder::encode_codeword(hdr_u | ((~ks) & 0x3FFu));
+      for (int i = 4 + bw; i < 88; ++i) w[i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+      for (int blk = 0; blk < 11; ++blk) {
+        for (int bit_k = 0; bit_k < 256; ++bit_k) {
+          const int wi = blk * 8 + (bit_k & 7);
+          const int bi = bit_k >> 3;
+          const float sym = ((w[wi] >> bi) & 1u) ? amp : -amp;
+          for (uint16_t k = 0; k < 24; ++k) samples.push_back(sym);
+        }
+      }
+      for (int i = 0; i < 400; ++i) samples.push_back(0.0f);
+    };
+
+    // 8a. FLEX vtype=0 SECURE vector
+    {
+      std::vector<float> samples;
+      append_alpha_frame(samples, 0, 555001u, 1, 3, 0, "SECURE VECTOR BODY", 0, false);
+      orcsdr::pocsag::Decoder dec;
+      Capture cap;
+      for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+      CHECK(cap.msgs.size() == 1);
+      if (cap.msgs.size() == 1) {
+        CHECK(cap.msgs[0].vector_type == orcsdr::pager_app::VectorType::flex_secure);
+        CHECK(cap.msgs[0].app.security == orcsdr::pager_app::SecurityClass::secure_vector);
+        CHECK(cap.msgs[0].encrypted);
+      }
+    }
+
+    // Build a 32-byte synthetic payload -> 43-char armor64_0x30_lsb string
+    uint8_t raw32[32]{};
+    for (size_t i = 0; i < 32; ++i) raw32[i] = static_cast<uint8_t>((i * 37u + 19u) & 0xFFu);
+    char arm43[64]{};
+    const size_t arm43_len = orcsdr::pager_app::encode_armor64_0x30_lsb(raw32, 32, arm43, sizeof(arm43));
+    CHECK(arm43_len == 43);
+    char p1[20]{}, p2[20]{}, p3[20]{};
+    std::memcpy(p1, arm43, 15);
+    std::memcpy(p2, arm43 + 15, 15);
+    std::memcpy(p3, arm43 + 30, 13);
+    uint32_t full_sig_sum = 0;
+    for (size_t i = 0; i < arm43_len; ++i) full_sig_sum += static_cast<uint8_t>(arm43[i]);
+    const uint8_t full_sig = static_cast<uint8_t>((~full_sig_sum) & 0x7Fu);
+
+    // 8b. Multi-fragment in-order reassembly of armor64_0x30_lsb
+    {
+      std::vector<float> samples;
+      append_alpha_frame(samples, 5, 555002u, 2, 3, 1, p1, full_sig, true);
+      append_alpha_frame(samples, 5, 555002u, 2, 0, 1, p2, 0, false);
+      append_alpha_frame(samples, 5, 555002u, 2, 1, 0, p3, 0, false);
+      orcsdr::pocsag::Decoder dec;
+      Capture cap;
+      for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+      CHECK(cap.msgs.size() == 1);
+      if (cap.msgs.size() == 1) {
+        CHECK(!cap.msgs[0].frag_gap);
+        CHECK(!cap.msgs[0].incomplete);
+        CHECK(std::strcmp(cap.msgs[0].text, arm43) == 0);
+        CHECK(cap.msgs[0].app.transport == orcsdr::pager_app::TransportEncoding::armor64_0x30_lsb);
+        CHECK(cap.msgs[0].app.padding_valid);
+        CHECK(cap.msgs[0].app.decoded_bytes == 32);
+        CHECK(cap.msgs[0].app.aligned16);
+      }
+    }
+
+    // 8c. Missing fragment (frag 0 & 1 skipped -> 3 -> 2) => immediate frag_gap, NO "...", malformed
+    {
+      std::vector<float> samples;
+      append_alpha_frame(samples, 5, 555003u, 3, 3, 1, p1, full_sig, true);
+      append_alpha_frame(samples, 5, 555003u, 3, 2, 0, p3, 0, false);
+      orcsdr::pocsag::Decoder dec;
+      Capture cap;
+      for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+      CHECK(cap.msgs.size() == 1);
+      if (cap.msgs.size() == 1) {
+        CHECK(cap.msgs[0].frag_gap);
+        CHECK(std::strstr(cap.msgs[0].text, "...") == nullptr);
+        CHECK(cap.msgs[0].app.format == orcsdr::pager_app::PayloadFormat::malformed);
+      }
+    }
+
+    // 8d. Duplicate fragment (frag 0 sent twice) => deduplicated, payload intact
+    {
+      std::vector<float> samples;
+      append_alpha_frame(samples, 5, 555004u, 4, 3, 1, p1, full_sig, true);
+      append_alpha_frame(samples, 5, 555004u, 4, 0, 1, p2, 0, false);
+      append_alpha_frame(samples, 5, 555004u, 4, 0, 1, p2, 0, false);
+      append_alpha_frame(samples, 5, 555004u, 4, 1, 0, p3, 0, false);
+      orcsdr::pocsag::Decoder dec;
+      Capture cap;
+      for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+      CHECK(cap.msgs.size() == 1);
+      if (cap.msgs.size() == 1) {
+        CHECK(cap.msgs[0].duplicate_frags == 1);
+        CHECK(!cap.msgs[0].frag_gap);
+        CHECK(std::strcmp(cap.msgs[0].text, arm43) == 0);
+        CHECK(cap.msgs[0].app.padding_valid);
+        CHECK(cap.msgs[0].app.decoded_bytes == 32);
+      }
+    }
+
+    // 8e. Out-of-order adjacent continuation (3 -> 1 -> 0) => reordered cleanly
+    {
+      std::vector<float> samples;
+      append_alpha_frame(samples, 5, 555005u, 5, 3, 1, p1, full_sig, true);
+      append_alpha_frame(samples, 5, 555005u, 5, 1, 0, p3, 0, false);
+      append_alpha_frame(samples, 5, 555005u, 5, 0, 1, p2, 0, false);
+      orcsdr::pocsag::Decoder dec;
+      Capture cap;
+      for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+      CHECK(cap.msgs.size() == 1);
+      if (cap.msgs.size() == 1) {
+        CHECK(!cap.msgs[0].frag_gap);
+        CHECK(!cap.msgs[0].incomplete);
+        CHECK(std::strcmp(cap.msgs[0].text, arm43) == 0);
+        CHECK(cap.msgs[0].app.padding_valid);
+        CHECK(cap.msgs[0].app.decoded_bytes == 32);
       }
     }
   }

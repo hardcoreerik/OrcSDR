@@ -49,6 +49,12 @@ class FlexDecoder {
   struct FragSlot {
     bool active = false;
     bool is_hex = false;
+    bool is_secure = false;
+    bool frag_gap = false;
+    bool has_ooo = false;
+    uint8_t dup_count = 0;
+    uint8_t last_frag = 0xFF;
+    uint32_t last_frag_hash = 0;
     uint32_t capcode = 0;
     uint8_t msg_n = 0;
     uint8_t expected_f = 0;
@@ -62,6 +68,16 @@ class FlexDecoder {
     bool truncated = false;
     char text[kFragTextCap]{};
     uint16_t text_len = 0;
+    // Single-slot reorder buffer for adjacent out-of-order continuations.
+    uint8_t ooo_frag = 0;
+    uint8_t ooo_cont = 0;
+    uint16_t ooo_len = 0;
+    uint32_t ooo_sig_sum = 0;
+    uint16_t ooo_corr_bits = 0;
+    uint16_t ooo_bad_words = 0;
+    bool ooo_trunc = false;
+    uint32_t ooo_hash = 0;
+    char ooo_text[kFragTextCap]{};
   };
 
   struct GroupSlot {

@@ -306,6 +306,7 @@ idf_component_register(
         "../ui/radio_ui_service.cpp"
         "../core/rf_database.cpp"
         "../core/pocsag_verifier.cpp"
+        "../core/pager_app_layer.cpp"
         "../core/rf_autopop.cpp"
         "../ui/rf_analysis.cpp"
         "../ui/rf_lab.cpp"

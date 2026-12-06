@@ -517,6 +517,18 @@ void Decoder::finalize_message(MessageCallback callback, void* ctx) {
     if (msg.text[i] == 0) msg.text[i] = ' ';   // the text is a C string; the raw words keep the original
   msg.text[length] = 0;
 
+  switch (msg.type) {
+    case MessageType::alpha: msg.vector_type = pager_app::VectorType::pocsag_alpha; break;
+    case MessageType::numeric: msg.vector_type = pager_app::VectorType::pocsag_numeric; break;
+    case MessageType::tone_only: msg.vector_type = pager_app::VectorType::pocsag_tone; break;
+    default: msg.vector_type = pager_app::VectorType::unknown; break;
+  }
+  msg.app = pager_app::classify_and_decode(
+      msg.vector_type, msg.text, msg.text_length, msg.incomplete, false);
+  msg.encrypted = (msg.app.security == pager_app::SecurityClass::secure_vector ||
+                   msg.app.security == pager_app::SecurityClass::encrypted_documented);
+  msg.decrypted = false;
+
   ++stats_.messages_decoded;
   if (msg.truncated) ++stats_.messages_truncated;
   if (msg.incomplete) ++stats_.messages_incomplete;

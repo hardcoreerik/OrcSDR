@@ -6,8 +6,8 @@ cd "$repo_root"
 build_dir="$(mktemp -d)"
 trap 'rm -rf "$build_dir"' EXIT
 
-sources=(tests/flex_decoder_tests.cpp apps/orcsdr-tab5/ui/flex_decoder_core.cpp apps/orcsdr-tab5/ui/pocsag_decoder_core.cpp)
-common=(-std=c++17 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections -Iapps/orcsdr-tab5/ui -Itests)
+sources=(tests/flex_decoder_tests.cpp apps/orcsdr-tab5/ui/flex_decoder_core.cpp apps/orcsdr-tab5/ui/pocsag_decoder_core.cpp apps/orcsdr-tab5/core/pager_app_layer.cpp)
+common=(-std=c++17 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections -Iapps/orcsdr-tab5/ui -Iapps/orcsdr-tab5/core -Itests)
 
 g++ "${common[@]}" -O2 "${sources[@]}" -Wl,--gc-sections -lm -o "$build_dir/flex_decoder_tests"
 "$build_dir/flex_decoder_tests"

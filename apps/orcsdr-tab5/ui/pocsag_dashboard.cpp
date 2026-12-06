@@ -268,10 +268,38 @@ const char* message_type_label(MessageType type) {
 // the full, certain message the transmitter sent is named, worst first.
 const char* message_quality(const DisplayMessage& m, uint16_t* color) {
   if (m.uncorrectable_words) { *color = kRed; return "UNCORRECTABLE"; }
+  if (m.frag_gap) { *color = kRed; return "FRAG GAP"; }
   if (m.incomplete) { *color = kRed; return "INCOMPLETE"; }
   if (m.truncated) { *color = kYellow; return "TRUNCATED"; }
-  if (m.decrypted) { *color = kCyan; return "DECRYPTED"; }
-  if (m.encrypted) { *color = kPurple; return "ENCRYPTED"; }
+  if (m.app.security == pager_app::SecurityClass::decrypted_user_key || m.decrypted) {
+    *color = kCyan;
+    return "DECRYPTED";
+  }
+  if (m.app.security == pager_app::SecurityClass::decrypt_failed) {
+    *color = kRed;
+    return "DEC FAIL";
+  }
+  if (m.app.security == pager_app::SecurityClass::encrypted_documented) {
+    *color = kPurple;
+    return "ENCRYPTED";
+  }
+  if (m.app.security == pager_app::SecurityClass::key_unavailable) {
+    *color = kPurple;
+    return "NO KEY";
+  }
+  if (m.app.security == pager_app::SecurityClass::secure_vector) {
+    *color = kPurple;
+    return "SECURE VEC";
+  }
+  if (m.app.security == pager_app::SecurityClass::opaque_app_data) {
+    *color = kYellow;
+    return pager_app::security_class_badge(m.app.security, m.app.transport);
+  }
+  if (m.app.security == pager_app::SecurityClass::encoded_app_data) {
+    *color = kCyan;
+    return (m.is_flex && m.type == MessageType::raw) ? "HEX / BINARY" : "APP DATA";
+  }
+  if (m.encrypted) { *color = kPurple; return "SECURE VEC"; }
   if (m.is_flex && m.type == MessageType::raw) { *color = kCyan; return "HEX / BINARY"; }
   if (m.type == MessageType::raw) { *color = kYellow; return "FORMAT UNKNOWN"; }
   if (m.format_inferred) { *color = kYellow; return "FORMAT GUESSED"; }
@@ -933,7 +961,12 @@ uint32_t message_key(const DisplayMessage& m) {
   h = mix(h, m.text_length);
   h = mix(h, (m.function) | (static_cast<uint32_t>(m.type) << 4) | (m.truncated ? 0x100u : 0) |
                  (m.incomplete ? 0x200u : 0) | (m.format_inferred ? 0x400u : 0) |
-                 (m.encrypted ? 0x800u : 0) | (m.decrypted ? 0x1000u : 0));
+                 (m.encrypted ? 0x800u : 0) | (m.decrypted ? 0x1000u : 0) |
+                 (m.frag_gap ? 0x2000u : 0));
+  h = mix(h, static_cast<uint32_t>(m.vector_type) |
+                 (static_cast<uint32_t>(m.app.transport) << 8) |
+                 (static_cast<uint32_t>(m.app.security) << 16) |
+                 (static_cast<uint32_t>(m.app.format) << 24));
   h = mix(h, (static_cast<uint32_t>(m.corrected_bits) << 16) | m.uncorrectable_words);
   return h;
 }
@@ -1409,10 +1442,17 @@ void draw_message_popup() {
              quality, m.corrected_bits, m.uncorrectable_words);
     text(qline, kMsgPopX + 20, kMsgPopY + 78, quality_color, 1, middle_left);
 
-    if (m.decrypted) {
-      text("Decrypted via SD key", kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kCyan, 1, middle_right);
-    } else if (m.encrypted && m.uncorrectable_words == 0) {
-      text("Sender-encrypted (RF clean)", kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kMuted, 1, middle_right);
+    if (m.app.security == pager_app::SecurityClass::decrypted_user_key || m.decrypted) {
+      text("Decrypted (user key, mech unverified)", kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kCyan, 1, middle_right);
+    } else if (m.app.transport == pager_app::TransportEncoding::armor64_0x30_lsb) {
+      char app_info[64];
+      snprintf(app_info, sizeof(app_info), "ARMOR64-LSB %uB%s",
+               static_cast<unsigned>(m.app.decoded_bytes),
+               m.app.aligned16 ? " (16B)" : "");
+      text(app_info, kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kYellow, 1, middle_right);
+    } else if (m.app.security != pager_app::SecurityClass::plain_text) {
+      text(pager_app::security_class_detail(m.app.security),
+           kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kMuted, 1, middle_right);
     }
 
     ink.drawFastHLine(kMsgPopX + 16, kMsgPopY + 94, kMsgPopW - 32, kBorder);
@@ -1851,8 +1891,8 @@ const DisplayMessage* pages_source(size_t* out_count, uint32_t* out_rev) {
 
 bool page_matches_filter(const DisplayMessage& m, uint8_t filter) {
   switch (filter) {
-    case 1: return !m.encrypted && m.text_length > 0;
-    case 2: return m.encrypted;
+    case 1: return !pager_app::is_security_flagged(m.app.security) && m.text_length > 0;
+    case 2: return pager_app::is_security_flagged(m.app.security);
     case 3: return m.is_flex;
     case 4: return !m.is_flex;
     case 5: return m.type == MessageType::numeric;
@@ -1873,7 +1913,7 @@ size_t collect_filtered_pages(size_t* out_indices, size_t max_out) {
 }
 
 void draw_pages_list() {
-  static constexpr const char* kFilterLabels[kPagesFilterCount] = {"ALL", "PLAIN", "ENCR", "FLEX", "POC", "NUM"};
+  static constexpr const char* kFilterLabels[kPagesFilterCount] = {"ALL", "PLAIN", "OPAQ", "FLEX", "POC", "NUM"};
   size_t src_count = 0;
   uint32_t rev = 0;
   const DisplayMessage* src = pages_source(&src_count, &rev);
@@ -2008,10 +2048,18 @@ void draw_pages_detail() {
     const char* quality = message_quality(m, &quality_color);
     snprintf(value, sizeof(value), "%s / fixed %u / bad %u", quality, m.corrected_bits, m.uncorrectable_words);
     text(value, 800, 304, quality_color, 1, middle_left);
-    if (m.decrypted) {
-      text("Decrypted via SD key", 800, 328, kCyan, 1, middle_left);
-    } else if (m.encrypted && m.uncorrectable_words == 0) {
-      text("Sender-encrypted (RF clean)", 800, 328, kMuted, 1, middle_left);
+    if (m.app.security == pager_app::SecurityClass::decrypted_user_key || m.decrypted) {
+      text("Decrypted (user key, mech unverified)", 800, 328, kCyan, 1, middle_left);
+    } else if (m.app.transport == pager_app::TransportEncoding::armor64_0x30_lsb) {
+      char app_info[64];
+      snprintf(app_info, sizeof(app_info), "%s / %s / %uB%s",
+               pager_app::vector_type_name(m.vector_type),
+               pager_app::transport_name(m.app.transport),
+               static_cast<unsigned>(m.app.decoded_bytes),
+               m.app.aligned16 ? " (16B)" : "");
+      text(app_info, 800, 328, kYellow, 1, middle_left);
+    } else if (m.app.security != pager_app::SecurityClass::plain_text) {
+      text(pager_app::security_class_detail(m.app.security), 800, 328, kMuted, 1, middle_left);
     }
 
     text("MESSAGE TEXT", 800, 356, kCyan, 1, middle_left);
@@ -2275,7 +2323,7 @@ size_t collect_visible_channels(size_t* out_indices, size_t cap,
 const char* chan_badge_text(uint8_t badge) {
   switch (badge) {
     case 4: return "MIXED";
-    case 3: return "ENCRYPTED";
+    case 3: return "OPAQUE";
     case 2: return "PLAIN";
     case 1: return "RF ONLY";
     default: return "QUIET";
@@ -2586,14 +2634,14 @@ void draw_channels_row(const Snapshot& snapshot, int r, const size_t* visible, s
     uint16_t acol = kMuted;
     const uint32_t total_msgs = row.plain_messages + row.encrypted_messages;
     if (row.plain_messages > 0 && row.encrypted_messages > 0) {
-      snprintf(activity, sizeof(activity), "%luP / %luE msgs",
+      snprintf(activity, sizeof(activity), "%luP / %luO msgs",
                static_cast<unsigned long>(row.plain_messages),
                static_cast<unsigned long>(row.encrypted_messages));
       acol = kYellow;
     } else if (total_msgs > 0 || row.messages > 0) {
       const uint32_t mcnt = total_msgs > 0 ? total_msgs : row.messages;
       snprintf(activity, sizeof(activity), "%lu msgs", static_cast<unsigned long>(mcnt));
-      acol = (badge_val == 3) ? kPurple : kGreen;
+      acol = (badge_val == 3) ? kYellow : kGreen;
     } else if (row.valid > 0) {
       snprintf(activity, sizeof(activity), "%lu valid", static_cast<unsigned long>(row.valid));
       acol = kCyan;

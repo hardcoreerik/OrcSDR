@@ -498,7 +498,20 @@ int main() {
       hist[i].is_flex = (i % 2 == 0);
       hist[i].baud = hist[i].is_flex ? 3200 : 1200;
       hist[i].type = MessageType::alpha;
-      hist[i].encrypted = (i % 3 == 0);
+      hist[i].vector_type = orcsdr::pager_app::VectorType::flex_alpha;
+      if (i % 3 == 0) {
+        hist[i].app.transport = orcsdr::pager_app::TransportEncoding::armor64_0x30_lsb;
+        hist[i].app.protocol = orcsdr::pager_app::AppProtocol::unknown_opaque;
+        hist[i].app.format = orcsdr::pager_app::PayloadFormat::binary_block16;
+        hist[i].app.security = orcsdr::pager_app::SecurityClass::opaque_app_data;
+        hist[i].app.decoded_bytes = 64;
+        hist[i].app.aligned16 = true;
+      } else {
+        hist[i].app.transport = orcsdr::pager_app::TransportEncoding::text_ascii7;
+        hist[i].app.protocol = orcsdr::pager_app::AppProtocol::plain_text;
+        hist[i].app.format = orcsdr::pager_app::PayloadFormat::readable_text;
+        hist[i].app.security = orcsdr::pager_app::SecurityClass::plain_text;
+      }
       std::snprintf(hist[i].text, sizeof(hist[i].text), "HIST %zu", i);
       hist[i].text_length = static_cast<uint16_t>(std::strlen(hist[i].text));
     }
@@ -506,7 +519,7 @@ int main() {
     (void)handle_touch((1 * 1280) / 5 + 100, 683);
     CHECK(content_shows("ALL PAGES (15)"));
     CHECK(content_shows("HIST 0"));
-    CHECK(content_shows("Sender-encrypted (RF clean)"));
+    CHECK(content_shows("ARMOR64-LSB / 64B (16B)"));
     // Large NEXT > button (x=614..744, y=578..620) moves to page 2 (row 9)
     (void)handle_touch(670, 599);
     CHECK(content_shows("HIST 9"));

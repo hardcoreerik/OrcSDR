@@ -1,0 +1,229 @@
+#include "pager_app_layer.hpp"
+#include "pocsag_keys.hpp"
+
+#include <cstdio>
+#include <cstring>
+
+namespace {
+
+int g_failures = 0;
+
+#define CHECK(cond)                                                                           \
+  do {                                                                                        \
+    if (!(cond)) {                                                                            \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                    \
+      ++g_failures;                                                                           \
+    }                                                                                         \
+  } while (false)
+
+using namespace orcsdr::pager_app;
+
+void test_readable_flex_alpha() {
+  const char* msg = "CODE BLUE ROOM 412 STAT";
+  const AppResult r = classify_and_decode(VectorType::flex_alpha, msg, std::strlen(msg), false, false);
+  CHECK(r.transport == TransportEncoding::text_ascii7);
+  CHECK(r.protocol == AppProtocol::plain_text);
+  CHECK(r.format == PayloadFormat::readable_text);
+  CHECK(r.security == SecurityClass::plain_text);
+  CHECK(r.error == DecodeError::ok);
+}
+
+void test_all_64_alphabet_values_and_bounds() {
+  CHECK(std::strlen(kArmor0x30Alphabet) == 64);
+  for (int i = 0; i < 64; ++i) {
+    CHECK(static_cast<unsigned char>(kArmor0x30Alphabet[i]) == static_cast<unsigned char>(0x30 + i));
+    CHECK(is_armor0x30_char(kArmor0x30Alphabet[i]));
+  }
+  CHECK(!is_armor0x30_char(0x2F));  // '/'
+  CHECK(!is_armor0x30_char(0x70));  // 'p'
+
+  // Construct 48 bytes (64 six-bit symbols) whose 6-bit LSB slices hit every value 0..63.
+  uint8_t raw[48]{};
+  char encoded[65]{};
+  // Use kArmor0x30Alphabet directly as 64 chars -> unpacks to 48 bytes -> re-encodes identically!
+  uint8_t unpacked[48]{};
+  size_t out_len = 0;
+  uint8_t pad = 99;
+  CHECK(unpack_armor64_0x30_lsb(kArmor0x30Alphabet, 64, unpacked, sizeof(unpacked), &out_len, &pad) ==
+        DecodeError::ok);
+  CHECK(out_len == 48);
+  CHECK(pad == 0);
+  CHECK(encode_armor64_0x30_lsb(unpacked, out_len, encoded, sizeof(encoded)) == 64);
+  CHECK(std::memcmp(encoded, kArmor0x30Alphabet, 64) == 0);
+
+  // Out-of-alphabet characters rejected
+  char bad[17] = "0123456789ABCDEF";
+  bad[4] = 'p';
+  CHECK(unpack_armor64_0x30_lsb(bad, 16, raw, sizeof(raw), &out_len, &pad) == DecodeError::invalid_char);
+  bad[4] = '/';
+  CHECK(unpack_armor64_0x30_lsb(bad, 16, raw, sizeof(raw), &out_len, &pad) == DecodeError::invalid_char);
+}
+
+void test_lsb_vs_msb_discrimination() {
+  uint8_t src[64]{};
+  for (size_t i = 0; i < sizeof(src); ++i) src[i] = static_cast<uint8_t>((i * 53u + 11u) & 0xFFu);
+
+  char arm_lsb[128]{};
+  const size_t n = encode_armor64_0x30_lsb(src, sizeof(src), arm_lsb, sizeof(arm_lsb));
+  CHECK(n == 86);  // 86 * 6 = 516 bits = 64 bytes + 4 zero pad bits
+
+  uint8_t dec_lsb[64]{};
+  uint8_t dec_msb[64]{};
+  size_t len_lsb = 0, len_msb = 0;
+  uint8_t pad_lsb = 99, pad_msb = 99;
+  CHECK(unpack_armor64_0x30_lsb(arm_lsb, n, dec_lsb, sizeof(dec_lsb), &len_lsb, &pad_lsb) ==
+        DecodeError::ok);
+  CHECK(len_lsb == 64 && pad_lsb == 4);
+  CHECK(std::memcmp(dec_lsb, src, 64) == 0);
+
+  // App-layer classifier must classify this as opaque_app_data, NEVER encrypted_documented.
+  uint8_t app_out[64]{};
+  const AppResult ar = classify_and_decode(VectorType::flex_alpha, arm_lsb, n, false, false,
+                                           app_out, sizeof(app_out));
+  CHECK(ar.transport == TransportEncoding::armor64_0x30_lsb);
+  CHECK(ar.protocol == AppProtocol::unknown_opaque);
+  CHECK(ar.format == PayloadFormat::binary_block16);
+  CHECK(ar.security == SecurityClass::opaque_app_data);
+  CHECK(ar.padding_valid);
+  CHECK(ar.aligned16);
+  CHECK(ar.decoded_bytes == 64);
+  CHECK(std::memcmp(app_out, src, 64) == 0);
+
+  // Construct an MSB-packed string with non-zero LSB trailing pad bits:
+  // Take 16 bytes with low bits set in the last byte so LSB trailing 4 bits != 0,
+  // while MSB trailing 4 bits == 0.
+  uint8_t msb_src[16]{};
+  for (size_t i = 0; i < 15; ++i) msb_src[i] = static_cast<uint8_t>(0xA0u + i);
+  msb_src[15] = 0xFFu;  // MSB last 6-bit symbol = 0b11_0000 -> low 4 bits are 0; LSB has upper bits 0b1111 != 0
+  char arm_msb[32]{};
+  CHECK(encode_armor64_0x30_msb(msb_src, 16, arm_msb, sizeof(arm_msb)) == 22);
+  CHECK(unpack_armor64_0x30_msb(arm_msb, 22, dec_msb, sizeof(dec_msb), &len_msb, &pad_msb) ==
+        DecodeError::ok);
+  CHECK(len_msb == 16 && std::memcmp(dec_msb, msb_src, 16) == 0);
+  // LSB unpacker must reject non-zero trailing pad bits on arm_msb:
+  CHECK(unpack_armor64_0x30_lsb(arm_msb, 22, dec_lsb, sizeof(dec_lsb), &len_lsb, &pad_lsb) ==
+        DecodeError::invalid_padding);
+}
+
+void test_padding_and_alignment() {
+  uint8_t buf[64]{};
+  size_t out_len = 0;
+  uint8_t pad = 0;
+
+  // len % 4 == 1 (e.g., 17 chars) -> invalid_padding
+  CHECK(unpack_armor64_0x30_lsb("0123456789ABCDEF0", 17, buf, sizeof(buf), &out_len, &pad) ==
+        DecodeError::invalid_padding);
+
+  // Unaligned byte lengths: 15 B (20 chars, 0 pad), 17 B (23 chars, 2 pad), 24 B (32 chars, 0 pad), 33 B (44 chars, 0 pad)
+  const size_t unaligned_sizes[] = {15, 17, 24, 33};
+  for (size_t sz : unaligned_sizes) {
+    uint8_t raw[40]{};
+    for (size_t i = 0; i < sz; ++i) raw[i] = static_cast<uint8_t>((i * 29u + 7u) & 0xFFu);
+    char arm[80]{};
+    const size_t alen = encode_armor64_0x30_lsb(raw, sz, arm, sizeof(arm));
+    const AppResult r = classify_and_decode(VectorType::flex_alpha, arm, alen, false, false,
+                                            buf, sizeof(buf));
+    CHECK(r.transport == TransportEncoding::armor64_0x30_lsb);
+    CHECK(r.format == PayloadFormat::binary_unaligned);
+    CHECK(!r.aligned16);
+    CHECK(r.padding_valid);
+    CHECK(r.decoded_bytes == sz);
+    CHECK(r.security == SecurityClass::opaque_app_data);
+    CHECK(std::memcmp(buf, raw, sz) == 0);
+  }
+}
+
+void test_malformed_and_unknown() {
+  // Incomplete or frag_gap refuses armor decoding
+  uint8_t raw[32]{};
+  for (size_t i = 0; i < 32; ++i) raw[i] = static_cast<uint8_t>(i * 19u + 5u);
+  char arm[64]{};
+  const size_t alen = encode_armor64_0x30_lsb(raw, 32, arm, sizeof(arm));
+
+  const AppResult r_inc = classify_and_decode(VectorType::flex_alpha, arm, alen, true, false);
+  CHECK(r_inc.format == PayloadFormat::malformed);
+  CHECK(r_inc.error == DecodeError::incomplete_fragments);
+
+  const AppResult r_gap = classify_and_decode(VectorType::flex_alpha, arm, alen, false, true);
+  CHECK(r_gap.format == PayloadFormat::malformed);
+  CHECK(r_gap.error == DecodeError::fragment_gap);
+
+  // Unknown non-printable payload -> opaque_app_data + malformed
+  const char non_print[4] = {0x01, 0x02, 0x7F, 0x1B};
+  const AppResult r_unk = classify_and_decode(VectorType::flex_alpha, non_print, 4, false, false);
+  CHECK(r_unk.security == SecurityClass::opaque_app_data);
+  CHECK(r_unk.format == PayloadFormat::malformed);
+
+  // POCSAG alpha path shares app layer cleanly
+  const AppResult r_poc = classify_and_decode(VectorType::pocsag_alpha, arm, alen, false, false);
+  CHECK(r_poc.transport == TransportEncoding::armor64_0x30_lsb);
+  CHECK(r_poc.security == SecurityClass::opaque_app_data);
+  CHECK(r_poc.decoded_bytes == 32);
+}
+
+void test_keyring_ecb_and_nist_kat() {
+  // NIST FIPS-197 Appendix B AES-128 KAT
+  const uint8_t key[16] = {0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6,
+                           0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c};
+  const uint8_t pt[16] = {0x32, 0x43, 0xf6, 0xa8, 0x88, 0x5a, 0x30, 0x8d,
+                          0x31, 0x31, 0x98, 0xa2, 0xe0, 0x37, 0x07, 0x34};
+  const uint8_t expected_ct[16] = {0x39, 0x25, 0x84, 0x1d, 0x02, 0xdc, 0x09, 0xfb,
+                                   0xdc, 0x11, 0x85, 0x97, 0x19, 0x6a, 0x0b, 0x32};
+  uint8_t ct[16]{}, dec[16]{};
+  orcsdr::pocsag_keys::aes_encrypt_block(key, 16, pt, ct);
+  CHECK(std::memcmp(ct, expected_ct, 16) == 0);
+  orcsdr::pocsag_keys::aes_decrypt_block(key, 16, ct, dec);
+  CHECK(std::memcmp(dec, pt, 16) == 0);
+
+  // Synthetic armor64_0x30_lsb + AES-128-ECB fixture
+  const char* cfg = "424242,aes128,ecb,2b7e151628aed2a6abf7158809cf4f3c\n";
+  orcsdr::pocsag_keys::KeyRing ring;
+  CHECK(ring.load_from_text(cfg, std::strlen(cfg)) == 1);
+
+  const char* msg_plain = "SYNTHETIC ECB TEST PAYLOAD 01";  // 29 bytes + 3 PKCS7 pad = 32 bytes
+  uint8_t padded[32]{};
+  const size_t plen = std::strlen(msg_plain);
+  std::memcpy(padded, msg_plain, plen);
+  const uint8_t pval = static_cast<uint8_t>(32u - plen);
+  for (size_t i = plen; i < 32; ++i) padded[i] = pval;
+  uint8_t ecb_ct[32]{};
+  orcsdr::pocsag_keys::aes_encrypt_block(key, 16, padded, ecb_ct);
+  orcsdr::pocsag_keys::aes_encrypt_block(key, 16, padded + 16, ecb_ct + 16);
+
+  char arm[64]{};
+  const size_t arm_len = encode_armor64_0x30_lsb(ecb_ct, 32, arm, sizeof(arm));
+  CHECK(arm_len == 43);
+
+  char out_txt[128]{};
+  uint16_t out_len = 0;
+  CHECK(ring.try_decrypt_transport(424242u, TransportEncoding::armor64_0x30_lsb,
+                                   arm, static_cast<uint16_t>(arm_len),
+                                   out_txt, sizeof(out_txt), &out_len));
+  CHECK(std::strcmp(out_txt, msg_plain) == 0);
+
+  // Wrong capcode fails cleanly
+  CHECK(!ring.try_decrypt_transport(999999u, TransportEncoding::armor64_0x30_lsb,
+                                    arm, static_cast<uint16_t>(arm_len),
+                                    out_txt, sizeof(out_txt), &out_len));
+  // Wrong transport fails cleanly
+  CHECK(!ring.try_decrypt_transport(424242u, TransportEncoding::text_ascii7,
+                                    arm, static_cast<uint16_t>(arm_len),
+                                    out_txt, sizeof(out_txt), &out_len));
+}
+
+}  // namespace
+
+int main() {
+  test_readable_flex_alpha();
+  test_all_64_alphabet_values_and_bounds();
+  test_lsb_vs_msb_discrimination();
+  test_padding_and_alignment();
+  test_malformed_and_unknown();
+  test_keyring_ecb_and_nist_kat();
+  if (g_failures != 0) {
+    std::fprintf(stderr, "PAGER_APP_LAYER_TESTS FAILED (%d failures)\n", g_failures);
+    return 1;
+  }
+  std::printf("PAGER_APP_LAYER_TESTS PASS\n");
+  return 0;
+}

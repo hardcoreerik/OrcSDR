@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include "flex_decoder_core.hpp"
+#include "pager_app_layer.hpp"
 
 // Hardware-independent POCSAG pager receiver: FSK demodulation, symbol
 // timing/baud detection, BCH(31,21) forward error correction, and batch/
@@ -87,6 +88,10 @@ struct Message {
   bool format_inferred = false;
   bool encrypted = false;
   bool decrypted = false;
+  pager_app::VectorType vector_type = pager_app::VectorType::unknown;
+  pager_app::AppResult app{};
+  bool frag_gap = false;
+  uint8_t duplicate_frags = 0;
   uint16_t corrected_bits = 0;
   uint16_t uncorrectable_words = 0;
   char text[kMaxMessageChars] = {};

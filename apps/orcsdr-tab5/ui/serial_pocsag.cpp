@@ -425,6 +425,10 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
     }
     return true;
   }
+  if (strcmp(command, "RTL_POCSAG_APPSTATS") == 0) {
+    if (hooks.print_appstats) hooks.print_appstats();
+    return true;
+  }
   if (strncmp(command, "RTL_POCSAG_CHANNEL_DETAIL ", 26) == 0 && authenticated) {
     const char* arg = command + 26;
     if (strcasecmp(arg, "CLOSE") == 0 || strcmp(arg, "0") == 0) {

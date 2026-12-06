@@ -7,6 +7,8 @@
 #include <cstring>
 #include <utility>
 
+#include "pager_app_layer.hpp"
+
 namespace orcsdr::pocsag_keys {
 
 enum class Cipher : uint8_t { aes128, aes256 };
@@ -179,56 +181,8 @@ inline bool iequals(const char* a, size_t alen, const char* b) {
   return true;
 }
 
-inline size_t unpack_6bit_armor_lsb(const char* in, size_t in_len, uint8_t* out, size_t out_cap) {
-  if (in_len == 0) return 0;
-  uint32_t acc = 0;
-  int bits = 0;
-  size_t out_len = 0;
-  for (size_t i = 0; i < in_len; ++i) {
-    const unsigned char c = static_cast<unsigned char>(in[i]);
-    if (c < 0x30u || c > 0x6Fu) return 0;
-    acc |= static_cast<uint32_t>(c - 0x30u) << bits;
-    bits += 6;
-    if (bits >= 8) {
-      if (out_len >= out_cap) return 0;
-      out[out_len++] = static_cast<uint8_t>(acc & 0xFFu);
-      acc >>= 8;
-      bits -= 8;
-    }
-  }
-  if (bits > 0 && acc != 0) return 0;
-  if (out_len == 0 || (out_len % 16u) != 0) return 0;
-  return out_len;
-}
-
-inline size_t unpack_6bit_armor_msb(const char* in, size_t in_len, uint8_t* out, size_t out_cap) {
-  if (in_len == 0) return 0;
-  uint32_t acc = 0;
-  int bits = 0;
-  size_t out_len = 0;
-  for (size_t i = 0; i < in_len; ++i) {
-    const unsigned char c = static_cast<unsigned char>(in[i]);
-    if (c < 0x30u || c > 0x6Fu) return 0;
-    acc = (acc << 6) | static_cast<uint32_t>(c - 0x30u);
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      if (out_len >= out_cap) return 0;
-      out[out_len++] = static_cast<uint8_t>((acc >> bits) & 0xFFu);
-      acc &= (1u << bits) - 1u;
-    }
-  }
-  if (bits > 0 && acc != 0) return 0;
-  if (out_len == 0 || (out_len % 16u) != 0) return 0;
-  return out_len;
-}
-
-inline size_t unpack_hex_ct(const char* in, size_t in_len, uint8_t* out, size_t out_cap) {
-  if (in_len < 32 || (in_len % 32u) != 0) return 0;
-  const size_t bytes = in_len / 2u;
-  if (bytes > out_cap) return 0;
-  return parse_hex(in, in_len, out, bytes) ? bytes : 0;
-}
+  // Unpackers moved to orcsdr::pager_app (unpack_armor64_0x30_lsb, unpack_hex)
+  // so transport decoding and cryptographic decryption stay cleanly separated.
 
 }  // namespace detail
 
@@ -347,6 +301,9 @@ class KeyRing {
       else if (detail::iequals(f_ptr[1], f_len[1], "aes256")) entry.cipher = Cipher::aes256;
       else continue;
 
+      // Note: cbc_prefix is retained only for explicit user-configured test keys.
+      // Observed 931.8625 MHz FLEX 0x30..0x6F payloads share identical initial blocks
+      // across capcodes, which contradicts random-IV CBC prefix framing.
       if (detail::iequals(f_ptr[2], f_len[2], "ecb")) entry.mode = Mode::ecb;
       else if (detail::iequals(f_ptr[2], f_len[2], "cbc")) entry.mode = Mode::cbc;
       else if (detail::iequals(f_ptr[2], f_len[2], "cbc_prefix")) entry.mode = Mode::cbc_prefix;
@@ -365,33 +322,59 @@ class KeyRing {
     return count_;
   }
 
-  // Attempts to decrypt a 6-bit '0'..'o' armored (LSB-first OTA or MSB-first) or
-  // hex ciphertext for capcode. Returns true ONLY if decryption yields valid
-  // printable ASCII plaintext (after PKCS#7 or zero-padding removal).
-  bool try_decrypt(uint32_t capcode, const char* in_text, uint16_t in_len,
-                   char* out_text, uint16_t out_cap, uint16_t* out_len) const {
+  bool has_key_for(uint32_t capcode) const {
+    for (size_t i = 0; i < count_; ++i) {
+      if (entries_[i].wildcard || entries_[i].capcode == capcode) return true;
+    }
+    return false;
+  }
+
+  // Attempts to decrypt a payload using ONLY the transport encoding identified
+  // by pager_app::classify_and_decode (no silent LSB/MSB guessing).
+  // Returns true ONLY if decryption yields valid printable ASCII plaintext.
+  bool try_decrypt_transport(uint32_t capcode, pager_app::TransportEncoding transport,
+                             const char* in_text, uint16_t in_len,
+                             char* out_text, uint16_t out_cap, uint16_t* out_len) const {
     if (count_ == 0 || !in_text || in_len == 0) return false;
     uint8_t ct[512]{};
-    using UnpackFn = size_t (*)(const char*, size_t, uint8_t*, size_t);
-    static constexpr UnpackFn kUnpackers[3] = {
-        detail::unpack_6bit_armor_lsb,
-        detail::unpack_6bit_armor_msb,
-        detail::unpack_hex_ct,
-    };
-    for (UnpackFn unpack : kUnpackers) {
-      const size_t ct_len = unpack(in_text, in_len, ct, sizeof(ct));
-      if (ct_len == 0) continue;
-      for (size_t pass = 0; pass < 2; ++pass) {
-        const bool want_wild = (pass == 1);
-        for (size_t i = 0; i < count_; ++i) {
-          const KeyEntry& e = entries_[i];
-          if (e.wildcard != want_wild) continue;
-          if (!e.wildcard && e.capcode != capcode) continue;
-          if (try_entry(e, ct, ct_len, out_text, out_cap, out_len)) return true;
-        }
+    size_t ct_len = 0;
+    if (transport == pager_app::TransportEncoding::armor64_0x30_lsb) {
+      uint8_t pad = 0;
+      if (pager_app::unpack_armor64_0x30_lsb(in_text, in_len, ct, sizeof(ct), &ct_len, &pad) !=
+          pager_app::DecodeError::ok) {
+        return false;
+      }
+    } else if (transport == pager_app::TransportEncoding::hex) {
+      if (pager_app::unpack_hex(in_text, in_len, ct, sizeof(ct), &ct_len) !=
+          pager_app::DecodeError::ok) {
+        return false;
+      }
+    } else {
+      return false;
+    }
+    if (ct_len < 16u || (ct_len % 16u) != 0) return false;
+    for (size_t pass = 0; pass < 2; ++pass) {
+      const bool want_wild = (pass == 1);
+      for (size_t i = 0; i < count_; ++i) {
+        const KeyEntry& e = entries_[i];
+        if (e.wildcard != want_wild) continue;
+        if (!e.wildcard && e.capcode != capcode) continue;
+        if (try_entry(e, ct, ct_len, out_text, out_cap, out_len)) return true;
       }
     }
     return false;
+  }
+
+  // Convenience wrapper when transport is not pre-classified: checks LSB-first
+  // 0x30..0x6F armor first, then strict hex. Never falls back to MSB-first.
+  bool try_decrypt(uint32_t capcode, const char* in_text, uint16_t in_len,
+                   char* out_text, uint16_t out_cap, uint16_t* out_len) const {
+    if (try_decrypt_transport(capcode, pager_app::TransportEncoding::armor64_0x30_lsb,
+                              in_text, in_len, out_text, out_cap, out_len)) {
+      return true;
+    }
+    return try_decrypt_transport(capcode, pager_app::TransportEncoding::hex,
+                                 in_text, in_len, out_text, out_cap, out_len);
   }
 
  private:

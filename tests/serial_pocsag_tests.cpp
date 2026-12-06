@@ -92,6 +92,7 @@ Hooks make_hooks() {
     g_log.push_back("C:ch_detail " + std::to_string(hz));
     return hz == 0 || hz == 931862500u;
   };
+  hooks.print_appstats = []() { g_log.push_back("C:appstats"); };
   return hooks;
 }
 
@@ -113,11 +114,13 @@ void expect(int line, const std::vector<std::string>& expected) {
 int main() {
   const Hooks hooks = make_hooks();
 
-  // STATUS needs no authentication.
+  // STATUS and APPSTATS need no authentication (aggregate counters only).
   CHECK(handle_command("RTL_POCSAG STATUS", false, hooks));
   EXPECT({"C:status"});
   CHECK(handle_command("RTL_POCSAG STATUS", true, hooks));
   EXPECT({"C:status"});
+  CHECK(handle_command("RTL_POCSAG_APPSTATS", false, hooks));
+  EXPECT({"C:appstats"});
 
   // Every other route has `authenticated` in its condition: without it the line is not this family's, nothing is
   // printed and nothing is done, so the rest of the dispatcher still sees the line.

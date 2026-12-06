@@ -41,8 +41,12 @@ struct DisplayMessage {
   bool truncated = false;
   bool incomplete = false;       // transmission ended before the message did
   bool format_inferred = false;  // numeric/alpha chosen by looking at the payload
-  bool encrypted = false;        // sender-armored ciphertext (passes FEC/checksums)
+  bool encrypted = false;        // protocol-identified secure vector or documented cipher
   bool decrypted = false;        // decrypted via user-supplied /orcsdr/pocsag_keys.cfg
+  pager_app::VectorType vector_type = pager_app::VectorType::unknown;
+  pager_app::AppResult app{};
+  bool frag_gap = false;
+  uint8_t duplicate_frags = 0;
   uint16_t corrected_bits = 0;
   uint16_t uncorrectable_words = 0;
   char text[kMaxMessageChars] = {};
