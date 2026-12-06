@@ -344,15 +344,54 @@ After the push, the tree was rebuilt with the git pin: the component manager res
 its entry and the manifest hash changed in `dependencies.lock`, and the driver compiled from `managed_components`. That
 rebuilt image was not flashed; the unit still runs the image described above.
 
+## Retune reliability testing (2026-12-05)
+
+Receive-only retune ladder on the COM17 Tab5 (ESP32-P4, RTL-SDR Blog V4L, ESP-IDF 5.5.4, stock `hcd_dwc.c`; OrcSDR's existing root-port recovery patch in `hub.c`/`usb_host.c` remains applied; 9-channel range 444.95–445.05 MHz in 12.5 kHz steps, 240 kS/s, reuse off, no Pluto TX). Evidence is in `F:\Ai\OrcSDR-Temp\drv-rel-2026-12-05\`.
+
+### Driver `e2a8504`, `metadata=1 grace=2 guard=10000 bytes=16384 count=4 interval=280` (`r16k4`): PASS (10,000 retunes)
+
+- **10,000-retune soak:** **PASS** at 12:50:24 Pacific (`tune=10002/0`, `blocks=63295`, `gaps=0`, `loss=0`, `ring_drops=0`, `usb_errors=0`, `known_lost=0`, zero fault/disconnect/assert messages in `r16k4-serial.log`).
+- At `at-8000` (last complete `RTL_DV_ACQ_PHASE` summary): `request_to_iq` min/med/p95/p99/max `178.7 / 204.1 / 215.0 / 217.7 / 218.2 ms`, `request_to_guard` med/p95/max `238.5 / 249.3 / 252.6 ms`, `drain` med/p95/max `119.0 / 133.0 / 136.2 ms`, `internal_free=33855` bytes.
+
+### Driver `7760112`, `4x16384` 10,000-retune soak and transfer-geometry screens: PASS (receive-only)
+
+- **`4x16384` (`r776-16k4`, 10,000 retunes):** **PASS** (`tune=10002/0`, 427.1 ms/retune, `request_to_iq` med/p95/max `204.3 / 209.8 / 218.1 ms`, `0` gaps/loss/ring drops/USB errors/faults).
+- **2,000-retune geometry screens (all PASS with 0 gaps/loss/ring drops/USB errors/faults):**
+  - `4x8192` (`r776-8k4`): `2,001` retunes, 330.5 ms/retune, `request_to_iq` med `124.4 ms`.
+  - `4x4096` (`r776-4k4`): `2,018` retunes, **287.3 ms/retune**, `request_to_iq` med `84.4 ms`.
+  - `4x2048` (`r776-2k4-b`): `2,016` retunes, 291.0 ms/retune, `request_to_iq` med `92.1 ms`.
+  - `2x4096` (`r776-4k2`): `2,014` retunes, 290.8 ms/retune, `request_to_iq` med `92.3 ms`.
+
+## Qualified P0 driver baseline (2026-12-06)
+
+OrcSDR Tab5 full-UI app (screen/LVGL ON, app SHA-256 prefix `0C729E5A`) pinned to `esp-rtl-sdr` `fix/p0-retune-recovery-handoff` @ `6208f01ec020507ede93fe5e68ba8bd24f11d6d0` (adds `NOT_STREAMING` vs `TIMEOUT` drain-error classification, sideband recovery deferral, and `DELIVERY_READ` 50→5 ms poll latency). Hardware-verified on `COM17` Tab5 (Blog V4L, conducted PlutoSDR at `ip:192.168.1.228`, `60 dB` TX atten + `30 dB` pad, evidence in `F:\Ai\OrcSDR-Temp\p0-orcsdr-2026-12-06\`).
+
+### Receive-only ladder (9-ch `444.95–445.05 MHz`, `240 kS/s`, `reuse=off`)
+
+- **`4x4096` (`metadata=1 grace=2 guard=10000`):** `2,011` retunes, **284.3 ms/retune**, `request_to_iq` p50 `83.4 ms`, `0` gaps/loss/ring_drops/usb_errors/faults.
+- **`4x16384` (`metadata=1 grace=2 guard=10000`):** `2,012` retunes, **427.9 ms/retune**, `request_to_iq` p50 `204.3 ms`, `0` gaps/loss/ring_drops/usb_errors/faults.
+
+### Conducted 40-call DMR catch-rate (`seed=1`, `reuse=off`, `444.95–445.05 MHz`)
+
+| Run | Profile | Caught & ID'd | Heard (`dmr_ev > 0`) | Median quiet visit | Stability / errors |
+|---|---|---:|---:|---:|---|
+| `p0-prev-off-b1` | `32768x3`, `metadata=0` | `10/40` | `24/40` | `458 ms` | `0` crashes/errors/drops |
+| `p0-16k4-off-b1` | `16384x4`, `metadata=1 grace=2` | `6/40` | `25/40` | `436 ms` | `0` crashes (vs `3/3` on `7760112`) |
+| `p0-4k4-off-b1` | `4096x4`, `metadata=1 grace=2` | `9/40` | **`30/40`** (`5/10` on 1.32 s calls) | **`300 ms`** (`-34%`) | `0` crashes/usb_errors/ring_drops (`loss=1` / `48,084` blocks, `known_lost=0`) |
+
+### Conducted IQ playbacks on `4x4096` (`0C729E5A`)
+
+- **10-station multi-mode `dv-scene-10/mix.npz`:** AUTO held DMR `445.0125 MHz` (`367` DMR ev / `32` IDs); explicit plan held YSF `445.0875 MHz` (`52` events), `0` drops/errors.
+- **Real DMR capture `terra_152p685_call_cc8.cu8`:** held `445.0000 MHz` (`627` DMR ev / `20` IDs), `0` drops/errors.
+
+### Separate P1 (`EP0 PROGRAM` + `PREPARE`) evaluation note
+
+`esp-rtl-sdr` P1 (`research/p1-ep0-execution-engine` @ `4559794`) and `P0+P1` (`8f7f3762`) were qualified separately on Tab5 and full-UI OrcSDR (`3081AE1B`; report on `esp-rtl-sdr` branch `antigravity/p1-tab5-qualification-2026-12-06` @ `d315a61b`, `docs/research/P1_TAB5_QUALIFICATION_2026-12-06.md`). P1 is wire-equivalent and stable (`0` errors/drops), but saved `< 1 ms` per retune (`-0.74 ms` `request_to_iq` in full-UI OrcSDR) with neutral 40-call DMR catch rate (`11/40` SYNC vs `11/40` PROGRAM); it is not included in this P0 baseline.
+
 ## Known limits and open items
 
-- The driver commits are on `feature/low-latency-acquisition-orcsdr` only, not on `feature/low-latency-acquisition` or
-  `master`.
-- Reception with metadata on, and with the faster setting, is unverified over RF.
-- The serial stall seen once before the memory fix did not recur in the later runs; its cause is not established.
-- With metadata on, OrcSDR still spends about 1.8 KB more internal RAM; its margin is small.
-- OrcSDR has three IQ ring slots, and the window judge needs blocks of at least 16384 bytes. Transfers of 4096 bytes may
-  cost drops and disable the judge, so the fastest benchmark settings are not automatically right for the app.
+- High-rate dashboard screens (Home/FM/POCSAG/ADS-B) under `4x4096`, and unplug/reconnect recovery on `6208f01`, remain unverified.
+- OrcSDR AUTO scanner hold-on-sync promotion remains the primary catch-rate bottleneck (`11–21` calls per `40` heard with `dmr_ev > 0` without promoting to a hold).
 - Survey, capture and discovery paths other than the scanner do not read the metadata yet.
 - Not provided by the driver, and not assumed here: request IDs, accepted-request timestamps, realized PLL frequency, a
   verified first-valid-sample flag, sub-20 ms retune, continuous transport.
