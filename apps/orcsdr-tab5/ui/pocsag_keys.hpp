@@ -179,7 +179,29 @@ inline bool iequals(const char* a, size_t alen, const char* b) {
   return true;
 }
 
-inline size_t unpack_6bit_armor(const char* in, size_t in_len, uint8_t* out, size_t out_cap) {
+inline size_t unpack_6bit_armor_lsb(const char* in, size_t in_len, uint8_t* out, size_t out_cap) {
+  if (in_len == 0) return 0;
+  uint32_t acc = 0;
+  int bits = 0;
+  size_t out_len = 0;
+  for (size_t i = 0; i < in_len; ++i) {
+    const unsigned char c = static_cast<unsigned char>(in[i]);
+    if (c < 0x30u || c > 0x6Fu) return 0;
+    acc |= static_cast<uint32_t>(c - 0x30u) << bits;
+    bits += 6;
+    if (bits >= 8) {
+      if (out_len >= out_cap) return 0;
+      out[out_len++] = static_cast<uint8_t>(acc & 0xFFu);
+      acc >>= 8;
+      bits -= 8;
+    }
+  }
+  if (bits > 0 && acc != 0) return 0;
+  if (out_len == 0 || (out_len % 16u) != 0) return 0;
+  return out_len;
+}
+
+inline size_t unpack_6bit_armor_msb(const char* in, size_t in_len, uint8_t* out, size_t out_cap) {
   if (in_len == 0) return 0;
   uint32_t acc = 0;
   int bits = 0;
@@ -343,24 +365,30 @@ class KeyRing {
     return count_;
   }
 
-  // Attempts to decrypt a 6-bit '0'..'o' armored (or hex) ciphertext for
-  // capcode. Returns true ONLY if decryption yields valid printable ASCII
-  // plaintext (after PKCS#7 or zero-padding removal).
+  // Attempts to decrypt a 6-bit '0'..'o' armored (LSB-first OTA or MSB-first) or
+  // hex ciphertext for capcode. Returns true ONLY if decryption yields valid
+  // printable ASCII plaintext (after PKCS#7 or zero-padding removal).
   bool try_decrypt(uint32_t capcode, const char* in_text, uint16_t in_len,
                    char* out_text, uint16_t out_cap, uint16_t* out_len) const {
     if (count_ == 0 || !in_text || in_len == 0) return false;
     uint8_t ct[512]{};
-    size_t ct_len = detail::unpack_6bit_armor(in_text, in_len, ct, sizeof(ct));
-    if (ct_len == 0) ct_len = detail::unpack_hex_ct(in_text, in_len, ct, sizeof(ct));
-    if (ct_len == 0) return false;
-
-    for (size_t pass = 0; pass < 2; ++pass) {
-      const bool want_wild = (pass == 1);
-      for (size_t i = 0; i < count_; ++i) {
-        const KeyEntry& e = entries_[i];
-        if (e.wildcard != want_wild) continue;
-        if (!e.wildcard && e.capcode != capcode) continue;
-        if (try_entry(e, ct, ct_len, out_text, out_cap, out_len)) return true;
+    using UnpackFn = size_t (*)(const char*, size_t, uint8_t*, size_t);
+    static constexpr UnpackFn kUnpackers[3] = {
+        detail::unpack_6bit_armor_lsb,
+        detail::unpack_6bit_armor_msb,
+        detail::unpack_hex_ct,
+    };
+    for (UnpackFn unpack : kUnpackers) {
+      const size_t ct_len = unpack(in_text, in_len, ct, sizeof(ct));
+      if (ct_len == 0) continue;
+      for (size_t pass = 0; pass < 2; ++pass) {
+        const bool want_wild = (pass == 1);
+        for (size_t i = 0; i < count_; ++i) {
+          const KeyEntry& e = entries_[i];
+          if (e.wildcard != want_wild) continue;
+          if (!e.wildcard && e.capcode != capcode) continue;
+          if (try_entry(e, ct, ct_len, out_text, out_cap, out_len)) return true;
+        }
       }
     }
     return false;

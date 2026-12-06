@@ -845,6 +845,112 @@ int main() {
       CHECK(!ring.try_decrypt(123456u, cap.msgs[0].text, cap.msgs[0].text_length,
                               dec_out, sizeof(dec_out), &dec_len));
     }
+
+    // LSB-first 6-bit '0'..'o' armor (matching real OTA paging): 64 bytes -> 86 chars (4 trailing 0 pad bits)
+    {
+      const char* lsb_plain = "UNIT TEST: LSB-FIRST 6-BIT ARMOR 64-BYTE AES-256";
+      const size_t lplen = std::strlen(lsb_plain);  // 48 bytes -> +16 PKCS#7 pad? Wait: 48-byte? Make it 33..47 bytes so +pad = 48 + 16 IV = 64B
+      const uint8_t lpad = static_cast<uint8_t>(16u - (lplen % 16u));
+      uint8_t lpadded[64]{};
+      std::memcpy(lpadded, lsb_plain, lplen);
+      for (size_t i = 0; i < lpad; ++i) lpadded[lplen + i] = lpad;
+      const size_t lblocks = (lplen + lpad) / 16u;  // 4 blocks if lplen=48 -> 64+16=80; let's use 47-char string -> 48+16=64B
+      uint8_t l_iv_ct[96]{};
+      for (int i = 0; i < 16; ++i) l_iv_ct[i] = static_cast<uint8_t>(0xB0 + i);
+      uint8_t lprev[16]{};
+      std::memcpy(lprev, l_iv_ct, 16);
+      for (size_t b = 0; b < lblocks; ++b) {
+        uint8_t xored[16]{};
+        for (int i = 0; i < 16; ++i) xored[i] = lpadded[b * 16 + i] ^ lprev[i];
+        orcsdr::pocsag_keys::aes_encrypt_block(k256, 32, xored, &l_iv_ct[(b + 1) * 16]);
+        std::memcpy(lprev, &l_iv_ct[(b + 1) * 16], 16);
+      }
+      const size_t l_total = (lblocks + 1u) * 16u;
+      char larmored[144]{};
+      size_t larm_len = 0;
+      uint32_t lacc = 0;
+      int lbits = 0;
+      for (size_t i = 0; i < l_total; ++i) {
+        lacc |= static_cast<uint32_t>(l_iv_ct[i]) << lbits;
+        lbits += 8;
+        while (lbits >= 6) {
+          larmored[larm_len++] = static_cast<char>(0x30u + (lacc & 0x3Fu));
+          lacc >>= 6;
+          lbits -= 6;
+        }
+      }
+      if (lbits > 0) larmored[larm_len++] = static_cast<char>(0x30u + (lacc & 0x3Fu));
+      larmored[larm_len] = '\0';
+
+      std::vector<float> lsamples;
+      const float amp = 0.6f;
+      push_2fsk_word_bits(lsamples, 0xAAAAAAAAULL, 32, 24, amp, false);
+      const uint64_t sync64 = (static_cast<uint64_t>(0x870Cu ^ 0xFFFFu) << 48) |
+                              (0x59395555ULL << 16) | 0x870Cu;
+      push_2fsk_word_bits(lsamples, sync64, 64, 24, amp, false);
+      push_2fsk_word_bits(lsamples, 0xA6C6ULL, 16, 24, amp, false);
+      push_2fsk_lsb(lsamples, orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((4u << 4) | (8u << 8))),
+                    32, 24, amp, false);
+      for (uint16_t i = 0; i < 40; ++i) {
+        const float sym = (i & 1u) ? amp : -amp;
+        for (uint16_t k = 0; k < 24; ++k) lsamples.push_back(sym);
+      }
+      uint32_t lsig_sum = 0;
+      for (size_t i = 0; i < larm_len; ++i) lsig_sum += static_cast<uint8_t>(larmored[i]);
+      uint32_t lbody[48]{};
+      size_t lidx = 0;
+      uint8_t lbw = 0;
+      const uint8_t lc0 = static_cast<uint8_t>(larmored[lidx++]);
+      const uint8_t lc1 = (lidx < larm_len) ? static_cast<uint8_t>(larmored[lidx++]) : 0x03u;
+      lbody[lbw++] = ((~lsig_sum) & 0x7Fu) | (static_cast<uint32_t>(lc0) << 7) | (static_cast<uint32_t>(lc1) << 14);
+      while (lidx <= larm_len) {
+        uint32_t d = 0;
+        for (int c = 0; c < 3; ++c) {
+          uint8_t ch = 0x00u;
+          if (lidx < larm_len) ch = static_cast<uint8_t>(larmored[lidx++]);
+          else if (lidx == larm_len) { ch = 0x03u; ++lidx; }
+          d |= (static_cast<uint32_t>(ch & 0x7Fu) << (c * 7));
+        }
+        lbody[lbw++] = d;
+      }
+      uint32_t lw[88]{};
+      lw[0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (2u << 10)));
+      lw[1] = orcsdr::flex::FlexDecoder::encode_codeword(987654u + 0x8000u);
+      lw[2] = orcsdr::flex::FlexDecoder::encode_codeword(
+          with_checksum((5u << 4) | (3u << 7) | (static_cast<uint32_t>(lbw + 1u) << 14)));
+      const uint32_t lhdr_u = (3u << 11);
+      uint32_t lks = (lhdr_u & 0xFFu) + ((lhdr_u >> 8) & 0xFFu) + ((lhdr_u >> 16) & 0x1Fu);
+      for (uint8_t k = 0; k < lbw; ++k) {
+        lks += (lbody[k] & 0xFFu) + ((lbody[k] >> 8) & 0xFFu) + ((lbody[k] >> 16) & 0x1Fu);
+        lw[4 + k] = orcsdr::flex::FlexDecoder::encode_codeword(lbody[k]);
+      }
+      lw[3] = orcsdr::flex::FlexDecoder::encode_codeword(lhdr_u | ((~lks) & 0x3FFu));
+      for (int i = 4 + lbw; i < 88; ++i) lw[i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+      for (int blk = 0; blk < 11; ++blk) {
+        for (int bit_k = 0; bit_k < 256; ++bit_k) {
+          const int wi = blk * 8 + (bit_k & 7);
+          const int bi = bit_k >> 3;
+          const float sym = ((lw[wi] >> bi) & 1u) ? amp : -amp;
+          for (uint16_t k = 0; k < 24; ++k) lsamples.push_back(sym);
+        }
+      }
+      for (int i = 0; i < 400; ++i) lsamples.push_back(0.0f);
+
+      orcsdr::pocsag::Decoder ldec;
+      Capture lcap;
+      for (float s : lsamples) ldec.process_discriminator_sample(s, on_msg, &lcap);
+      CHECK(lcap.msgs.size() == 1);
+      if (lcap.msgs.size() == 1) {
+        CHECK(lcap.msgs[0].encrypted);
+        char ldec_out[orcsdr::pocsag::kMaxMessageChars]{};
+        uint16_t ldec_len = 0;
+        CHECK(ring.try_decrypt(lcap.msgs[0].capcode, lcap.msgs[0].text, lcap.msgs[0].text_length,
+                               ldec_out, sizeof(ldec_out), &ldec_len));
+        CHECK(std::strcmp(ldec_out, lsb_plain) == 0);
+        CHECK(!ring.try_decrypt(123456u, lcap.msgs[0].text, lcap.msgs[0].text_length,
+                                ldec_out, sizeof(ldec_out), &ldec_len));
+      }
+    }
   }
 
   if (g_failures != 0) {
