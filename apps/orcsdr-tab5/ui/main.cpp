@@ -1450,7 +1450,14 @@ static std::atomic<uint8_t> pocsag_polarity_mode{0};  // 0=AUTO,1=NORMAL,2=INVER
 // ever happens from the one task that also calls process_cu8() on it.
 static std::atomic<bool> pocsag_config_apply_pending{false};
 static std::atomic<bool> pocsag_stats_reset_pending{false};
+static std::atomic<uint8_t> pocsag_dwell_preset{0};
+static std::atomic<bool> pocsag_burst_watch_enabled{false};
+static std::atomic<uint32_t> pocsag_burst_center_hz{0};
+static std::atomic<bool> pocsag_capcodes_dirty{false};
+static std::atomic<bool> pocsag_channels_autosave_pending{false};
 static bool pocsag_config_loaded = false;
+static bool pocsag_saved_channels_loaded = false;
+static bool pocsag_capcodes_loaded = false;
 
 // "FIND PAGERS" discovery scan (Streaming task only, same ownership
 // discipline as the FM preset/P25 survey scan state above).
@@ -1464,6 +1471,28 @@ EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_messages[kPocsagDiscoveryMaxCh
 EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::ChannelState pocsag_channels[kPocsagDiscoveryMaxChannels];
 EXT_RAM_BSS_ATTR static orcsdr::pocsag::ChannelRow pocsag_ui_rows[orcsdr::pocsag::kChannelListCapacity];
 EXT_RAM_BSS_ATTR static orcsdr::pocsag::WatchlistChip pocsag_ui_wl_chips[orcsdr::pocsag::kWatchlistDisplayCapacity];
+EXT_RAM_BSS_ATTR static orcsdr::pocsag::IdentitySummary pocsag_ui_capcodes[orcsdr::pocsag::kCapcodeListCapacity];
+EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::ChannelState pocsag_saved_channels[128];
+static size_t pocsag_saved_channel_count = 0;
+EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::WidebandBlock pocsag_wb_blocks[16];
+static size_t pocsag_wb_block_count = 0;
+static size_t pocsag_wb_block_idx = 0;
+static bool pocsag_wb_holding = false;
+static uint32_t pocsag_wb_hold_hz = 0;
+static uint32_t pocsag_wb_block_start_ms = 0;
+static uint32_t pocsag_wb_hold_until_ms = 0;
+static uint32_t pocsag_wb_hold_max_ms = 0;
+static uint32_t pocsag_wb_last_activity = 0;
+static uint32_t pocsag_wb_candidate_hz = 0;
+static uint8_t pocsag_wb_candidate_hits = 0;
+EXT_RAM_BSS_ATTR static uint8_t pocsag_wb_iq_work[kRtlSpectrumBins * 2];
+EXT_RAM_BSS_ATTR static float pocsag_wb_real[kRtlSpectrumBins];
+EXT_RAM_BSS_ATTR static float pocsag_wb_imag[kRtlSpectrumBins];
+EXT_RAM_BSS_ATTR static float pocsag_wb_power[kRtlSpectrumBins];
+EXT_RAM_BSS_ATTR static float pocsag_wb_smooth[kRtlSpectrumBins];
+EXT_RAM_BSS_ATTR static float pocsag_wb_peak[kRtlSpectrumBins];
+EXT_RAM_BSS_ATTR static float pocsag_wb_levels[kRtlSpectrumBins];
+static uint32_t pocsag_capcodes_revision = 0;
 EXT_RAM_BSS_ATTR static uint32_t pocsag_watchlist_hz[orcsdr::pocsag_verifier::kWatchlistCapacity];
 EXT_RAM_BSS_ATTR static uint32_t pocsag_fast_tune_list_hz[kPocsagDiscoveryMaxChannels];
 EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::FastScanner pocsag_fast_scanner;
@@ -1545,14 +1574,21 @@ void push_pocsag_channel_list() {
     dst.freq_hz = src.freq_hz;
     dst.tier = static_cast<uint8_t>(orcsdr::pocsag_verifier::classify(
         src.valid, src.corrected, src.messages, src.peak_in_channel_ratio));
+    dst.badge = static_cast<uint8_t>(orcsdr::pocsag_verifier::classify_badge(
+        src.plain_messages, src.encrypted_messages, src.valid, src.corrected,
+        src.peak_in_channel_ratio));
+    dst.protocol_mask = src.protocol_mask;
     dst.source = static_cast<uint8_t>(src.source);
     dst.in_watchlist = orcsdr::pocsag_verifier::watchlist_contains(
         pocsag_watchlist_hz, pocsag_watchlist_count, src.freq_hz);
+    dst.custom_label = src.custom_label;
     const float pct = std::clamp(src.peak_in_channel_ratio, 0.0f, 1.0f) * 100.0f;
     dst.peak_ratio_pct = static_cast<uint8_t>(lroundf(pct));
     dst.passes = src.passes;
     dst.valid = src.valid;
     dst.messages = src.messages;
+    dst.plain_messages = src.plain_messages;
+    dst.encrypted_messages = src.encrypted_messages;
     dst.peak_dbfs_x10 = static_cast<int16_t>(lroundf(src.peak_dbfs * 10.0f));
     strlcpy(dst.callsign, src.callsign, sizeof(dst.callsign));
     strlcpy(dst.label, src.label, sizeof(dst.label));
@@ -1560,6 +1596,67 @@ void push_pocsag_channel_list() {
   orcsdr::pocsag::set_channel_list(pocsag_ui_rows, ranked_n, ++pocsag_channels_revision);
   push_pocsag_watchlist_chips();
 }
+
+void load_pocsag_saved_channels() {
+  if (pocsag_saved_channels_loaded || !ensure_tab5_sd() || !orcsdr::storage::mounted()) return;
+  pocsag_saved_channels_loaded = true;
+  File f = orcsdr::storage::filesystem().open("/orcsdr/pocsag_channels.csv", FILE_READ);
+  if (!f) return;
+  constexpr size_t kMaxBytes = 16384;
+  char* buf = static_cast<char*>(heap_caps_malloc(kMaxBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (buf) {
+    const size_t n = f.read(reinterpret_cast<uint8_t*>(buf), kMaxBytes);
+    pocsag_saved_channel_count = orcsdr::pocsag_verifier::parse_channels_csv(
+        buf, n, pocsag_saved_channels, std::size(pocsag_saved_channels));
+    heap_caps_free(buf);
+  }
+  f.close();
+}
+
+void save_pocsag_saved_channels() {
+  for (size_t i = 0; i < pocsag_discovery_channel_count; ++i) {
+    const auto& src = pocsag_channels[i];
+    if (!src.custom_label && src.passes == 0 && src.valid == 0 && src.messages == 0 &&
+        src.plain_messages == 0 && src.encrypted_messages == 0) {
+      continue;
+    }
+    size_t match = std::size(pocsag_saved_channels);
+    for (size_t j = 0; j < pocsag_saved_channel_count; ++j) {
+      const uint32_t d = pocsag_saved_channels[j].freq_hz > src.freq_hz
+                             ? (pocsag_saved_channels[j].freq_hz - src.freq_hz)
+                             : (src.freq_hz - pocsag_saved_channels[j].freq_hz);
+      if (d <= 2500u) { match = j; break; }
+    }
+    if (match >= std::size(pocsag_saved_channels)) {
+      if (pocsag_saved_channel_count < std::size(pocsag_saved_channels)) {
+        match = pocsag_saved_channel_count++;
+      } else {
+        continue;
+      }
+    }
+    pocsag_saved_channels[match] = src;
+  }
+  if (!ensure_tab5_sd() || !orcsdr::storage::mounted()) return;
+  auto& fs = orcsdr::storage::filesystem();
+  (void)fs.mkdir("/orcsdr");
+  constexpr size_t kOutCap = 16384;
+  char* out = static_cast<char*>(heap_caps_malloc(kOutCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!out) return;
+  const size_t len = orcsdr::pocsag_verifier::format_channels_csv(
+      pocsag_saved_channels, pocsag_saved_channel_count, out, kOutCap);
+  if (len > 0) {
+    File f = fs.open("/orcsdr/pocsag_channels.csv", FILE_WRITE);
+    if (f) {
+      f.write(reinterpret_cast<const uint8_t*>(out), len);
+      f.flush();
+      f.close();
+    }
+  }
+  heap_caps_free(out);
+}
+
+void load_pocsag_capcodes_from_sd();
+void save_pocsag_capcodes_to_sd();
 
 // Forward declarations (defined below in main.cpp)
 
@@ -1658,6 +1755,11 @@ __attribute__((noinline)) void load_pocsag_scan_list() {  // kept out of setup_b
                 static_cast<unsigned>(db_count), static_cast<unsigned>(cfg_count),
                 static_cast<unsigned long>(pocsag_discovery_dwell_ms),
                 pocsag_scan_source_label);
+  load_pocsag_saved_channels();
+  orcsdr::pocsag_verifier::merge_saved_channels(
+      pocsag_channels, pocsag_discovery_channel_count,
+      pocsag_saved_channels, pocsag_saved_channel_count);
+  load_pocsag_capcodes_from_sd();
   push_pocsag_channel_list();
   pocsag_ui_force_publish.store(true, std::memory_order_release);
 }
@@ -2517,6 +2619,7 @@ constexpr size_t kPocsagMessageCount = orcsdr::pocsag::kPageHistoryCapacity;
 struct PocsagStoredMessage {
   bool used = false;
   uint32_t timestamp_ms = 0;
+  uint32_t frequency_hz = 0;
   uint32_t capcode = 0;
   uint8_t function = 0;
   orcsdr::pocsag::MessageType type = orcsdr::pocsag::MessageType::unknown;
@@ -2618,6 +2721,48 @@ size_t pocsag_message_count = 0;
 portMUX_TYPE pocsag_messages_mux = portMUX_INITIALIZER_UNLOCKED;
 std::atomic<uint32_t> pocsag_message_revision{0};
 
+void load_pocsag_capcodes_from_sd() {
+  if (pocsag_capcodes_loaded || !pocsag_identity_table ||
+      !ensure_tab5_sd() || !orcsdr::storage::mounted()) {
+    return;
+  }
+  pocsag_capcodes_loaded = true;
+  File f = orcsdr::storage::filesystem().open("/orcsdr/pocsag_capcodes.csv", FILE_READ);
+  if (!f) return;
+  constexpr size_t kMaxBytes = 8192;
+  char* buf = static_cast<char*>(heap_caps_malloc(kMaxBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (buf) {
+    const size_t n = f.read(reinterpret_cast<uint8_t*>(buf), kMaxBytes);
+    portENTER_CRITICAL(&pocsag_messages_mux);
+    (void)pocsag_identity_table->load_csv(buf, n);
+    portEXIT_CRITICAL(&pocsag_messages_mux);
+    heap_caps_free(buf);
+    pocsag_capcodes_dirty.store(true, std::memory_order_release);
+  }
+  f.close();
+}
+
+void save_pocsag_capcodes_to_sd() {
+  if (!pocsag_identity_table || !ensure_tab5_sd() || !orcsdr::storage::mounted()) return;
+  auto& fs = orcsdr::storage::filesystem();
+  (void)fs.mkdir("/orcsdr");
+  constexpr size_t kOutCap = 8192;
+  char* out = static_cast<char*>(heap_caps_malloc(kOutCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!out) return;
+  portENTER_CRITICAL(&pocsag_messages_mux);
+  const size_t len = pocsag_identity_table->format_csv(out, kOutCap);
+  portEXIT_CRITICAL(&pocsag_messages_mux);
+  if (len > 0) {
+    File f = fs.open("/orcsdr/pocsag_capcodes.csv", FILE_WRITE);
+    if (f) {
+      f.write(reinterpret_cast<const uint8_t*>(out), len);
+      f.flush();
+      f.close();
+    }
+  }
+  heap_caps_free(out);
+}
+
 void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   if (!pocsag_identity_table || !pocsag_messages) return;  // PSRAM alloc failed
   bool was_decrypted = false;
@@ -2628,15 +2773,17 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
         msg.capcode, msg.text, msg.text_length,
         pocsag_decrypt_scratch, orcsdr::pocsag::kMaxMessageChars, &dec_len);
   }
+  const uint32_t current_hz = pocsag_fast_scanner.active()
+                                  ? pocsag_fast_scanner.current_hz()
+                                  : (pocsag_wb_holding && pocsag_wb_hold_hz ? pocsag_wb_hold_hz
+                                                                            : pocsag_config_frequency_hz);
+  const bool slot_encrypted = was_decrypted ? false : msg.encrypted;
   portENTER_CRITICAL(&pocsag_messages_mux);
-  // record_hit() is a short, bounded O(kMaxIdentities) scan -- cheap enough
-  // to run inside the same critical section already guarding the message
-  // ring, avoiding a second lock for an object nothing outside this task
-  // writes to yet.
-  pocsag_identity_table->record_hit(msg.capcode, millis());
+  pocsag_identity_table->record_hit_freq(current_hz, msg.capcode, millis());
   PocsagStoredMessage& slot = pocsag_messages[pocsag_message_write];
   slot.used = true;
   slot.timestamp_ms = millis();
+  slot.frequency_hz = current_hz;
   slot.capcode = msg.capcode;
   slot.function = msg.function;
   slot.type = msg.type;
@@ -2646,7 +2793,7 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   slot.truncated = msg.truncated;
   slot.incomplete = msg.incomplete;
   slot.format_inferred = msg.format_inferred;
-  slot.encrypted = was_decrypted ? false : msg.encrypted;
+  slot.encrypted = slot_encrypted;
   slot.decrypted = was_decrypted;
   slot.corrected_bits = msg.corrected_bits;
   slot.uncorrectable_words = msg.uncorrectable_words;
@@ -2660,6 +2807,23 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   pocsag_message_write = (pocsag_message_write + 1) % kPocsagMessageCount;
   if (pocsag_message_count < kPocsagMessageCount) ++pocsag_message_count;
   portEXIT_CRITICAL(&pocsag_messages_mux);
+  for (size_t i = 0; i < pocsag_discovery_channel_count; ++i) {
+    const uint32_t diff = pocsag_channels[i].freq_hz > current_hz
+                              ? (pocsag_channels[i].freq_hz - current_hz)
+                              : (current_hz - pocsag_channels[i].freq_hz);
+    if (diff <= 2500u) {
+      auto& ch = pocsag_channels[i];
+      if (slot_encrypted) ++ch.encrypted_messages;
+      else ++ch.plain_messages;
+      ch.messages = ch.plain_messages + ch.encrypted_messages;
+      ch.protocol_mask |= msg.is_flex ? orcsdr::pocsag_verifier::kProtoFlex
+                                      : orcsdr::pocsag_verifier::kProtoPocsag;
+      pocsag_channels_dirty.store(true, std::memory_order_release);
+      pocsag_channels_autosave_pending.store(true, std::memory_order_release);
+      break;
+    }
+  }
+  pocsag_capcodes_dirty.store(true, std::memory_order_release);
   pocsag_message_revision.fetch_add(1, std::memory_order_release);
 }
 
@@ -2887,8 +3051,11 @@ void publish_pocsag_snapshot(uint32_t now) {
   // user sees no sign it's doing anything. Publish on every sample while a
   // scan is in flight regardless of revision/receiving.
   const bool scan_in_progress =
-      (active_scan == ActiveScan::pocsag_discovery) || pocsag_fast_scanner.active();
+      (active_scan == ActiveScan::pocsag_discovery) || pocsag_fast_scanner.active() ||
+      pocsag_burst_watch_enabled.load(std::memory_order_acquire);
+  const bool cap_dirty = pocsag_capcodes_dirty.exchange(false, std::memory_order_acq_rel);
   const bool force_pub = pocsag_channels_dirty.load(std::memory_order_acquire) ||
+                         cap_dirty ||
                          pocsag_ui_force_publish.exchange(false, std::memory_order_acq_rel);
   if (revision == last_revision && !receiving && !scan_in_progress && !force_pub) return;
   last_revision = revision;
@@ -2896,22 +3063,28 @@ void publish_pocsag_snapshot(uint32_t now) {
   if (pocsag_channels_dirty.exchange(false, std::memory_order_acq_rel)) {
     push_pocsag_channel_list();
   }
+  if (pocsag_channels_autosave_pending.exchange(false, std::memory_order_acq_rel)) {
+    save_pocsag_saved_channels();
+  }
 
   *pocsag_snapshot_scratch = orcsdr::pocsag::Snapshot{};
   auto& snapshot = *pocsag_snapshot_scratch;
   size_t history_count = 0;
   const bool refresh_history = (pocsag_page_history_buf != nullptr) && (revision != last_history_revision);
+  size_t cap_push_count = 0;
+  const bool refresh_caps = refresh_history || cap_dirty;
   portENTER_CRITICAL(&pocsag_messages_mux);
   const size_t total_stored = std::min(pocsag_message_count, kPocsagMessageCount);
   const size_t copy_limit = refresh_history ? total_stored
-                                            : std::min(total_stored, orcsdr::pocsag::kRecentMessageCapacity);
-  for (size_t i = 0; i < copy_limit; ++i) {
+                                            : std::min(total_stored, orcsdr::pocsag::kRecentMessageCapacity * 2u);
+  for (size_t i = 0; i < copy_limit && i < total_stored; ++i) {
     const size_t slot_index =
         (pocsag_message_write + kPocsagMessageCount - 1 - i) % kPocsagMessageCount;
     const PocsagStoredMessage& stored = pocsag_messages[slot_index];
     if (!stored.used) continue;
     orcsdr::pocsag::DisplayMessage dm{};
     dm.timestamp_ms = stored.timestamp_ms;
+    dm.frequency_hz = stored.frequency_hz;
     dm.capcode = stored.capcode;
     dm.function = stored.function;
     dm.type = stored.type;
@@ -2927,7 +3100,8 @@ void publish_pocsag_snapshot(uint32_t now) {
     dm.uncorrectable_words = stored.uncorrectable_words;
     memcpy(dm.text, stored.text, sizeof(dm.text));
     dm.text_length = stored.text_length;
-    if (snapshot.message_count < orcsdr::pocsag::kRecentMessageCapacity) {
+    const bool muted = pocsag_identity_table->is_muted(stored.frequency_hz, stored.capcode);
+    if (!muted && snapshot.message_count < orcsdr::pocsag::kRecentMessageCapacity) {
       snapshot.messages[snapshot.message_count++] = dm;
     }
     if (refresh_history && history_count < kPocsagMessageCount) {
@@ -2940,6 +3114,7 @@ void publish_pocsag_snapshot(uint32_t now) {
     const auto* identity = pocsag_identity_table->at(i);
     if (!identity) continue;
     auto& out = snapshot.identities[snapshot.identity_count++];
+    out.frequency_hz = identity->frequency_hz;
     out.capcode = identity->capcode;
     strlcpy(out.alias, identity->alias, sizeof(out.alias));
     strlcpy(out.group, identity->group, sizeof(out.group));
@@ -2948,10 +3123,30 @@ void publish_pocsag_snapshot(uint32_t now) {
     out.hit_count = identity->hit_count;
     out.last_seen_ms = identity->last_seen_ms;
   }
+  if (refresh_caps) {
+    const size_t all_caps = std::min(pocsag_identity_table->count(), orcsdr::pocsag::kCapcodeListCapacity);
+    for (size_t i = 0; i < all_caps; ++i) {
+      const auto* identity = pocsag_identity_table->at(i);
+      if (!identity) continue;
+      auto& out = pocsag_ui_capcodes[cap_push_count++];
+      out = {};
+      out.frequency_hz = identity->frequency_hz;
+      out.capcode = identity->capcode;
+      strlcpy(out.alias, identity->alias, sizeof(out.alias));
+      strlcpy(out.group, identity->group, sizeof(out.group));
+      out.watched = identity->watched;
+      out.muted = identity->muted;
+      out.hit_count = identity->hit_count;
+      out.last_seen_ms = identity->last_seen_ms;
+    }
+  }
   portEXIT_CRITICAL(&pocsag_messages_mux);
   if (refresh_history) {
     last_history_revision = revision;
     orcsdr::pocsag::set_page_history(pocsag_page_history_buf, history_count, revision);
+  }
+  if (refresh_caps) {
+    orcsdr::pocsag::set_capcode_list(pocsag_ui_capcodes, cap_push_count, ++pocsag_capcodes_revision);
   }
   snapshot.decoder_stats = pocsag_decoder_instance->stats();
   snapshot.receiving = receiving;
@@ -2961,6 +3156,10 @@ void publish_pocsag_snapshot(uint32_t now) {
   snapshot.scan_multipass = pocsag_scan_multipass.load(std::memory_order_relaxed);
   snapshot.monitor_mode = pocsag_monitor_mode.load(std::memory_order_relaxed);
   snapshot.discover_scope = pocsag_discover_scope.load(std::memory_order_relaxed);
+  snapshot.dwell_preset = pocsag_dwell_preset.load(std::memory_order_relaxed);
+  snapshot.burst_watch = pocsag_burst_watch_enabled.load(std::memory_order_relaxed);
+  snapshot.burst_center_hz = pocsag_burst_center_hz.load(std::memory_order_relaxed);
+  snapshot.capcodes_revision = pocsag_capcodes_revision;
   snapshot.watchlist_count = static_cast<uint8_t>(pocsag_watchlist_count);
   snapshot.key_count = pocsag_key_ring
       ? static_cast<uint8_t>(std::min<size_t>(pocsag_key_ring->count(), 255u))
@@ -2981,6 +3180,12 @@ void publish_pocsag_snapshot(uint32_t now) {
     snapshot.scan_frequency_hz = pocsag_fast_scanner.current_hz();
     snapshot.scan_pass = pocsag_fast_scanner.pass();
     snapshot.scan_dwell_ms = orcsdr::pocsag_verifier::kFastProbeDwellMs;
+  } else if (pocsag_burst_watch_enabled.load(std::memory_order_acquire) && pocsag_wb_block_count > 0) {
+    snapshot.scanning = true;
+    snapshot.scan_holding = pocsag_wb_holding;
+    snapshot.scan_index = pocsag_wb_block_idx;
+    snapshot.scan_count = pocsag_wb_block_count;
+    snapshot.scan_frequency_hz = pocsag_wb_holding ? pocsag_wb_hold_hz : pocsag_burst_center_hz.load(std::memory_order_relaxed);
   } else if (active_scan == ActiveScan::pocsag_discovery) {
     const auto scan_progress = scan_engine.progress();
     snapshot.scanning = scan_progress.active;
@@ -11891,8 +12096,14 @@ void service_shared_scan(uint32_t now) {
     pocsag_fast_scanner.stop();
     pocsag_scan_active.store(false, std::memory_order_release);
   }
+  if (g_stream_band != RtlBand::pocsag && pocsag_burst_watch_enabled.load(std::memory_order_acquire)) {
+    pocsag_burst_watch_enabled.store(false, std::memory_order_release);
+    pocsag_wb_holding = false;
+  }
   if (!scan_engine.active() && g_stream_band == RtlBand::pocsag &&
       pocsag_scan_requested.exchange(false, std::memory_order_acq_rel)) {
+    pocsag_burst_watch_enabled.store(false, std::memory_order_release);
+    pocsag_wb_holding = false;
     const auto session = radio_session.snapshot();
     scan_radio_token = {session.owner, session.generation};
     const uint8_t mode = pocsag_monitor_mode.load(std::memory_order_acquire);
@@ -11918,14 +12129,20 @@ void service_shared_scan(uint32_t now) {
       std::fill(std::begin(pocsag_candidate_messages), std::end(pocsag_candidate_messages), 0u);
     }
     if (pocsag_fast_tune_count > 0) {
+      const auto dwell_preset = static_cast<orcsdr::pocsag_verifier::DwellPreset>(
+          pocsag_dwell_preset.load(std::memory_order_acquire));
+      const uint32_t probe_ms = (!is_watch && dwell_preset != orcsdr::pocsag_verifier::DwellPreset::fast_6s)
+                                    ? orcsdr::pocsag_verifier::dwell_preset_ms(dwell_preset)
+                                    : orcsdr::pocsag_verifier::kFastProbeDwellMs;
       const bool continuous = is_watch || pocsag_scan_multipass.load(std::memory_order_relaxed);
       const uint32_t max_hold_ms = is_watch ? 0u : orcsdr::pocsag_verifier::kFastDiscoverHoldMaxMs;
       pocsag_fast_scanner.start(pocsag_fast_tune_list_hz, pocsag_fast_tune_count, continuous,
-                                max_hold_ms, now);
+                                max_hold_ms, now, probe_ms);
       pocsag_scan_pass = 1;
       pocsag_dwell_peak_ratio = 0.0f;
       pocsag_dwell_peak_dbfs = -120.0f;
       pocsag_channels_dirty.store(true, std::memory_order_release);
+      pocsag_channels_autosave_pending.store(true, std::memory_order_release);
       pocsag_ui_force_publish.store(true, std::memory_order_release);
       pocsag_scan_active.store(true, std::memory_order_release);
       rtl_stream_ui_refresh_pending.store(true, std::memory_order_release);
@@ -11980,6 +12197,7 @@ void service_shared_scan(uint32_t now) {
     }
     if (act.pass_completed) {
       pocsag_scan_pass = pocsag_fast_scanner.pass();
+      pocsag_channels_autosave_pending.store(true, std::memory_order_release);
       Serial.printf("RTL_POCSAG_DISCOVERY_PASS completed_pass=%u verified=%u next_pass=%u\n",
                     static_cast<unsigned>(act.completed_pass),
                     static_cast<unsigned>(count_verified_pocsag_channels()),
@@ -11995,6 +12213,7 @@ void service_shared_scan(uint32_t now) {
       pocsag_scan_active.store(false, std::memory_order_release);
       pocsag_monitor_mode.store(0, std::memory_order_release);
       pocsag_channels_dirty.store(true, std::memory_order_release);
+      pocsag_channels_autosave_pending.store(true, std::memory_order_release);
       pocsag_ui_force_publish.store(true, std::memory_order_release);
       size_t best = 0;
       bool any_valid = false;
@@ -12013,6 +12232,119 @@ void service_shared_scan(uint32_t now) {
       Serial.printf("RTL_POCSAG_DISCOVERY_DONE found=%d verified=%u best_hz=%lu\n",
                     found ? 1 : 0, static_cast<unsigned>(count_verified_pocsag_channels()),
                     static_cast<unsigned long>(found ? pocsag_channels[best].freq_hz : 0));
+    }
+  }
+  if (pocsag_burst_watch_enabled.load(std::memory_order_acquire) &&
+      g_stream_band == RtlBand::pocsag && pocsag_decoder_instance &&
+      pocsag_discovery_channel_count > 0) {
+    static uint32_t last_wb_tick_ms = 0;
+    if (now - last_wb_tick_ms >= 100u) {
+      last_wb_tick_ms = now;
+      if (pocsag_wb_block_count == 0) {
+        pocsag_wb_block_count = orcsdr::pocsag_verifier::build_wideband_blocks(
+            pocsag_discovery_channels_hz, pocsag_discovery_channel_count,
+            pocsag_wb_blocks, std::size(pocsag_wb_blocks));
+        pocsag_wb_block_idx = 0;
+        pocsag_wb_holding = false;
+        pocsag_wb_candidate_hits = 0;
+        if (pocsag_wb_block_count > 0) {
+          const uint32_t chz = pocsag_wb_blocks[0].center_hz;
+          pocsag_burst_center_hz.store(chz, std::memory_order_release);
+          pocsag_wb_block_start_ms = now;
+          const auto session = radio_session.snapshot();
+          scan_radio_token = {session.owner, session.generation};
+          (void)request_hot_retune_for(scan_radio_token, chz);
+        }
+      } else if (pocsag_wb_holding) {
+        const auto& stats = pocsag_decoder_instance->stats();
+        const float dbfs = rtl_signal_dbfs.load(std::memory_order_relaxed);
+        if (stats.in_channel_ratio > pocsag_dwell_peak_ratio) pocsag_dwell_peak_ratio = stats.in_channel_ratio;
+        if (dbfs > pocsag_dwell_peak_dbfs) pocsag_dwell_peak_dbfs = dbfs;
+        const uint32_t activity = stats.codewords_valid + stats.messages_decoded;
+        if (activity > pocsag_wb_last_activity) {
+          pocsag_wb_last_activity = activity;
+          uint32_t ext = now + orcsdr::pocsag_verifier::kFastHoldExtendMs;
+          if (static_cast<int32_t>(ext - pocsag_wb_hold_max_ms) > 0) ext = pocsag_wb_hold_max_ms;
+          if (static_cast<int32_t>(ext - pocsag_wb_hold_until_ms) > 0) pocsag_wb_hold_until_ms = ext;
+        }
+        if (static_cast<int32_t>(now - pocsag_wb_hold_until_ms) >= 0 ||
+            static_cast<int32_t>(now - pocsag_wb_hold_max_ms) >= 0) {
+          for (size_t i = 0; i < pocsag_discovery_channel_count; ++i) {
+            const uint32_t diff = pocsag_channels[i].freq_hz > pocsag_wb_hold_hz
+                                      ? (pocsag_channels[i].freq_hz - pocsag_wb_hold_hz)
+                                      : (pocsag_wb_hold_hz - pocsag_channels[i].freq_hz);
+            if (diff <= 2500u) {
+              auto& ch = pocsag_channels[i];
+              ch.passes++;
+              ch.valid += stats.codewords_valid;
+              ch.corrected += stats.codewords_corrected;
+              ch.messages += stats.messages_decoded;
+              if (ch.passes == 1 || pocsag_dwell_peak_dbfs > ch.peak_dbfs) ch.peak_dbfs = pocsag_dwell_peak_dbfs;
+              if (pocsag_dwell_peak_ratio > ch.peak_in_channel_ratio) ch.peak_in_channel_ratio = pocsag_dwell_peak_ratio;
+              pocsag_channels_dirty.store(true, std::memory_order_release);
+              pocsag_channels_autosave_pending.store(true, std::memory_order_release);
+              break;
+            }
+          }
+          pocsag_wb_holding = false;
+          pocsag_wb_candidate_hits = 0;
+          const uint32_t chz = pocsag_wb_blocks[pocsag_wb_block_idx].center_hz;
+          pocsag_burst_center_hz.store(chz, std::memory_order_release);
+          (void)request_hot_retune_for(scan_radio_token, chz);
+        }
+      } else {
+        size_t iq_bytes = 0;
+        portENTER_CRITICAL(&rtl_spectrum_snap_mux);
+        iq_bytes = std::min(rtl_spectrum_iq_snap_bytes, sizeof(pocsag_wb_iq_work));
+        if (iq_bytes >= kRtlSpectrumBins * 2u) {
+          memcpy(pocsag_wb_iq_work, rtl_spectrum_iq_snap, kRtlSpectrumBins * 2u);
+        }
+        portEXIT_CRITICAL(&rtl_spectrum_snap_mux);
+        if (iq_bytes >= kRtlSpectrumBins * 2u) {
+          if (!rtl_spectrum_window_ready) {
+            orcsdr::spectrum_compute::init_window(rtl_spectrum_window);
+            rtl_spectrum_window_ready = true;
+          }
+          const orcsdr::spectrum_compute::Buffers wb_bufs{
+              rtl_spectrum_window, pocsag_wb_real, pocsag_wb_imag, pocsag_wb_power,
+              pocsag_wb_smooth, pocsag_wb_peak, pocsag_wb_levels};
+          orcsdr::spectrum_compute::welch_power(pocsag_wb_iq_work, 1, wb_bufs);
+          const auto hit = orcsdr::pocsag_verifier::detect_wideband_burst(
+              pocsag_wb_power, kRtlSpectrumBins, 960000u,
+              pocsag_wb_blocks[pocsag_wb_block_idx],
+              pocsag_discovery_channels_hz, pocsag_discovery_channel_count, 9.0f);
+          if (hit.detected) {
+            if (pocsag_wb_candidate_hz == hit.freq_hz) ++pocsag_wb_candidate_hits;
+            else { pocsag_wb_candidate_hz = hit.freq_hz; pocsag_wb_candidate_hits = 1; }
+            if (pocsag_wb_candidate_hits >= 2) {
+              pocsag_wb_holding = true;
+              pocsag_wb_hold_hz = hit.freq_hz;
+              pocsag_wb_hold_until_ms = now + orcsdr::pocsag_verifier::kFastHoldInitialMs;
+              pocsag_wb_hold_max_ms = now + orcsdr::pocsag_verifier::kFastDiscoverHoldMaxMs;
+              pocsag_wb_last_activity = 0;
+              pocsag_dwell_peak_ratio = 0.0f;
+              pocsag_dwell_peak_dbfs = -120.0f;
+              (void)request_hot_retune_for(scan_radio_token, hit.freq_hz);
+              pocsag_decoder_instance->reset();
+              pocsag_ui_force_publish.store(true, std::memory_order_release);
+            }
+          } else {
+            pocsag_wb_candidate_hits = 0;
+            if (pocsag_wb_block_count > 1) {
+              const auto dwell_preset = static_cast<orcsdr::pocsag_verifier::DwellPreset>(
+                  pocsag_dwell_preset.load(std::memory_order_acquire));
+              const uint32_t block_ms = orcsdr::pocsag_verifier::dwell_preset_ms(dwell_preset);
+              if ((now - pocsag_wb_block_start_ms) >= block_ms) {
+                pocsag_wb_block_idx = (pocsag_wb_block_idx + 1) % pocsag_wb_block_count;
+                pocsag_wb_block_start_ms = now;
+                const uint32_t chz = pocsag_wb_blocks[pocsag_wb_block_idx].center_hz;
+                pocsag_burst_center_hz.store(chz, std::memory_order_release);
+                (void)request_hot_retune_for(scan_radio_token, chz);
+              }
+            }
+          }
+        }
+      }
     }
   }
   const auto progress = scan_engine.progress();
@@ -17665,8 +17997,85 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       pocsag_ui_force_publish.store(true, std::memory_order_release);
     } else if (action == orcsdr::pocsag::Action::scan_cancelled) {
       pocsag_monitor_mode.store(0, std::memory_order_release);
+      pocsag_burst_watch_enabled.store(false, std::memory_order_release);
+      pocsag_wb_holding = false;
       pocsag_scan_cancel_requested.store(true, std::memory_order_release);
+    } else if (action == orcsdr::pocsag::Action::dwell_cycled) {
+      const uint8_t next = static_cast<uint8_t>(
+          (pocsag_dwell_preset.load(std::memory_order_acquire) + 1u) %
+          static_cast<uint8_t>(orcsdr::pocsag_verifier::DwellPreset::count));
+      pocsag_dwell_preset.store(next, std::memory_order_release);
+      pocsag_ui_force_publish.store(true, std::memory_order_release);
+    } else if (action == orcsdr::pocsag::Action::burst_watch_toggled) {
+      const bool next = !pocsag_burst_watch_enabled.load(std::memory_order_acquire);
+      if (next) {
+        if (pocsag_fast_scanner.active()) {
+          pocsag_fast_scanner.stop();
+          pocsag_scan_active.store(false, std::memory_order_release);
+        }
+        pocsag_wb_block_count = 0;
+        pocsag_wb_holding = false;
+        pocsag_wb_candidate_hits = 0;
+        pocsag_monitor_mode.store(3, std::memory_order_release);
+        pocsag_burst_watch_enabled.store(true, std::memory_order_release);
+      } else {
+        pocsag_burst_watch_enabled.store(false, std::memory_order_release);
+        pocsag_wb_holding = false;
+        pocsag_monitor_mode.store(0, std::memory_order_release);
+      }
+      pocsag_ui_force_publish.store(true, std::memory_order_release);
+    } else if (action == orcsdr::pocsag::Action::channel_renamed) {
+      const uint32_t hz = orcsdr::pocsag::edited_channel_hz();
+      const char* lbl = orcsdr::pocsag::edited_text();
+      for (size_t i = 0; i < pocsag_discovery_channel_count; ++i) {
+        const uint32_t d = pocsag_channels[i].freq_hz > hz ? (pocsag_channels[i].freq_hz - hz)
+                                                           : (hz - pocsag_channels[i].freq_hz);
+        if (d <= 2500u) {
+          strlcpy(pocsag_channels[i].label, lbl, sizeof(pocsag_channels[i].label));
+          pocsag_channels[i].custom_label = (lbl[0] != '\0');
+          break;
+        }
+      }
+      save_pocsag_saved_channels();
+      push_pocsag_channel_list();
+      strlcpy(pocsag_save_status_text, "Saved channel label", sizeof(pocsag_save_status_text));
+      pocsag_save_status_until_ms = millis() + 3000u;
+      pocsag_ui_force_publish.store(true, std::memory_order_release);
+    } else if (action == orcsdr::pocsag::Action::capcode_alias_changed ||
+               action == orcsdr::pocsag::Action::capcode_group_changed ||
+               action == orcsdr::pocsag::Action::capcode_watch_toggled ||
+               action == orcsdr::pocsag::Action::capcode_mute_toggled) {
+      const uint32_t cap = orcsdr::pocsag::edited_capcode();
+      const uint32_t fhz = orcsdr::pocsag::edited_capcode_freq_hz();
+      const char* txt = orcsdr::pocsag::edited_text();
+      if (pocsag_identity_table && cap != 0) {
+        portENTER_CRITICAL(&pocsag_messages_mux);
+        if (action == orcsdr::pocsag::Action::capcode_alias_changed) {
+          pocsag_identity_table->set_alias_freq(fhz, cap, txt);
+        } else if (action == orcsdr::pocsag::Action::capcode_group_changed) {
+          pocsag_identity_table->set_group_freq(fhz, cap, txt);
+        } else {
+          const int idx = pocsag_identity_table->find_freq(fhz, cap);
+          if (idx >= 0) {
+            const auto* cur = pocsag_identity_table->at(static_cast<size_t>(idx));
+            if (cur) {
+              if (action == orcsdr::pocsag::Action::capcode_watch_toggled) {
+                pocsag_identity_table->set_watched_freq(fhz, cap, !cur->watched);
+              } else {
+                pocsag_identity_table->set_muted_freq(fhz, cap, !cur->muted);
+              }
+            }
+          }
+        }
+        portEXIT_CRITICAL(&pocsag_messages_mux);
+        save_pocsag_capcodes_to_sd();
+        pocsag_capcodes_dirty.store(true, std::memory_order_release);
+        pocsag_ui_force_publish.store(true, std::memory_order_release);
+      }
     } else if (action == orcsdr::pocsag::Action::scope_changed) {
+      pocsag_burst_watch_enabled.store(false, std::memory_order_release);
+      pocsag_wb_block_count = 0;
+      pocsag_wb_holding = false;
       if (pocsag_fast_scanner.active() || active_scan == ActiveScan::pocsag_discovery) {
         pocsag_monitor_mode.store(0, std::memory_order_release);
         pocsag_scan_cancel_requested.store(true, std::memory_order_release);
@@ -17702,6 +18111,7 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       pocsag_scan_multipass.store(next, std::memory_order_release);
       pocsag_ui_force_publish.store(true, std::memory_order_release);
     } else if (action == orcsdr::pocsag::Action::save_verified_requested) {
+      save_pocsag_saved_channels();
       save_verified_pocsag_channels();
     } else if (action == orcsdr::pocsag::Action::save_pages_requested) {
       save_pocsag_pages_to_sd();

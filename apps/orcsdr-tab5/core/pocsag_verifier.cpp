@@ -1,6 +1,7 @@
 #include "pocsag_verifier.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -515,8 +516,263 @@ size_t format_verified_csv_row(const ChannelState& ch, uint32_t timestamp_s,
   return std::min<size_t>(static_cast<size_t>(n), out_cap - 1);
 }
 
+uint32_t dwell_preset_ms(DwellPreset preset) {
+  switch (preset) {
+    case DwellPreset::patient_30s: return 30000u;
+    case DwellPreset::deep_5m: return 300000u;
+    case DwellPreset::extreme_30m: return 1800000u;
+    default: return 6000u;
+  }
+}
+
+const char* dwell_preset_label(DwellPreset preset) {
+  switch (preset) {
+    case DwellPreset::patient_30s: return "PAT 30s";
+    case DwellPreset::deep_5m: return "DEEP 5m";
+    case DwellPreset::extreme_30m: return "EXT 30m";
+    default: return "FAST 6s";
+  }
+}
+
+ChannelBadge classify_badge(uint32_t plain_messages, uint32_t encrypted_messages,
+                            uint32_t valid, uint32_t corrected, float peak_in_channel_ratio) {
+  if (plain_messages > 0 && encrypted_messages > 0) return ChannelBadge::mixed;
+  if (plain_messages > 0) return ChannelBadge::plain;
+  if (encrypted_messages > 0) return ChannelBadge::encrypted;
+  if (valid >= 2 || (valid >= 1 && corrected >= 1)) return ChannelBadge::plain;
+  if (peak_in_channel_ratio >= kCarrierRatioThreshold) return ChannelBadge::rf_only;
+  return ChannelBadge::quiet;
+}
+
+const char* badge_label(ChannelBadge badge) {
+  switch (badge) {
+    case ChannelBadge::mixed: return "MIXED";
+    case ChannelBadge::plain: return "PLAIN";
+    case ChannelBadge::encrypted: return "ENCRYPTED";
+    case ChannelBadge::rf_only: return "RF ONLY";
+    default: return "QUIET";
+  }
+}
+
+size_t format_channels_csv(const ChannelState* channels, size_t count, char* out, size_t out_cap) {
+  if (!out || out_cap == 0) return 0;
+  size_t pos = 0;
+  const int hdr = std::snprintf(
+      out, out_cap,
+      "freq_hz,badge,proto,custom,passes,plain,enc,valid,peak_ratio_pct,peak_dbfs_x10,label\n");
+  if (hdr > 0) pos = std::min<size_t>(static_cast<size_t>(hdr), out_cap - 1);
+  if (channels) {
+    for (size_t i = 0; i < count && pos + 96 < out_cap; ++i) {
+      const ChannelState& c = channels[i];
+      if (c.freq_hz == 0) continue;
+      if (!c.custom_label && c.passes == 0 && c.valid == 0 && c.messages == 0 &&
+          c.plain_messages == 0 && c.encrypted_messages == 0) {
+        continue;
+      }
+      const ChannelBadge badge = classify_badge(c.plain_messages, c.encrypted_messages, c.valid,
+                                                c.corrected, c.peak_in_channel_ratio);
+      char lbl[32]{};
+      sanitize_csv_field(c.label, lbl, sizeof(lbl));
+      const int ratio_pct = static_cast<int>(std::clamp(c.peak_in_channel_ratio, 0.0f, 1.0f) * 100.0f + 0.5f);
+      const int dbfs_x10 = static_cast<int>(c.peak_dbfs * 10.0f + (c.peak_dbfs >= 0 ? 0.5f : -0.5f));
+      const int n = std::snprintf(
+          out + pos, out_cap - pos,
+          "%lu,%u,%u,%u,%u,%lu,%lu,%lu,%d,%d,%s\n",
+          static_cast<unsigned long>(c.freq_hz),
+          static_cast<unsigned>(badge),
+          static_cast<unsigned>(c.protocol_mask),
+          c.custom_label ? 1u : 0u,
+          static_cast<unsigned>(c.passes),
+          static_cast<unsigned long>(c.plain_messages),
+          static_cast<unsigned long>(c.encrypted_messages),
+          static_cast<unsigned long>(c.valid),
+          ratio_pct,
+          dbfs_x10,
+          lbl);
+      if (n > 0) pos += std::min<size_t>(static_cast<size_t>(n), out_cap - 1 - pos);
+    }
+  }
+  out[pos] = '\0';
+  return pos;
+}
+
+size_t parse_channels_csv(const char* text, size_t len, ChannelState* out, size_t cap) {
+  if (!text || !out || cap == 0) return 0;
+  size_t count = 0;
+  size_t i = 0;
+  while (i < len && count < cap) {
+    size_t line_end = i;
+    while (line_end < len && text[line_end] != '\n') ++line_end;
+    size_t trimmed = line_end;
+    while (trimmed > i && text[trimmed - 1] == '\r') --trimmed;
+    const char* line = text + i;
+    const size_t llen = trimmed - i;
+    i = (line_end < len) ? (line_end + 1) : len;
+    if (llen == 0 || line[0] == '#' || std::strncmp(line, "freq_hz,", 8) == 0) continue;
+
+    // Split up to 11 comma-separated fields cleanly into a bounded stack copy.
+    char buf[160]{};
+    const size_t blen = std::min(llen, sizeof(buf) - 1);
+    std::memcpy(buf, line, blen);
+    buf[blen] = '\0';
+    const char* fields[11]{};
+    size_t nf = 0;
+    char* p = buf;
+    fields[nf++] = p;
+    while (*p && nf < 11) {
+      if (*p == ',') {
+        *p = '\0';
+        fields[nf++] = p + 1;
+      }
+      ++p;
+    }
+    if (nf < 10) continue;
+    const uint32_t hz = static_cast<uint32_t>(std::strtoul(fields[0], nullptr, 10));
+    if (hz < 1000000u) continue;
+    bool dup = false;
+    for (size_t k = 0; k < count; ++k) {
+      if (freq_close(out[k].freq_hz, hz)) { dup = true; break; }
+    }
+    if (dup) continue;
+    ChannelState& c = out[count++];
+    c = {};
+    c.freq_hz = hz;
+    c.protocol_mask = static_cast<uint8_t>(std::strtoul(fields[2], nullptr, 10));
+    c.custom_label = std::strtoul(fields[3], nullptr, 10) != 0;
+    c.passes = static_cast<uint16_t>(std::strtoul(fields[4], nullptr, 10));
+    c.plain_messages = static_cast<uint32_t>(std::strtoul(fields[5], nullptr, 10));
+    c.encrypted_messages = static_cast<uint32_t>(std::strtoul(fields[6], nullptr, 10));
+    c.messages = c.plain_messages + c.encrypted_messages;
+    c.valid = static_cast<uint32_t>(std::strtoul(fields[7], nullptr, 10));
+    const unsigned long ratio_pct = std::strtoul(fields[8], nullptr, 10);
+    c.peak_in_channel_ratio = std::clamp(static_cast<float>(ratio_pct) / 100.0f, 0.0f, 1.0f);
+    const long dbfs_x10 = std::strtol(fields[9], nullptr, 10);
+    c.peak_dbfs = static_cast<float>(dbfs_x10) / 10.0f;
+    if (nf >= 11 && fields[10][0]) {
+      copy_str(c.label, sizeof(c.label), fields[10]);
+    }
+  }
+  return count;
+}
+
+void merge_saved_channels(ChannelState* dst, size_t dst_count, const ChannelState* saved, size_t saved_count) {
+  if (!dst || !saved) return;
+  for (size_t i = 0; i < dst_count; ++i) {
+    ChannelState& d = dst[i];
+    for (size_t j = 0; j < saved_count; ++j) {
+      const ChannelState& s = saved[j];
+      if (!freq_close(d.freq_hz, s.freq_hz)) continue;
+      if (s.custom_label && s.label[0]) {
+        copy_str(d.label, sizeof(d.label), s.label);
+        d.custom_label = true;
+      }
+      d.protocol_mask |= s.protocol_mask;
+      d.passes = std::max(d.passes, s.passes);
+      d.plain_messages = std::max(d.plain_messages, s.plain_messages);
+      d.encrypted_messages = std::max(d.encrypted_messages, s.encrypted_messages);
+      d.messages = std::max(d.messages, d.plain_messages + d.encrypted_messages);
+      d.valid = std::max(d.valid, s.valid);
+      if (s.peak_in_channel_ratio > d.peak_in_channel_ratio) {
+        d.peak_in_channel_ratio = s.peak_in_channel_ratio;
+      }
+      if (s.peak_dbfs > d.peak_dbfs) d.peak_dbfs = s.peak_dbfs;
+      break;
+    }
+  }
+}
+
+size_t build_wideband_blocks(const uint32_t* channels_hz, size_t count,
+                             WidebandBlock* blocks_out, size_t max_blocks) {
+  if (!channels_hz || count == 0 || !blocks_out || max_blocks == 0) return 0;
+  size_t idx[256]{};
+  const size_t n = std::min<size_t>(count, 256);
+  for (size_t i = 0; i < n; ++i) idx[i] = i;
+  std::sort(idx, idx + n, [&](size_t a, size_t b) { return channels_hz[a] < channels_hz[b]; });
+
+  constexpr uint32_t kMaxSpanHz = 720000u;  // stays cleanly inside central 83% of 960 kHz even with DC shift
+  size_t nb = 0;
+  size_t start = 0;
+  while (start < n && nb < max_blocks) {
+    const uint32_t min_hz = channels_hz[idx[start]];
+    if (min_hz == 0) { ++start; continue; }
+    size_t end = start + 1;
+    while (end < n && (channels_hz[idx[end]] - min_hz) <= kMaxSpanHz && (end - start) < 64) {
+      ++end;
+    }
+    const uint32_t max_hz = channels_hz[idx[end - 1]];
+    uint32_t center_hz = min_hz + (max_hz - min_hz) / 2u;
+    // Shift center by 12.5 kHz if a channel sits within +/-6 kHz of DC.
+    for (size_t k = start; k < end; ++k) {
+      const uint32_t f = channels_hz[idx[k]];
+      const uint32_t d = f > center_hz ? (f - center_hz) : (center_hz - f);
+      if (d < 6000u) {
+        center_hz += 12500u;
+        break;
+      }
+    }
+    WidebandBlock& b = blocks_out[nb++];
+    b = {};
+    b.center_hz = center_hz;
+    for (size_t k = start; k < end; ++k) b.member_indices[b.member_count++] = idx[k];
+    start = end;
+  }
+  return nb;
+}
+
+BurstHit detect_wideband_burst(const float* power_bins, size_t n_bins,
+                               uint32_t sample_rate_sps,
+                               const WidebandBlock& block,
+                               const uint32_t* channels_hz, size_t channel_count,
+                               float threshold_db) {
+  BurstHit hit{};
+  if (!power_bins || n_bins < 64 || sample_rate_sps < 200000u ||
+      block.member_count == 0 || !channels_hz) {
+    return hit;
+  }
+  // Estimate noise floor using the 25th-percentile bin power across the usable central 83% span.
+  const size_t span_lo = n_bins / 12;
+  const size_t span_hi = n_bins - span_lo;
+  float sorted_pw[256]{};
+  size_t sample_n = 0;
+  const size_t step = std::max<size_t>(1, (span_hi - span_lo) / 256);
+  for (size_t b = span_lo; b < span_hi && sample_n < 256; b += step) {
+    sorted_pw[sample_n++] = std::max(power_bins[b], 1e-12f);
+  }
+  if (sample_n == 0) return hit;
+  std::sort(sorted_pw, sorted_pw + sample_n);
+  const float noise_floor = std::max(sorted_pw[sample_n / 4], 1e-12f);
+
+  const double hz_per_bin = static_cast<double>(sample_rate_sps) / static_cast<double>(n_bins);
+  const int half_w = std::max(1, static_cast<int>(8000.0 / hz_per_bin + 0.5));
+
+  for (size_t m = 0; m < block.member_count; ++m) {
+    const size_t ch_idx = block.member_indices[m];
+    if (ch_idx >= channel_count) continue;
+    const uint32_t f_hz = channels_hz[ch_idx];
+    const int64_t offset_hz = static_cast<int64_t>(f_hz) - static_cast<int64_t>(block.center_hz);
+    const int center_bin = static_cast<int>(n_bins / 2) + static_cast<int>(static_cast<double>(offset_hz) / hz_per_bin);
+    if (center_bin - half_w < static_cast<int>(span_lo) ||
+        center_bin + half_w >= static_cast<int>(span_hi)) {
+      continue;
+    }
+    float peak_pw = 0.0f;
+    for (int b = center_bin - half_w; b <= center_bin + half_w; ++b) {
+      peak_pw = std::max(peak_pw, power_bins[b]);
+    }
+    const float snr_db = 10.0f * log10f(std::max(peak_pw, 1e-12f) / noise_floor);
+    if (snr_db >= threshold_db && (!hit.detected || snr_db > hit.snr_db)) {
+      hit.detected = true;
+      hit.channel_index = ch_idx;
+      hit.freq_hz = f_hz;
+      hit.snr_db = snr_db;
+    }
+  }
+  return hit;
+}
+
 void FastScanner::start(const uint32_t* channels_hz, size_t count, bool continuous,
-                        uint32_t max_hold_ms, uint32_t now_ms) {
+                        uint32_t max_hold_ms, uint32_t now_ms,
+                        uint32_t probe_dwell_ms) {
   stop();
   if (!channels_hz || count == 0) return;
   count_ = std::min(count, kMaxChannels);
@@ -530,6 +786,7 @@ void FastScanner::start(const uint32_t* channels_hz, size_t count, bool continuo
   hold_until_ms_ = 0;
   max_hold_ms_ = max_hold_ms;
   max_hold_until_ms_ = 0;
+  probe_dwell_ms_ = probe_dwell_ms > 0 ? probe_dwell_ms : kFastProbeDwellMs;
   last_activity_count_ = 0;
 }
 
@@ -562,7 +819,7 @@ FastScanner::StepAction FastScanner::tick(uint32_t now_ms, float in_channel_rati
       last_activity_count_ = activity;
       return act;
     }
-    if (elapsed < kFastProbeDwellMs) {
+    if (elapsed < probe_dwell_ms_) {
       return act;
     }
   } else {

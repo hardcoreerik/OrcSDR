@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "pocsag_verifier.hpp"
+#include "pocsag_store.hpp"
 #include "rf_database.hpp"
 
 // Stub storage symbols required when linking rf_database.cpp without full SD stack
@@ -239,6 +240,102 @@ int main(int argc, char** argv) {
   CHECK(!a.retune && fs.holding());
   a = fs.tick(9500u, 0.15f, false, 2, 0, 1);  // hold expires -> advance!
   CHECK(a.record_sample && a.sample_index == 0 && a.retune && !fs.holding());
+
+  // 13. 5 honest badges (QUIET / RF ONLY / PLAIN / ENCRYPTED / MIXED)
+  CHECK(classify_badge(0, 0, 0, 0, 0.12f) == ChannelBadge::quiet);
+  CHECK(classify_badge(0, 0, 0, 0, 0.40f) == ChannelBadge::rf_only);
+  CHECK(classify_badge(3, 0, 4, 0, 0.50f) == ChannelBadge::plain);
+  CHECK(classify_badge(0, 2, 4, 0, 0.50f) == ChannelBadge::encrypted);
+  CHECK(classify_badge(2, 1, 6, 0, 0.50f) == ChannelBadge::mixed);
+
+  // 14. /orcsdr/pocsag_channels.csv round-trip + custom label preservation over FCC DB
+  {
+    ChannelState chs[2]{};
+    chs[0].freq_hz = 931862500u;
+    chs[0].plain_messages = 3;
+    chs[0].encrypted_messages = 1;
+    chs[0].messages = 4;
+    chs[0].valid = 10;
+    chs[0].passes = 2;
+    chs[0].protocol_mask = kProtoFlex;
+    chs[0].custom_label = true;
+    chs[0].peak_in_channel_ratio = 0.72f;
+    chs[0].peak_dbfs = -38.5f;
+    std::snprintf(chs[0].label, sizeof(chs[0].label), "Spok, Multi-Hospital");
+
+    char csv[1024]{};
+    const size_t csv_len = format_channels_csv(chs, 2, csv, sizeof(csv));
+    CHECK(csv_len > 0);
+    ChannelState parsed[4]{};
+    const size_t pn = parse_channels_csv(csv, csv_len, parsed, 4);
+    CHECK(pn == 1);
+    CHECK(parsed[0].freq_hz == 931862500u);
+    CHECK(parsed[0].custom_label && std::strcmp(parsed[0].label, "Spok  Multi-Hospital") == 0);
+    CHECK(parsed[0].plain_messages == 3 && parsed[0].encrypted_messages == 1);
+    CHECK(parsed[0].protocol_mask == kProtoFlex);
+
+    ChannelState fresh[1]{};
+    fresh[0].freq_hz = 931862500u;
+    std::snprintf(fresh[0].label, sizeof(fresh[0].label), "931 MHz paging");
+    merge_saved_channels(fresh, 1, parsed, pn);
+    CHECK(fresh[0].custom_label && std::strcmp(fresh[0].label, "Spok  Multi-Hospital") == 0);
+    CHECK(fresh[0].protocol_mask == kProtoFlex);
+  }
+
+  // 15. Long dwell (PAT 30s) in FastScanner
+  {
+    FastScanner long_fs;
+    long_fs.start(wl_freqs, 2, false, kFastDiscoverHoldMaxMs, 1000u, dwell_preset_ms(DwellPreset::patient_30s));
+    auto la = long_fs.tick(10000u, 0.10f, false, 0, 0, 0);
+    CHECK(!la.retune && !la.record_sample);  // still waiting during 30s dwell
+    la = long_fs.tick(31000u, 0.10f, false, 0, 0, 0);
+    CHECK(la.record_sample && la.retune && la.retune_hz == 158700000u);
+  }
+
+  // 16. Wideband 960 kHz burst block builder (931 MHz 40 channels -> 2 blocks) + FFT burst detection
+  {
+    uint32_t band931[40]{};
+    for (uint32_t i = 0; i < 40; ++i) band931[i] = 931012500u + i * 25000u;
+    WidebandBlock blocks[4]{};
+    const size_t nb = build_wideband_blocks(band931, 40, blocks, 4);
+    CHECK(nb == 2);
+    CHECK(blocks[0].member_count + blocks[1].member_count == 40);
+
+    float power[2048]{};
+    for (size_t b = 0; b < 2048; ++b) power[b] = 1.0f;
+    // Noise only -> no burst
+    auto nh = detect_wideband_burst(power, 2048, 960000u, blocks[0], band931, 40, 9.0f);
+    CHECK(!nh.detected);
+    // Inject +20 dB carrier on blocks[0]'s first member
+    const uint32_t target_hz = band931[blocks[0].member_indices[0]];
+    const int64_t off_hz = static_cast<int64_t>(target_hz) - static_cast<int64_t>(blocks[0].center_hz);
+    const size_t tbin = static_cast<size_t>(1024 + static_cast<int>(static_cast<double>(off_hz) / (960000.0 / 2048.0)));
+    power[tbin] = 100.0f;
+    auto bh = detect_wideband_burst(power, 2048, 960000u, blocks[0], band931, 40, 9.0f);
+    CHECK(bh.detected && bh.freq_hz == target_hz && bh.snr_db >= 19.0f);
+  }
+
+  // 17. Frequency-keyed pocsag_store::Table + CSV round-trip
+  {
+    CHECK(orcsdr::pocsag_store::Table::self_check());
+    orcsdr::pocsag_store::Table tbl;
+    CHECK(tbl.record_hit_freq(931862500u, 123456u, 5000u) == 0);
+    CHECK(tbl.record_hit_freq(152007500u, 123456u, 6000u) == 1);  // same capcode on different freq = distinct entry!
+    CHECK(tbl.set_alias_freq(931862500u, 123456u, "Hosp A"));
+    CHECK(tbl.set_group_freq(931862500u, 123456u, "Med"));
+    CHECK(tbl.set_watched_freq(931862500u, 123456u, true));
+    CHECK(tbl.set_muted_freq(152007500u, 123456u, true));
+    CHECK(!tbl.is_muted(931862500u, 123456u));
+    CHECK(tbl.is_muted(152007500u, 123456u));
+    char cap_csv[1024]{};
+    const size_t clen = tbl.format_csv(cap_csv, sizeof(cap_csv));
+    CHECK(clen > 0);
+    orcsdr::pocsag_store::Table tbl2;
+    CHECK(tbl2.load_csv(cap_csv, clen) == 2);
+    CHECK(tbl2.is_muted(152007500u, 123456u));
+    const int idx = tbl2.find_freq(931862500u, 123456u);
+    CHECK(idx >= 0 && std::strcmp(tbl2.at(static_cast<size_t>(idx))->alias, "Hosp A") == 0);
+  }
 
   std::printf("POCSAG_VERIFIER_TESTS PASS\n");
   return 0;

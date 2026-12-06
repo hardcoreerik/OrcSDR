@@ -31,6 +31,7 @@ constexpr size_t kPageHistoryCapacity = 96;
 
 struct DisplayMessage {
   uint64_t timestamp_ms = 0;
+  uint32_t frequency_hz = 0;
   uint32_t capcode = 0;
   uint8_t function = 0;
   MessageType type = MessageType::unknown;
@@ -56,6 +57,7 @@ constexpr size_t kIdentityAliasLen = 20;
 constexpr size_t kIdentityGroupLen = 12;
 
 struct IdentitySummary {
+  uint32_t frequency_hz = 0;
   uint32_t capcode = 0;
   char alias[kIdentityAliasLen] = {};
   char group[kIdentityGroupLen] = {};
@@ -99,8 +101,12 @@ struct Snapshot {
   uint8_t key_count = 0;
   uint16_t scan_pass = 0;
   uint16_t verified_count = 0;
+  uint8_t dwell_preset = 0;
+  bool burst_watch = false;
+  uint32_t burst_center_hz = 0;
   uint32_t channels_revision = 0;
   uint32_t watchlist_revision = 0;
+  uint32_t capcodes_revision = 0;
   char scan_source[36]{};
   char save_status[40]{};
   char db_match[48]{};
@@ -108,6 +114,7 @@ struct Snapshot {
 
 constexpr size_t kChannelListCapacity = 64;
 constexpr size_t kWatchlistDisplayCapacity = 8;
+constexpr size_t kCapcodeListCapacity = 64;
 
 struct WatchlistChip {
   uint32_t freq_hz = 0;
@@ -119,12 +126,17 @@ struct WatchlistChip {
 struct ChannelRow {
   uint32_t freq_hz = 0;
   uint8_t tier = 0;    // 0=QUIET, 1=RF ONLY, 2=WEAK, 3=VERIFIED
+  uint8_t badge = 0;   // 0=QUIET, 1=RF ONLY, 2=PLAIN, 3=ENCRYPTED, 4=MIXED
+  uint8_t protocol_mask = 0;  // bit0=POCSAG, bit1=FLEX
   uint8_t source = 0;
   uint8_t peak_ratio_pct = 0;
   bool in_watchlist = false;
+  bool custom_label = false;
   uint16_t passes = 0;
   uint32_t valid = 0;
   uint32_t messages = 0;
+  uint32_t plain_messages = 0;
+  uint32_t encrypted_messages = 0;
   int16_t peak_dbfs_x10 = -1200;
   char callsign[12]{};
   char label[32]{};
@@ -146,6 +158,13 @@ enum class Action : uint8_t {
   mode_watchlist_requested,
   scope_changed,
   watchlist_toggled,
+  dwell_cycled,
+  burst_watch_toggled,
+  channel_renamed,
+  capcode_alias_changed,
+  capcode_group_changed,
+  capcode_watch_toggled,
+  capcode_mute_toggled,
   exit,
 };
 
@@ -159,10 +178,15 @@ void set_live_snapshot(const Snapshot& snapshot);
 void set_channel_list(const ChannelRow* rows, size_t count, uint32_t revision);
 void set_watchlist_chips(const WatchlistChip* chips, size_t count, uint32_t revision);
 void set_page_history(const DisplayMessage* pages, size_t count, uint32_t revision);
+void set_capcode_list(const IdentitySummary* items, size_t count, uint32_t revision);
 Action handle_touch(int32_t x, int32_t y);
 const Settings& settings();
 uint8_t selected_scope();
 uint32_t toggled_watchlist_hz();
+uint32_t edited_channel_hz();
+uint32_t edited_capcode();
+uint32_t edited_capcode_freq_hz();
+const char* edited_text();
 uint8_t view();
 bool active();
 bool keypad_open();   // the frequency editor (shared numpad) is showing

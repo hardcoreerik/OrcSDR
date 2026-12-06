@@ -22,6 +22,25 @@ enum class VerifyTier : uint8_t {
   verified = 3,
 };
 
+enum class ChannelBadge : uint8_t {
+  quiet = 0,
+  rf_only = 1,
+  plain = 2,
+  encrypted = 3,
+  mixed = 4,
+};
+
+constexpr uint8_t kProtoPocsag = 0x01;
+constexpr uint8_t kProtoFlex = 0x02;
+
+enum class DwellPreset : uint8_t {
+  fast_6s = 0,
+  patient_30s = 1,
+  deep_5m = 2,
+  extreme_30m = 3,
+  count = 4,
+};
+
 enum class MonitorMode : uint8_t {
   single = 0,
   watchlist = 1,
@@ -65,9 +84,19 @@ struct ChannelState {
   uint32_t valid = 0;
   uint32_t corrected = 0;
   uint32_t messages = 0;
+  uint32_t plain_messages = 0;
+  uint32_t encrypted_messages = 0;
+  uint8_t protocol_mask = 0;
+  bool custom_label = false;
   float peak_dbfs = -120.0f;
   float peak_in_channel_ratio = 0.0f;
 };
+
+uint32_t dwell_preset_ms(DwellPreset preset);
+const char* dwell_preset_label(DwellPreset preset);
+ChannelBadge classify_badge(uint32_t plain_messages, uint32_t encrypted_messages,
+                            uint32_t valid, uint32_t corrected, float peak_in_channel_ratio);
+const char* badge_label(ChannelBadge badge);
 
 // Honest 4-tier verification using decoded POCSAG codewords and narrow
 // in-channel energy ratio (never wideband AGC dBFS).
@@ -119,6 +148,34 @@ size_t format_merged_scan_cfg(const ChannelState* channels, size_t count,
 size_t format_verified_csv_row(const ChannelState& ch, uint32_t timestamp_s,
                                const char* area_label, char* out, size_t out_cap);
 
+// Metadata-only /orcsdr/pocsag_channels.csv persistence (custom labels, badges, protocols).
+size_t format_channels_csv(const ChannelState* channels, size_t count, char* out, size_t out_cap);
+size_t parse_channels_csv(const char* text, size_t len, ChannelState* out, size_t cap);
+void merge_saved_channels(ChannelState* dst, size_t dst_count, const ChannelState* saved, size_t saved_count);
+
+// Pure-math Wideband 960 kHz Burst Watch helpers.
+struct WidebandBlock {
+  uint32_t center_hz = 0;
+  size_t member_indices[64]{};
+  size_t member_count = 0;
+};
+
+size_t build_wideband_blocks(const uint32_t* channels_hz, size_t count,
+                             WidebandBlock* blocks_out, size_t max_blocks);
+
+struct BurstHit {
+  bool detected = false;
+  size_t channel_index = 0;
+  uint32_t freq_hz = 0;
+  float snr_db = 0.0f;
+};
+
+BurstHit detect_wideband_burst(const float* power_bins, size_t n_bins,
+                               uint32_t sample_rate_sps,
+                               const WidebandBlock& block,
+                               const uint32_t* channels_hz, size_t channel_count,
+                               float threshold_db = 9.0f);
+
 // Carrier-triggered fast-retune state machine:
 // probes each quiet channel for kFastProbeDwellMs (150 ms) and immediately promotes
 // to a 6 s hold (+3 s extensions on valid/messages) when in_channel_ratio >= 0.30
@@ -137,7 +194,8 @@ class FastScanner {
   };
 
   void start(const uint32_t* channels_hz, size_t count, bool continuous,
-             uint32_t max_hold_ms, uint32_t now_ms);
+             uint32_t max_hold_ms, uint32_t now_ms,
+             uint32_t probe_dwell_ms = kFastProbeDwellMs);
   void stop();
   StepAction tick(uint32_t now_ms, float in_channel_ratio, bool locked,
                   uint32_t valid, uint32_t corrected, uint32_t messages);
@@ -164,6 +222,7 @@ class FastScanner {
   uint32_t hold_until_ms_ = 0;
   uint32_t max_hold_ms_ = 0;
   uint32_t max_hold_until_ms_ = 0;
+  uint32_t probe_dwell_ms_ = kFastProbeDwellMs;
   uint32_t last_activity_count_ = 0;
 };
 

@@ -2,6 +2,7 @@
 #include "pocsag_canvas.hpp"
 #include "pocsag_signal_anim.hpp"
 #include "freq_keypad.hpp"
+#include "text_editor.hpp"
 
 #include "dashboard_audio_control.hpp"
 #include "dashboard_info_button.hpp"
@@ -128,6 +129,31 @@ uint32_t g_clear_confirm_until_ms = 0;
 enum class PopupMode : uint8_t { none, message_detail, activity_stats };
 PopupMode g_popup = PopupMode::none;
 DisplayMessage g_popup_msg{};
+enum class TextEditTarget : uint8_t { none, channel_label, capcode_alias, capcode_group };
+TextEditTarget g_text_edit = TextEditTarget::none;
+uint32_t g_edited_channel_hz = 0;
+uint32_t g_edited_capcode = 0;
+uint32_t g_edited_capcode_freq_hz = 0;
+char g_edited_text[36]{};
+bool g_capcode_this_freq = false;
+size_t g_capcode_page = 0;
+uint32_t g_pages_capcode_filter = 0;
+
+struct CapcodeStore {
+  IdentitySummary items[kCapcodeListCapacity]{};
+  size_t count = 0;
+  uint32_t revision = 0;
+};
+CapcodeStore* g_capcode_store = nullptr;
+
+bool ensure_capcode_store() {
+  if (!g_capcode_store) {
+    void* memory = heap_caps_malloc(sizeof(CapcodeStore), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!memory) memory = heap_caps_malloc(sizeof(CapcodeStore), MALLOC_CAP_8BIT);
+    if (memory) g_capcode_store = new (memory) CapcodeStore();
+  }
+  return g_capcode_store != nullptr;
+}
 
 struct ChannelStore {
   ChannelRow rows[kChannelListCapacity]{};
@@ -340,6 +366,10 @@ void draw_receiver_row() {
       snprintf(mode_lbl, sizeof(mode_lbl), "HOLD");
       mode_col = kGreen;
       mode_fill = 0x0320;
+    } else if (snapshot.burst_watch || snapshot.monitor_mode == 3) {
+      snprintf(mode_lbl, sizeof(mode_lbl), "BURST 960k");
+      mode_col = kYellow;
+      mode_fill = 0x4200;
     } else if (snapshot.monitor_mode == 2 || (snapshot.scanning && snapshot.monitor_mode != 1)) {
       snprintf(mode_lbl, sizeof(mode_lbl), "SCAN");
       mode_col = kYellow;
@@ -1597,67 +1627,196 @@ void draw_activity_overlay() {
   compose(kTopX, kPanelY, kPanelW, kPanelH, kBg, [] { draw_activity_top(); });
 }
 
+constexpr int kCapListX = 20, kCapListW = 580;
+constexpr int kCapDetX = 616, kCapDetW = 644;
+constexpr int kCapRowsPerPage = 9, kCapRowY0 = 246, kCapRowPitch = 36;
+constexpr int kCapFreqBtnX = 420, kCapFreqBtnY = 168, kCapFreqBtnW = 164, kCapFreqBtnH = 34;
+constexpr int kCapPrevX = 36, kCapNextX = 464, kCapNavY = 580, kCapNavW = 120, kCapNavH = 40;
+constexpr int kCapBtnY1 = 386, kCapBtnY2 = 436, kCapBtnH = 40;
+constexpr int kCapAliasX = 636, kCapGroupX = 838, kCapWatchX = 1040, kCapBtnW1 = 190, kCapWatchW = 196;
+constexpr int kCapMuteX = 636, kCapViewPagesX = 838, kCapViewPagesW = 398;
+
+const IdentitySummary* capcode_source(size_t* out_count) {
+  if (g_capcode_store && g_capcode_store->count > 0) {
+    *out_count = g_capcode_store->count;
+    return g_capcode_store->items;
+  }
+  const auto& snapshot = live_snapshot();
+  *out_count = std::min(snapshot.identity_count, kIdentityCapacity);
+  return snapshot.identities;
+}
+
+uint32_t current_channel_hz(const Snapshot& snapshot) {
+  return snapshot.scanning ? snapshot.scan_frequency_hz
+         : (snapshot.frequency_hz ? snapshot.frequency_hz : g_settings.frequency_hz);
+}
+
+bool capcode_freq_matches(uint32_t a, uint32_t b) {
+  if (a == 0 || b == 0) return false;
+  const uint32_t d = a > b ? (a - b) : (b - a);
+  return d <= 2500u;
+}
+
+size_t collect_filtered_capcodes(const Snapshot& snapshot, size_t* out_indices, size_t cap) {
+  size_t src_count = 0;
+  const IdentitySummary* src = capcode_source(&src_count);
+  const uint32_t cur_hz = current_channel_hz(snapshot);
+  size_t n = 0;
+  for (size_t i = 0; i < src_count && n < cap; ++i) {
+    if (g_capcode_this_freq && cur_hz != 0 && src[i].frequency_hz != 0 &&
+        !capcode_freq_matches(src[i].frequency_hz, cur_hz)) {
+      continue;
+    }
+    out_indices[n++] = i;
+  }
+  return n;
+}
+
 void draw_ids_list() {
   const auto& snapshot = live_snapshot();
   if (g_painted) std::fill(std::begin(g_painted->ids), std::end(g_painted->ids), 0u);
-  card(20, kBodyY, 570, kContentH);
-  text("CAPCODE DIRECTORY", 40, 185, kCyan, 1, middle_left);
-  const size_t count = std::min(snapshot.identity_count, static_cast<size_t>(kListRows));
-  if (!count) {
-    text("No pager IDs received yet", 305, 410, kMuted, 1);
-    return;
-  }
-  g_selected_id = std::min(g_selected_id, count - 1);
-  text("CAPCODE", 42, 221, kMuted, 1, middle_left);
-  text("ALIAS", 200, 221, kMuted, 1, middle_left);
-  text("HITS", 558, 221, kMuted, 1, middle_right);
-  for (size_t i = 0; i < count; ++i) {
-    const auto& id = snapshot.identities[i];
-    const int y = 254 + static_cast<int>(i) * kListPitch;
-    if (i == g_selected_id) {
-      ink.fillRoundRect(30, y - 15, 550, kListPitch - 2, 5, 0x0928);
-      ink.drawRoundRect(30, y - 15, 550, kListPitch - 2, 5, kCyan);
+  card(kCapListX, kBodyY, kCapListW, kContentH);
+
+  size_t src_count = 0;
+  const IdentitySummary* src = capcode_source(&src_count);
+  size_t filtered[kCapcodeListCapacity]{};
+  const size_t total = collect_filtered_capcodes(snapshot, filtered, kCapcodeListCapacity);
+  const size_t pages = std::max<size_t>(1, (total + kCapRowsPerPage - 1) / kCapRowsPerPage);
+  if (g_capcode_page >= pages) g_capcode_page = pages - 1;
+  if (total > 0 && g_selected_id >= total) g_selected_id = total - 1;
+
+  char hdr[32];
+  snprintf(hdr, sizeof(hdr), "CAPCODES (%u)", static_cast<unsigned>(total));
+  text(hdr, 40, 185, kCyan, 1, middle_left);
+
+  ink.fillRoundRect(kCapFreqBtnX, kCapFreqBtnY, kCapFreqBtnW, kCapFreqBtnH, 6,
+                    g_capcode_this_freq ? 0x0928 : 0x18E3);
+  ink.drawRoundRect(kCapFreqBtnX, kCapFreqBtnY, kCapFreqBtnW, kCapFreqBtnH, 6,
+                    g_capcode_this_freq ? kCyan : kBorder);
+  text(g_capcode_this_freq ? "THIS FREQ" : "ALL FREQS",
+       kCapFreqBtnX + kCapFreqBtnW / 2, kCapFreqBtnY + kCapFreqBtnH / 2,
+       g_capcode_this_freq ? kCyan : TFT_WHITE, 1);
+
+  if (!total) {
+    text(g_capcode_this_freq ? "No capcodes on this frequency" : "No pager IDs received yet",
+         kCapListX + kCapListW / 2, 410, kMuted, 1);
+  } else {
+    text("CAPCODE", 42, 222, kMuted, 1, middle_left);
+    text("FREQ", 172, 222, kMuted, 1, middle_left);
+    text("ALIAS", 292, 222, kMuted, 1, middle_left);
+    text("HITS", 580, 222, kMuted, 1, middle_right);
+    const size_t start = g_capcode_page * kCapRowsPerPage;
+    for (int r = 0; r < kCapRowsPerPage; ++r) {
+      const size_t fi = start + static_cast<size_t>(r);
+      if (fi >= total) break;
+      const auto& id = src[filtered[fi]];
+      const int ry = kCapRowY0 + r * kCapRowPitch;
+      const int cy = ry + (kCapRowPitch - 2) / 2;
+      if (fi == g_selected_id) {
+        ink.fillRoundRect(30, ry, kCapListW - 20, kCapRowPitch - 2, 5, 0x0928);
+        ink.drawRoundRect(30, ry, kCapListW - 20, kCapRowPitch - 2, 5, kCyan);
+      }
+      if (g_painted && r < kListRows) g_painted->ids[r] = id.capcode;
+      char value[24];
+      snprintf(value, sizeof(value), "%s%lu", id.watched ? "* " : (id.muted ? "M " : ""),
+               static_cast<unsigned long>(id.capcode));
+      text(value, 40, cy, id.muted ? kMuted : (id.watched ? kYellow : TFT_WHITE), 1, middle_left);
+      if (id.frequency_hz > 0) snprintf(value, sizeof(value), "%.4f", id.frequency_hz / 1000000.0);
+      else snprintf(value, sizeof(value), "--");
+      text(value, 172, cy, kMuted, 1, middle_left);
+      preview(id.alias[0] ? id.alias : "Unassigned", 292, cy, 220, id.alias[0] ? kCyan : kMuted);
+      snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(id.hit_count));
+      text(value, 580, cy, kGreen, 1, middle_right);
     }
-    if (g_painted) g_painted->ids[i] = id.capcode;
-    char value[24];
-    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(id.capcode));
-    text(value, 42, y, TFT_WHITE, 1, middle_left);
-    preview(id.alias[0] ? id.alias : "Unassigned", 200, y, 245, id.alias[0] ? kCyan : kMuted);
-    snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(id.hit_count));
-    text(value, 558, y, kGreen, 1, middle_right);
   }
+
+  const bool can_prev = g_capcode_page > 0;
+  ink.fillRoundRect(kCapPrevX, kCapNavY, kCapNavW, kCapNavH, 7, can_prev ? 0x0928 : 0x1082);
+  ink.drawRoundRect(kCapPrevX, kCapNavY, kCapNavW, kCapNavH, 7, can_prev ? kCyan : kBorder);
+  text("< PREV", kCapPrevX + kCapNavW / 2, kCapNavY + kCapNavH / 2, can_prev ? TFT_WHITE : kMuted, 1);
+
+  char pg_lbl[20];
+  snprintf(pg_lbl, sizeof(pg_lbl), "%u / %u", static_cast<unsigned>(g_capcode_page + 1),
+           static_cast<unsigned>(pages));
+  text(pg_lbl, kCapListX + kCapListW / 2, kCapNavY + kCapNavH / 2, kMuted, 1);
+
+  const bool can_next = (g_capcode_page + 1) < pages;
+  ink.fillRoundRect(kCapNextX, kCapNavY, kCapNavW, kCapNavH, 7, can_next ? 0x0928 : 0x1082);
+  ink.drawRoundRect(kCapNextX, kCapNavY, kCapNavW, kCapNavH, 7, can_next ? kCyan : kBorder);
+  text("NEXT >", kCapNextX + kCapNavW / 2, kCapNavY + kCapNavH / 2, can_next ? TFT_WHITE : kMuted, 1);
 }
 
 void draw_ids_detail() {
   const auto& snapshot = live_snapshot();
-  card(606, kBodyY, 654, kContentH);
-  text("ID DETAILS", 628, 185, kCyan, 1, middle_left);
-  const size_t count = std::min(snapshot.identity_count, static_cast<size_t>(kListRows));
-  if (!count) {
-    text("Details appear after a decoded message", 933, 410, kMuted, 1);
+  card(kCapDetX, kBodyY, kCapDetW, kContentH);
+  text("CAPCODE DETAILS", kCapDetX + 22, 185, kCyan, 1, middle_left);
+  size_t src_count = 0;
+  const IdentitySummary* src = capcode_source(&src_count);
+  size_t filtered[kCapcodeListCapacity]{};
+  const size_t total = collect_filtered_capcodes(snapshot, filtered, kCapcodeListCapacity);
+  if (!total) {
+    text("Details appear after a decoded message", kCapDetX + kCapDetW / 2, 410, kMuted, 1);
     return;
   }
-  g_selected_id = std::min(g_selected_id, count - 1);
-  const auto& id = snapshot.identities[g_selected_id];
-  preview(id.alias[0] ? id.alias : "Unassigned pager", 630, 236, 600, kCyan, 2);
+  g_selected_id = std::min(g_selected_id, total - 1);
+  const auto& id = src[filtered[g_selected_id]];
+  preview(id.alias[0] ? id.alias : "Unassigned pager", kCapDetX + 22, 228, 600, kCyan, 2);
+
   char value[80];
-  snprintf(value, sizeof(value), "CAPCODE   %lu", static_cast<unsigned long>(id.capcode));
-  text(value, 630, 282, TFT_WHITE, 1, middle_left);
-  snprintf(value, sizeof(value), "GROUP     %s", id.group[0] ? id.group : "Unassigned");
-  text(value, 630, 320, kMuted, 1, middle_left);
-  snprintf(value, sizeof(value), "TOTAL HITS   %lu", static_cast<unsigned long>(id.hit_count));
-  text(value, 630, 358, kGreen, 1, middle_left);
-  snprintf(value, sizeof(value), "LAST SEEN   %lu s ago",
-           static_cast<unsigned long>((millis() - static_cast<uint32_t>(id.last_seen_ms)) / 1000));
-  text(value, 630, 396, kMuted, 1, middle_left);
-  text("LATEST MESSAGE IN SESSION", 630, 450, kCyan, 1, middle_left);
+  if (id.frequency_hz > 0) {
+    snprintf(value, sizeof(value), "CAPCODE %lu   |   %.4f MHz",
+             static_cast<unsigned long>(id.capcode), id.frequency_hz / 1000000.0);
+  } else {
+    snprintf(value, sizeof(value), "CAPCODE %lu   |   Freq --",
+             static_cast<unsigned long>(id.capcode));
+  }
+  text(value, kCapDetX + 22, 268, TFT_WHITE, 1, middle_left);
+
+  snprintf(value, sizeof(value), "GROUP: %s   |   HITS: %lu",
+           id.group[0] ? id.group : "Unassigned", static_cast<unsigned long>(id.hit_count));
+  text(value, kCapDetX + 22, 302, kMuted, 1, middle_left);
+
+  if (id.last_seen_ms > 0) {
+    snprintf(value, sizeof(value), "LAST SEEN: %lu s ago   |   %s",
+             static_cast<unsigned long>((millis() - static_cast<uint32_t>(id.last_seen_ms)) / 1000),
+             id.muted ? "MUTED" : (id.watched ? "WATCHED" : "NORMAL"));
+  } else {
+    snprintf(value, sizeof(value), "SAVED ON SD   |   %s",
+             id.muted ? "MUTED" : (id.watched ? "WATCHED" : "NORMAL"));
+  }
+  text(value, kCapDetX + 22, 336, id.muted ? kRed : (id.watched ? kYellow : kGreen), 1, middle_left);
+
+  ink.fillRoundRect(kCapAliasX, kCapBtnY1, kCapBtnW1, kCapBtnH, 7, 0x0928);
+  ink.drawRoundRect(kCapAliasX, kCapBtnY1, kCapBtnW1, kCapBtnH, 7, kCyan);
+  text("ALIAS", kCapAliasX + kCapBtnW1 / 2, kCapBtnY1 + kCapBtnH / 2, TFT_WHITE, 1);
+
+  ink.fillRoundRect(kCapGroupX, kCapBtnY1, kCapBtnW1, kCapBtnH, 7, 0x0928);
+  ink.drawRoundRect(kCapGroupX, kCapBtnY1, kCapBtnW1, kCapBtnH, 7, kCyan);
+  text("GROUP", kCapGroupX + kCapBtnW1 / 2, kCapBtnY1 + kCapBtnH / 2, TFT_WHITE, 1);
+
+  ink.fillRoundRect(kCapWatchX, kCapBtnY1, kCapWatchW, kCapBtnH, 7, id.watched ? 0x0320 : 0x18E3);
+  ink.drawRoundRect(kCapWatchX, kCapBtnY1, kCapWatchW, kCapBtnH, 7, id.watched ? kGreen : kBorder);
+  text(id.watched ? "WATCHING" : "WATCH", kCapWatchX + kCapWatchW / 2, kCapBtnY1 + kCapBtnH / 2,
+       id.watched ? kYellow : TFT_WHITE, 1);
+
+  ink.fillRoundRect(kCapMuteX, kCapBtnY2, kCapBtnW1, kCapBtnH, 7, id.muted ? 0x4000 : 0x18E3);
+  ink.drawRoundRect(kCapMuteX, kCapBtnY2, kCapBtnW1, kCapBtnH, 7, id.muted ? kRed : kBorder);
+  text(id.muted ? "MUTED" : "MUTE", kCapMuteX + kCapBtnW1 / 2, kCapBtnY2 + kCapBtnH / 2,
+       id.muted ? kRed : TFT_WHITE, 1);
+
+  ink.fillRoundRect(kCapViewPagesX, kCapBtnY2, kCapViewPagesW, kCapBtnH, 7, 0x0928);
+  ink.drawRoundRect(kCapViewPagesX, kCapBtnY2, kCapViewPagesW, kCapBtnH, 7, kCyan);
+  text("VIEW PAGES FOR THIS CAPCODE", kCapViewPagesX + kCapViewPagesW / 2,
+       kCapBtnY2 + kCapBtnH / 2, kCyan, 1);
+
+  text("LATEST MESSAGE IN SESSION", kCapDetX + 22, 506, kCyan, 1, middle_left);
   for (size_t i = 0; i < snapshot.message_count; ++i) {
     if (snapshot.messages[i].capcode == id.capcode) {
-      preview(snapshot.messages[i].text, 630, 490, 596);
+      preview(snapshot.messages[i].text, kCapDetX + 22, 544, 596);
       return;
     }
   }
-  text("No message retained in recent history", 630, 490, kMuted, 1, middle_left);
+  text("No message retained in recent history", kCapDetX + 22, 544, kMuted, 1, middle_left);
 }
 
 void draw_ids() {
@@ -1665,7 +1824,7 @@ void draw_ids() {
   draw_ids_detail();
 }
 
-// ---- PAGES: full 96-page PSRAM history browser with protocol/type filters -------------------------------
+constexpr int kPagesCapFilterX = 244, kPagesCapFilterY = 168, kPagesCapFilterW = 244, kPagesCapFilterH = 34;
 constexpr int kPagesRowsPerPage = 9;
 constexpr int kPagesRowY0 = 246;
 constexpr int kPagesRowPitch = 36;
@@ -1704,6 +1863,7 @@ size_t collect_filtered_pages(size_t* out_indices, size_t max_out) {
   const DisplayMessage* src = pages_source(&src_count, &rev);
   size_t n = 0;
   for (size_t i = 0; i < src_count && n < max_out; ++i) {
+    if (g_pages_capcode_filter != 0 && src[i].capcode != g_pages_capcode_filter) continue;
     if (page_matches_filter(src[i], g_pages_filter)) out_indices[n++] = i;
   }
   return n;
@@ -1725,6 +1885,14 @@ void draw_pages_list() {
     char hdr[40];
     snprintf(hdr, sizeof(hdr), "ALL PAGES (%u)", static_cast<unsigned>(total));
     text(hdr, 40, 184, kCyan, 1, middle_left);
+
+    if (g_pages_capcode_filter != 0) {
+      ink.fillRoundRect(kPagesCapFilterX, kPagesCapFilterY, kPagesCapFilterW, kPagesCapFilterH, 6, 0x0928);
+      ink.drawRoundRect(kPagesCapFilterX, kPagesCapFilterY, kPagesCapFilterW, kPagesCapFilterH, 6, kCyan);
+      char cflbl[32];
+      snprintf(cflbl, sizeof(cflbl), "ID %lu [X]", static_cast<unsigned long>(g_pages_capcode_filter));
+      text(cflbl, kPagesCapFilterX + kPagesCapFilterW / 2, kPagesCapFilterY + kPagesCapFilterH / 2, kCyan, 1);
+    }
 
     const bool has_pages = (src_count > 0);
     ink.fillRoundRect(kPagesSaveX, kPagesSaveY, kPagesSaveW, kPagesSaveH, 6,
@@ -1877,15 +2045,25 @@ CardKeys compute_card_keys() {
   const Stats& stats = snapshot.decoder_stats;
   CardKeys k;
   if (g_view == View::capcodes) {
-    const size_t count = std::min(snapshot.identity_count, static_cast<size_t>(kListRows));
-    const size_t selected = count ? std::min(g_selected_id, count - 1) : 0;
-    k.first = mix(mix(2166136261u, static_cast<uint32_t>(count)), static_cast<uint32_t>(selected));
-    for (size_t i = 0; i < count; ++i) k.first = mix_identity(k.first, snapshot.identities[i]);
-    k.second = mix(2166136261u, static_cast<uint32_t>(count));
-    if (count) {
-      const IdentitySummary& id = snapshot.identities[selected];
+    size_t src_count = 0;
+    const IdentitySummary* src = capcode_source(&src_count);
+    size_t filtered[kCapcodeListCapacity]{};
+    const size_t total = collect_filtered_capcodes(snapshot, filtered, kCapcodeListCapacity);
+    const size_t selected = total ? std::min(g_selected_id, total - 1) : 0;
+    k.first = mix(mix(mix(2166136261u, static_cast<uint32_t>(total)),
+                      static_cast<uint32_t>((g_capcode_page << 12) | selected)),
+                  g_capcode_this_freq ? (current_channel_hz(snapshot) | 1u) : 0u);
+    const size_t start = g_capcode_page * kCapRowsPerPage;
+    for (size_t r = 0; r < kCapRowsPerPage && start + r < total; ++r) {
+      const auto& id = src[filtered[start + r]];
+      k.first = mix(mix_identity(k.first, id), (id.watched ? 1u : 0u) | (id.muted ? 2u : 0u));
+    }
+    k.second = mix(2166136261u, static_cast<uint32_t>(total));
+    if (total) {
+      const IdentitySummary& id = src[filtered[selected]];
       k.second = mix_text(mix_identity(k.second, id), id.group);
-      k.second = mix(k.second, (millis() - static_cast<uint32_t>(id.last_seen_ms)) / 1000);
+      k.second = mix(k.second, (id.watched ? 1u : 0u) | (id.muted ? 2u : 0u));
+      if (id.last_seen_ms > 0) k.second = mix(k.second, (millis() - static_cast<uint32_t>(id.last_seen_ms)) / 1000);
       for (size_t i = 0; i < snapshot.message_count; ++i)
         if (snapshot.messages[i].capcode == id.capcode) {
           k.second = mix(k.second, page_id(snapshot.messages[i]));
@@ -1914,6 +2092,7 @@ CardKeys compute_card_keys() {
     k.first = mix(mix(mix(2166136261u, static_cast<uint32_t>(total)),
                       static_cast<uint32_t>(g_pages_filter) | (clear_confirm ? 0x100u : 0u)),
                   static_cast<uint32_t>((g_pages_page << 12) | sel));
+    k.first = mix(k.first, g_pages_capcode_filter);
     const size_t start = g_pages_page * kPagesRowsPerPage;
     for (size_t r = 0; r < kPagesRowsPerPage && start + r < total; ++r)
       k.first = mix(k.first, page_id(src[filtered[start + r]]));
@@ -1928,8 +2107,8 @@ void update_cards() {
   const CardKeys now = compute_card_keys();
   const bool first = now.first != g_card_keys.first, second = now.second != g_card_keys.second;
   if (g_view == View::capcodes) {
-    if (first) compose(20, kBodyY, 570, kContentH, kBg, [] { draw_ids_list(); });
-    if (second) compose(606, kBodyY, 654, kContentH, kBg, [] { draw_ids_detail(); });
+    if (first) compose(kCapListX, kBodyY, kCapListW, kContentH, kBg, [] { draw_ids_list(); });
+    if (second) compose(kCapDetX, kBodyY, kCapDetW, kContentH, kBg, [] { draw_ids_detail(); });
   } else if (g_view == View::signal && g_popup == PopupMode::activity_stats) {
     if (first) compose(20, kBodyY, 1240, kKpiH, kBg, [] { draw_activity_kpis(); });
     if (second) compose(20, kPanelY, kPanelW, kPanelH, kBg, [] { draw_activity_types(); });
@@ -1948,9 +2127,13 @@ constexpr int kScopeBarY = kBodyY + 48, kScopeBarH = 34;
 constexpr int kScopeCount = 7;
 constexpr int kScopeBtnW = 170, kScopeBtnGap = 8;
 constexpr int kChanRowY0 = kBodyY + 88, kChanRowH = 48, kChanRowsPerPage = 8;
-constexpr int kSaveBtnX = 918, kSaveBtnY = kChanBarY + 4, kSaveBtnW = 184, kSaveBtnH = 36;
-constexpr int kPrevBtnX = 1110, kNextBtnX = 1182, kPageBtnW = 64;
+constexpr int kChanScanBtnX = 500, kChanScanBtnW = 126;
+constexpr int kChanBurstBtnX = 634, kChanBurstBtnW = 136;
+constexpr int kChanDwellBtnX = 778, kChanDwellBtnW = 128;
+constexpr int kSaveBtnX = 914, kSaveBtnY = kChanBarY + 4, kSaveBtnW = 116, kSaveBtnH = 36;
+constexpr int kPrevBtnX = 1038, kNextBtnX = 1142, kPageBtnW = 96;
 constexpr int kStarHitW = 54;
+constexpr int kRenBtnX = kChanX + 644, kRenBtnW = 58;
 
 struct ChanKeys {
   uint32_t bar = 0;
@@ -1960,21 +2143,32 @@ struct ChanKeys {
 };
 ChanKeys g_chan_keys;
 
-const char* chan_tier_text(uint8_t tier) {
-  switch (tier) {
-    case 3: return "VERIFIED";
-    case 2: return "WEAK";
+const char* chan_badge_text(uint8_t badge) {
+  switch (badge) {
+    case 4: return "MIXED";
+    case 3: return "ENCRYPTED";
+    case 2: return "PLAIN";
     case 1: return "RF ONLY";
     default: return "QUIET";
   }
 }
 
-uint16_t chan_tier_color(uint8_t tier) {
-  switch (tier) {
-    case 3: return kGreen;
-    case 2: return kYellow;
+uint16_t chan_badge_color(uint8_t badge) {
+  switch (badge) {
+    case 4: return kYellow;
+    case 3: return kPurple;
+    case 2: return kGreen;
     case 1: return kCyan;
     default: return kMuted;
+  }
+}
+
+const char* dwell_label_text(uint8_t preset) {
+  switch (preset) {
+    case 1: return "PAT 30s";
+    case 2: return "DEEP 5m";
+    case 3: return "EXT 30m";
+    default: return "FAST 6s";
   }
 }
 
@@ -1992,7 +2186,9 @@ ChanKeys compute_chan_keys(const Snapshot& snapshot) {
   h = mix(h, static_cast<uint32_t>(g_channels_page));
   h = mix(h, snapshot.verified_count);
   h = mix(h, snapshot.scan_pass);
-  h = mix(h, snapshot.scanning ? 1u : 0u);
+  h = mix(h, (snapshot.scanning ? 1u : 0u) | (snapshot.burst_watch ? 2u : 0u) |
+                 (static_cast<uint32_t>(snapshot.dwell_preset) << 4));
+  h = mix(h, snapshot.burst_center_hz);
   h = mix(h, snapshot.watchlist_count);
   h = mix_str(h, snapshot.scan_source, sizeof(snapshot.scan_source));
   h = mix_str(h, snapshot.save_status, sizeof(snapshot.save_status));
@@ -2007,10 +2203,13 @@ ChanKeys compute_chan_keys(const Snapshot& snapshot) {
     if (g_channel_store && idx < g_channel_store->count) {
       const ChannelRow& row = g_channel_store->rows[idx];
       rh = mix(rh, row.freq_hz);
-      rh = mix(rh, row.tier);
+      rh = mix(rh, static_cast<uint32_t>(row.badge) | (static_cast<uint32_t>(row.protocol_mask) << 8) |
+                       (row.custom_label ? 0x10000u : 0u));
       rh = mix(rh, row.passes);
       rh = mix(rh, row.valid);
       rh = mix(rh, row.messages);
+      rh = mix(rh, row.plain_messages);
+      rh = mix(rh, row.encrypted_messages);
       rh = mix(rh, row.peak_ratio_pct);
       rh = mix(rh, row.in_watchlist ? 1u : 0u);
       rh = mix(rh, static_cast<uint32_t>(static_cast<int32_t>(row.peak_dbfs_x10)));
@@ -2027,26 +2226,45 @@ ChanKeys compute_chan_keys(const Snapshot& snapshot) {
 void draw_channels_bar(const Snapshot& snapshot) {
   compose(kChanX, kChanBarY, kChanW, kChanBarH, kBg, [&] {
     card(kChanX, kChanBarY, kChanW, kChanBarH);
-    text("CHANNELS & WATCHLIST", kChanX + 20, kChanBarY + 14, kCyan, 1, middle_left);
+    text("CHANNELS & SCAN", kChanX + 18, kChanBarY + 14, kCyan, 1, middle_left);
     const size_t total = g_channel_store ? g_channel_store->count : 0;
     const size_t pages = std::max<size_t>(1, (total + kChanRowsPerPage - 1) / kChanRowsPerPage);
-    char sub[112];
+    char sub[96];
     uint16_t sub_col = kMuted;
     if (snapshot.save_status[0]) {
       snprintf(sub, sizeof(sub), "%s", snapshot.save_status);
       sub_col = (std::strncmp(snapshot.save_status, "Watchlist full", 14) == 0) ? kYellow : kGreen;
+    } else if (snapshot.burst_watch && snapshot.burst_center_hz > 0) {
+      snprintf(sub, sizeof(sub), "BURST 960k @ %.4f MHz (p.%u/%u)",
+               snapshot.burst_center_hz / 1000000.0,
+               static_cast<unsigned>(g_channels_page + 1), static_cast<unsigned>(pages));
+      sub_col = kYellow;
     } else {
-      snprintf(sub, sizeof(sub),
-               "Watchlist: %u/8 selected (1-4 best) - Tap [*] to select, row to listen (p.%u/%u)",
+      snprintf(sub, sizeof(sub), "Watch %u/8 | Tap [*] star, REN label, row tune (p.%u/%u)",
                static_cast<unsigned>(snapshot.watchlist_count),
                static_cast<unsigned>(g_channels_page + 1), static_cast<unsigned>(pages));
     }
-    text(sub, kChanX + 20, kChanBarY + 32, sub_col, 1, middle_left);
+    text(sub, kChanX + 18, kChanBarY + 32, sub_col, 1, middle_left);
 
-    const bool can_save = snapshot.verified_count > 0;
+    const bool scan_on = snapshot.scanning && !snapshot.burst_watch;
+    ink.fillRoundRect(kChanScanBtnX, kSaveBtnY, kChanScanBtnW, kSaveBtnH, 7, scan_on ? 0x4000 : TFT_DARKCYAN);
+    ink.drawRoundRect(kChanScanBtnX, kSaveBtnY, kChanScanBtnW, kSaveBtnH, 7, scan_on ? kRed : kCyan);
+    text(scan_on ? "STOP" : "SCAN ALL", kChanScanBtnX + kChanScanBtnW / 2, kSaveBtnY + kSaveBtnH / 2, TFT_WHITE, 1);
+
+    ink.fillRoundRect(kChanBurstBtnX, kSaveBtnY, kChanBurstBtnW, kSaveBtnH, 7, snapshot.burst_watch ? 0x4200 : 0x0928);
+    ink.drawRoundRect(kChanBurstBtnX, kSaveBtnY, kChanBurstBtnW, kSaveBtnH, 7, snapshot.burst_watch ? kYellow : kCyan);
+    text("BURST 960k", kChanBurstBtnX + kChanBurstBtnW / 2, kSaveBtnY + kSaveBtnH / 2,
+         snapshot.burst_watch ? kYellow : TFT_WHITE, 1);
+
+    ink.fillRoundRect(kChanDwellBtnX, kSaveBtnY, kChanDwellBtnW, kSaveBtnH, 7, 0x0928);
+    ink.drawRoundRect(kChanDwellBtnX, kSaveBtnY, kChanDwellBtnW, kSaveBtnH, 7, kCyan);
+    text(dwell_label_text(snapshot.dwell_preset), kChanDwellBtnX + kChanDwellBtnW / 2,
+         kSaveBtnY + kSaveBtnH / 2, kCyan, 1);
+
+    const bool can_save = total > 0;
     ink.fillRoundRect(kSaveBtnX, kSaveBtnY, kSaveBtnW, kSaveBtnH, 7, can_save ? 0x0320 : kBg);
     ink.drawRoundRect(kSaveBtnX, kSaveBtnY, kSaveBtnW, kSaveBtnH, 7, can_save ? kGreen : kBorder);
-    text("SAVE VERIFIED", kSaveBtnX + kSaveBtnW / 2, kSaveBtnY + kSaveBtnH / 2,
+    text("SAVE SD", kSaveBtnX + kSaveBtnW / 2, kSaveBtnY + kSaveBtnH / 2,
          can_save ? kGreen : kMuted, 1);
 
     const bool can_prev = g_channels_page > 0;
@@ -2107,17 +2325,38 @@ void draw_channels_row(const Snapshot& snapshot, int r) {
     if (row.callsign[0] && row.label[0]) snprintf(desc, sizeof(desc), "%s - %s", row.callsign, row.label);
     else if (row.callsign[0]) snprintf(desc, sizeof(desc), "%s", row.callsign);
     else snprintf(desc, sizeof(desc), "%s", row.label[0] ? row.label : "Candidate");
-    preview(desc, kChanX + 258, cy, 480, row.callsign[0] ? kCyan : TFT_LIGHTGREY);
+    preview(desc, kChanX + 246, cy, 390, (row.custom_label || row.callsign[0]) ? kCyan : TFT_LIGHTGREY);
 
-    const uint16_t tcol = chan_tier_color(row.tier);
-    ink.fillRoundRect(kChanX + 754, y + 8, 124, 28, 14, kBg);
-    ink.drawRoundRect(kChanX + 754, y + 8, 124, 28, 14, tcol);
-    text(chan_tier_text(row.tier), kChanX + 816, cy, tcol, 1);
+    ink.fillRoundRect(kRenBtnX, y + 6, kRenBtnW, kChanRowH - 16, 6, 0x18E3);
+    ink.drawRoundRect(kRenBtnX, y + 6, kRenBtnW, kChanRowH - 16, 6, kBorder);
+    text("REN", kRenBtnX + kRenBtnW / 2, cy, TFT_WHITE, 1);
+
+    const uint8_t badge_val = (row.badge == 0 && row.tier > 0)
+                                  ? (row.tier >= 2 ? 2 : 1)
+                                  : row.badge;
+    const uint16_t bcol = chan_badge_color(badge_val);
+    ink.fillRoundRect(kChanX + 712, y + 8, 126, 28, 14, kBg);
+    ink.drawRoundRect(kChanX + 712, y + 8, 126, 28, 14, bcol);
+    text(chan_badge_text(badge_val), kChanX + 775, cy, bcol, 1);
+
+    const char* proto_lbl = (row.protocol_mask == 3) ? "F+P"
+                          : (row.protocol_mask & 2)  ? "FLEX"
+                          : (row.protocol_mask & 1)  ? "POC" : "--";
+    const uint16_t pcol = (row.protocol_mask == 3) ? kYellow
+                        : (row.protocol_mask & 2)  ? kGreen
+                        : (row.protocol_mask & 1)  ? kCyan : kMuted;
+    text(proto_lbl, kChanX + 878, cy, pcol, 1);
 
     char counts[32];
-    snprintf(counts, sizeof(counts), "V:%lu M:%lu",
-             static_cast<unsigned long>(row.valid), static_cast<unsigned long>(row.messages));
-    text(counts, kChanX + 898, cy, row.messages > 0 ? kGreen : TFT_LIGHTGREY, 1, middle_left);
+    if (row.plain_messages > 0 || row.encrypted_messages > 0) {
+      snprintf(counts, sizeof(counts), "P:%lu E:%lu",
+               static_cast<unsigned long>(row.plain_messages),
+               static_cast<unsigned long>(row.encrypted_messages));
+    } else {
+      snprintf(counts, sizeof(counts), "V:%lu M:%lu",
+               static_cast<unsigned long>(row.valid), static_cast<unsigned long>(row.messages));
+    }
+    text(counts, kChanX + 920, cy, (row.messages > 0 || row.plain_messages > 0) ? kGreen : TFT_LIGHTGREY, 1, middle_left);
 
     char rf[24];
     if (row.passes > 0) {
@@ -2180,23 +2419,23 @@ void draw_info_modal() {
           "Tip: Tap MESSAGE DETAILS (or LIVE newest page) for a non-blocking full reader.",
       },
       {
-          "2. SCANNING, POPUPS & DIAGNOSTICS",
-          "Quick SCAN (top bar) or DISCOVER (LIVE) sweeps the active scope for active carriers.",
-          "MULTI: ON keeps sweeping continuously and ranks active channels at the top.",
-          "Watchlist: Star up to 8 channels in CHANNELS (1-4 channels = fastest cycle time).",
-          "SIGNAL -> RECENT CODEWORDS: Tap the codeword bar to open the live Activity overlay",
-          "  (total messages, active IDs, valid %, type breakdown, and top capcodes).",
+          "2. SCANNING, BURST WATCH & BADGES",
+          "SCAN ALL sweeps the active scope; Dwell cycles FAST 6s / PAT 30s / DEEP 5m / EXT 30m.",
+          "BURST 960k monitors up to 32 channels across 960 kHz FFT and jumps onto key-ups.",
+          "Badges: PLAIN, ENCRYPTED, MIXED, RF ONLY, QUIET + FLEX/POC protocol tag.",
+          "REN on any channel row edits its label (saved to /orcsdr/pocsag_channels.csv).",
+          "SIGNAL -> RECENT CODEWORDS opens the live Activity overlay without stopping scan.",
           "Non-blocking popups keep scanning and 2-FSK animations running live underneath.",
-          "Badges: CLEAN DECODE, FEC CORRECTED, ENCRYPTED, DECRYPTED, UNCORRECTABLE.",
+          "Tap < PREV / NEXT > below to switch pages, or CLOSE / tap outside to return.",
       },
       {
-          "3. SD FILES & DECRYPTION",
-          "SAVE SD (PAGES) exports decoded pages to /orcsdr/pocsag_pages.csv on the SD card.",
-          "SAVE VERIFIED (CHANNELS) saves verified active channels and labels to SD.",
-          "2-tap CLEAR (PAGES) wipes RAM page history and resets session FEC counters (SD safe).",
-          "Owner Keys: User-supplied keys in /orcsdr/pocsag_keys.cfg unlock DECRYPTED badges",
-          "  for your own authorized AES-128/256 armored pagers (never ships third-party keys).",
-          "Local FCC DB: Built-in US county paging lookup labels known transmitters automatically.",
+          "3. CAPCODES & SD FILES",
+          "CAPCODES ties each ID to its frequency (THIS FREQ / ALL FREQS filter).",
+          "Use ALIAS, GROUP, WATCH, MUTE (hides from LIVE), and VIEW PAGES -> filtered PAGES.",
+          "SAVE SD (PAGES) exports /orcsdr/pocsag_pages.csv; 2-tap CLEAR wipes RAM only.",
+          "SD Auto-Save: /orcsdr/pocsag_channels.csv and /orcsdr/pocsag_capcodes.csv.",
+          "Owner Keys: /orcsdr/pocsag_keys.cfg unlocks DECRYPTED for your own AES pagers.",
+          "Local FCC DB: Built-in US county paging lookup labels known transmitters.",
           "Tap < PREV / NEXT > below to switch pages, or CLOSE / tap outside to return.",
       },
   };
@@ -2290,6 +2529,10 @@ void draw_keypad() {
 }
 
 void redraw() {
+  if (g_text_edit != TextEditTarget::none && text_editor::active()) {
+    text_editor::draw();
+    return;
+  }
   M5.Display.fillScreen(kBg);
   draw_header();
   if (g_keypad) {          // the numpad covers everything below the header, tabs included
@@ -2310,12 +2553,16 @@ void enter(const Settings& settings_value) {
   g_info_open = false;
   g_info_page = 0;
   g_popup = PopupMode::none;
+  g_text_edit = TextEditTarget::none;
   g_clear_confirm_until_ms = 0;
+  g_capcode_page = 0;
+  g_pages_capcode_filter = 0;
   g_channels_page = 0;
   g_entry_rejected = false;
   g_entry[0] = '\0';
   ensure_painted();
   ensure_channel_store();
+  ensure_capcode_store();
   if (!ensure_live_snapshot()) {
     g_active = false;
     g_live = false;
@@ -2330,6 +2577,10 @@ void leave() {
   g_keypad = false;
   g_info_open = false;
   g_popup = PopupMode::none;
+  if (g_text_edit != TextEditTarget::none) {
+    text_editor::close();
+    g_text_edit = TextEditTarget::none;
+  }
   g_clear_confirm_until_ms = 0;
   M5.Display.setFont(nullptr);
   g_off.release();
@@ -2349,6 +2600,7 @@ uint32_t publish_interval_ms() { return g_active && g_view == View::signal ? kSi
 
 void update() {
   if (!g_active || !g_live || g_keypad) return;
+  if (g_text_edit != TextEditTarget::none && text_editor::active()) return;
   if (g_view == View::signal) {
     static uint32_t last_animation_ms = 0;
     if (millis() - last_animation_ms >= kSignalAnimationMs) {
@@ -2420,8 +2672,36 @@ void set_page_history(const DisplayMessage* pages, size_t count, uint32_t revisi
   g_page_history->revision = revision;
 }
 
+void set_capcode_list(const IdentitySummary* items, size_t count, uint32_t revision) {
+  if (!ensure_capcode_store()) return;
+  const size_t n = items ? std::min(count, kCapcodeListCapacity) : 0;
+  for (size_t i = 0; i < n; ++i) g_capcode_store->items[i] = items[i];
+  g_capcode_store->count = n;
+  g_capcode_store->revision = revision;
+}
+
 Action handle_touch(int32_t x, int32_t y) {
   if (!g_active) return Action::none;
+  if (g_text_edit != TextEditTarget::none && text_editor::active()) {
+    const auto res = text_editor::handle_touch(x, y);
+    if (res == text_editor::Result::cancelled) {
+      text_editor::close();
+      g_text_edit = TextEditTarget::none;
+      redraw();
+      return Action::none;
+    }
+    if (res == text_editor::Result::accepted) {
+      snprintf(g_edited_text, sizeof(g_edited_text), "%s", text_editor::value());
+      const TextEditTarget target = g_text_edit;
+      text_editor::close();
+      g_text_edit = TextEditTarget::none;
+      redraw();
+      if (target == TextEditTarget::channel_label) return Action::channel_renamed;
+      if (target == TextEditTarget::capcode_alias) return Action::capcode_alias_changed;
+      if (target == TextEditTarget::capcode_group) return Action::capcode_group_changed;
+    }
+    return Action::none;
+  }
   if (audio_header::home_hit(x, y)) return Action::exit;
   if (audio_header::settings_hit(x, y)) return Action::none;
   if (g_keypad) {
@@ -2520,6 +2800,16 @@ Action handle_touch(int32_t x, int32_t y) {
     return Action::none;
   }
   if (g_view == View::channels) {
+    if (hit(x, y, kChanScanBtnX, kSaveBtnY, kChanScanBtnW, kSaveBtnH)) {
+      const auto& snap = live_snapshot();
+      return (snap.scanning && !snap.burst_watch) ? Action::scan_cancelled : Action::scan_requested;
+    }
+    if (hit(x, y, kChanBurstBtnX, kSaveBtnY, kChanBurstBtnW, kSaveBtnH)) {
+      return Action::burst_watch_toggled;
+    }
+    if (hit(x, y, kChanDwellBtnX, kSaveBtnY, kChanDwellBtnW, kSaveBtnH)) {
+      return Action::dwell_cycled;
+    }
     if (hit(x, y, kSaveBtnX, kSaveBtnY, kSaveBtnW, kSaveBtnH)) {
       return Action::save_verified_requested;
     }
@@ -2550,6 +2840,12 @@ Action handle_touch(int32_t x, int32_t y) {
         if (x < kChanX + kStarHitW) {
           g_toggled_wl_hz = g_channel_store->rows[idx].freq_hz;
           return Action::watchlist_toggled;
+        }
+        if (x >= kRenBtnX && x < kRenBtnX + kRenBtnW) {
+          g_edited_channel_hz = g_channel_store->rows[idx].freq_hz;
+          g_text_edit = TextEditTarget::channel_label;
+          text_editor::begin("CHANNEL LABEL", g_channel_store->rows[idx].label, 31, false, "SAVE");
+          return Action::none;
         }
         g_settings.frequency_hz = g_channel_store->rows[idx].freq_hz;
         g_view = View::live;
@@ -2624,18 +2920,82 @@ Action handle_touch(int32_t x, int32_t y) {
       return signal_action;
     }
   }
-  if (g_view == View::capcodes && x >= 30 && x < 580 && y >= 238 && y < 238 + kListPitch * kListRows) {
+  if (g_view == View::capcodes) {
     const Snapshot& snapshot = live_snapshot();
-    const size_t row = static_cast<size_t>((y - 238) / kListPitch);
-    const uint32_t painted = g_painted ? g_painted->ids[row] : 0;
-    if (painted) {
-      for (size_t i = 0; i < std::min(snapshot.identity_count, static_cast<size_t>(kListRows)); ++i)
-        if (snapshot.identities[i].capcode == painted) { g_selected_id = i; break; }
+    size_t src_count = 0;
+    const IdentitySummary* src = capcode_source(&src_count);
+    size_t filtered[kCapcodeListCapacity]{};
+    const size_t total = collect_filtered_capcodes(snapshot, filtered, kCapcodeListCapacity);
+    const size_t pages = std::max<size_t>(1, (total + kCapRowsPerPage - 1) / kCapRowsPerPage);
+
+    if (hit(x, y, kCapFreqBtnX, kCapFreqBtnY, kCapFreqBtnW, kCapFreqBtnH)) {
+      g_capcode_this_freq = !g_capcode_this_freq;
+      g_capcode_page = 0;
+      g_selected_id = 0;
       update_cards();
+      return Action::none;
     }
-    return Action::none;
+    if (hit(x, y, kCapPrevX, kCapNavY, kCapNavW, kCapNavH) && g_capcode_page > 0) {
+      --g_capcode_page;
+      g_selected_id = g_capcode_page * kCapRowsPerPage;
+      update_cards();
+      return Action::none;
+    }
+    if (hit(x, y, kCapNextX, kCapNavY, kCapNavW, kCapNavH) && (g_capcode_page + 1) < pages) {
+      ++g_capcode_page;
+      g_selected_id = g_capcode_page * kCapRowsPerPage;
+      update_cards();
+      return Action::none;
+    }
+    if (x >= 30 && x < 590 && y >= kCapRowY0 && y < kCapRowY0 + kCapRowsPerPage * kCapRowPitch) {
+      const size_t row = static_cast<size_t>((y - kCapRowY0) / kCapRowPitch);
+      const size_t fi = g_capcode_page * kCapRowsPerPage + row;
+      if (fi < total) {
+        g_selected_id = fi;
+        update_cards();
+      }
+      return Action::none;
+    }
+    if (total > 0) {
+      g_selected_id = std::min(g_selected_id, total - 1);
+      const IdentitySummary& sel = src[filtered[g_selected_id]];
+      g_edited_capcode = sel.capcode;
+      g_edited_capcode_freq_hz = sel.frequency_hz;
+      if (hit(x, y, kCapAliasX, kCapBtnY1, kCapBtnW1, kCapBtnH)) {
+        g_text_edit = TextEditTarget::capcode_alias;
+        text_editor::begin("CAPCODE ALIAS", sel.alias, kIdentityAliasLen - 1, false, "SAVE");
+        return Action::none;
+      }
+      if (hit(x, y, kCapGroupX, kCapBtnY1, kCapBtnW1, kCapBtnH)) {
+        g_text_edit = TextEditTarget::capcode_group;
+        text_editor::begin("CAPCODE GROUP", sel.group, kIdentityGroupLen - 1, false, "SAVE");
+        return Action::none;
+      }
+      if (hit(x, y, kCapWatchX, kCapBtnY1, kCapWatchW, kCapBtnH)) {
+        return Action::capcode_watch_toggled;
+      }
+      if (hit(x, y, kCapMuteX, kCapBtnY2, kCapBtnW1, kCapBtnH)) {
+        return Action::capcode_mute_toggled;
+      }
+      if (hit(x, y, kCapViewPagesX, kCapBtnY2, kCapViewPagesW, kCapBtnH)) {
+        g_pages_capcode_filter = sel.capcode;
+        g_pages_page = 0;
+        g_pages_selected = 0;
+        g_view = View::pages;
+        redraw();
+        return Action::none;
+      }
+    }
   }
   if (g_view == View::pages) {
+    if (g_pages_capcode_filter != 0 &&
+        hit(x, y, kPagesCapFilterX, kPagesCapFilterY, kPagesCapFilterW, kPagesCapFilterH)) {
+      g_pages_capcode_filter = 0;
+      g_pages_page = 0;
+      g_pages_selected = 0;
+      update_cards();
+      return Action::none;
+    }
     if (hit(x, y, kPagesSaveX, kPagesSaveY, kPagesSaveW, kPagesSaveH))
       return Action::save_pages_requested;
     if (hit(x, y, kPagesClearX, kPagesClearY, kPagesClearW, kPagesClearH)) {
@@ -2788,6 +3148,14 @@ const Settings& settings() { return g_settings; }
 uint8_t selected_scope() { return g_selected_scope; }
 
 uint32_t toggled_watchlist_hz() { return g_toggled_wl_hz; }
+
+uint32_t edited_channel_hz() { return g_edited_channel_hz; }
+
+uint32_t edited_capcode() { return g_edited_capcode; }
+
+uint32_t edited_capcode_freq_hz() { return g_edited_capcode_freq_hz; }
+
+const char* edited_text() { return g_edited_text; }
 
 uint8_t view() { return static_cast<uint8_t>(g_view); }
 

@@ -15,6 +15,29 @@
 #include "freq_keypad.hpp"
 #include "pocsag_dashboard.hpp"
 #include "pocsag_home_vfo.hpp"
+#include "text_editor.hpp"
+
+namespace orcsdr::text_editor {
+static bool g_stub_active = false;
+static char g_stub_val[64] = {};
+static Result g_stub_next = Result::none;
+void begin(const char*, const char* initial, size_t, bool, const char*) {
+  g_stub_active = true;
+  std::snprintf(g_stub_val, sizeof(g_stub_val), "%s", initial ? initial : "");
+  g_stub_next = Result::none;
+}
+bool active() { return g_stub_active; }
+uint64_t generation() { return 1; }
+const char* value() { return g_stub_val; }
+void draw() {}
+Result handle_touch(int, int) { return g_stub_next; }
+keyboard_input::EditAction handle_key(const keyboard_input::Key&) { return keyboard_input::EditAction::none; }
+bool masked() { return false; }
+void accept_point(int*, int*) {}
+void cancel_point(int*, int*) {}
+void close() { g_stub_active = false; }
+bool self_check() { return true; }
+}  // namespace orcsdr::text_editor
 
 namespace orcsdr::audio_header {
 void draw_brand(const char*) {}
@@ -360,7 +383,7 @@ int main() {
     host::reset();
     CHECK(handle_touch(734, 508) == Action::none);
     CHECK(view() == static_cast<uint8_t>(View::channels));
-    CHECK(host::drew("CHANNELS & WATCHLIST"));
+    CHECK(host::drew("CHANNELS & SCAN"));
     CHECK(handle_touch(100, 683) == Action::none);  // back to LIVE via tab bar
 
     // Receiver bar: SINGLE mode pill at (80, 128) opens CHANNELS; quick SCAN button at (924, 128) requests scan
@@ -369,13 +392,13 @@ int main() {
     host::reset();
     CHECK(handle_touch(80, 128) == Action::none);
     CHECK(view() == static_cast<uint8_t>(View::channels));
-    CHECK(host::drew("CHANNELS & WATCHLIST"));
+    CHECK(host::drew("CHANNELS & SCAN"));
     CHECK(handle_touch(100, 683) == Action::none);  // back to LIVE
 
     // Open CHANNELS tab via tab bar
     host::reset();
     CHECK(handle_touch((2 * 1280) / 5 + 100, 683) == Action::none);
-    CHECK(host::drew("CHANNELS & WATCHLIST"));
+    CHECK(host::drew("CHANNELS & SCAN"));
     CHECK(host::drew("KNKP219 - ARCH WIRELESS"));
 
     // Live update tick inside CHANNELS must be flicker-free (0 full clears, 0 direct draws)
@@ -391,24 +414,73 @@ int main() {
     CHECK(host::pushes > 0);
     CHECK(content_shows("V:5 M:2"));
 
+    // CHANNELS action bar: SCAN ALL (500..626), BURST 960k (634..770), Dwell (778..906), SAVE SD (914..1030)
+    CHECK(handle_touch(550, 180) == Action::scan_requested);
+    CHECK(handle_touch(700, 180) == Action::burst_watch_toggled);
+    CHECK(handle_touch(840, 180) == Action::dwell_cycled);
+    CHECK(handle_touch(960, 180) == Action::save_verified_requested);
+
     // Scope pill 454/462 UHF (index 3 -> x = 20 + 3*178 + 20 = 574, y = 221) and 931 MHz (index 4 -> x = 752)
     CHECK(handle_touch(574, 221) == Action::scope_changed);
     CHECK(selected_scope() == 3);
     CHECK(handle_touch(752, 221) == Action::scope_changed);
     CHECK(selected_scope() == 4);
 
-    // Star toggle [★] on row 0 (x = 40, y = 246 + 10 = 256)
+    // Star toggle [*] on row 0 (x = 40, y = 246 + 10 = 256)
     CHECK(handle_touch(40, 256) == Action::watchlist_toggled);
     CHECK(toggled_watchlist_hz() == 931137500u);
 
-    // SAVE VERIFIED button at (918 + 20 = 938, 180)
-    CHECK(handle_touch(938, 180) == Action::save_verified_requested);
+    // REN button on row 0 (x = 20 + 644 + 20 = 684, y = 256) -> text_editor accept -> channel_renamed
+    CHECK(handle_touch(684, 256) == Action::none);
+    CHECK(orcsdr::text_editor::g_stub_active);
+    std::snprintf(orcsdr::text_editor::g_stub_val, sizeof(orcsdr::text_editor::g_stub_val), "County Hospital");
+    orcsdr::text_editor::g_stub_next = orcsdr::text_editor::Result::accepted;
+    CHECK(handle_touch(100, 100) == Action::channel_renamed);
+    CHECK(edited_channel_hz() == 931137500u);
+    CHECK(std::strcmp(edited_text(), "County Hospital") == 0);
 
     // LIVE CHANNELS (1074, 606) opens CHANNELS tab & tap row 0 body tunes to 931.1375 MHz
     CHECK(handle_touch(100, 683) == Action::none);  // LIVE
     CHECK(handle_touch(1074, 606) == Action::none); // CHANNELS
     CHECK(handle_touch(200, 158 + 88 + 10) == Action::tune_requested);
     CHECK(orcsdr::pocsag::settings().frequency_hz == 931137500u);
+    leave();
+  }
+
+  // CAPCODES tab (index 3): THIS FREQ / ALL FREQS filter, ALIAS / GROUP / WATCH / MUTE / VIEW PAGES -> PAGES filter.
+  {
+    Settings settings{};
+    settings.frequency_hz = 931862500u;
+    settings.min_frequency_hz = 24000000;
+    settings.max_frequency_hz = 1766000000;
+    enter(settings);
+    IdentitySummary caps[2]{};
+    caps[0].frequency_hz = 931862500u;
+    caps[0].capcode = 888111u;
+    caps[0].hit_count = 5;
+    caps[1].frequency_hz = 152007500u;
+    caps[1].capcode = 999222u;
+    caps[1].hit_count = 2;
+    set_capcode_list(caps, 2, 1);
+    Snapshot s = make(10);
+    s.frequency_hz = 931862500u;
+    set_live_snapshot(s);
+
+    CHECK(handle_touch((3 * 1280) / 5 + 100, 683) == Action::none);  // CAPCODES tab
+    CHECK(host::drew("CAPCODES (2)"));
+    // Toggle THIS FREQ (x=420..584, y=168..202)
+    CHECK(handle_touch(480, 185) == Action::none);
+    CHECK(content_shows("CAPCODES (1)"));
+    CHECK(handle_touch(480, 185) == Action::none);
+    CHECK(content_shows("CAPCODES (2)"));
+    // WATCH (x=1040..1236, y=386..426) & MUTE (x=636..826, y=436..476)
+    CHECK(handle_touch(1100, 405) == Action::capcode_watch_toggled);
+    CHECK(edited_capcode() == 888111u && edited_capcode_freq_hz() == 931862500u);
+    CHECK(handle_touch(700, 455) == Action::capcode_mute_toggled);
+    // VIEW PAGES (x=838..1236, y=436..476) jumps to PAGES with ID 888111 [X] filter pill
+    CHECK(handle_touch(950, 455) == Action::none);
+    CHECK(view() == static_cast<uint8_t>(View::pages));
+    CHECK(host::drew("ID 888111 [X]"));
     leave();
   }
 
@@ -513,6 +585,7 @@ int main() {
     CHECK(host::drew("GUIDE (2/3)"));
     CHECK(handle_touch(350, 595) == Action::none);  // NEXT >
     CHECK(host::drew("GUIDE (3/3)"));
+    host::reset();
     CHECK(handle_touch(1050, 595) == Action::none); // CLOSE
     CHECK(!host::drew("GUIDE (3/3)"));
     leave();
