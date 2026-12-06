@@ -29,3 +29,20 @@
 
 - **PASS:** Serial CLI responses match `docs/API_SERIAL_CLI.md`, zero crashes/panics/watchdogs over the 189 s cabled replay, PSRAM scratch stays bounded (`512 B`), and `RTL_POCSAG_APPSTATS` counts match host `replay_flex_cu8` ratios with `0` false `AUTH DEC` labels.
 - **FAIL:** Any WDT reset, missed sync on cabled signal above `-80 dBm`, silent plaintext truncation, or `AUTH DEC` badge on unauthenticated ECB/CBC traffic.
+
+---
+
+## 4. Executed Bench Verification Record (2026-12-06)
+
+- **Firmware:** Commit `1be48d7f` (`apps/orcsdr-tab5/build-native-hosted3/orcsdr_tab5.bin`, `6,445,952` bytes) flashed to **`COM39`** via `idf.py -B build-native-hosted3 -p COM39 app-flash` (`COM17` left untouched).
+- **RF Path:** Pluto SDR (`ip:fishball.local`, FISH Ball Rev.A v2.3, `600 kS/s` `chip_fir`, `LO = 914.900 MHz`, `+100 kHz` offset = `915.000 MHz` ISM) -> **30 dB physical inline pad** + `55.0 dB` Pluto TX attenuation (`~ -61.2 dBm` at RTL-SDR dongle, bias tee **OFF**, no antenna).
+- **Decoded Cases on `COM39` (`RTL_POCSAG MESSAGES`):**
+  - **Case A (`vtype=5` ALN plain text, capcode `710001`):** `3/3` hits, `corr=0 bad=0`, `text=ORC BENCH FLEX ALPHA OK` -> **PASS**
+  - **Case B (`vtype=5` ALN 32B `0x30..0x6F` armor64, capcode `710002`):** `2/2` hits, `corr=0 bad=0`, `opaque_a64=2`, `dec_auth=0` -> **PASS**
+  - **Case C (`vtype=6` Binary `B=8`, 12B, capcode `710003`):** `3/3` hits, `corr=0 bad=0`, `text=DEADBEEF0123456789ABCDEF` (zero nibble swap) -> **PASS**
+  - **Case D (`vtype=6` Binary `B=4` odd-nibble, 84b exact word end with Rule 3 `0x000000` word, capcode `710004`):** `2/2` hits, `corr=0 bad=0`, `text=21436587A9CBED1F3254F`, `malformed=0` -> **PASS**
+- **Serial Telemetry & Filter Parity:**
+  - `RTL_POCSAG_APPSTATS`: `plain=3 cand_a64=0 opaque_a64=2 app_data=0 secure_vec=0 hex=5 malformed=0 pad_err=0 buf_ovf=0 frag_gaps=0 dup_frags=0 dec_cand=0 dec_app_ok=0 dec_auth=0 dec_fail=0`
+  - `RTL_POCSAG_PAGE_FILTER` (`FLEX`, `OPAQ`, `ALL`) and `RTL_POCSAG_PAGE_SELECT 0` / `2` returned `_OK`.
+- **Visual Verification:** Live 1280×720 PNG captures (`tab5_png_screenshot.py --port COM39`) confirmed `BINARY` cyan type chips (no `RAW WORDS`), `HEX / BINARY`, `FLEX BINARY / HEX / 12B (96b)`, and `OPAQUE A64` rendering cleanly on both LIVE and PAGES tabs.
+
