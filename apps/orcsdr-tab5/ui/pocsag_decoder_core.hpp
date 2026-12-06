@@ -52,7 +52,7 @@ enum class LockState : uint8_t {
 // practice; a malformed/never-idle stream is truncated rather than allowed
 // to grow this buffer further. Kept modest because this struct is embedded
 // (by value) in bounded arrays elsewhere -- see Snapshot::messages.
-constexpr size_t kMaxMessageChars = 96;
+constexpr size_t kMaxMessageChars = 192;
 // Message codewords kept verbatim per message (40 x 20 bits is more than the
 // 95 characters the text buffer can hold in either format).
 constexpr size_t kMaxRawWords = 40;
@@ -72,6 +72,7 @@ struct Message {
   // The format was chosen by looking at the payload because the function
   // value does not define one.
   bool format_inferred = false;
+  bool encrypted = false;
   uint16_t corrected_bits = 0;
   uint16_t uncorrectable_words = 0;
   char text[kMaxMessageChars] = {};

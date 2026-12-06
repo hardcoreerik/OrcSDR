@@ -40,6 +40,7 @@ struct DisplayMessage {
   bool truncated = false;
   bool incomplete = false;       // transmission ended before the message did
   bool format_inferred = false;  // numeric/alpha chosen by looking at the payload
+  bool encrypted = false;        // sender-armored ciphertext (passes FEC/checksums)
   uint16_t corrected_bits = 0;
   uint16_t uncorrectable_words = 0;
   char text[kMaxMessageChars] = {};

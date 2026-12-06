@@ -24,6 +24,7 @@ constexpr uint16_t kCyan = 0x04ff;
 constexpr uint16_t kGreen = 0x6fe8;
 constexpr uint16_t kYellow = 0xffe0;
 constexpr uint16_t kRed = 0xf800;
+constexpr uint16_t kPurple = 0xB3DF;
 constexpr uint16_t kMuted = 0x9cf3;
 constexpr int kHeaderH = 100;
 constexpr int kTabsY = 646;
@@ -233,6 +234,7 @@ const char* message_quality(const DisplayMessage& m, uint16_t* color) {
   if (m.uncorrectable_words) { *color = kRed; return "UNCORRECTABLE"; }
   if (m.incomplete) { *color = kRed; return "INCOMPLETE"; }
   if (m.truncated) { *color = kYellow; return "TRUNCATED"; }
+  if (m.encrypted) { *color = kPurple; return "ENCRYPTED"; }
   if (m.type == MessageType::raw) { *color = kYellow; return "FORMAT UNKNOWN"; }
   if (m.format_inferred) { *color = kYellow; return "FORMAT GUESSED"; }
   if (m.corrected_bits) { *color = kYellow; return "FEC CORRECTED"; }
@@ -888,7 +890,8 @@ uint32_t message_key(const DisplayMessage& m) {
   h = mix(h, m.capcode);
   h = mix(h, m.text_length);
   h = mix(h, (m.function) | (static_cast<uint32_t>(m.type) << 4) | (m.truncated ? 0x100u : 0) |
-                 (m.incomplete ? 0x200u : 0) | (m.format_inferred ? 0x400u : 0));
+                 (m.incomplete ? 0x200u : 0) | (m.format_inferred ? 0x400u : 0) |
+                 (m.encrypted ? 0x800u : 0));
   h = mix(h, (static_cast<uint32_t>(m.corrected_bits) << 16) | m.uncorrectable_words);
   return h;
 }
@@ -1637,8 +1640,8 @@ constexpr int kPagesRowY0 = 248;
 constexpr int kPagesRowPitch = 36;
 constexpr int kPagesPrevX = 590, kPagesNextX = 700, kPagesNavY = 170, kPagesNavW = 46, kPagesNavH = 28;
 constexpr int kPagesSaveX = 416, kPagesSaveY = 170, kPagesSaveW = 160, kPagesSaveH = 28;
-constexpr int kPagesFilterY = 206, kPagesFilterH = 30, kPagesFilterCount = 5;
-constexpr int kPagesFilterX0 = 34, kPagesFilterW = 136, kPagesFilterGap = 8;
+constexpr int kPagesFilterY = 206, kPagesFilterH = 30, kPagesFilterCount = 6;
+constexpr int kPagesFilterX0 = 34, kPagesFilterW = 112, kPagesFilterGap = 8;
 
 const DisplayMessage* pages_source(size_t* out_count, uint32_t* out_rev) {
   if (g_page_history && g_page_history->count > 0) {
@@ -1654,10 +1657,11 @@ const DisplayMessage* pages_source(size_t* out_count, uint32_t* out_rev) {
 
 bool page_matches_filter(const DisplayMessage& m, uint8_t filter) {
   switch (filter) {
-    case 1: return m.is_flex;
-    case 2: return !m.is_flex;
-    case 3: return m.type == MessageType::alpha;
-    case 4: return m.type == MessageType::numeric;
+    case 1: return !m.encrypted && m.text_length > 0;
+    case 2: return m.encrypted;
+    case 3: return m.is_flex;
+    case 4: return !m.is_flex;
+    case 5: return m.type == MessageType::numeric;
     default: return true;
   }
 }
@@ -1674,7 +1678,7 @@ size_t collect_filtered_pages(size_t* out_indices, size_t max_out) {
 }
 
 void draw_pages_list() {
-  static constexpr const char* kFilterLabels[kPagesFilterCount] = {"ALL", "FLEX", "POCSAG", "ALPHA", "NUM"};
+  static constexpr const char* kFilterLabels[kPagesFilterCount] = {"ALL", "PLAIN", "ENCR", "FLEX", "POC", "NUM"};
   size_t src_count = 0;
   uint32_t rev = 0;
   const DisplayMessage* src = pages_source(&src_count, &rev);
@@ -1786,13 +1790,16 @@ void draw_pages_detail() {
     const char* quality = message_quality(m, &quality_color);
     snprintf(value, sizeof(value), "%s / fixed %u / bad %u", quality, m.corrected_bits, m.uncorrectable_words);
     text(value, 800, 304, quality_color, 1, middle_left);
+    if (m.encrypted && m.uncorrectable_words == 0) {
+      text("Sender-encrypted (RF clean)", 800, 328, kMuted, 1, middle_left);
+    }
 
-    text("MESSAGE TEXT", 800, 352, kCyan, 1, middle_left);
+    text("MESSAGE TEXT", 800, 356, kCyan, 1, middle_left);
     ink.setFont(&fonts::DejaVu18);
-    char lines[8][kMaxMessageChars];
-    const size_t line_count = m.text_length ? wrap_text(m.text, 440, 8, lines) : 0;
+    char lines[9][kMaxMessageChars];
+    const size_t line_count = m.text_length ? wrap_text(m.text, 440, 9, lines) : 0;
     for (size_t i = 0; i < line_count; ++i)
-      text(lines[i], 800, 390 + static_cast<int>(i) * 26, TFT_WHITE, 1, middle_left);
+      text(lines[i], 800, 390 + static_cast<int>(i) * 24, TFT_WHITE, 1, middle_left);
   });
 }
 

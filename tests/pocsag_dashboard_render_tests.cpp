@@ -405,6 +405,7 @@ int main() {
       hist[i].is_flex = (i % 2 == 0);
       hist[i].baud = hist[i].is_flex ? 3200 : 1200;
       hist[i].type = MessageType::alpha;
+      hist[i].encrypted = (i % 3 == 0);
       std::snprintf(hist[i].text, sizeof(hist[i].text), "HIST %zu", i);
       hist[i].text_length = static_cast<uint16_t>(std::strlen(hist[i].text));
     }
@@ -412,11 +413,16 @@ int main() {
     (void)handle_touch((5 * 1280) / 6 + 100, 683);
     CHECK(content_shows("ALL PAGES (15)"));
     CHECK(content_shows("HIST 0"));
+    CHECK(content_shows("Sender-encrypted (RF clean)"));
     // Next page button (x=700, y=170)
     (void)handle_touch(715, 180);
     CHECK(content_shows("HIST 10"));
-    // FLEX filter pill (index 1: x = 34 + 144 = 178)
-    (void)handle_touch(200, 220);
+    // 6-pill bar: PLAIN (idx 1, x=34+120=154), ENCR (idx 2, x=34+240=274), FLEX (idx 3, x=34+360=394)
+    (void)handle_touch(160, 220);
+    CHECK(content_shows("ALL PAGES (10)"));
+    (void)handle_touch(280, 220);
+    CHECK(content_shows("ALL PAGES (5)"));
+    (void)handle_touch(400, 220);
     CHECK(content_shows("ALL PAGES (8)"));
     // SAVE TO SD button at (416, 170, 160, 28)
     CHECK(handle_touch(436, 184) == Action::save_pages_requested);

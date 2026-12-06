@@ -2524,6 +2524,7 @@ struct PocsagStoredMessage {
   bool truncated = false;
   bool incomplete = false;
   bool format_inferred = false;
+  bool encrypted = false;
   uint16_t corrected_bits = 0;
   uint16_t uncorrectable_words = 0;
   char text[orcsdr::pocsag::kMaxMessageChars]{};
@@ -2531,6 +2532,7 @@ struct PocsagStoredMessage {
 };
 PocsagStoredMessage* pocsag_messages = nullptr;
 orcsdr::pocsag::DisplayMessage* pocsag_page_history_buf = nullptr;
+orcsdr::pocsag::Snapshot* pocsag_snapshot_scratch = nullptr;
 
 // Allocates the PSRAM-backed POCSAG state. Idempotent -- safe to call more
 // than once (e.g. if a future boot path calls the surrounding init function
@@ -2565,8 +2567,13 @@ void allocate_pocsag_state() {
         new (&pocsag_page_history_buf[i]) orcsdr::pocsag::DisplayMessage();
     }
   }
+  if (!pocsag_snapshot_scratch) {
+    void* memory = heap_caps_malloc(sizeof(orcsdr::pocsag::Snapshot),
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (memory) pocsag_snapshot_scratch = new (memory) orcsdr::pocsag::Snapshot();
+  }
   if (!pocsag_decoder_instance || !pocsag_identity_table || !pocsag_messages ||
-      !pocsag_page_history_buf)
+      !pocsag_page_history_buf || !pocsag_snapshot_scratch)
     Serial.println("RTL_POCSAG_PSRAM_ALLOC_FAIL");
 }
 size_t pocsag_message_write = 0;
@@ -2594,6 +2601,7 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   slot.truncated = msg.truncated;
   slot.incomplete = msg.incomplete;
   slot.format_inferred = msg.format_inferred;
+  slot.encrypted = msg.encrypted;
   slot.corrected_bits = msg.corrected_bits;
   slot.uncorrectable_words = msg.uncorrectable_words;
   slot.text_length = msg.text_length;
@@ -2666,12 +2674,12 @@ void print_pocsag_messages() {
     char text[orcsdr::pocsag::kMaxMessageChars * 4 + 1];
     orcsdr::serial_pocsag::escape_text(m.text, m.text_length, text, sizeof(text));
     Serial.printf("RTL_POCSAG_MESSAGE index=%u age_ms=%lu capcode=%lu function=%u type=%s baud=%u inverted=%u "
-                  "corrected_bits=%u bad_words=%u truncated=%u incomplete=%u inferred=%u text=\"%s\"\n",
+                  "corrected_bits=%u bad_words=%u truncated=%u incomplete=%u inferred=%u encrypted=%u text=\"%s\"\n",
                   static_cast<unsigned>(i), static_cast<unsigned long>(millis() - m.timestamp_ms),
                   static_cast<unsigned long>(m.capcode), static_cast<unsigned>(m.function), type,
                   static_cast<unsigned>(m.baud), m.inverted ? 1u : 0u, static_cast<unsigned>(m.corrected_bits),
                   static_cast<unsigned>(m.uncorrectable_words), m.truncated ? 1u : 0u, m.incomplete ? 1u : 0u,
-                  m.format_inferred ? 1u : 0u, text);
+                  m.format_inferred ? 1u : 0u, m.encrypted ? 1u : 0u, text);
   }
   heap_caps_free(copy);
 }
@@ -2743,6 +2751,7 @@ void save_pocsag_pages_to_sd() {
                          : m.type == orcsdr::pocsag::MessageType::raw ? "raw" : "unknown";
       const char* quality = m.uncorrectable_words ? "UNCORRECTABLE"
                             : m.incomplete ? "INCOMPLETE"
+                            : m.encrypted ? "ENCRYPTED"
                             : m.corrected_bits ? "FEC" : "CLEAN";
       char quoted[orcsdr::pocsag::kMaxMessageChars * 2 + 4]{};
       size_t qp = 0;
@@ -2756,7 +2765,7 @@ void save_pocsag_pages_to_sd() {
       }
       quoted[qp++] = '"';
       quoted[qp] = '\0';
-      char line[320]{};
+      char line[orcsdr::pocsag::kMaxMessageChars * 2 + 160]{};
       const int n = snprintf(
           line, sizeof(line), "%u,%lu,%lu,%s,%u,%u,%lu,%u,%s,%s,%u,%u,%u,%u,%s\n",
           static_cast<unsigned>(i), static_cast<unsigned long>(m.timestamp_ms),
@@ -2785,7 +2794,8 @@ void save_pocsag_pages_to_sd() {
 }
 
 void publish_pocsag_snapshot(uint32_t now) {
-  if (!pocsag_decoder_instance || !pocsag_identity_table || !pocsag_messages) return;
+  if (!pocsag_decoder_instance || !pocsag_identity_table || !pocsag_messages ||
+      !pocsag_snapshot_scratch) return;
   static uint32_t last_sample_ms = 0;
   static uint32_t last_revision = UINT32_MAX;
   static uint32_t last_history_revision = UINT32_MAX;
@@ -2812,7 +2822,8 @@ void publish_pocsag_snapshot(uint32_t now) {
     push_pocsag_channel_list();
   }
 
-  orcsdr::pocsag::Snapshot snapshot{};
+  *pocsag_snapshot_scratch = orcsdr::pocsag::Snapshot{};
+  auto& snapshot = *pocsag_snapshot_scratch;
   size_t history_count = 0;
   const bool refresh_history = (pocsag_page_history_buf != nullptr) && (revision != last_history_revision);
   portENTER_CRITICAL(&pocsag_messages_mux);
@@ -2835,6 +2846,7 @@ void publish_pocsag_snapshot(uint32_t now) {
     dm.truncated = stored.truncated;
     dm.incomplete = stored.incomplete;
     dm.format_inferred = stored.format_inferred;
+    dm.encrypted = stored.encrypted;
     dm.corrected_bits = stored.corrected_bits;
     dm.uncorrectable_words = stored.uncorrectable_words;
     memcpy(dm.text, stored.text, sizeof(dm.text));

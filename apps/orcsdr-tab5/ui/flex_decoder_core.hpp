@@ -36,6 +36,27 @@ class FlexDecoder {
     read_blocks,
   };
 
+  static constexpr size_t kMaxFragSlots = 16;
+  static constexpr size_t kFragTextCap = 192;
+  static constexpr uint8_t kFragTimeoutFrames = 24;
+
+  struct FragSlot {
+    bool active = false;
+    uint32_t capcode = 0;
+    uint8_t msg_n = 0;
+    uint8_t expected_f = 0;
+    uint8_t age_frames = 0;
+    uint8_t rx_sig = 0;
+    uint32_t sig_sum = 0;
+    uint16_t baud = 0;
+    bool inverted = false;
+    uint16_t corr_bits = 0;
+    uint16_t bad_words = 0;
+    bool truncated = false;
+    char text[kFragTextCap]{};
+    uint16_t text_len = 0;
+  };
+
   void enter_search();
   bool step_timing(float signed_sample, uint16_t sps, float* out_soft);
   void on_sync1_symbol(float soft);
@@ -46,6 +67,8 @@ class FlexDecoder {
   void decode_frame(pocsag::Stats* stats, pocsag::MessageCallback callback, void* context);
   void decode_phase(uint8_t phase, pocsag::Stats* stats,
                     pocsag::MessageCallback callback, void* context);
+  void emit_frag_slot(FragSlot& slot, bool incomplete, pocsag::Stats* stats,
+                      pocsag::MessageCallback callback, void* context);
   void record_soft(pocsag::Stats* stats, float norm_sample, bool idle);
   void record_fec(pocsag::Stats* stats, uint8_t outcome);
 
@@ -88,6 +111,7 @@ class FlexDecoder {
   uint8_t sync2_dc_count_ = 0;
   float sync2_dc_sum_ = 0.0f;
   float sync2_env_sum_ = 0.0f;
+  FragSlot frag_slots_[kMaxFragSlots]{};
 };
 
 }  // namespace orcsdr::flex

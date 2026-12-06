@@ -120,6 +120,34 @@ bool valid_4bit_checksum(uint32_t data21) {
 
 constexpr char kFlexNumericChars[17] = "0123456789.U -][";
 
+bool looks_encrypted_armored(const char* text, size_t len) {
+  if (len < 16) return false;
+  int upper = 0;
+  int lower = 0;
+  int digit = 0;
+  int armor_punct = 0;
+  for (size_t i = 0; i < len; ++i) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    if (c < 0x30u || c > 0x6Fu) return false;  // strict 6-bit '0'..'o' 64-symbol armor
+    if (c >= 'A' && c <= 'Z') ++upper;
+    else if (c >= 'a' && c <= 'o') ++lower;
+    else if (c >= '0' && c <= '9') ++digit;
+    else ++armor_punct;
+  }
+  return (armor_punct >= 3) && (upper >= 2) && (lower >= 1) && (digit >= 1);
+}
+
+size_t trim_spaces_inplace(char* buf, size_t len) {
+  size_t lead = 0;
+  while (lead < len && buf[lead] == ' ') ++lead;
+  size_t end = len;
+  while (end > lead && buf[end - 1] == ' ') --end;
+  const size_t out_len = end - lead;
+  if (lead > 0 && out_len > 0) std::memmove(buf, buf + lead, out_len);
+  buf[out_len] = '\0';
+  return out_len;
+}
+
 }  // namespace
 
 uint32_t FlexDecoder::encode_codeword(uint32_t data21) {
@@ -187,6 +215,7 @@ void FlexDecoder::reset() {
   timing_residue_ = 0.0f;
   dc_center_ = 0.0f;
   outer_env_ = 0.1f;
+  for (auto& slot : frag_slots_) slot = FragSlot{};
 }
 
 bool FlexDecoder::step_timing(float signed_sample, uint16_t sps, float* out_soft) {
@@ -398,12 +427,14 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
         continue;
       }
       const uint8_t end = static_cast<uint8_t>(std::min<int>(88, body_start + body_len));
-      size_t out_len = 0;
+      char frag_text[pocsag::kMaxMessageChars]{};
+      size_t frag_len = 0;
       uint16_t corr_bits = phase_word_errs_[phase][hdr_idx];
       uint16_t bad_words = 0;
       const uint32_t hdr = phases_[phase][hdr_idx];
       const uint8_t cont = static_cast<uint8_t>((hdr >> 10) & 0x1u);
       const uint8_t frag = static_cast<uint8_t>((hdr >> 11) & 0x3u);
+      const uint8_t msg_n = static_cast<uint8_t>((hdr >> 13) & 0x3Fu);
 
       // Verify 10-bit fragment K checksum across header (K zeroed) + body words.
       uint32_t k_sum = 0;
@@ -427,10 +458,11 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
       uint32_t sig_sum = 0;
       uint8_t rx_sig = 0;
       bool done = false;
+      bool frag_trunc = false;
       for (uint8_t wi = body_start; wi < end; ++wi) {
         if (!phase_word_valid_[phase][wi]) {
           ++bad_words;
-          if (!done && out_len + 1 < pocsag::kMaxMessageChars) msg.text[out_len++] = '?';
+          if (!done && frag_len + 1 < pocsag::kMaxMessageChars) frag_text[frag_len++] = '?';
           continue;
         }
         corr_bits += phase_word_errs_[phase][wi];
@@ -449,38 +481,137 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
             continue;
           }
           if (ch >= 0x20u && ch <= 0x7Eu) {
-            if (ch == ' ' && out_len == 0) continue;
-            if (out_len + 1 < pocsag::kMaxMessageChars) {
-              msg.text[out_len++] = static_cast<char>(ch);
+            if (frag_len + 1 < pocsag::kMaxMessageChars) {
+              frag_text[frag_len++] = static_cast<char>(ch);
             } else {
-              msg.truncated = true;
+              frag_trunc = true;
             }
           } else if (ch == '\r' || ch == '\n' || ch == '\t') {
-            if (out_len > 0 && msg.text[out_len - 1] != ' ') {
-              if (out_len + 1 < pocsag::kMaxMessageChars) {
-                msg.text[out_len++] = ' ';
+            if (frag_len == 0 || frag_text[frag_len - 1] != ' ') {
+              if (frag_len + 1 < pocsag::kMaxMessageChars) {
+                frag_text[frag_len++] = ' ';
               } else {
-                msg.truncated = true;
+                frag_trunc = true;
               }
             }
           }
         }
       }
-      while (out_len > 0 && msg.text[out_len - 1] == ' ') --out_len;
-      if (frag == 3u && cont == 0u && bad_words == 0) {
-        if (((~sig_sum) & 0x7Fu) != rx_sig) ++bad_words;
+      frag_text[frag_len] = '\0';
+
+      if (frag == 3u && cont == 0u) {
+        // Complete single-fragment message.
+        frag_len = trim_spaces_inplace(frag_text, frag_len);
+        if (frag_len == 0 && bad_words > 0) continue;
+        if (bad_words == 0 && (((~sig_sum) & 0x7Fu) != rx_sig)) ++bad_words;
+        std::memcpy(msg.text, frag_text, frag_len + 1);
+        msg.text_length = static_cast<uint16_t>(frag_len);
+        msg.type = pocsag::MessageType::alpha;
+        msg.truncated = frag_trunc;
+        msg.incomplete = false;
+        msg.encrypted = looks_encrypted_armored(msg.text, msg.text_length);
+        msg.corrected_bits = corr_bits;
+        msg.uncorrectable_words = bad_words;
+        if (stats) {
+          ++stats->messages_decoded;
+          ++stats->messages_alpha;
+        }
+        if (callback) callback(msg, context);
+      } else if (frag == 3u && cont == 1u) {
+        // Initial fragment of a multi-part message: buffer for continuation.
+        FragSlot* target = nullptr;
+        for (auto& s : frag_slots_) {
+          if (s.active && s.capcode == capcode && s.msg_n == msg_n) {
+            target = &s;
+            break;
+          }
+        }
+        if (!target) {
+          for (auto& s : frag_slots_) {
+            if (!s.active) {
+              target = &s;
+              break;
+            }
+          }
+        }
+        if (!target) {
+          target = &frag_slots_[0];
+          for (auto& s : frag_slots_) {
+            if (s.age_frames > target->age_frames) target = &s;
+          }
+          if (target->active) emit_frag_slot(*target, true, stats, callback, context);
+        }
+        *target = FragSlot{};
+        target->active = true;
+        target->capcode = capcode;
+        target->msg_n = msg_n;
+        target->expected_f = 0;
+        target->age_frames = 0;
+        target->rx_sig = rx_sig;
+        target->sig_sum = sig_sum;
+        target->baud = baud_;
+        target->inverted = inverted_;
+        target->corr_bits = corr_bits;
+        target->bad_words = bad_words;
+        target->truncated = frag_trunc;
+        std::memcpy(target->text, frag_text, frag_len + 1);
+        target->text_len = static_cast<uint16_t>(frag_len);
+      } else {
+        // Continuation fragment (frag == 0, 1, or 2).
+        FragSlot* target = nullptr;
+        for (auto& s : frag_slots_) {
+          if (s.active && s.capcode == capcode && s.msg_n == msg_n) {
+            target = &s;
+            break;
+          }
+        }
+        if (target) {
+          auto append_str = [&](const char* str, size_t n) {
+            for (size_t k = 0; k < n; ++k) {
+              if (static_cast<size_t>(target->text_len) + 1u < kFragTextCap) {
+                target->text[target->text_len++] = str[k];
+              } else {
+                target->truncated = true;
+              }
+            }
+            target->text[target->text_len] = '\0';
+          };
+          if (frag != target->expected_f) {
+            ++target->bad_words;
+            append_str(" ... ", 5);
+          }
+          append_str(frag_text, frag_len);
+          target->sig_sum += sig_sum;
+          target->corr_bits = static_cast<uint16_t>(target->corr_bits + corr_bits);
+          target->bad_words = static_cast<uint16_t>(target->bad_words + bad_words);
+          target->truncated = target->truncated || frag_trunc;
+          target->age_frames = 0;
+          target->expected_f = static_cast<uint8_t>((frag + 1u) % 3u);
+          if (cont == 0u) {
+            if (target->bad_words == 0 && (((~target->sig_sum) & 0x7Fu) != target->rx_sig)) {
+              ++target->bad_words;
+            }
+            emit_frag_slot(*target, false, stats, callback, context);
+          }
+        } else {
+          // Orphan continuation (missed initial fragment).
+          frag_len = trim_spaces_inplace(frag_text, frag_len);
+          if (frag_len == 0) continue;
+          std::memcpy(msg.text, frag_text, frag_len + 1);
+          msg.text_length = static_cast<uint16_t>(frag_len);
+          msg.type = pocsag::MessageType::alpha;
+          msg.truncated = frag_trunc;
+          msg.incomplete = true;
+          msg.encrypted = looks_encrypted_armored(msg.text, msg.text_length);
+          msg.corrected_bits = corr_bits;
+          msg.uncorrectable_words = bad_words;
+          if (stats) {
+            ++stats->messages_decoded;
+            ++stats->messages_alpha;
+          }
+          if (callback) callback(msg, context);
+        }
       }
-      msg.text[out_len] = '\0';
-      msg.text_length = static_cast<uint16_t>(out_len);
-      msg.type = pocsag::MessageType::alpha;
-      msg.incomplete = (cont == 1u || frag != 3u);
-      msg.corrected_bits = corr_bits;
-      msg.uncorrectable_words = bad_words;
-      if (stats) {
-        ++stats->messages_decoded;
-        ++stats->messages_alpha;
-      }
-      if (callback) callback(msg, context);
     } else if (vtype == 3 || vtype == 4 || vtype == 7) {
       // Numeric (Section 3.9.5 / 3.10.1.1): 3-bit length field in bits 14..16 (1..8 codewords).
       const uint8_t num_len = static_cast<uint8_t>(((vw >> 14) & 0x7u) + 1u);
@@ -557,9 +688,42 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
   }
 }
 
+void FlexDecoder::emit_frag_slot(FragSlot& slot, bool incomplete, pocsag::Stats* stats,
+                                 pocsag::MessageCallback callback, void* context) {
+  static_assert(kFragTextCap == pocsag::kMaxMessageChars, "frag buffer size mismatch");
+  if (!slot.active) return;
+  const size_t len = trim_spaces_inplace(slot.text, slot.text_len);
+  slot.active = false;
+  if (len == 0 && slot.bad_words > 0) return;
+  pocsag::Message msg{};
+  msg.capcode = slot.capcode;
+  msg.baud = slot.baud;
+  msg.inverted = slot.inverted;
+  msg.is_flex = true;
+  msg.type = pocsag::MessageType::alpha;
+  msg.truncated = slot.truncated;
+  msg.incomplete = incomplete;
+  msg.corrected_bits = slot.corr_bits;
+  msg.uncorrectable_words = slot.bad_words;
+  std::memcpy(msg.text, slot.text, len + 1);
+  msg.text_length = static_cast<uint16_t>(len);
+  msg.encrypted = looks_encrypted_armored(msg.text, msg.text_length);
+  if (stats) {
+    ++stats->messages_decoded;
+    ++stats->messages_alpha;
+  }
+  if (callback) callback(msg, context);
+}
+
 void FlexDecoder::decode_frame(pocsag::Stats* stats, pocsag::MessageCallback callback, void* context) {
   for (uint8_t p = 0; p < num_phases_; ++p) {
     decode_phase(p, stats, callback, context);
+  }
+  for (auto& slot : frag_slots_) {
+    if (!slot.active) continue;
+    if (++slot.age_frames >= kFragTimeoutFrames) {
+      emit_frag_slot(slot, true, stats, callback, context);
+    }
   }
 }
 
