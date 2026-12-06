@@ -373,23 +373,26 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
     }
 
     if (vtype == 5) {
-      // Alphanumeric
-      if (mw_start >= 88 || mw_len == 0) continue;
+      // Alphanumeric: mw_start is header word 0 (bits 10..11 = fragment index; 3 = initial).
+      if (mw_start >= 88 || mw_len < 2 || !phase_word_valid_[phase][mw_start]) continue;
       const uint8_t end = static_cast<uint8_t>(std::min<int>(88, mw_start + mw_len));
       size_t out_len = 0;
-      uint16_t corr_bits = 0;
+      uint16_t corr_bits = phase_word_errs_[phase][mw_start];
       uint16_t bad_words = 0;
-      // Word 0 (and word 1 on initial fragment) are FLEX alpha header/checksum words.
-      const uint8_t first_text = static_cast<uint8_t>(mw_start + ((mw_len > 1 && (phases_[phase][mw_start] & 0x1u) == 0) ? 2 : 1));
+      const uint8_t frag = static_cast<uint8_t>((phases_[phase][mw_start] >> 10) & 0x3u);
       bool done = false;
-      for (uint8_t wi = first_text; wi < end && !done; ++wi) {
+      for (uint8_t wi = static_cast<uint8_t>(mw_start + 1u); wi < end && !done; ++wi) {
         if (!phase_word_valid_[phase][wi]) {
           ++bad_words;
+          if (out_len + 1 < pocsag::kMaxMessageChars) msg.text[out_len++] = '?';
           continue;
         }
         corr_bits += phase_word_errs_[phase][wi];
         const uint32_t w = phases_[phase][wi];
-        for (int c = 0; c < 3; ++c) {
+        // On the initial fragment (frag == 3), bits 0..6 of word 1 carry the 7-bit
+        // message signature; bits 7..20 carry the first two 7-bit ASCII characters.
+        const int c_start = (wi == static_cast<uint8_t>(mw_start + 1u) && frag == 3u) ? 1 : 0;
+        for (int c = c_start; c < 3; ++c) {
           const uint8_t ch = static_cast<uint8_t>((w >> (c * 7)) & 0x7Fu);
           if (ch == 0x03 || ch == 0x04 || ch == 0x00) {
             done = true;
@@ -413,9 +416,10 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
       }
       if (callback) callback(msg, context);
     } else if (vtype == 3 || vtype == 4 || vtype == 7) {
-      // Numeric
-      if (mw_start >= 88 || mw_len == 0) continue;
-      const uint8_t end = static_cast<uint8_t>(std::min<int>(88, mw_start + mw_len));
+      // Numeric: 3-bit length field in bits 14..16 (1..8 codewords).
+      const uint8_t num_len = static_cast<uint8_t>(((vw >> 14) & 0x7u) + 1u);
+      if (mw_start >= 88) continue;
+      const uint8_t end = static_cast<uint8_t>(std::min<int>(88, mw_start + num_len));
       size_t out_len = 0;
       uint16_t corr_bits = 0;
       uint16_t bad_words = 0;
@@ -497,7 +501,7 @@ void FlexDecoder::on_payload_symbol(float soft, pocsag::Stats* stats,
         stats->detected_baud = baud_;
         stats->inverted = inverted_;
         stats->narrow_filter = true;
-        stats->fsk_deviation_hz = outer_env_ * (38400.0f / (2.0f * 3.14159265f));
+        stats->fsk_deviation_hz = outer_env_ * (38400.0f * 0.5f);
         ++stats->batches_synced;
       }
       state_ = State::sync2_idle;
@@ -524,7 +528,7 @@ void FlexDecoder::on_payload_symbol(float soft, pocsag::Stats* stats,
         dc_center_ = sync2_dc_sum_ / static_cast<float>(sync2_dc_count_);
         outer_env_ = std::max(0.02f, sync2_env_sum_ / static_cast<float>(sync2_dc_count_));
         if (stats) {
-          stats->fsk_deviation_hz = outer_env_ * (38400.0f / (2.0f * 3.14159265f));
+          stats->fsk_deviation_hz = outer_env_ * (38400.0f * 0.5f);
         }
       }
       state_ = State::read_blocks;
@@ -554,8 +558,11 @@ void FlexDecoder::on_payload_symbol(float soft, pocsag::Stats* stats,
         ++sym_count_;
       }
     } else {
-      // 4-FSK Gray-coded symbol levels: -3 -> (0,1)? Wait: standard FLEX 4-FSK Gray:
-      // -3 -> 00 (msb=0,lsb=0)? No, in 4-FSK Gray: -3=00, -1=01, +1=11, +3=10 (adjacent differ by 1 bit).
+      // 4-FSK Gray-coded symbol levels: -3 -> 00, -1 -> 01, +1 -> 11, +3 -> 10.
+      const float mag = std::fabs(centered);
+      if (mag > outer_env_ * 0.75f && mag < outer_env_ * 1.4f) {
+        outer_env_ += 0.005f * (mag - outer_env_);
+      }
       const float thr = outer_env_ * 0.6667f;
       const uint8_t msb = (centered >= 0.0f) ? 1u : 0u;
       const uint8_t lsb = (centered >= -thr && centered < thr) ? 1u : 0u;

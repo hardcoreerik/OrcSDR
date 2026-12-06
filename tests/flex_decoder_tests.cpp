@@ -80,28 +80,35 @@ void build_flex_frame(std::vector<float>& out, uint16_t sync_code, uint8_t level
   words[0][0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (2u << 10)));
   // Short address
   words[0][1] = orcsdr::flex::FlexDecoder::encode_codeword(capcode_short + 0x8000u);
-  // Alpha vector: type=5, start=3, len=4
-  const uint32_t mw_start = 3, mw_len = 4;
+  // Alpha vector: type=5, start=3, len=5
+  const uint32_t mw_start = 3, mw_len = 5;
   words[0][2] = orcsdr::flex::FlexDecoder::encode_codeword(
       with_checksum((5u << 4) | (mw_start << 7) | (mw_len << 14)));
-  // Alpha header word 0 (bit 0 = 1 -> single header word)
-  words[0][3] = orcsdr::flex::FlexDecoder::encode_codeword(0x1u);
-  // Pack up to 9 chars across words[0][4..6]
-  char padded[10]{};
+  // Alpha header word 0: initial fragment (frag == 3 in bits 10..11)
+  words[0][3] = orcsdr::flex::FlexDecoder::encode_codeword(3u << 10);
+  // Word 1 (words[0][4]): bits 0..6 = 7-bit signature (0x55), bits 7..20 = first 2 chars.
+  // Words 2..4 (words[0][5..7]): remaining chars packed 3 per word.
+  char padded[12]{};
   std::snprintf(padded, sizeof(padded), "%s", alpha_text);
   const size_t slen = std::strlen(padded);
   padded[slen] = 0x03;  // ETX
+  {
+    const uint32_t c0 = static_cast<uint8_t>(padded[0]);
+    const uint32_t c1 = (1u <= slen) ? static_cast<uint8_t>(padded[1]) : 0u;
+    words[0][4] = orcsdr::flex::FlexDecoder::encode_codeword(
+        0x55u | ((c0 & 0x7Fu) << 7) | ((c1 & 0x7Fu) << 14));
+  }
   for (uint8_t wi = 0; wi < 3; ++wi) {
     uint32_t d = 0;
     for (int c = 0; c < 3; ++c) {
-      const size_t idx = wi * 3u + static_cast<size_t>(c);
+      const size_t idx = 2u + wi * 3u + static_cast<size_t>(c);
       const uint8_t ch = (idx <= slen) ? static_cast<uint8_t>(padded[idx]) : 0x00u;
       d |= (static_cast<uint32_t>(ch & 0x7Fu) << (c * 7));
     }
-    words[0][4 + wi] = orcsdr::flex::FlexDecoder::encode_codeword(d);
+    words[0][5 + wi] = orcsdr::flex::FlexDecoder::encode_codeword(d);
   }
   for (uint8_t p = 0; p < phases; ++p) {
-    for (uint8_t i = (p == 0 ? 7 : 0); i < 88; ++i) {
+    for (uint8_t i = (p == 0 ? 8 : 0); i < 88; ++i) {
       words[p][i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
     }
     if (p > 0) {
@@ -199,7 +206,57 @@ int main() {
   run_flex_mode_test(0xDEA0u, 6400, 4, 4, 12, false, "FLEX6400");
   run_flex_mode_test(0xDEA0u, 6400, 4, 4, 12, true, "INV6400");
 
-  // 3. Noise-only produces 0 FLEX locks and 0 messages
+  // 3. Continuation fragment (frag == 0) keeps all 3 chars of Word 1, and numeric (vtype=3)
+  // uses 3-bit length even when upper vector bits (17..20) are non-zero.
+  {
+    std::vector<float> samples;
+    const float amp = 0.6f;
+    push_2fsk_word_bits(samples, 0xAAAAAAAAULL, 32, 24, amp, false);
+    const uint64_t sync64 = (static_cast<uint64_t>(0x870Cu ^ 0xFFFFu) << 48) |
+                            (0x59395555ULL << 16) | 0x870Cu;
+    push_2fsk_word_bits(samples, sync64, 64, 24, amp, false);
+    push_2fsk_word_bits(samples, 0xA6C6ULL, 16, 24, amp, false);
+    push_2fsk_lsb(samples, orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((1u << 4) | (5u << 8))), 32, 24, amp, false);
+    for (uint16_t i = 0; i < 40; ++i) {
+      const float sym = (i & 1u) ? amp : -amp;
+      for (uint16_t k = 0; k < 24; ++k) samples.push_back(sym);
+    }
+    uint32_t w[88]{};
+    // 2 messages: addr 1,2 -> vec 3,4
+    w[0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (3u << 10)));
+    w[1] = orcsdr::flex::FlexDecoder::encode_codeword(111111u + 0x8000u);
+    w[2] = orcsdr::flex::FlexDecoder::encode_codeword(222222u + 0x8000u);
+    // Alpha continuation (frag=0): start=5, len=3
+    w[3] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((5u << 4) | (5u << 7) | (3u << 14)));
+    // Numeric (vtype=3): start=8, 3-bit len=0 (-> 1 word), upper bits 17..20 = 0x5 (non-zero!)
+    w[4] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((3u << 4) | (8u << 7) | (0u << 14) | (5u << 17)));
+    w[5] = orcsdr::flex::FlexDecoder::encode_codeword(0u);  // frag == 0
+    w[6] = orcsdr::flex::FlexDecoder::encode_codeword(
+        static_cast<uint32_t>('A') | (static_cast<uint32_t>('B') << 7) | (static_cast<uint32_t>('C') << 14));
+    w[7] = orcsdr::flex::FlexDecoder::encode_codeword(0x03u);  // ETX
+    // Numeric digits "12345" (nibbles 1,2,3,4,5)
+    w[8] = orcsdr::flex::FlexDecoder::encode_codeword(1u | (2u << 4) | (3u << 8) | (4u << 12) | (5u << 16));
+    for (int i = 9; i < 88; ++i) w[i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+    for (int blk = 0; blk < 11; ++blk) {
+      for (int bit_k = 0; bit_k < 256; ++bit_k) {
+        const float sym = ((w[blk * 8 + (bit_k & 7)] >> (bit_k >> 3)) & 1u) ? amp : -amp;
+        for (uint16_t k = 0; k < 24; ++k) samples.push_back(sym);
+      }
+    }
+    for (int i = 0; i < 400; ++i) samples.push_back(0.0f);
+    orcsdr::pocsag::Decoder dec;
+    Capture cap;
+    for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+    CHECK(cap.msgs.size() == 2);
+    if (cap.msgs.size() == 2) {
+      CHECK(cap.msgs[0].type == orcsdr::pocsag::MessageType::alpha);
+      CHECK(std::strcmp(cap.msgs[0].text, "ABC") == 0);
+      CHECK(cap.msgs[1].type == orcsdr::pocsag::MessageType::numeric);
+      CHECK(std::strcmp(cap.msgs[1].text, "12345") == 0);
+    }
+  }
+
+  // 4. Noise-only produces 0 FLEX locks and 0 messages
   {
     orcsdr::pocsag::Decoder dec;
     Capture cap;

@@ -280,7 +280,14 @@ def clean_ascii(s: str, maxlen: int) -> str:
     return out[:maxlen]
 
 
-def parse_uls_zip(zip_path: Path, allowed_services, abbr_to_sfips, name_to_cfips, freq_filter=None):
+def parse_uls_zip(
+    zip_path: Path,
+    allowed_services,
+    abbr_to_sfips,
+    name_to_cfips,
+    freq_filter=None,
+    require_digital_paging=False,
+):
     """Extract [(freq_hz, cfips, sfips, svc, cs, ent), ...] from a ULS license ZIP."""
     with zipfile.ZipFile(zip_path) as zf:
         names = set(zf.namelist())
@@ -330,6 +337,32 @@ def parse_uls_zip(zip_path: Path, allowed_services, abbr_to_sfips, name_to_cfips
                 cfips = name_to_cfips.get((st, normalize_county_name(cnty)), 0) if cnty else 0
                 locs[(usi, loc_num)] = (sfips, cfips)
 
+        em_seen = set()
+        em_has_data = set()
+        em_seen_usi = set()
+        em_has_data_usi = set()
+        if require_digital_paging and "EM.dat" in names:
+            with zf.open("EM.dat") as f:
+                for raw in io.TextIOWrapper(f, encoding="latin-1", errors="replace"):
+                    p = raw.rstrip("\r\n").split("|")
+                    if len(p) <= 9:
+                        continue
+                    usi = p[1].strip()
+                    if usi not in entities:
+                        continue
+                    hz = parse_mhz_to_hz(p[7])
+                    if hz is None:
+                        continue
+                    loc_num = p[5].strip()
+                    em = p[9].strip().upper()
+                    if not em:
+                        continue
+                    em_seen.add((usi, loc_num, hz))
+                    em_seen_usi.add((usi, hz))
+                    if em.endswith(("D", "B", "W")):
+                        em_has_data.add((usi, loc_num, hz))
+                        em_has_data_usi.add((usi, hz))
+
         rows = []
         with zf.open("FR.dat") as f:
             for raw in io.TextIOWrapper(f, encoding="latin-1", errors="replace"):
@@ -353,6 +386,12 @@ def parse_uls_zip(zip_path: Path, allowed_services, abbr_to_sfips, name_to_cfips
                 if freq_filter is not None and not freq_filter(hz):
                     continue
                 loc_num = p[6].strip()
+                if require_digital_paging:
+                    if (usi, loc_num, hz) in em_seen:
+                        if (usi, loc_num, hz) not in em_has_data:
+                            continue
+                    elif (usi, hz) in em_seen_usi and (usi, hz) not in em_has_data_usi:
+                        continue
                 sfips, cfips = locs.get((usi, loc_num), (0, 0))
                 if sfips == 0:
                     continue
@@ -550,7 +589,9 @@ def main():
     pag_zip = next((args.raw / "us" / "uls-complete").glob("uls-l-paging-*/payload.zip"), None)
     if pag_zip is None:
         pag_zip = args.raw / "us" / "l_paging.zip"
-    pag_raw = parse_uls_zip(pag_zip, None, abbr_to_sfips, name_to_cfips)
+    pag_raw = parse_uls_zip(
+        pag_zip, None, abbr_to_sfips, name_to_cfips, require_digital_paging=True
+    )
     pag_dedup = {}
     for hz, cfips, sfips, svc, cs, ent in pag_raw:
         if (152_000_000 <= hz <= 159_000_000) or (454_000_000 <= hz <= 455_000_000) or (929_000_000 <= hz <= 932_000_000):
@@ -572,6 +613,7 @@ def main():
             abbr_to_sfips,
             name_to_cfips,
             freq_filter=lambda hz: (hz in PART90_PAGING_HZ) or (929_000_000 <= hz <= 930_000_000),
+            require_digital_paging=True,
         )
         for hz, cfips, sfips, svc, cs, ent in p90_rows:
             pag_dedup.setdefault((hz, cfips or sfips * 1000), (hz, cfips, sfips, svc, cs, ent, CAT_POCSAG, MOD_POCSAG))
@@ -583,9 +625,9 @@ def main():
     # Prioritize trunked (Y*) & 700/800 MHz control/dispatch per county, capping per county so total <= 850 KB
     ps_dedup = {}
     for hz, cfips, sfips, svc, cs, ent in ps_rows:
-        if hz in PART90_PAGING_HZ:
-            continue
         key = (hz, cfips or sfips * 1000)
+        if key in pag_dedup:
+            continue
         cat = CAT_PUBLIC_SAFETY
         mod = MOD_UNSPEC
         prev = ps_dedup.get(key)

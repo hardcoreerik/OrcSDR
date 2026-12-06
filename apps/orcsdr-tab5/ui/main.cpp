@@ -2511,7 +2511,7 @@ orcsdr::pocsag::Decoder* pocsag_decoder_instance = nullptr;
 // watch/mute editing UI, or IDS-tab rendering yet -- those are separate,
 // not-yet-implemented follow-ups (see phasing.md Phase 10.3).
 orcsdr::pocsag_store::Table* pocsag_identity_table = nullptr;
-constexpr size_t kPocsagMessageCount = 12;
+constexpr size_t kPocsagMessageCount = orcsdr::pocsag::kPageHistoryCapacity;
 struct PocsagStoredMessage {
   bool used = false;
   uint32_t timestamp_ms = 0;
@@ -2530,6 +2530,7 @@ struct PocsagStoredMessage {
   uint16_t text_length = 0;
 };
 PocsagStoredMessage* pocsag_messages = nullptr;
+orcsdr::pocsag::DisplayMessage* pocsag_page_history_buf = nullptr;
 
 // Allocates the PSRAM-backed POCSAG state. Idempotent -- safe to call more
 // than once (e.g. if a future boot path calls the surrounding init function
@@ -2554,7 +2555,18 @@ void allocate_pocsag_state() {
         new (&pocsag_messages[i]) PocsagStoredMessage();
     }
   }
-  if (!pocsag_decoder_instance || !pocsag_identity_table || !pocsag_messages)
+  if (!pocsag_page_history_buf) {
+    void* memory = heap_caps_malloc(
+        sizeof(orcsdr::pocsag::DisplayMessage) * kPocsagMessageCount,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (memory) {
+      pocsag_page_history_buf = static_cast<orcsdr::pocsag::DisplayMessage*>(memory);
+      for (size_t i = 0; i < kPocsagMessageCount; ++i)
+        new (&pocsag_page_history_buf[i]) orcsdr::pocsag::DisplayMessage();
+    }
+  }
+  if (!pocsag_decoder_instance || !pocsag_identity_table || !pocsag_messages ||
+      !pocsag_page_history_buf)
     Serial.println("RTL_POCSAG_PSRAM_ALLOC_FAIL");
 }
 size_t pocsag_message_write = 0;
@@ -2668,6 +2680,7 @@ void publish_pocsag_snapshot(uint32_t now) {
   if (!pocsag_decoder_instance || !pocsag_identity_table || !pocsag_messages) return;
   static uint32_t last_sample_ms = 0;
   static uint32_t last_revision = UINT32_MAX;
+  static uint32_t last_history_revision = UINT32_MAX;
   static uint32_t ui_revision = 0;
   if (now - last_sample_ms < orcsdr::pocsag::publish_interval_ms()) return;
   last_sample_ms = now;
@@ -2692,28 +2705,38 @@ void publish_pocsag_snapshot(uint32_t now) {
   }
 
   orcsdr::pocsag::Snapshot snapshot{};
+  size_t history_count = 0;
+  const bool refresh_history = (pocsag_page_history_buf != nullptr) && (revision != last_history_revision);
   portENTER_CRITICAL(&pocsag_messages_mux);
-  const size_t count = std::min(pocsag_message_count, orcsdr::pocsag::kRecentMessageCapacity);
-  for (size_t i = 0; i < count; ++i) {
+  const size_t total_stored = std::min(pocsag_message_count, kPocsagMessageCount);
+  const size_t copy_limit = refresh_history ? total_stored
+                                            : std::min(total_stored, orcsdr::pocsag::kRecentMessageCapacity);
+  for (size_t i = 0; i < copy_limit; ++i) {
     const size_t slot_index =
         (pocsag_message_write + kPocsagMessageCount - 1 - i) % kPocsagMessageCount;
     const PocsagStoredMessage& stored = pocsag_messages[slot_index];
     if (!stored.used) continue;
-    auto& out = snapshot.messages[snapshot.message_count++];
-    out.timestamp_ms = stored.timestamp_ms;
-    out.capcode = stored.capcode;
-    out.function = stored.function;
-    out.type = stored.type;
-    out.baud = stored.baud;
-    out.inverted = stored.inverted;
-    out.is_flex = stored.is_flex;
-    out.truncated = stored.truncated;
-    out.incomplete = stored.incomplete;
-    out.format_inferred = stored.format_inferred;
-    out.corrected_bits = stored.corrected_bits;
-    out.uncorrectable_words = stored.uncorrectable_words;
-    memcpy(out.text, stored.text, sizeof(out.text));
-    out.text_length = stored.text_length;
+    orcsdr::pocsag::DisplayMessage dm{};
+    dm.timestamp_ms = stored.timestamp_ms;
+    dm.capcode = stored.capcode;
+    dm.function = stored.function;
+    dm.type = stored.type;
+    dm.baud = stored.baud;
+    dm.inverted = stored.inverted;
+    dm.is_flex = stored.is_flex;
+    dm.truncated = stored.truncated;
+    dm.incomplete = stored.incomplete;
+    dm.format_inferred = stored.format_inferred;
+    dm.corrected_bits = stored.corrected_bits;
+    dm.uncorrectable_words = stored.uncorrectable_words;
+    memcpy(dm.text, stored.text, sizeof(dm.text));
+    dm.text_length = stored.text_length;
+    if (snapshot.message_count < orcsdr::pocsag::kRecentMessageCapacity) {
+      snapshot.messages[snapshot.message_count++] = dm;
+    }
+    if (refresh_history && history_count < kPocsagMessageCount) {
+      pocsag_page_history_buf[history_count++] = dm;
+    }
   }
   const size_t identity_count =
       std::min(pocsag_identity_table->count(), orcsdr::pocsag::kIdentityCapacity);
@@ -2730,6 +2753,10 @@ void publish_pocsag_snapshot(uint32_t now) {
     out.last_seen_ms = identity->last_seen_ms;
   }
   portEXIT_CRITICAL(&pocsag_messages_mux);
+  if (refresh_history) {
+    last_history_revision = revision;
+    orcsdr::pocsag::set_page_history(pocsag_page_history_buf, history_count, revision);
+  }
   snapshot.decoder_stats = pocsag_decoder_instance->stats();
   snapshot.receiving = receiving;
   snapshot.frequency_hz = pocsag_config_frequency_hz;

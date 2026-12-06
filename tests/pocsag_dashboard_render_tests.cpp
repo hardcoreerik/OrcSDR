@@ -100,9 +100,9 @@ int main() {
   settings.max_frequency_hz = 1766000000;
   enter(settings);
   set_live_snapshot(make(1));
-  static const char* names[] = {"live", "ids", "signal", "activity", "session"};
-  for (int tab = 0; tab < 5; ++tab) {
-    (void)handle_touch(tab * 256 + 100, 683);
+  static const char* names[] = {"live", "ids", "signal", "activity", "session", "pages"};
+  for (int tab = 0; tab < 6; ++tab) {
+    (void)handle_touch((tab * 1280) / 6 + 100, 683);
     host::now_ms += 1500;
     set_live_snapshot(make(2 + tab * 10));
     update();
@@ -116,7 +116,7 @@ int main() {
       CHECK(host::pushes > 0);                                   // the change reached the screen
       // The value each tab has to bring up to date: a page's text, a hit count, the codeword or message totals.
       char value[24];
-      if (tab == 0 || tab == 4) std::snprintf(value, sizeof(value), "PAGE %u", static_cast<unsigned>(n));
+      if (tab == 0 || tab == 4 || tab == 5) std::snprintf(value, sizeof(value), "PAGE %u", static_cast<unsigned>(n));
       else std::snprintf(value, sizeof(value), "%u", static_cast<unsigned>(tab == 2 ? 10 * n : n));
       CHECK(content_shows(value));
       if (tab == 3) CHECK(picture_has(20, 158, value));          // TOTAL MESSAGES itself, not another card with the same number
@@ -129,8 +129,8 @@ int main() {
     }
   }
   // A new revision carrying the same data repaints no card, and animation ticks without new samples paint nothing.
-  for (int tab : {2, 3, 4}) {
-    (void)handle_touch(tab * 256 + 100, 683);
+  for (int tab : {2, 3, 4, 5}) {
+    (void)handle_touch((tab * 1280) / 6 + 100, 683);
     Snapshot same = make(300);
     set_live_snapshot(same);
     host::now_ms += 1500;
@@ -149,7 +149,7 @@ int main() {
   CHECK(interaction_check());
   // A tap on a row that is still blank on screen selects nothing, even though a newer snapshot has an entry for it.
   for (int tab : {2, 4}) {
-    (void)handle_touch(tab * 256 + 100, 683);
+    (void)handle_touch((tab * 1280) / 6 + 100, 683);
     host::now_ms += 1500;
     set_live_snapshot(make(600 + static_cast<uint32_t>(tab)));
     update();
@@ -164,7 +164,7 @@ int main() {
   }
   // The fifth page of the Signal list, tapped after a newer page has pushed it below the rows, is still the one shown.
   {
-    (void)handle_touch(2 * 256 + 100, 683);
+    (void)handle_touch((2 * 1280) / 6 + 100, 683);
     Snapshot five = make(800);
     five.message_count = 5;
     for (size_t i = 0; i < five.message_count; ++i) {
@@ -389,6 +389,35 @@ int main() {
     CHECK(handle_touch(1074, 606) == Action::none);
     CHECK(handle_touch(200, 158 + 88 + 10) == Action::tune_requested);
     CHECK(orcsdr::pocsag::settings().frequency_hz == 931137500u);
+    leave();
+  }
+
+  // PAGES tab (6th screen): 96-page history, pagination, and FLEX/POCSAG filter.
+  {
+    Settings settings{};
+    settings.frequency_hz = 931862500;
+    settings.min_frequency_hz = 24000000;
+    settings.max_frequency_hz = 1766000000;
+    enter(settings);
+    DisplayMessage hist[15]{};
+    for (size_t i = 0; i < 15; ++i) {
+      hist[i].capcode = 7000 + static_cast<uint32_t>(i);
+      hist[i].is_flex = (i % 2 == 0);
+      hist[i].baud = hist[i].is_flex ? 3200 : 1200;
+      hist[i].type = MessageType::alpha;
+      std::snprintf(hist[i].text, sizeof(hist[i].text), "HIST %zu", i);
+      hist[i].text_length = static_cast<uint16_t>(std::strlen(hist[i].text));
+    }
+    set_page_history(hist, 15, 42);
+    (void)handle_touch((5 * 1280) / 6 + 100, 683);
+    CHECK(content_shows("ALL PAGES (15)"));
+    CHECK(content_shows("HIST 0"));
+    // Next page button (x=700, y=170)
+    (void)handle_touch(715, 180);
+    CHECK(content_shows("HIST 10"));
+    // FLEX filter pill (index 1: x = 34 + 144 = 178)
+    (void)handle_touch(200, 220);
+    CHECK(content_shows("ALL PAGES (8)"));
     leave();
   }
 

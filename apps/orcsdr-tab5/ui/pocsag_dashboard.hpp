@@ -27,6 +27,7 @@ struct Settings {
 // deeper history belongs in the SD-backed archive (Phase 10.3), not a larger
 // RAM-resident snapshot.
 constexpr size_t kRecentMessageCapacity = 12;
+constexpr size_t kPageHistoryCapacity = 96;
 
 struct DisplayMessage {
   uint64_t timestamp_ms = 0;
@@ -126,7 +127,7 @@ struct ChannelRow {
   char label[32]{};
 };
 
-enum class View : uint8_t { live, ids, signal, activity, archive, count };
+enum class View : uint8_t { live, ids, signal, activity, archive, pages, count };
 
 enum class Action : uint8_t {
   none,
@@ -152,6 +153,7 @@ uint32_t publish_interval_ms();
 void set_live_snapshot(const Snapshot& snapshot);
 void set_channel_list(const ChannelRow* rows, size_t count, uint32_t revision);
 void set_watchlist_chips(const WatchlistChip* chips, size_t count, uint32_t revision);
+void set_page_history(const DisplayMessage* pages, size_t count, uint32_t revision);
 Action handle_touch(int32_t x, int32_t y);
 const Settings& settings();
 uint8_t selected_scope();
