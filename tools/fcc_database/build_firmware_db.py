@@ -88,6 +88,7 @@ INSTITUTION_WORDS = frozenset({
     "MARINE", "SECURITY", "PAGING", "CELLULAR", "SPECTRUM", "TOWER", "MEDIA",
     "REFINING", "PIPELINE", "MINING", "TIMBER", "LOGGING", "AGRICULTURAL", "FARM",
     "CLUB", "LEAGUE", "MUSEUM", "LIBRARY", "THEATER", "ARENA", "STADIUM",
+    "SPOK", "MESSAGING",
 })
 CORPORATE_SUFFIXES = frozenset({"CORP", "CORPORATION", "INC", "LLC", "LLP", "LTD", "CO", "COMPANY"})
 MHZ_RE = re.compile(r"^0*([0-9]+)(?:\.([0-9]+))?$")
@@ -279,7 +280,7 @@ def clean_ascii(s: str, maxlen: int) -> str:
     return out[:maxlen]
 
 
-def parse_uls_zip(zip_path: Path, allowed_services, abbr_to_sfips, name_to_cfips):
+def parse_uls_zip(zip_path: Path, allowed_services, abbr_to_sfips, name_to_cfips, freq_filter=None):
     """Extract [(freq_hz, cfips, sfips, svc, cs, ent), ...] from a ULS license ZIP."""
     with zipfile.ZipFile(zip_path) as zf:
         names = set(zf.namelist())
@@ -348,6 +349,8 @@ def parse_uls_zip(zip_path: Path, allowed_services, abbr_to_sfips, name_to_cfips
                     continue
                 hz = parse_mhz_to_hz(p[10])
                 if hz is None:
+                    continue
+                if freq_filter is not None and not freq_filter(hz):
                     continue
                 loc_num = p[6].strip()
                 sfips, cfips = locs.get((usi, loc_num), (0, 0))
@@ -543,19 +546,36 @@ def main():
     for hz, cfips, sfips, svc, cs, ent in am_raw:
         am_dedup[(hz, cs, cfips)] = (hz, cfips, sfips, svc, cs, ent, CAT_AM_BROADCAST, MOD_AM)
 
-    # 2. POCSAG Paging (uls-l-paging)
+    # 2. POCSAG Paging (uls-l-paging + Part 90.20/90.35 paging in LMpriv/LMcomm)
     pag_zip = next((args.raw / "us" / "uls-complete").glob("uls-l-paging-*/payload.zip"), None)
     if pag_zip is None:
         pag_zip = args.raw / "us" / "l_paging.zip"
     pag_raw = parse_uls_zip(pag_zip, None, abbr_to_sfips, name_to_cfips)
     pag_dedup = {}
     for hz, cfips, sfips, svc, cs, ent in pag_raw:
-        if (152_000_000 <= hz <= 159_000_000) or (929_000_000 <= hz <= 932_000_000):
+        if (152_000_000 <= hz <= 159_000_000) or (454_000_000 <= hz <= 455_000_000) or (929_000_000 <= hz <= 932_000_000):
             pag_dedup.setdefault((hz, cfips or sfips * 1000), (hz, cfips, sfips, svc, cs, ent, CAT_POCSAG, MOD_POCSAG))
 
     # 3. Public Safety (uls-l-LMpriv + uls-l-LMcomm)
     lm_priv = next((args.raw / "us" / "uls-complete").glob("uls-l-LMpriv-*/payload.zip"), None) or (args.raw / "us" / "l_LMpriv.zip")
     lm_comm = next((args.raw / "us" / "uls-complete").glob("uls-l-LMcomm-*/payload.zip"), None) or (args.raw / "us" / "l_LMcomm.zip")
+
+    PART90_PAGING_HZ = frozenset({
+        152_007_500, 157_450_000, 163_250_000,
+        462_750_000, 462_775_000, 462_800_000, 462_825_000,
+        462_850_000, 462_875_000, 462_900_000, 462_925_000,
+    })
+    for z in (lm_priv, lm_comm):
+        p90_rows = parse_uls_zip(
+            z,
+            None,
+            abbr_to_sfips,
+            name_to_cfips,
+            freq_filter=lambda hz: (hz in PART90_PAGING_HZ) or (929_000_000 <= hz <= 930_000_000),
+        )
+        for hz, cfips, sfips, svc, cs, ent in p90_rows:
+            pag_dedup.setdefault((hz, cfips or sfips * 1000), (hz, cfips, sfips, svc, cs, ent, CAT_POCSAG, MOD_POCSAG))
+
     ps_rows = []
     for z in (lm_priv, lm_comm):
         ps_rows.extend(parse_uls_zip(z, PUBLIC_SAFETY_CODES, abbr_to_sfips, name_to_cfips))
@@ -563,6 +583,8 @@ def main():
     # Prioritize trunked (Y*) & 700/800 MHz control/dispatch per county, capping per county so total <= 850 KB
     ps_dedup = {}
     for hz, cfips, sfips, svc, cs, ent in ps_rows:
+        if hz in PART90_PAGING_HZ:
+            continue
         key = (hz, cfips or sfips * 1000)
         cat = CAT_PUBLIC_SAFETY
         mod = MOD_UNSPEC
@@ -672,8 +694,18 @@ def main():
         # across the band), largest counties first, interleaved across categories, by bisection.
         fm_sel = cap_by_county(fm_vals, 1, bcast_sort, spread_pick=True)
         am_sel = cap_by_county(am_vals, 1, bcast_sort, spread_pick=True)
-        pag_sel = cap_by_county(pag_vals, 1, freq_sort)
+        pag_sel = []
         ps_sel = cap_by_county(ps_vals, 1, ps_sort)
+
+        # Rank 1-per-county paging candidates by county paging density so populated counties
+        # enter the 185 KiB built-in flash DB first without blowing the base budget.
+        pag_grouped = defaultdict(list)
+        for rec in pag_vals:
+            pag_grouped[(rec[2], rec[1])].append(rec)
+        pag_rank1 = []
+        for _ck, clist in sorted(pag_grouped.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            clist_sorted = sorted(clist, key=freq_sort)
+            pag_rank1.append(clist_sorted[0])
 
         def extras(vals, base_sel, sort_key, n_each=3):
             taken = {id(r) for r in base_sel}
@@ -690,10 +722,10 @@ def main():
         ex = [
             extras(fm_vals, fm_sel, freq_sort),
             extras(ps_vals, ps_sel, ps_sort),
-            extras(pag_vals, pag_sel, freq_sort),
+            extras(pag_vals, pag_rank1, freq_sort),
             extras(am_vals, am_sel, freq_sort),
         ]
-        pool, tags = [], []
+        pool, tags = list(pag_rank1), [2] * len(pag_rank1)
         for j in range(max(len(e) for e in ex)):
             for ci, e in enumerate(ex):
                 if j < len(e):

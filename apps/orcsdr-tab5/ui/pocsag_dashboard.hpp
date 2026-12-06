@@ -90,7 +90,7 @@ struct Snapshot {
   bool scan_multipass = false;
   bool scan_holding = false;
   uint8_t monitor_mode = 0;    // 0=1-CH, 1=WATCHLIST, 2=DISCOVER
-  uint8_t discover_scope = 0;  // 0..5 matching pocsag_verifier::DiscoverScope
+  uint8_t discover_scope = 0;  // 0..6 matching pocsag_verifier::DiscoverScope
   uint8_t watchlist_count = 0;
   uint16_t scan_pass = 0;
   uint16_t verified_count = 0;

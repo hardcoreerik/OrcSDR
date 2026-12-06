@@ -32,10 +32,11 @@ enum class DiscoverScope : uint8_t {
   local_db = 0,
   watchlist = 1,
   us_vhf = 2,
-  us_931 = 3,
-  us_929 = 4,
-  intl_amateur = 5,
-  count = 6,
+  us_uhf = 3,
+  us_931 = 4,
+  us_929 = 5,
+  intl_amateur = 6,
+  count = 7,
 };
 
 constexpr size_t kWatchlistCapacity = 8;

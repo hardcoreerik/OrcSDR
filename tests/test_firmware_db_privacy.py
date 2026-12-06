@@ -50,6 +50,8 @@ class FirmwareDbPrivacyTests(unittest.TestCase):
             "OREGON STATE UNIVERSITY",
             "ODOT, COMMUNICATIONS",
             "FLOYD, COUNTY",
+            "Spok, Inc.",
+            "American Messaging Services, LLC",
         ]
         for name in allowed:
             self.assertTrue(db.is_safe_public_entity("L", "B", name), f"Should allow: {name}")

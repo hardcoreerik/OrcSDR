@@ -371,9 +371,11 @@ int main() {
     CHECK(host::pushes > 0);
     CHECK(content_shows("V:5 M:2"));
 
-    // Scope pill 931 MHz (index 3 -> x = 20 + 3*208 + 20 = 664, y = 206 + 15 = 221)
-    CHECK(handle_touch(664, 221) == Action::scope_changed);
+    // Scope pill 454/462 UHF (index 3 -> x = 20 + 3*178 + 20 = 574, y = 221) and 931 MHz (index 4 -> x = 752)
+    CHECK(handle_touch(574, 221) == Action::scope_changed);
     CHECK(selected_scope() == 3);
+    CHECK(handle_touch(752, 221) == Action::scope_changed);
+    CHECK(selected_scope() == 4);
 
     // Star toggle [★] on row 0 (x = 40, y = 246 + 10 = 256)
     CHECK(handle_touch(40, 256) == Action::watchlist_toggled);

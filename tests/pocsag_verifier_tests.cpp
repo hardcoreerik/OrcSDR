@@ -169,6 +169,13 @@ int main(int argc, char** argv) {
   // 8. Scopes: 931 MHz (40 ch annotated with DB), 929 MHz (40 ch), Intl/Amateur (zero US FCC)
   Candidate scope_out[64]{};
   char scope_sum[36]{};
+  const size_t n_uhf = build_scope_candidates(DiscoverScope::us_uhf, true, db_matches, 2, 41039u,
+                                              nullptr, 0, defaults, 3, nullptr, 0,
+                                              TunerRange{}, scope_out, 64, scope_sum, sizeof(scope_sum));
+  CHECK(n_uhf == 34);
+  CHECK(scope_out[0].freq_hz == 462750000u && scope_out[7].freq_hz == 462925000u);
+  CHECK(scope_out[8].freq_hz == 454025000u && scope_out[33].freq_hz == 454650000u);
+
   const size_t n_931 = build_scope_candidates(DiscoverScope::us_931, true, db_matches, 2, 41039u,
                                               nullptr, 0, defaults, 3, nullptr, 0,
                                               TunerRange{}, scope_out, 64, scope_sum, sizeof(scope_sum));

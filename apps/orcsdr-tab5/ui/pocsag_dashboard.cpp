@@ -1674,7 +1674,8 @@ void update_cards() {
 constexpr int kChanX = 20, kChanW = 1240;
 constexpr int kChanBarY = kBodyY, kChanBarH = 44;
 constexpr int kScopeBarY = kBodyY + 48, kScopeBarH = 34;
-constexpr int kScopeBtnW = 200, kScopeBtnGap = 8;
+constexpr int kScopeCount = 7;
+constexpr int kScopeBtnW = 170, kScopeBtnGap = 8;
 constexpr int kChanRowY0 = kBodyY + 88, kChanRowH = 48, kChanRowsPerPage = 8;
 constexpr int kSaveBtnX = 816, kSaveBtnY = kChanBarY + 4, kSaveBtnW = 184, kSaveBtnH = 36;
 constexpr int kPrevBtnX = 1008, kNextBtnX = 1078, kPageBtnW = 64, kBackBtnX = 1152, kBackBtnW = 96;
@@ -1795,9 +1796,9 @@ void draw_channels_bar(const Snapshot& snapshot) {
 
 void draw_channels_scope_bar(const Snapshot& snapshot) {
   compose(kChanX, kScopeBarY, kChanW, kScopeBarH, kBg, [&] {
-    static constexpr const char* kScopeNames[6] = {
-        "LOCAL DB", "WATCHLIST", "152/158 VHF", "931 MHz", "929 MHz", "INTL/HAM"};
-    for (int i = 0; i < 6; ++i) {
+    static constexpr const char* kScopeNames[kScopeCount] = {
+        "LOCAL DB", "WATCHLIST", "152/158 VHF", "454/462 UHF", "931 MHz", "929 MHz", "INTL/HAM"};
+    for (int i = 0; i < kScopeCount; ++i) {
       const int bx = kChanX + i * (kScopeBtnW + kScopeBtnGap);
       const bool active = snapshot.discover_scope == static_cast<uint8_t>(i);
       ink.fillRoundRect(bx, kScopeBarY, kScopeBtnW, kScopeBarH, 6, active ? 0x0928 : kPanel);
@@ -2138,7 +2139,7 @@ Action handle_touch(int32_t x, int32_t y) {
     if (hit(x, y, kSaveBtnX, kSaveBtnY, kSaveBtnW, kSaveBtnH)) {
       return Action::save_verified_requested;
     }
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < kScopeCount; ++i) {
       const int bx = kChanX + i * (kScopeBtnW + kScopeBtnGap);
       if (hit(x, y, bx, kScopeBarY, kScopeBtnW, kScopeBarH)) {
         g_selected_scope = static_cast<uint8_t>(i);

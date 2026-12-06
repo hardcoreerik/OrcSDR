@@ -118,6 +118,7 @@ const char* scope_label(DiscoverScope scope) {
     case DiscoverScope::local_db: return "LOCAL DB";
     case DiscoverScope::watchlist: return "WATCHLIST";
     case DiscoverScope::us_vhf: return "152/158 VHF";
+    case DiscoverScope::us_uhf: return "454/462 UHF";
     case DiscoverScope::us_931: return "931 MHz";
     case DiscoverScope::us_929: return "929 MHz";
     case DiscoverScope::intl_amateur: return "INTL/HAM";
@@ -332,6 +333,14 @@ size_t build_scope_candidates(DiscoverScope scope, bool in_us,
       }
     }
     copy_str(source_summary, summary_cap, "152/158 MHz VHF");
+  } else if (scope == DiscoverScope::us_uhf) {
+    for (uint32_t ch = 0; ch < 8 && n < cap; ++ch) {
+      push(462750000u + ch * 25000u, CandidateSource::us_default, "462 MHz UHF paging");
+    }
+    for (uint32_t ch = 0; ch < 26 && n < cap; ++ch) {
+      push(454025000u + ch * 25000u, CandidateSource::us_default, "454 MHz UHF paging");
+    }
+    copy_str(source_summary, summary_cap, "454/462 UHF (34 ch)");
   } else if (scope == DiscoverScope::us_931 || scope == DiscoverScope::us_929) {
     const uint32_t base = (scope == DiscoverScope::us_931) ? 931012500u : 929012500u;
     const char* band_lbl = (scope == DiscoverScope::us_931) ? "931 MHz paging" : "929 MHz paging";
