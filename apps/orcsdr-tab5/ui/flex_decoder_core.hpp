@@ -41,9 +41,14 @@ class FlexDecoder {
   static constexpr size_t kMaxFragSlots = 16;
   static constexpr size_t kFragTextCap = 512;
   static constexpr uint8_t kFragTimeoutFrames = 24;
+  static constexpr size_t kFlexGroupSlots = 16;
+  static constexpr size_t kFlexGroupMaxMembers = 16;
+  static constexpr uint32_t kFlexGroupCapcodeMin = 2029568u;  // 0x1F7800 - 0x8000
+  static constexpr uint32_t kFlexGroupCapcodeMax = 2029583u;  // 0x1F780F - 0x8000
 
   struct FragSlot {
     bool active = false;
+    bool is_hex = false;
     uint32_t capcode = 0;
     uint8_t msg_n = 0;
     uint8_t expected_f = 0;
@@ -59,6 +64,13 @@ class FlexDecoder {
     uint16_t text_len = 0;
   };
 
+  struct GroupSlot {
+    uint32_t members[kFlexGroupMaxMembers]{};
+    uint8_t count = 0;
+    uint8_t target_frame = 0;
+    uint8_t age_frames = 0;
+  };
+
   void enter_search();
   bool step_timing(float signed_sample, uint16_t sps, float* out_soft);
   void on_sync1_symbol(float soft);
@@ -69,6 +81,8 @@ class FlexDecoder {
   void decode_frame(pocsag::Stats* stats, pocsag::MessageCallback callback, void* context);
   void decode_phase(uint8_t phase, pocsag::Stats* stats,
                     pocsag::MessageCallback callback, void* context);
+  void dispatch_message(const pocsag::Message& msg, bool clear_group, pocsag::Stats* stats,
+                        pocsag::MessageCallback callback, void* context);
   void emit_frag_slot(FragSlot& slot, bool incomplete, pocsag::Stats* stats,
                       pocsag::MessageCallback callback, void* context);
   void record_soft(pocsag::Stats* stats, float norm_sample, bool idle);
@@ -116,6 +130,7 @@ class FlexDecoder {
   float sync2_dc_sum_ = 0.0f;
   float sync2_env_sum_ = 0.0f;
   FragSlot frag_slots_[kMaxFragSlots]{};
+  GroupSlot groups_[kFlexGroupSlots]{};
 };
 
 }  // namespace orcsdr::flex

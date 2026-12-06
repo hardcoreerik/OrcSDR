@@ -236,6 +236,7 @@ const char* message_quality(const DisplayMessage& m, uint16_t* color) {
   if (m.incomplete) { *color = kRed; return "INCOMPLETE"; }
   if (m.truncated) { *color = kYellow; return "TRUNCATED"; }
   if (m.encrypted) { *color = kPurple; return "ENCRYPTED"; }
+  if (m.is_flex && m.type == MessageType::raw) { *color = kCyan; return "HEX / BINARY"; }
   if (m.type == MessageType::raw) { *color = kYellow; return "FORMAT UNKNOWN"; }
   if (m.format_inferred) { *color = kYellow; return "FORMAT GUESSED"; }
   if (m.corrected_bits) { *color = kYellow; return "FEC CORRECTED"; }
@@ -1253,6 +1254,23 @@ void draw_sig_health(const Stats& stats) {
   compose(kSgRX, kBodyY, kSgRW, kSgHealthH, kBg, [&] {
     card(kSgRX, kBodyY, kSgRW, kSgHealthH);
     text("DECODER HEALTH", kSgRX + 20, kBodyY + 22, kCyan, 1, middle_left);
+    if (stats.flex_has_ssid || stats.flex_has_time) {
+      char net_info[40]{};
+      if (stats.flex_has_ssid && stats.flex_has_time) {
+        snprintf(net_info, sizeof(net_info), "LID %u CZ %u %02u:%02u:%02u",
+                 static_cast<unsigned>(stats.flex_lid), static_cast<unsigned>(stats.flex_cov),
+                 static_cast<unsigned>(stats.flex_hour), static_cast<unsigned>(stats.flex_min),
+                 static_cast<unsigned>(stats.flex_sec));
+      } else if (stats.flex_has_ssid) {
+        snprintf(net_info, sizeof(net_info), "LID %u CZ %u",
+                 static_cast<unsigned>(stats.flex_lid), static_cast<unsigned>(stats.flex_cov));
+      } else {
+        snprintf(net_info, sizeof(net_info), "OTA %02u:%02u:%02u",
+                 static_cast<unsigned>(stats.flex_hour), static_cast<unsigned>(stats.flex_min),
+                 static_cast<unsigned>(stats.flex_sec));
+      }
+      text(net_info, kSgRX + kSgRW - 20, kBodyY + 22, kCyan, 1, middle_right);
+    }
     const uint32_t scored = stats.codewords_valid + stats.codewords_corrected + stats.codewords_uncorrectable;
     const float ratio = std::clamp(stats.in_channel_ratio, 0.0f, 1.0f);
     const float corrected_share = scored ? static_cast<float>(stats.codewords_valid + stats.codewords_corrected) / scored : 0.0f;
@@ -1313,6 +1331,9 @@ SigKeys compute_sig_keys(const Snapshot& snapshot) {
   h = mix(2166136261u, s.codewords_valid);
   h = mix(h, s.codewords_corrected); h = mix(h, s.codewords_uncorrectable); h = mix(h, s.corrected_bit_count);
   h = mix(h, static_cast<uint32_t>(std::clamp(s.in_channel_ratio, 0.0f, 1.0f) * 50.0f));
+  h = mix(h, (s.flex_has_ssid ? 0x10000u : 0u) | (static_cast<uint32_t>(s.flex_lid) << 5) | s.flex_cov);
+  h = mix(h, (s.flex_has_time ? 0x100000u : 0u) | (static_cast<uint32_t>(s.flex_hour) << 12) |
+                 (static_cast<uint32_t>(s.flex_min) << 6) | s.flex_sec);
   k.health = h;
   k.ctl = mix(mix(2166136261u, g_settings.baud_bps), static_cast<uint32_t>(g_settings.polarity_mode));
   k.valid = true;

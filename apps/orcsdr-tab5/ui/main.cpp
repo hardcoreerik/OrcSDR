@@ -2626,7 +2626,7 @@ void print_pocsag_status() {
       "RTL_POCSAG_STATUS lock=%u baud=%u inverted=%u frequency_hz=%lu scanning=%u "
       "batches=%lu sync_losses=%lu codewords=%lu valid=%lu corrected=%lu corrected_bits=%lu "
       "uncorrectable=%lu parity_failures=%lu messages=%lu truncated=%lu incomplete=%lu "
-      "sync_misses=%lu addresses_dropped=%lu narrow=%u in_channel=%.2f\n",
+      "sync_misses=%lu addresses_dropped=%lu narrow=%u in_channel=%.2f",
       static_cast<unsigned>(stats.lock), static_cast<unsigned>(stats.detected_baud),
       stats.inverted ? 1u : 0u, static_cast<unsigned long>(pocsag_config_frequency_hz),
       active_scan == ActiveScan::pocsag_discovery ? 1u : 0u,
@@ -2644,6 +2644,15 @@ void print_pocsag_status() {
       static_cast<unsigned long>(stats.sync_misses),
       static_cast<unsigned long>(stats.addresses_dropped), stats.narrow_filter ? 1u : 0u,
       static_cast<double>(stats.in_channel_ratio));
+  if (stats.flex_has_ssid) {
+    Serial.printf(" lid=%u cov=%u", static_cast<unsigned>(stats.flex_lid),
+                  static_cast<unsigned>(stats.flex_cov));
+  }
+  if (stats.flex_has_time) {
+    Serial.printf(" flex_time=%02u:%02u:%02u", static_cast<unsigned>(stats.flex_hour),
+                  static_cast<unsigned>(stats.flex_min), static_cast<unsigned>(stats.flex_sec));
+  }
+  Serial.println();
 }
 
 // One line per retained page (newest first) so a bench can score what was actually decoded. Authenticated: it carries

@@ -582,6 +582,111 @@ int main() {
     }
   }
 
+  // 3e. BIW metadata (SSID1, Date, Time), Short Instruction (vtype=1) group enrollment, and HEX/Binary (vtype=6)
+  {
+    auto push_raw_1600 = [&](std::vector<float>& out, uint8_t frame_no, const uint32_t w[88]) {
+      const float amp = 0.6f;
+      push_2fsk_word_bits(out, 0xAAAAAAAAULL, 32, 24, amp, false);
+      const uint64_t sync64 = (static_cast<uint64_t>(0x870Cu ^ 0xFFFFu) << 48) |
+                              (0x59395555ULL << 16) | 0x870Cu;
+      push_2fsk_word_bits(out, sync64, 64, 24, amp, false);
+      push_2fsk_word_bits(out, 0xA6C6ULL, 16, 24, amp, false);
+      push_2fsk_lsb(out, orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((6u << 4) | (static_cast<uint32_t>(frame_no) << 8))),
+                    32, 24, amp, false);
+      for (uint16_t i = 0; i < 40; ++i) {
+        const float sym = (i & 1u) ? amp : -amp;
+        for (uint16_t k = 0; k < 24; ++k) out.push_back(sym);
+      }
+      for (int blk = 0; blk < 11; ++blk) {
+        for (int bit_k = 0; bit_k < 256; ++bit_k) {
+          const float sym = ((w[blk * 8 + (bit_k & 7)] >> (bit_k >> 3)) & 1u) ? amp : -amp;
+          for (uint16_t k = 0; k < 24; ++k) out.push_back(sym);
+        }
+      }
+      for (int i = 0; i < 400; ++i) out.push_back(0.0f);
+    };
+
+    std::vector<float> samples;
+    // Frame 9: BIW2/3/4 (addr_start=4: SSID1 LID=123 CZ=7, Date 2026-12-06, Time 14:35:15) + 2 Short Instructions enrolling 300001 & 300002 into slot 2 for frame 10
+    {
+      uint32_t w[88]{};
+      w[0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((3u << 8) | (6u << 10)));  // addr_start=4, vec_start=6
+      w[1] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 4) | (123u << 7) | (7u << 16)));
+      // Date 2026-12-06: year_raw = 2026 - 1994 = 32 -> wraps to 0 in 5 bits (year 0+1994=1994 -> +32 = 2026)
+      w[2] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((1u << 4) | (0u << 7) | (6u << 12) | (12u << 17)));
+      // Time 14:35:15 -> sec_idx = 2 (2 * 7.5 = 15 s)
+      w[3] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((2u << 4) | (14u << 7) | (35u << 12) | (2u << 18)));
+      w[4] = orcsdr::flex::FlexDecoder::encode_codeword(300001u + 0x8000u);
+      w[5] = orcsdr::flex::FlexDecoder::encode_codeword(300002u + 0x8000u);
+      // vtype=1 (Short Instruction), instr_type=0, target_frame=10, group_slot=2
+      w[6] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((1u << 4) | (0u << 7) | (10u << 10) | (2u << 17)));
+      w[7] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((1u << 4) | (0u << 7) | (10u << 10) | (2u << 17)));
+      for (int i = 8; i < 88; ++i) w[i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+      push_raw_1600(samples, 9, w);
+    }
+    // Frame 10: Temp group 2 (0x1F7802) alpha "TEAM" + short addr 555555 HEX "DEADBEEF1234"
+    {
+      uint32_t w[88]{};
+      w[0] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((0u << 8) | (3u << 10)));  // addr_start=1, vec_start=3
+      w[1] = orcsdr::flex::FlexDecoder::encode_codeword(0x1F7802u);
+      w[2] = orcsdr::flex::FlexDecoder::encode_codeword(555555u + 0x8000u);
+      // Vector 0 (slot 3): alpha "TEAM" at 5..7 (hdr + 2 body words = mw_len 3)
+      w[3] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((5u << 4) | (5u << 7) | (3u << 14)));
+      {
+        const uint32_t sig = (~('T' + 'E' + 'A' + 'M')) & 0x7Fu;
+        const uint32_t b0 = sig | (static_cast<uint32_t>('T') << 7) | (static_cast<uint32_t>('E') << 14);
+        const uint32_t b1 = static_cast<uint32_t>('A') | (static_cast<uint32_t>('M') << 7) | (0x03u << 14);
+        const uint32_t hdr_u = (3u << 11);
+        const uint32_t ks = (hdr_u & 0xFFu) + ((hdr_u >> 8) & 0xFFu) + ((hdr_u >> 16) & 0x1Fu) +
+                            (b0 & 0xFFu) + ((b0 >> 8) & 0xFFu) + ((b0 >> 16) & 0x1Fu) +
+                            (b1 & 0xFFu) + ((b1 >> 8) & 0xFFu) + ((b1 >> 16) & 0x1Fu);
+        w[5] = orcsdr::flex::FlexDecoder::encode_codeword(hdr_u | ((~ks) & 0x3FFu));
+        w[6] = orcsdr::flex::FlexDecoder::encode_codeword(b0);
+        w[7] = orcsdr::flex::FlexDecoder::encode_codeword(b1);
+      }
+      // Vector 1 (slot 4): vtype=6 (HEX/Binary) "DEADBEEF1234" (6 bytes = 48 bits -> 3 data words: 21+21+6 bits + fill)
+      const uint8_t hex_bytes[6] = {0xED, 0xDA, 0xEB, 0xFE, 0x21, 0x43};  // nibbles LSB-first -> D E A D B E E F 1 2 3 4
+      uint32_t hdata[3]{};
+      for (int b = 0; b < 48; ++b) {
+        const uint8_t bit = (hex_bytes[b / 8] >> (b % 8)) & 1u;
+        if (bit) hdata[b / 21] |= (1u << (b % 21));
+      }
+      // Last data bit (b=47, bit 5 of hdata[2]) is 0 -> fill bits 6..20 of hdata[2] with inverse (1)!
+      for (int b = 6; b < 21; ++b) hdata[2] |= (1u << b);
+      uint32_t hsig_sum = 0;
+      for (uint8_t by : hex_bytes) hsig_sum += by;
+      const uint32_t hdr2 = ((~hsig_sum) & 0xFFu) << 13;
+      const uint32_t h_hdr1_u = (3u << 13) | (5u << 15);  // frag=3, cont=0, msg_n=5
+      uint32_t hks = (h_hdr1_u & 0xFFu) + ((h_hdr1_u >> 8) & 0xFFu) + ((h_hdr1_u >> 16) & 0x1Fu) +
+                     (hdr2 & 0xFFu) + ((hdr2 >> 8) & 0xFFu) + ((hdr2 >> 16) & 0x1Fu);
+      for (int i = 0; i < 3; ++i) hks += (hdata[i] & 0xFFu) + ((hdata[i] >> 8) & 0xFFu) + ((hdata[i] >> 16) & 0x1Fu);
+      w[4] = orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((6u << 4) | (8u << 7) | (5u << 14)));
+      w[8] = orcsdr::flex::FlexDecoder::encode_codeword(h_hdr1_u | ((~hks) & 0xFFFu));
+      w[9] = orcsdr::flex::FlexDecoder::encode_codeword(hdr2);
+      for (int i = 0; i < 3; ++i) w[10 + i] = orcsdr::flex::FlexDecoder::encode_codeword(hdata[i]);
+      for (int i = 13; i < 88; ++i) w[i] = orcsdr::flex::FlexDecoder::encode_codeword(0x1FFFFFu);
+      push_raw_1600(samples, 10, w);
+    }
+
+    orcsdr::pocsag::Decoder dec;
+    Capture cap;
+    for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+    CHECK(dec.stats().flex_has_ssid && dec.stats().flex_lid == 123 && dec.stats().flex_cov == 7);
+    CHECK(dec.stats().flex_has_date && dec.stats().flex_year == 2026 && dec.stats().flex_month == 12 &&
+          dec.stats().flex_day == 6);
+    CHECK(dec.stats().flex_has_time && dec.stats().flex_hour == 14 && dec.stats().flex_min == 35 &&
+          dec.stats().flex_sec == 15);
+    CHECK(cap.msgs.size() == 3);
+    if (cap.msgs.size() == 3) {
+      CHECK(cap.msgs[0].capcode == 300001u && std::strcmp(cap.msgs[0].text, "TEAM") == 0 &&
+            cap.msgs[0].uncorrectable_words == 0);
+      CHECK(cap.msgs[1].capcode == 300002u && std::strcmp(cap.msgs[1].text, "TEAM") == 0 &&
+            cap.msgs[1].uncorrectable_words == 0);
+      CHECK(cap.msgs[2].capcode == 555555u && cap.msgs[2].type == orcsdr::pocsag::MessageType::raw &&
+            cap.msgs[2].uncorrectable_words == 0 && std::strcmp(cap.msgs[2].text, "DEADBEEF1234") == 0);
+    }
+  }
+
   // 4. Noise-only produces 0 FLEX locks and 0 messages
   {
     orcsdr::pocsag::Decoder dec;

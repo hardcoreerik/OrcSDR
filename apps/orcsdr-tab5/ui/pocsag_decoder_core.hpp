@@ -65,6 +65,17 @@ struct Message {
   uint16_t baud = 0;
   bool inverted = false;
   bool is_flex = false;
+  bool flex_has_ssid = false;
+  uint16_t flex_lid = 0;
+  uint8_t flex_cov = 0;
+  bool flex_has_date = false;
+  uint16_t flex_year = 0;
+  uint8_t flex_month = 0;
+  uint8_t flex_day = 0;
+  bool flex_has_time = false;
+  uint8_t flex_hour = 0;
+  uint8_t flex_min = 0;
+  uint8_t flex_sec = 0;
   bool truncated = false;
   // The transmission ended (lost batch sync) before the message ended, so the
   // text is only the part that was received.
@@ -116,6 +127,17 @@ struct Stats {
   uint16_t detected_baud = 0;
   bool inverted = false;
   bool is_flex = false;
+  bool flex_has_ssid = false;
+  uint16_t flex_lid = 0;
+  uint8_t flex_cov = 0;
+  bool flex_has_date = false;
+  uint16_t flex_year = 0;
+  uint8_t flex_month = 0;
+  uint8_t flex_day = 0;
+  bool flex_has_time = false;
+  uint8_t flex_hour = 0;
+  uint8_t flex_min = 0;
+  uint8_t flex_sec = 0;
 
   // Estimated from the FSK mark/space discriminator clusters once locked,
   // not a hardcoded constant.
