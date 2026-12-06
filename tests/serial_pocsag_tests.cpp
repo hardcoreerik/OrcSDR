@@ -93,6 +93,11 @@ Hooks make_hooks() {
     return hz == 0 || hz == 931862500u;
   };
   hooks.print_appstats = []() { g_log.push_back("C:appstats"); };
+  hooks.set_page_filter = [](uint8_t f) { g_log.push_back("C:page_filter " + std::to_string(f)); };
+  hooks.select_page = [](size_t idx) -> bool {
+    g_log.push_back("C:page_select " + std::to_string(idx));
+    return idx < 5u;
+  };
   return hooks;
 }
 
@@ -121,6 +126,12 @@ int main() {
   EXPECT({"C:status"});
   CHECK(handle_command("RTL_POCSAG_APPSTATS", false, hooks));
   EXPECT({"C:appstats"});
+  CHECK(handle_command("RTL_POCSAG_PAGE_FILTER OPAQ", true, hooks));
+  EXPECT({"C:page_filter 2", "W:RTL_POCSAG_PAGE_FILTER_OK filter=OPAQ\n"});
+  CHECK(handle_command("RTL_POCSAG_PAGE_SELECT 2", true, hooks));
+  EXPECT({"C:page_select 2", "W:RTL_POCSAG_PAGE_SELECT_OK index=2\n"});
+  CHECK(handle_command("RTL_POCSAG_PAGE_SELECT 99", true, hooks));
+  EXPECT({"C:page_select 99", "L:RTL_POCSAG_PAGE_SELECT_INVALID out_of_range"});
 
   // Every other route has `authenticated` in its condition: without it the line is not this family's, nothing is
   // printed and nothing is done, so the rest of the dispatcher still sees the line.

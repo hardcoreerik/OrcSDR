@@ -43,6 +43,8 @@ struct DisplayMessage {
   bool format_inferred = false;  // numeric/alpha chosen by looking at the payload
   bool encrypted = false;        // protocol-identified secure vector or documented cipher
   bool decrypted = false;        // decrypted via user-supplied /orcsdr/pocsag_keys.cfg
+  uint8_t decrypt_status = 0;    // orcsdr::pocsag_keys::DecryptStatus
+  bool decrypt_wildcard = false;
   pager_app::VectorType vector_type = pager_app::VectorType::unknown;
   pager_app::AppResult app{};
   bool frag_gap = false;
@@ -212,6 +214,8 @@ void set_channel_sort(ChannelSort s);
 ChannelSort channel_sort();
 void set_channel_detail_popup(uint32_t freq_hz);
 uint32_t channel_detail_popup_hz();
+void set_page_filter(uint8_t filter);
+bool select_page(size_t index);
 bool info_open();
 uint8_t popup_mode();
 bool active();

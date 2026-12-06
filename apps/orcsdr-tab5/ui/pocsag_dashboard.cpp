@@ -271,9 +271,17 @@ const char* message_quality(const DisplayMessage& m, uint16_t* color) {
   if (m.frag_gap) { *color = kRed; return "FRAG GAP"; }
   if (m.incomplete) { *color = kRed; return "INCOMPLETE"; }
   if (m.truncated) { *color = kYellow; return "TRUNCATED"; }
-  if (m.app.security == pager_app::SecurityClass::decrypted_user_key || m.decrypted) {
+  if (m.app.security == pager_app::SecurityClass::decrypt_authenticated) {
+    *color = kGreen;
+    return "AUTH DEC";
+  }
+  if (m.app.security == pager_app::SecurityClass::decrypt_app_valid) {
     *color = kCyan;
-    return "DECRYPTED";
+    return "APP VALID";
+  }
+  if (m.app.security == pager_app::SecurityClass::decrypt_candidate || m.decrypted) {
+    *color = kCyan;
+    return "CAND DEC";
   }
   if (m.app.security == pager_app::SecurityClass::decrypt_failed) {
     *color = kRed;
@@ -291,7 +299,8 @@ const char* message_quality(const DisplayMessage& m, uint16_t* color) {
     *color = kPurple;
     return "SECURE VEC";
   }
-  if (m.app.security == pager_app::SecurityClass::opaque_app_data) {
+  if (m.app.security == pager_app::SecurityClass::candidate_encoded_data ||
+      m.app.security == pager_app::SecurityClass::opaque_app_data) {
     *color = kYellow;
     return pager_app::security_class_badge(m.app.security, m.app.transport);
   }
@@ -1449,8 +1458,13 @@ void draw_message_popup() {
              quality, m.corrected_bits, m.uncorrectable_words);
     text(qline, kMsgPopX + 20, kMsgPopY + 78, quality_color, 1, middle_left);
 
-    if (m.app.security == pager_app::SecurityClass::decrypted_user_key || m.decrypted) {
-      text("Decrypted (user key, mech unverified)", kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kCyan, 1, middle_right);
+    if (m.app.security == pager_app::SecurityClass::decrypt_authenticated) {
+      text("Authenticated plaintext", kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kGreen, 1, middle_right);
+    } else if (m.app.security == pager_app::SecurityClass::decrypt_app_valid) {
+      text("App-validated (unauthenticated)", kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kCyan, 1, middle_right);
+    } else if (m.app.security == pager_app::SecurityClass::decrypt_candidate || m.decrypted) {
+      text(m.decrypt_wildcard ? "Candidate plaintext (wildcard key)" : "Candidate plaintext (unauthenticated)",
+           kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kCyan, 1, middle_right);
     } else if (m.app.transport == pager_app::TransportEncoding::armor64_0x30_lsb) {
       char app_info[64];
       snprintf(app_info, sizeof(app_info), "ARMOR64-LSB %uB%s",
@@ -2101,8 +2115,13 @@ void draw_pages_detail() {
     const char* quality = message_quality(m, &quality_color);
     snprintf(value, sizeof(value), "%s / fixed %u / bad %u", quality, m.corrected_bits, m.uncorrectable_words);
     text(value, 800, 304, quality_color, 1, middle_left);
-    if (m.app.security == pager_app::SecurityClass::decrypted_user_key || m.decrypted) {
-      text("Decrypted (user key, mech unverified)", 800, 328, kCyan, 1, middle_left);
+    if (m.app.security == pager_app::SecurityClass::decrypt_authenticated) {
+      text("Authenticated plaintext", 800, 328, kGreen, 1, middle_left);
+    } else if (m.app.security == pager_app::SecurityClass::decrypt_app_valid) {
+      text("App-validated (unauthenticated)", 800, 328, kCyan, 1, middle_left);
+    } else if (m.app.security == pager_app::SecurityClass::decrypt_candidate || m.decrypted) {
+      text(m.decrypt_wildcard ? "Candidate plaintext (wildcard key)" : "Candidate plaintext (unauthenticated)",
+           800, 328, kCyan, 1, middle_left);
     } else if (m.app.transport == pager_app::TransportEncoding::armor64_0x30_lsb) {
       char app_info[64];
       snprintf(app_info, sizeof(app_info), "%s / %s / %uB%s",
@@ -3772,6 +3791,30 @@ void set_channel_sort(ChannelSort s) {
 }
 
 ChannelSort channel_sort() { return g_chan_sort; }
+
+void set_page_filter(uint8_t filter) {
+  if (filter >= kPagesFilterCount) return;
+  g_pages_filter = filter;
+  g_pages_page = 0;
+  g_pages_selected = 0;
+  if (g_active && g_view == View::pages) {
+    update_cards();
+    draw_receiver_row();
+  }
+}
+
+bool select_page(size_t index) {
+  size_t filtered[kPageHistoryCapacity]{};
+  const size_t total = collect_filtered_pages(filtered, kPageHistoryCapacity);
+  if (index >= total) return false;
+  g_pages_selected = index;
+  g_pages_page = index / kPagesRowsPerPage;
+  if (g_active && g_view == View::pages) {
+    update_cards();
+    draw_receiver_row();
+  }
+  return true;
+}
 
 void set_channel_detail_popup(uint32_t freq_hz) {
   g_info_open = false;

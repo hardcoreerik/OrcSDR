@@ -2714,6 +2714,8 @@ struct PocsagStoredMessage {
   bool format_inferred = false;
   bool encrypted = false;
   bool decrypted = false;
+  orcsdr::pocsag_keys::DecryptStatus decrypt_status = orcsdr::pocsag_keys::DecryptStatus::not_attempted;
+  bool decrypt_wildcard = false;
   orcsdr::pager_app::VectorType vector_type = orcsdr::pager_app::VectorType::unknown;
   orcsdr::pager_app::AppResult app{};
   bool frag_gap = false;
@@ -2728,16 +2730,23 @@ orcsdr::pocsag::DisplayMessage* pocsag_page_history_buf = nullptr;
 orcsdr::pocsag::Snapshot* pocsag_snapshot_scratch = nullptr;
 orcsdr::pocsag_keys::KeyRing* pocsag_key_ring = nullptr;
 char* pocsag_decrypt_scratch = nullptr;
+uint8_t* pocsag_decrypt_raw_scratch = nullptr;
 bool pocsag_keys_loaded = false;
 struct PocsagAppStats {
   std::atomic<uint32_t> plain{0};
+  std::atomic<uint32_t> cand_a64{0};
   std::atomic<uint32_t> opaque_a64{0};
+  std::atomic<uint32_t> app_data{0};
   std::atomic<uint32_t> secure_vec{0};
   std::atomic<uint32_t> hex{0};
   std::atomic<uint32_t> malformed{0};
+  std::atomic<uint32_t> pad_err{0};
+  std::atomic<uint32_t> buf_ovf{0};
   std::atomic<uint32_t> frag_gaps{0};
   std::atomic<uint32_t> dup_frags{0};
-  std::atomic<uint32_t> dec_ok{0};
+  std::atomic<uint32_t> dec_cand{0};
+  std::atomic<uint32_t> dec_app_ok{0};
+  std::atomic<uint32_t> dec_auth{0};
   std::atomic<uint32_t> dec_fail{0};
 };
 PocsagAppStats pocsag_app_stats{};
@@ -2789,9 +2798,13 @@ void allocate_pocsag_state() {
     pocsag_decrypt_scratch = static_cast<char*>(
         heap_caps_malloc(orcsdr::pocsag::kMaxMessageChars, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   }
+  if (!pocsag_decrypt_raw_scratch) {
+    pocsag_decrypt_raw_scratch = static_cast<uint8_t*>(
+        heap_caps_malloc(orcsdr::pocsag::kMaxMessageChars, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  }
   if (!pocsag_decoder_instance || !pocsag_identity_table || !pocsag_messages ||
       !pocsag_page_history_buf || !pocsag_snapshot_scratch || !pocsag_key_ring ||
-      !pocsag_decrypt_scratch)
+      !pocsag_decrypt_scratch || !pocsag_decrypt_raw_scratch)
     Serial.println("RTL_POCSAG_PSRAM_ALLOC_FAIL");
 }
 
@@ -2867,31 +2880,65 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   bool was_decrypted = false;
   uint16_t dec_len = 0;
   orcsdr::pager_app::AppResult final_app = msg.app;
+  orcsdr::pocsag_keys::DecryptResult dres{};
   const bool decrypt_transport_ok =
       (msg.app.transport == orcsdr::pager_app::TransportEncoding::armor64_0x30_lsb ||
        msg.app.transport == orcsdr::pager_app::TransportEncoding::hex);
-  if (decrypt_transport_ok && msg.app.format == orcsdr::pager_app::PayloadFormat::binary_block16 &&
-      msg.uncorrectable_words == 0 && !msg.incomplete && !msg.frag_gap &&
-      pocsag_key_ring && pocsag_decrypt_scratch && pocsag_key_ring->count() > 0) {
-    was_decrypted = pocsag_key_ring->try_decrypt_transport(
+  const bool block_aligned = (msg.app.decoded_bytes >= 16u && (msg.app.decoded_bytes % 16u) == 0);
+  if (decrypt_transport_ok && block_aligned &&
+      msg.app.error == orcsdr::pager_app::DecodeError::ok &&
+      msg.uncorrectable_words == 0 && !msg.incomplete && !msg.frag_gap && !msg.truncated &&
+      pocsag_key_ring && pocsag_decrypt_scratch && pocsag_decrypt_raw_scratch &&
+      pocsag_key_ring->count() > 0) {
+    dres = pocsag_key_ring->decrypt_transport(
         msg.capcode, msg.app.transport, msg.text, msg.text_length,
-        pocsag_decrypt_scratch, orcsdr::pocsag::kMaxMessageChars, &dec_len);
-    if (was_decrypted) {
-      final_app.security = orcsdr::pager_app::SecurityClass::decrypted_user_key;
-      pocsag_app_stats.dec_ok.fetch_add(1, std::memory_order_relaxed);
-    } else if (pocsag_key_ring->has_key_for(msg.capcode)) {
+        pocsag_decrypt_raw_scratch, orcsdr::pocsag::kMaxMessageChars,
+        pocsag_decrypt_scratch, orcsdr::pocsag::kMaxMessageChars);
+    if (dres.status == orcsdr::pocsag_keys::DecryptStatus::authenticated_plaintext) {
+      was_decrypted = true;
+      dec_len = static_cast<uint16_t>(dres.display_len);
+      final_app.security = orcsdr::pager_app::SecurityClass::decrypt_authenticated;
+      pocsag_app_stats.dec_auth.fetch_add(1, std::memory_order_relaxed);
+    } else if (dres.status == orcsdr::pocsag_keys::DecryptStatus::application_validated_plaintext) {
+      was_decrypted = true;
+      dec_len = static_cast<uint16_t>(dres.display_len);
+      final_app.security = orcsdr::pager_app::SecurityClass::decrypt_app_valid;
+      pocsag_app_stats.dec_app_ok.fetch_add(1, std::memory_order_relaxed);
+    } else if (dres.status == orcsdr::pocsag_keys::DecryptStatus::candidate_plaintext) {
+      was_decrypted = true;
+      dec_len = static_cast<uint16_t>(dres.display_len);
+      final_app.security = orcsdr::pager_app::SecurityClass::decrypt_candidate;
+      pocsag_app_stats.dec_cand.fetch_add(1, std::memory_order_relaxed);
+    } else if (dres.status != orcsdr::pocsag_keys::DecryptStatus::no_applicable_key &&
+               dres.status != orcsdr::pocsag_keys::DecryptStatus::not_attempted) {
       final_app.security = orcsdr::pager_app::SecurityClass::decrypt_failed;
       pocsag_app_stats.dec_fail.fetch_add(1, std::memory_order_relaxed);
+      if (dres.status == orcsdr::pocsag_keys::DecryptStatus::invalid_padding) {
+        pocsag_app_stats.pad_err.fetch_add(1, std::memory_order_relaxed);
+      } else if (dres.status == orcsdr::pocsag_keys::DecryptStatus::output_buffer_overflow) {
+        pocsag_app_stats.buf_ovf.fetch_add(1, std::memory_order_relaxed);
+      }
     }
+  }
+  if (final_app.error == orcsdr::pager_app::DecodeError::invalid_padding) {
+    pocsag_app_stats.pad_err.fetch_add(1, std::memory_order_relaxed);
+  } else if (final_app.error == orcsdr::pager_app::DecodeError::length_overflow) {
+    pocsag_app_stats.buf_ovf.fetch_add(1, std::memory_order_relaxed);
   }
   if (final_app.format == orcsdr::pager_app::PayloadFormat::malformed) {
     pocsag_app_stats.malformed.fetch_add(1, std::memory_order_relaxed);
   } else if (final_app.security == orcsdr::pager_app::SecurityClass::secure_vector) {
     pocsag_app_stats.secure_vec.fetch_add(1, std::memory_order_relaxed);
-  } else if (final_app.transport == orcsdr::pager_app::TransportEncoding::armor64_0x30_lsb) {
+  } else if (final_app.security == orcsdr::pager_app::SecurityClass::candidate_encoded_data) {
+    pocsag_app_stats.cand_a64.fetch_add(1, std::memory_order_relaxed);
+  } else if (final_app.security == orcsdr::pager_app::SecurityClass::opaque_app_data) {
     pocsag_app_stats.opaque_a64.fetch_add(1, std::memory_order_relaxed);
-  } else if (final_app.transport == orcsdr::pager_app::TransportEncoding::hex) {
-    pocsag_app_stats.hex.fetch_add(1, std::memory_order_relaxed);
+  } else if (final_app.security == orcsdr::pager_app::SecurityClass::encoded_app_data) {
+    if (final_app.transport == orcsdr::pager_app::TransportEncoding::hex) {
+      pocsag_app_stats.hex.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      pocsag_app_stats.app_data.fetch_add(1, std::memory_order_relaxed);
+    }
   } else if (final_app.security == orcsdr::pager_app::SecurityClass::plain_text) {
     pocsag_app_stats.plain.fetch_add(1, std::memory_order_relaxed);
   }
@@ -2923,6 +2970,8 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   slot.format_inferred = msg.format_inferred;
   slot.encrypted = slot_encrypted;
   slot.decrypted = was_decrypted;
+  slot.decrypt_status = dres.status;
+  slot.decrypt_wildcard = dres.matched_wildcard;
   slot.vector_type = msg.vector_type;
   slot.app = final_app;
   slot.frag_gap = msg.frag_gap;
@@ -2942,8 +2991,7 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   const size_t ch_idx = ensure_pocsag_channel_entry(current_hz, pocsag_wb_holding && pocsag_wb_hold_is_unlisted);
   if (ch_idx < pocsag_discovery_channel_count) {
     auto& ch = pocsag_channels[ch_idx];
-    if (final_app.security == orcsdr::pager_app::SecurityClass::plain_text ||
-        final_app.security == orcsdr::pager_app::SecurityClass::decrypted_user_key) {
+    if (!orcsdr::pager_app::is_security_flagged(final_app.security)) {
       ++ch.plain_messages;
     } else {
       ++ch.encrypted_messages;
@@ -3011,7 +3059,7 @@ void print_pocsag_status() {
   const bool burst = pocsag_burst_watch_enabled.load(std::memory_order_relaxed);
   const uint8_t v = std::min<uint8_t>(orcsdr::pocsag::view(), 4);
   const uint8_t p = std::min<uint8_t>(orcsdr::pocsag::popup_mode(), 3);
-  Serial.printf(" mode=%s dwell=%s burst=%u burst_hz=%lu wb_rate=%lu ddc_offset_hz=%ld blind_hits=%lu blind_verified=%lu scope=%u watchlist=%u verified=%u capcodes=%u view=%s info=%u popup=%s paging_only=%u chan_filter=%u chan_sort=%u app_plain=%lu app_opaque=%lu app_secure_vec=%lu app_malformed=%lu app_dec_ok=%lu app_dec_fail=%lu\n",
+  Serial.printf(" mode=%s dwell=%s burst=%u burst_hz=%lu wb_rate=%lu ddc_offset_hz=%ld blind_hits=%lu blind_verified=%lu scope=%u watchlist=%u verified=%u capcodes=%u view=%s info=%u popup=%s paging_only=%u chan_filter=%u chan_sort=%u app_plain=%lu app_cand=%lu app_opaque=%lu app_data=%lu app_secure_vec=%lu app_malformed=%lu app_pad_err=%lu app_buf_ovf=%lu app_dec_cand=%lu app_dec_auth=%lu app_dec_fail=%lu\n",
                 kModeNames[m], kDwellNames[d], burst ? 1u : 0u,
                 static_cast<unsigned long>(pocsag_burst_center_hz.load(std::memory_order_relaxed)),
                 static_cast<unsigned long>(rtl_active_sample_rate_sps.load(std::memory_order_relaxed)),
@@ -3027,25 +3075,37 @@ void print_pocsag_status() {
                 static_cast<unsigned>(orcsdr::pocsag::channel_filter()),
                 static_cast<unsigned>(orcsdr::pocsag::channel_sort()),
                 static_cast<unsigned long>(pocsag_app_stats.plain.load(std::memory_order_relaxed)),
+                static_cast<unsigned long>(pocsag_app_stats.cand_a64.load(std::memory_order_relaxed)),
                 static_cast<unsigned long>(pocsag_app_stats.opaque_a64.load(std::memory_order_relaxed)),
+                static_cast<unsigned long>(pocsag_app_stats.app_data.load(std::memory_order_relaxed)),
                 static_cast<unsigned long>(pocsag_app_stats.secure_vec.load(std::memory_order_relaxed)),
                 static_cast<unsigned long>(pocsag_app_stats.malformed.load(std::memory_order_relaxed)),
-                static_cast<unsigned long>(pocsag_app_stats.dec_ok.load(std::memory_order_relaxed)),
+                static_cast<unsigned long>(pocsag_app_stats.pad_err.load(std::memory_order_relaxed)),
+                static_cast<unsigned long>(pocsag_app_stats.buf_ovf.load(std::memory_order_relaxed)),
+                static_cast<unsigned long>(pocsag_app_stats.dec_cand.load(std::memory_order_relaxed)),
+                static_cast<unsigned long>(pocsag_app_stats.dec_auth.load(std::memory_order_relaxed)),
                 static_cast<unsigned long>(pocsag_app_stats.dec_fail.load(std::memory_order_relaxed)));
 }
 
 void print_pocsag_appstats() {
   Serial.printf(
-      "RTL_POCSAG_APPSTATS plain=%lu opaque_a64=%lu secure_vec=%lu hex=%lu malformed=%lu "
-      "frag_gaps=%lu dup_frags=%lu dec_ok=%lu dec_fail=%lu\n",
+      "RTL_POCSAG_APPSTATS plain=%lu cand_a64=%lu opaque_a64=%lu app_data=%lu secure_vec=%lu "
+      "hex=%lu malformed=%lu pad_err=%lu buf_ovf=%lu frag_gaps=%lu dup_frags=%lu "
+      "dec_cand=%lu dec_app_ok=%lu dec_auth=%lu dec_fail=%lu\n",
       static_cast<unsigned long>(pocsag_app_stats.plain.load(std::memory_order_relaxed)),
+      static_cast<unsigned long>(pocsag_app_stats.cand_a64.load(std::memory_order_relaxed)),
       static_cast<unsigned long>(pocsag_app_stats.opaque_a64.load(std::memory_order_relaxed)),
+      static_cast<unsigned long>(pocsag_app_stats.app_data.load(std::memory_order_relaxed)),
       static_cast<unsigned long>(pocsag_app_stats.secure_vec.load(std::memory_order_relaxed)),
       static_cast<unsigned long>(pocsag_app_stats.hex.load(std::memory_order_relaxed)),
       static_cast<unsigned long>(pocsag_app_stats.malformed.load(std::memory_order_relaxed)),
+      static_cast<unsigned long>(pocsag_app_stats.pad_err.load(std::memory_order_relaxed)),
+      static_cast<unsigned long>(pocsag_app_stats.buf_ovf.load(std::memory_order_relaxed)),
       static_cast<unsigned long>(pocsag_app_stats.frag_gaps.load(std::memory_order_relaxed)),
       static_cast<unsigned long>(pocsag_app_stats.dup_frags.load(std::memory_order_relaxed)),
-      static_cast<unsigned long>(pocsag_app_stats.dec_ok.load(std::memory_order_relaxed)),
+      static_cast<unsigned long>(pocsag_app_stats.dec_cand.load(std::memory_order_relaxed)),
+      static_cast<unsigned long>(pocsag_app_stats.dec_app_ok.load(std::memory_order_relaxed)),
+      static_cast<unsigned long>(pocsag_app_stats.dec_auth.load(std::memory_order_relaxed)),
       static_cast<unsigned long>(pocsag_app_stats.dec_fail.load(std::memory_order_relaxed)));
 }
 
@@ -3272,6 +3332,8 @@ void publish_pocsag_snapshot(uint32_t now) {
     dm.format_inferred = stored.format_inferred;
     dm.encrypted = stored.encrypted;
     dm.decrypted = stored.decrypted;
+    dm.decrypt_status = static_cast<uint8_t>(stored.decrypt_status);
+    dm.decrypt_wildcard = stored.decrypt_wildcard;
     dm.vector_type = stored.vector_type;
     dm.app = stored.app;
     dm.frag_gap = stored.frag_gap;
@@ -21050,6 +21112,8 @@ static constexpr orcsdr::serial_pocsag::Hooks kSerialPocsagHooks{
       return true;
     },
     print_pocsag_appstats,
+    [](uint8_t f) { orcsdr::pocsag::set_page_filter(f); },
+    [](size_t idx) -> bool { return orcsdr::pocsag::select_page(idx); },
 };
 
 // The RTL_ACARS STATUS/SELFTEST/ARCHIVETEST, RTL_AIS STATUS/BENCH/TEST and RTL_DROPLOG commands live in

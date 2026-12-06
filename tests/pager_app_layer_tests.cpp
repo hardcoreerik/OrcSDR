@@ -76,9 +76,41 @@ void test_lsb_vs_msb_discrimination() {
   CHECK(len_lsb == 64 && pad_lsb == 4);
   CHECK(std::memcmp(dec_lsb, src, 64) == 0);
 
-  // App-layer classifier must classify this as opaque_app_data, NEVER encrypted_documented.
+  // Short / uppercase / numeric / structured IDs must NOT be misclassified as ARMOR64-LSB.
+  const char* fp_cases[] = {
+      "SYSTEMMONITORINGSTATUSOK",
+      "ID1234567890ABCD",
+      "SN:0012948_MODEL=A1B2",
+      "1Z999AA10123456784",
+      "PatientRoom412Confirmed",
+      "https://example.org/p/12345",
+      "CODE=1234;LOC=B12;ID=99A",
+      "2026:12:06_ID=A9B8C7",
+      "{\"id\":42,\"ok\":true}",
+      "12345678901234567890",
+      "Synthetic Random Printable Text 12345",
+  };
+  for (const char* s : fp_cases) {
+    const AppResult fp = classify_and_decode(VectorType::flex_alpha, s, std::strlen(s), false, false, false);
+    CHECK(fp.security == SecurityClass::plain_text);
+    CHECK(fp.transport == TransportEncoding::text_ascii7);
+  }
+
+  // Valid ARMOR64-LSB containing printable text -> encoded_text / encoded_app_data
+  {
+    const char* txt = "VALID ARMOR TEXT PAYLOAD 1234567";
+    char arm_txt[64]{};
+    const size_t alen = encode_armor64_0x30_lsb(
+        reinterpret_cast<const uint8_t*>(txt), std::strlen(txt), arm_txt, sizeof(arm_txt));
+    const AppResult rt = classify_and_decode(VectorType::flex_alpha, arm_txt, alen, false, false, false);
+    CHECK(rt.transport == TransportEncoding::armor64_0x30_lsb);
+    CHECK(rt.format == PayloadFormat::encoded_text);
+    CHECK(rt.security == SecurityClass::encoded_app_data);
+  }
+
+  // App-layer classifier must classify 16B-aligned binary as opaque_app_data, NEVER encrypted_documented.
   uint8_t app_out[64]{};
-  const AppResult ar = classify_and_decode(VectorType::flex_alpha, arm_lsb, n, false, false,
+  const AppResult ar = classify_and_decode(VectorType::flex_alpha, arm_lsb, n, false, false, false,
                                            app_out, sizeof(app_out));
   CHECK(ar.transport == TransportEncoding::armor64_0x30_lsb);
   CHECK(ar.protocol == AppProtocol::unknown_opaque);
@@ -128,7 +160,7 @@ void test_padding_and_alignment() {
     CHECK(!r.aligned16);
     CHECK(r.padding_valid);
     CHECK(r.decoded_bytes == sz);
-    CHECK(r.security == SecurityClass::opaque_app_data);
+    CHECK(r.security == SecurityClass::candidate_encoded_data);
     CHECK(std::memcmp(buf, raw, sz) == 0);
   }
 }
@@ -147,6 +179,10 @@ void test_malformed_and_unknown() {
   const AppResult r_gap = classify_and_decode(VectorType::flex_alpha, arm, alen, false, true);
   CHECK(r_gap.format == PayloadFormat::malformed);
   CHECK(r_gap.error == DecodeError::fragment_gap);
+
+  const AppResult r_trunc = classify_and_decode(VectorType::flex_alpha, arm, alen, false, false, true);
+  CHECK(r_trunc.format == PayloadFormat::malformed);
+  CHECK(r_trunc.error == DecodeError::truncated_payload);
 
   // Unknown non-printable payload -> opaque_app_data + malformed
   const char non_print[4] = {0x01, 0x02, 0x7F, 0x1B};
@@ -200,6 +236,12 @@ void test_keyring_ecb_and_nist_kat() {
                                    arm, static_cast<uint16_t>(arm_len),
                                    out_txt, sizeof(out_txt), &out_len));
   CHECK(std::strcmp(out_txt, msg_plain) == 0);
+  uint8_t raw_out[64]{};
+  const orcsdr::pocsag_keys::DecryptResult dr = ring.decrypt_transport(
+      424242u, TransportEncoding::armor64_0x30_lsb,
+      arm, arm_len, raw_out, sizeof(raw_out), out_txt, sizeof(out_txt));
+  CHECK(dr.status == orcsdr::pocsag_keys::DecryptStatus::candidate_plaintext);
+  CHECK(!dr.authenticated);
 
   // Wrong capcode fails cleanly
   CHECK(!ring.try_decrypt_transport(999999u, TransportEncoding::armor64_0x30_lsb,

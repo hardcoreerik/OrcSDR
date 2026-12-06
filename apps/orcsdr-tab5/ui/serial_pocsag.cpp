@@ -429,6 +429,39 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
     if (hooks.print_appstats) hooks.print_appstats();
     return true;
   }
+  if (strncmp(command, "RTL_POCSAG_PAGE_FILTER ", 23) == 0 && authenticated) {
+    const char* arg = command + 23;
+    uint8_t f = 0;
+    const char* canonical = nullptr;
+    if (strcasecmp(arg, "ALL") == 0) { f = 0; canonical = "ALL"; }
+    else if (strcasecmp(arg, "PLAIN") == 0) { f = 1; canonical = "PLAIN"; }
+    else if (strcasecmp(arg, "OPAQ") == 0) { f = 2; canonical = "OPAQ"; }
+    else if (strcasecmp(arg, "FLEX") == 0) { f = 3; canonical = "FLEX"; }
+    else if (strcasecmp(arg, "POC") == 0) { f = 4; canonical = "POC"; }
+    else if (strcasecmp(arg, "NUM") == 0) { f = 5; canonical = "NUM"; }
+    else {
+      hooks.write_line("RTL_POCSAG_PAGE_FILTER_INVALID use ALL|PLAIN|OPAQ|FLEX|POC|NUM");
+      return true;
+    }
+    if (hooks.set_page_filter) hooks.set_page_filter(f);
+    say(hooks, "RTL_POCSAG_PAGE_FILTER_OK filter=%s\n", canonical);
+    return true;
+  }
+  if (strncmp(command, "RTL_POCSAG_PAGE_SELECT ", 23) == 0 && authenticated) {
+    char* end = nullptr;
+    const unsigned long idx = strtoul(command + 23, &end, 10);
+    if (end == command + 23 || *end != '\0') {
+      hooks.write_line("RTL_POCSAG_PAGE_SELECT_INVALID usage: RTL_POCSAG_PAGE_SELECT <INDEX>");
+      return true;
+    }
+    const bool ok = hooks.select_page && hooks.select_page(static_cast<size_t>(idx));
+    if (ok) {
+      say(hooks, "RTL_POCSAG_PAGE_SELECT_OK index=%lu\n", idx);
+    } else {
+      hooks.write_line("RTL_POCSAG_PAGE_SELECT_INVALID out_of_range");
+    }
+    return true;
+  }
   if (strncmp(command, "RTL_POCSAG_CHANNEL_DETAIL ", 26) == 0 && authenticated) {
     const char* arg = command + 26;
     if (strcasecmp(arg, "CLOSE") == 0 || strcmp(arg, "0") == 0) {

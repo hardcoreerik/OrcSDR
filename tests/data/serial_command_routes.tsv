@@ -240,22 +240,24 @@ order	guard	match	auth	deny
 238	-	prefix[24]:"RTL_POCSAG_HIDE_CHANNEL "	condition	-
 239	-	prefix[25]:"RTL_POCSAG_CHANNEL_NOTES "	condition	-
 240	-	exact:"RTL_POCSAG_APPSTATS"	none	-
-241	-	prefix[26]:"RTL_POCSAG_CHANNEL_DETAIL "	condition	-
-242	-	exact:"RTL_PRESET_LIST"	none	-
-243	-	prefix[17]:"RTL_PRESET_TUNE "	condition	-
-244	-	exact:"RTL_RDS_CAPTURE_START"	none	-
-245	-	exact:"RTL_RDS_CAPTURE_STOP" | exact:"RTL_RDS_CAPTURE_SAVE"	none	-
-246	-	exact:"RTL_RDS_CAPTURE_STATUS"	none	-
-247	-	prefix[15]:"RTL_RDS_REPLAY "	none	-
-248	#if ORCSDR_DSP_AB	prefix[22]:"RTL_RDS_REPLAY_SAMPLE "	none	-
-249	-	exact:"RTL_RDS_STATUS"	none	-
-250	-	prefix[5]:"PAIR "	none	-
-251	-	prefix[5]:"AUTH "	inside	-
-252	-	exact:"PING"	condition	-
-253	-	prefix[14]:"PREPARE_FLASH "	condition	-
-254	-	prefix[9]:"SET_WIFI "	condition	-
-255	-	prefix[15]:"INSTALL_STATUS "	condition	-
-256	-	prefix[11]:"ROTATE_KEY "	condition	-
-257	-	exact:"TEST_PRESSURE"	condition	-
-258	-	exact:"PRESSURE_ACK"	condition	-
-259	-	prefix[4]:"ACK "	condition	-
+241	-	prefix[23]:"RTL_POCSAG_PAGE_FILTER "	condition	-
+242	-	prefix[23]:"RTL_POCSAG_PAGE_SELECT "	condition	-
+243	-	prefix[26]:"RTL_POCSAG_CHANNEL_DETAIL "	condition	-
+244	-	exact:"RTL_PRESET_LIST"	none	-
+245	-	prefix[17]:"RTL_PRESET_TUNE "	condition	-
+246	-	exact:"RTL_RDS_CAPTURE_START"	none	-
+247	-	exact:"RTL_RDS_CAPTURE_STOP" | exact:"RTL_RDS_CAPTURE_SAVE"	none	-
+248	-	exact:"RTL_RDS_CAPTURE_STATUS"	none	-
+249	-	prefix[15]:"RTL_RDS_REPLAY "	none	-
+250	#if ORCSDR_DSP_AB	prefix[22]:"RTL_RDS_REPLAY_SAMPLE "	none	-
+251	-	exact:"RTL_RDS_STATUS"	none	-
+252	-	prefix[5]:"PAIR "	none	-
+253	-	prefix[5]:"AUTH "	inside	-
+254	-	exact:"PING"	condition	-
+255	-	prefix[14]:"PREPARE_FLASH "	condition	-
+256	-	prefix[9]:"SET_WIFI "	condition	-
+257	-	prefix[15]:"INSTALL_STATUS "	condition	-
+258	-	prefix[11]:"ROTATE_KEY "	condition	-
+259	-	exact:"TEST_PRESSURE"	condition	-
+260	-	exact:"PRESSURE_ACK"	condition	-
+261	-	prefix[4]:"ACK "	condition	-

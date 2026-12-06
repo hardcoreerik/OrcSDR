@@ -1143,6 +1143,95 @@ int main() {
         CHECK(cap.msgs[0].app.decoded_bytes == 32);
       }
     }
+
+    // 8f. Legitimately identical fragment contents at DIFFERENT sequence positions (frag=0 and frag=1)
+    {
+      const char* same15 = "0123456789ABCDE";
+      std::vector<float> samples;
+      append_alpha_frame(samples, 5, 555006u, 6, 3, 1, "HDR:", 0, false);
+      append_alpha_frame(samples, 5, 555006u, 6, 0, 1, same15, 0, false);
+      append_alpha_frame(samples, 5, 555006u, 6, 1, 0, same15, 0, false);
+      orcsdr::pocsag::Decoder dec;
+      Capture cap;
+      for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+      CHECK(cap.msgs.size() == 1);
+      if (cap.msgs.size() == 1) {
+        CHECK(cap.msgs[0].duplicate_frags == 0);
+        CHECK(std::strcmp(cap.msgs[0].text, "HDR:0123456789ABCDE0123456789ABCDE") == 0);
+      }
+    }
+
+    // 8g. Sequence wraparound (3 -> 0 -> 1 -> 2 -> 0) + interleaved messages + reset mid-message
+    {
+      std::vector<float> samples;
+      append_alpha_frame(samples, 5, 555007u, 7, 3, 1, "A0_", 0, false);
+      append_alpha_frame(samples, 5, 555008u, 7, 3, 1, "B0_", 0, false);  // interleaved diff capcode
+      append_alpha_frame(samples, 5, 555007u, 8, 3, 1, "C0_", 0, false);  // same capcode, diff msg_n
+      append_alpha_frame(samples, 5, 555007u, 7, 0, 1, "A1_", 0, false);
+      append_alpha_frame(samples, 5, 555008u, 7, 0, 0, "B1", 0, false);
+      append_alpha_frame(samples, 5, 555007u, 7, 1, 1, "A2_", 0, false);
+      append_alpha_frame(samples, 5, 555007u, 8, 0, 0, "C1", 0, false);
+      append_alpha_frame(samples, 5, 555007u, 7, 2, 1, "A3_", 0, false);
+      append_alpha_frame(samples, 5, 555007u, 7, 0, 0, "A4", 0, false);  // wrapped 2 -> 0!
+      orcsdr::pocsag::Decoder dec;
+      Capture cap;
+      for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+      CHECK(cap.msgs.size() == 3);
+      if (cap.msgs.size() == 3) {
+        CHECK(std::strcmp(cap.msgs[0].text, "B0_B1") == 0);
+        CHECK(std::strcmp(cap.msgs[1].text, "C0_C1") == 0);
+        CHECK(std::strcmp(cap.msgs[2].text, "A0_A1_A2_A3_A4") == 0);
+      }
+
+      // reset() mid-reconstruction discards partial fragments cleanly
+      std::vector<float> part1, part2;
+      append_alpha_frame(part1, 5, 555009u, 9, 3, 1, "PARTIAL_", 0, false);
+      append_alpha_frame(part2, 5, 555009u, 9, 3, 0, "FRESH", 0, false);
+      orcsdr::pocsag::Decoder rdec;
+      Capture rcap;
+      for (float s : part1) rdec.process_discriminator_sample(s, on_msg, &rcap);
+      CHECK(rcap.msgs.empty());
+      rdec.reset();
+      for (float s : part2) rdec.process_discriminator_sample(s, on_msg, &rcap);
+      CHECK(rcap.msgs.size() == 1);
+      if (rcap.msgs.size() == 1) CHECK(std::strcmp(rcap.msgs[0].text, "FRESH") == 0);
+    }
+
+    // 8h. Timeout flush (24 idle frames) + buffer exhaustion (17 open slots -> evict oldest)
+    {
+      std::vector<float> samples;
+      append_alpha_frame(samples, 5, 555010u, 10, 3, 1, p1, full_sig, true);
+      for (int f = 0; f < 25; ++f) {
+        append_alpha_frame(samples, 5, 555099u, 1, 3, 0, "IDLE", 0, false);
+      }
+      orcsdr::pocsag::Decoder dec;
+      Capture cap;
+      for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+      bool saw_incomplete = false;
+      for (const auto& m : cap.msgs) {
+        if (m.capcode == 555010u) {
+          CHECK(m.incomplete);
+          CHECK(m.frag_gap);
+          CHECK(m.app.error == orcsdr::pager_app::DecodeError::incomplete_fragments);
+          saw_incomplete = true;
+        }
+      }
+      CHECK(saw_incomplete);
+
+      // Buffer exhaustion: 17 open partial messages -> 1st evicted as incomplete
+      std::vector<float> exh;
+      for (uint32_t i = 0; i < 17; ++i) {
+        append_alpha_frame(exh, 5, 556000u + i, static_cast<uint8_t>(i & 0x3Fu), 3, 1, "OPEN", 0, false);
+      }
+      orcsdr::pocsag::Decoder edec;
+      Capture ecap;
+      for (float s : exh) edec.process_discriminator_sample(s, on_msg, &ecap);
+      CHECK(ecap.msgs.size() == 1);
+      if (ecap.msgs.size() == 1) {
+        CHECK(ecap.msgs[0].capcode == 556000u);
+        CHECK(ecap.msgs[0].incomplete);
+      }
+    }
   }
 
   if (g_failures != 0) {
