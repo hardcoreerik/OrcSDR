@@ -524,7 +524,7 @@ void Decoder::finalize_message(MessageCallback callback, void* ctx) {
     default: msg.vector_type = pager_app::VectorType::unknown; break;
   }
   msg.app = pager_app::classify_and_decode(
-      msg.vector_type, msg.text, msg.text_length, msg.incomplete, false);
+      msg.vector_type, msg.text, msg.text_length, msg.incomplete, false, msg.truncated);
   msg.encrypted = (msg.app.security == pager_app::SecurityClass::secure_vector ||
                    msg.app.security == pager_app::SecurityClass::encrypted_documented);
   msg.decrypted = false;

@@ -123,15 +123,6 @@ bool valid_4bit_checksum(uint32_t data21) {
 
 constexpr char kFlexNumericChars[17] = "0123456789.U -][";
 
-uint32_t frag_fnv1a(uint8_t frag, const char* s, size_t len) {
-  uint32_t h = 2166136261u ^ static_cast<uint32_t>(frag);
-  for (size_t i = 0; i < len; ++i) {
-    h ^= static_cast<uint8_t>(s[i]);
-    h *= 16777619u;
-  }
-  return h;
-}
-
 size_t trim_spaces_inplace(char* buf, size_t len) {
   size_t lead = 0;
   while (lead < len && buf[lead] == ' ') ++lead;
@@ -651,7 +642,6 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
         dispatch_message(msg, true, stats, callback, context);
       } else if (frag == 3u && cont == 1u) {
         // Initial fragment of a multi-part message: buffer for continuation.
-        const uint32_t fhash = frag_fnv1a(frag, frag_text, frag_len);
         FragSlot* target = nullptr;
         for (auto& s : frag_slots_) {
           if (s.active && !s.is_hex && s.capcode == capcode && s.msg_n == msg_n) {
@@ -659,7 +649,8 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
             break;
           }
         }
-        if (target && target->last_frag == 3u && target->last_frag_hash == fhash) {
+        if (target && frag_len == target->frag3_len &&
+            std::memcmp(target->text, frag_text, frag_len) == 0) {
           ++target->dup_count;
           target->age_frames = 0;
           continue;
@@ -684,7 +675,9 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
         target->is_hex = false;
         target->is_secure = is_secure;
         target->last_frag = 3u;
-        target->last_frag_hash = fhash;
+        target->frag3_len = static_cast<uint16_t>(frag_len);
+        target->last_frag_off = 0;
+        target->last_frag_len = static_cast<uint16_t>(frag_len);
         target->capcode = capcode;
         target->msg_n = msg_n;
         target->expected_f = 0;
@@ -700,7 +693,6 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
         target->text_len = static_cast<uint16_t>(frag_len);
       } else {
         // Continuation fragment (frag == 0, 1, or 2).
-        const uint32_t fhash = frag_fnv1a(frag, frag_text, frag_len);
         FragSlot* target = nullptr;
         for (auto& s : frag_slots_) {
           if (s.active && !s.is_hex && s.capcode == capcode && s.msg_n == msg_n) {
@@ -709,8 +701,11 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
           }
         }
         if (target) {
-          if ((frag == target->last_frag && fhash == target->last_frag_hash) ||
-              (target->has_ooo && frag == target->ooo_frag && fhash == target->ooo_hash)) {
+          if ((frag == target->last_frag && frag_len == target->last_frag_len &&
+               target->last_frag_off + frag_len <= target->text_len &&
+               std::memcmp(target->text + target->last_frag_off, frag_text, frag_len) == 0) ||
+              (target->has_ooo && frag == target->ooo_frag && frag_len == target->ooo_len &&
+               std::memcmp(target->ooo_text, frag_text, frag_len) == 0)) {
             ++target->dup_count;
             target->age_frames = 0;
             continue;
@@ -726,7 +721,8 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
             target->text[target->text_len] = '\0';
           };
           auto apply_frag = [&](uint8_t f, const char* txt, size_t flen, uint32_t f_sig,
-                                uint16_t f_corr, uint16_t f_bad, bool f_trunc, uint32_t fh) {
+                                uint16_t f_corr, uint16_t f_bad, bool f_trunc) {
+            const uint16_t prev_len = target->text_len;
             append_str(txt, flen);
             target->sig_sum += f_sig;
             target->corr_bits = static_cast<uint16_t>(target->corr_bits + f_corr);
@@ -734,18 +730,19 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
             target->truncated = target->truncated || f_trunc;
             target->age_frames = 0;
             target->last_frag = f;
-            target->last_frag_hash = fh;
+            target->last_frag_off = prev_len;
+            target->last_frag_len = static_cast<uint16_t>(target->text_len - prev_len);
             target->expected_f = static_cast<uint8_t>((f + 1u) % 3u);
           };
 
           bool finalize = false;
           if (frag == target->expected_f) {
-            apply_frag(frag, frag_text, frag_len, sig_sum, corr_bits, bad_words, frag_trunc, fhash);
+            apply_frag(frag, frag_text, frag_len, sig_sum, corr_bits, bad_words, frag_trunc);
             finalize = (cont == 0u);
             if (!finalize && target->has_ooo && target->ooo_frag == target->expected_f) {
               apply_frag(target->ooo_frag, target->ooo_text, target->ooo_len,
                          target->ooo_sig_sum, target->ooo_corr_bits, target->ooo_bad_words,
-                         target->ooo_trunc, target->ooo_hash);
+                         target->ooo_trunc);
               finalize = (target->ooo_cont == 0u);
               target->has_ooo = false;
             }
@@ -761,7 +758,6 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
             target->ooo_corr_bits = corr_bits;
             target->ooo_bad_words = bad_words;
             target->ooo_trunc = frag_trunc || (frag_len >= kFragTextCap);
-            target->ooo_hash = fhash;
             target->age_frames = 0;
           } else {
             // Unrecoverable gap: never splice " ... " into payload text.
@@ -769,10 +765,10 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
             if (target->has_ooo) {
               apply_frag(target->ooo_frag, target->ooo_text, target->ooo_len,
                          target->ooo_sig_sum, target->ooo_corr_bits, target->ooo_bad_words,
-                         target->ooo_trunc, target->ooo_hash);
+                         target->ooo_trunc);
               target->has_ooo = false;
             }
-            apply_frag(frag, frag_text, frag_len, sig_sum, corr_bits, bad_words, frag_trunc, fhash);
+            apply_frag(frag, frag_text, frag_len, sig_sum, corr_bits, bad_words, frag_trunc);
             finalize = (cont == 0u);
           }
 
@@ -1027,6 +1023,11 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
             break;
           }
         }
+        if (target && hi == target->frag3_len && std::memcmp(target->text, hex_text, hi) == 0) {
+          ++target->dup_count;
+          target->age_frames = 0;
+          continue;
+        }
         if (!target) {
           for (auto& s : frag_slots_) {
             if (!s.active) { target = &s; break; }
@@ -1042,6 +1043,10 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
         *target = FragSlot{};
         target->active = true;
         target->is_hex = true;
+        target->last_frag = 3u;
+        target->frag3_len = static_cast<uint16_t>(hi);
+        target->last_frag_off = 0;
+        target->last_frag_len = static_cast<uint16_t>(hi);
         target->capcode = capcode;
         target->msg_n = msg_n;
         target->expected_f = 0;
@@ -1062,6 +1067,15 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
           }
         }
         if (target) {
+          if (frag == target->last_frag && hi == target->last_frag_len &&
+              target->last_frag_off + hi <= target->text_len &&
+              std::memcmp(target->text + target->last_frag_off, hex_text, hi) == 0) {
+            ++target->dup_count;
+            target->age_frames = 0;
+            continue;
+          }
+          if (frag != target->expected_f) target->frag_gap = true;
+          const uint16_t prev_len = target->text_len;
           for (size_t k = 0; k < hi; ++k) {
             if (static_cast<size_t>(target->text_len) + 1u < kFragTextCap) {
               target->text[target->text_len++] = hex_text[k];
@@ -1070,6 +1084,9 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
             }
           }
           target->text[target->text_len] = '\0';
+          target->last_frag = frag;
+          target->last_frag_off = prev_len;
+          target->last_frag_len = static_cast<uint16_t>(target->text_len - prev_len);
           target->corr_bits = static_cast<uint16_t>(target->corr_bits + corr_bits);
           target->bad_words = static_cast<uint16_t>(target->bad_words + bad_words);
           target->truncated = target->truncated || hex_trunc;
@@ -1097,7 +1114,7 @@ void FlexDecoder::dispatch_message(const pocsag::Message& msg_in, bool clear_gro
                                    pocsag::MessageCallback callback, void* context) {
   pocsag::Message msg = msg_in;
   msg.app = pager_app::classify_and_decode(
-      msg.vector_type, msg.text, msg.text_length, msg.incomplete, msg.frag_gap);
+      msg.vector_type, msg.text, msg.text_length, msg.incomplete, msg.frag_gap, msg.truncated);
   msg.encrypted = (msg.app.security == pager_app::SecurityClass::secure_vector ||
                    msg.app.security == pager_app::SecurityClass::encrypted_documented);
   msg.decrypted = false;

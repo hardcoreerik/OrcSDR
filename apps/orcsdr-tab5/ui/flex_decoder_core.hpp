@@ -54,7 +54,9 @@ class FlexDecoder {
     bool has_ooo = false;
     uint8_t dup_count = 0;
     uint8_t last_frag = 0xFF;
-    uint32_t last_frag_hash = 0;
+    uint16_t frag3_len = 0;
+    uint16_t last_frag_off = 0;
+    uint16_t last_frag_len = 0;
     uint32_t capcode = 0;
     uint8_t msg_n = 0;
     uint8_t expected_f = 0;
@@ -76,7 +78,6 @@ class FlexDecoder {
     uint16_t ooo_corr_bits = 0;
     uint16_t ooo_bad_words = 0;
     bool ooo_trunc = false;
-    uint32_t ooo_hash = 0;
     char ooo_text[kFragTextCap]{};
   };
 
