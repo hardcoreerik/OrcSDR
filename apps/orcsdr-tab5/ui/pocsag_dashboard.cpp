@@ -370,7 +370,7 @@ void draw_receiver_row() {
       mode_col = kGreen;
       mode_fill = 0x0320;
     } else if (snapshot.burst_watch || snapshot.monitor_mode == 3) {
-      snprintf(mode_lbl, sizeof(mode_lbl), "BURST 960k");
+      snprintf(mode_lbl, sizeof(mode_lbl), "BURST 2.3M");
       mode_col = kYellow;
       mode_fill = 0x4200;
     } else if (snapshot.monitor_mode == 2 || (snapshot.scanning && snapshot.monitor_mode != 1)) {
@@ -2136,7 +2136,8 @@ constexpr int kFiltActX = 266, kFiltActW = 104;
 constexpr int kFiltHidX = 376, kFiltHidW = 132;
 constexpr int kPagingOnlyBtnX = 524, kPagingOnlyBtnW = 196;
 constexpr int kSortBtnX = 732, kSortBtnW = 228;
-constexpr int kChanRowY0 = kBodyY + 124, kChanRowH = 50, kChanRowsPerPage = 7;
+constexpr int kChanColHdrY = kBodyY + 123, kChanColHdrH = 19;
+constexpr int kChanRowY0 = kBodyY + 144, kChanRowH = 47, kChanRowsPerPage = 7;
 constexpr int kChanScanBtnX = 500, kChanScanBtnW = 126;
 constexpr int kChanBurstBtnX = 634, kChanBurstBtnW = 136;
 constexpr int kChanDwellBtnX = 778, kChanDwellBtnW = 128;
@@ -2340,6 +2341,7 @@ ChanKeys compute_chan_keys(const Snapshot& snapshot) {
   h = mix(h, (snapshot.scanning ? 1u : 0u) | (snapshot.burst_watch ? 2u : 0u) |
                  (static_cast<uint32_t>(snapshot.dwell_preset) << 4));
   h = mix(h, snapshot.burst_center_hz);
+  h = mix(h, snapshot.burst_ddc_hz);
   h = mix(h, snapshot.watchlist_count);
   h = mix_str(h, snapshot.scan_source, sizeof(snapshot.scan_source));
   h = mix_str(h, snapshot.save_status, sizeof(snapshot.save_status));
@@ -2390,9 +2392,15 @@ void draw_channels_bar(const Snapshot& snapshot) {
       snprintf(sub, sizeof(sub), "%s", snapshot.save_status);
       sub_col = (std::strncmp(snapshot.save_status, "Watchlist full", 14) == 0) ? kYellow : kGreen;
     } else if (snapshot.burst_watch && snapshot.burst_center_hz > 0) {
-      snprintf(sub, sizeof(sub), "BURST 960k @ %.4f MHz (p.%u/%u)",
-               snapshot.burst_center_hz / 1000000.0,
-               static_cast<unsigned>(g_channels_page + 1), static_cast<unsigned>(pages));
+      if (snapshot.burst_ddc_hz > 0) {
+        snprintf(sub, sizeof(sub), "BURST 2.3M @ %.3f -> DDC %.4f MHz",
+                 snapshot.burst_center_hz / 1000000.0,
+                 snapshot.burst_ddc_hz / 1000000.0);
+      } else {
+        snprintf(sub, sizeof(sub), "BURST 2.3M @ %.3f MHz (watching %u ch + blind)",
+                 snapshot.burst_center_hz / 1000000.0,
+                 static_cast<unsigned>(total));
+      }
       sub_col = kYellow;
     } else {
       snprintf(sub, sizeof(sub), "Watch %u/8 | Tap [*] star or tap row for details (p.%u/%u)",
@@ -2408,7 +2416,7 @@ void draw_channels_bar(const Snapshot& snapshot) {
 
     ink.fillRoundRect(kChanBurstBtnX, kSaveBtnY, kChanBurstBtnW, kSaveBtnH, 7, snapshot.burst_watch ? 0x4200 : 0x0928);
     ink.drawRoundRect(kChanBurstBtnX, kSaveBtnY, kChanBurstBtnW, kSaveBtnH, 7, snapshot.burst_watch ? kYellow : kCyan);
-    text("BURST 960k", kChanBurstBtnX + kChanBurstBtnW / 2, kSaveBtnY + kSaveBtnH / 2,
+    text("BURST 2.3M", kChanBurstBtnX + kChanBurstBtnW / 2, kSaveBtnY + kSaveBtnH / 2,
          snapshot.burst_watch ? kYellow : TFT_WHITE, 1);
 
     ink.fillRoundRect(kChanDwellBtnX, kSaveBtnY, kChanDwellBtnW, kSaveBtnH, 7, 0x0928);
@@ -2491,6 +2499,16 @@ void draw_channels_filter_bar(const Snapshot& snapshot) {
   });
 }
 
+void draw_channels_col_header() {
+  compose(kChanX, kChanColHdrY, kChanW, kChanColHdrH, kBg, [&] {
+    const int cy = kChanColHdrY + kChanColHdrH / 2;
+    text("FREQ", kChanX + 56, cy, kMuted, 1, middle_left);
+    text("NAME / LICENSEE", kChanX + 240, cy, kMuted, 1, middle_left);
+    text("STATUS", kChanX + 825, cy, kMuted, 1);
+    text("ACTIVITY", kChanX + kChanW - 16, cy, kMuted, 1, middle_right);
+  });
+}
+
 void draw_channels_row(const Snapshot& snapshot, int r, const size_t* visible, size_t total) {
   const int y = kChanRowY0 + r * kChanRowH;
   compose(kChanX, y, kChanW, kChanRowH - 4, kBg, [&] {
@@ -2499,7 +2517,7 @@ void draw_channels_row(const Snapshot& snapshot, int r, const size_t* visible, s
       ink.fillRect(kChanX, y, kChanW, kChanRowH - 4, kBg);
       if (total == 0 && r == 1) {
         const char* msg = (g_chan_filter == ChannelFilter::verified)
-                              ? "No verified channels yet - run SCAN ALL or BURST 960k"
+                              ? "No verified channels yet - run SCAN ALL or BURST 2.3M"
                           : (g_chan_filter == ChannelFilter::hidden)
                               ? "No hidden channels - tap any channel row to hide it"
                           : (g_chan_filter == ChannelFilter::active)
@@ -2510,8 +2528,9 @@ void draw_channels_row(const Snapshot& snapshot, int r, const size_t* visible, s
       return;
     }
     const ChannelRow& row = g_channel_store->rows[visible[vi]];
-    const uint32_t active_hz = snapshot.scanning ? snapshot.scan_frequency_hz
-                               : (snapshot.frequency_hz ? snapshot.frequency_hz : g_settings.frequency_hz);
+    const uint32_t active_hz = snapshot.burst_ddc_hz ? snapshot.burst_ddc_hz
+                               : (snapshot.scanning ? snapshot.scan_frequency_hz
+                                                    : (snapshot.frequency_hz ? snapshot.frequency_hz : g_settings.frequency_hz));
     const bool is_active = row.freq_hz == active_hz;
     const uint16_t fill = is_active ? 0x08a4 : kPanel;
     const uint16_t border = row.hidden ? kYellow : (is_active ? (snapshot.scanning ? kYellow : kCyan) : kBorder);
@@ -2520,8 +2539,8 @@ void draw_channels_row(const Snapshot& snapshot, int r, const size_t* visible, s
     const int cy = y + (kChanRowH - 4) / 2;
 
     // Watchlist toggle star box on left
-    ink.fillRoundRect(kChanX + 8, y + 6, 38, kChanRowH - 16, 6, row.in_watchlist ? 0x0320 : 0x18E3);
-    ink.drawRoundRect(kChanX + 8, y + 6, 38, kChanRowH - 16, 6, row.in_watchlist ? kGreen : kBorder);
+    ink.fillRoundRect(kChanX + 8, y + 5, 38, kChanRowH - 14, 6, row.in_watchlist ? 0x0320 : 0x18E3);
+    ink.drawRoundRect(kChanX + 8, y + 5, 38, kChanRowH - 14, 6, row.in_watchlist ? kGreen : kBorder);
     text(row.in_watchlist ? "*" : "+", kChanX + 27, cy, row.in_watchlist ? kYellow : TFT_LIGHTGREY, 2);
 
     char freq[24];
@@ -2536,47 +2555,59 @@ void draw_channels_row(const Snapshot& snapshot, int r, const size_t* visible, s
       const size_t dl = std::strlen(desc);
       if (dl + 4 < sizeof(desc)) std::strcat(desc, " [N]");
     }
-    preview(desc, kChanX + 240, cy, 362, (row.custom_label || row.callsign[0]) ? kCyan : TFT_LIGHTGREY);
-
-    const char* svc = row.service_code[0] ? row.service_code
-                    : (row.freq_hz >= 929000000u ? "900+" : "STD");
-    ink.fillRoundRect(kChanX + 612, y + 9, 68, 28, 6, 0x18E3);
-    ink.drawRoundRect(kChanX + 612, y + 9, 68, 28, 6, kBorder);
-    text(svc, kChanX + 646, cy, TFT_LIGHTGREY, 1);
+    preview(desc, kChanX + 240, cy, 480, (row.custom_label || row.callsign[0]) ? kCyan : TFT_LIGHTGREY);
 
     const uint8_t badge_val = effective_badge(row);
-    const uint16_t bcol = row.hidden ? kYellow : chan_badge_color(badge_val);
-    ink.fillRoundRect(kChanX + 692, y + 9, 128, 28, 14, kBg);
-    ink.drawRoundRect(kChanX + 692, y + 9, 128, 28, 14, bcol);
-    text(row.hidden ? "HIDDEN" : chan_badge_text(badge_val), kChanX + 756, cy, bcol, 1);
-
-    const char* proto_lbl = (row.protocol_mask == 3) ? "F+P"
+    const bool unscanned = (!row.hidden && badge_val == 0 && row.passes == 0 && row.valid == 0 && row.messages == 0);
+    const char* proto_sfx = (row.protocol_mask == 3) ? "F+P"
                           : (row.protocol_mask & 2)  ? "FLEX"
-                          : (row.protocol_mask & 1)  ? "POC" : "--";
-    const uint16_t pcol = (row.protocol_mask == 3) ? kYellow
-                        : (row.protocol_mask & 2)  ? kGreen
-                        : (row.protocol_mask & 1)  ? kCyan : kMuted;
-    text(proto_lbl, kChanX + 860, cy, pcol, 1);
+                          : (row.protocol_mask & 1)  ? "POC" : "";
+    char status_lbl[24];
+    uint16_t bcol = kMuted;
+    if (row.hidden) {
+      snprintf(status_lbl, sizeof(status_lbl), "HIDDEN");
+      bcol = kYellow;
+    } else if (unscanned) {
+      snprintf(status_lbl, sizeof(status_lbl), "UNSCANNED");
+      bcol = kBorder;
+    } else if (badge_val >= 2 && proto_sfx[0]) {
+      const char* base = (badge_val == 4) ? "MIXED" : (badge_val == 3) ? "ENCR" : "PLAIN";
+      snprintf(status_lbl, sizeof(status_lbl), "%s * %s", base, proto_sfx);
+      bcol = chan_badge_color(badge_val);
+    } else {
+      snprintf(status_lbl, sizeof(status_lbl), "%s", chan_badge_text(badge_val));
+      bcol = chan_badge_color(badge_val);
+    }
+    ink.fillRoundRect(kChanX + 736, y + 8, 178, 28, 14, kBg);
+    ink.drawRoundRect(kChanX + 736, y + 8, 178, 28, 14, bcol);
+    text(status_lbl, kChanX + 825, cy, unscanned ? kMuted : bcol, 1);
 
-    char counts[32];
-    if (row.plain_messages > 0 || row.encrypted_messages > 0) {
-      snprintf(counts, sizeof(counts), "P:%lu E:%lu",
+    char activity[32];
+    uint16_t acol = kMuted;
+    const uint32_t total_msgs = row.plain_messages + row.encrypted_messages;
+    if (row.plain_messages > 0 && row.encrypted_messages > 0) {
+      snprintf(activity, sizeof(activity), "%luP / %luE msgs",
                static_cast<unsigned long>(row.plain_messages),
                static_cast<unsigned long>(row.encrypted_messages));
+      acol = kYellow;
+    } else if (total_msgs > 0 || row.messages > 0) {
+      const uint32_t mcnt = total_msgs > 0 ? total_msgs : row.messages;
+      snprintf(activity, sizeof(activity), "%lu msgs", static_cast<unsigned long>(mcnt));
+      acol = (badge_val == 3) ? kPurple : kGreen;
+    } else if (row.valid > 0) {
+      snprintf(activity, sizeof(activity), "%lu valid", static_cast<unsigned long>(row.valid));
+      acol = kCyan;
+    } else if (row.peak_ratio_pct >= 30) {
+      snprintf(activity, sizeof(activity), "RF %u%%", static_cast<unsigned>(row.peak_ratio_pct));
+      acol = kCyan;
+    } else if (row.passes > 0) {
+      snprintf(activity, sizeof(activity), "Scanned");
+      acol = kMuted;
     } else {
-      snprintf(counts, sizeof(counts), "V:%lu M:%lu",
-               static_cast<unsigned long>(row.valid), static_cast<unsigned long>(row.messages));
+      snprintf(activity, sizeof(activity), "--");
+      acol = kMuted;
     }
-    text(counts, kChanX + 908, cy, (row.messages > 0 || row.plain_messages > 0) ? kGreen : TFT_LIGHTGREY, 1, middle_left);
-
-    char rf[24];
-    if (row.passes > 0) {
-      snprintf(rf, sizeof(rf), "%u%% RF (P%u)", static_cast<unsigned>(row.peak_ratio_pct),
-               static_cast<unsigned>(row.passes));
-    } else {
-      snprintf(rf, sizeof(rf), "untested");
-    }
-    text(rf, kChanX + kChanW - 16, cy, row.peak_ratio_pct >= 30 ? kCyan : kMuted, 1, middle_right);
+    text(activity, kChanX + kChanW - 16, cy, acol, 1, middle_right);
   });
 }
 
@@ -2676,6 +2707,7 @@ void draw_channels_view() {
   draw_channels_bar(snapshot);
   draw_channels_scope_bar(snapshot);
   draw_channels_filter_bar(snapshot);
+  draw_channels_col_header();
   for (int r = 0; r < kChanRowsPerPage; ++r) draw_channels_row(snapshot, r, visible, total);
   g_chan_keys = compute_chan_keys(snapshot);
 }
@@ -2740,7 +2772,7 @@ void draw_info_modal() {
       {
           "2. SCANNING, BURST WATCH & CHANNELS",
           "SCAN ALL sweeps the scope; Dwell cycles FAST 6s / PAT 30s / DEEP 5m / EXT 30m.",
-          "BURST 960k monitors up to 32 channels across 960 kHz FFT and jumps onto key-ups.",
+          "BURST 2.3M watches up to 64 ch across 2.304 MHz FFT + blind peaks via zero-retune DDC.",
           "CHANNELS filters: ALL, VERIFIED, ACTIVE, HIDDEN + FCC: PAGING ONLY / ALL + SORT.",
           "Tap any channel row for DETAILS: Tune, Watchlist, Rename, Notes, or Hide.",
           "Notes, custom labels, badges & hidden flags auto-save to /orcsdr/pocsag_channels.csv.",

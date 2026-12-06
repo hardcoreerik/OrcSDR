@@ -172,10 +172,14 @@ struct WidebandBlock {
 };
 
 size_t build_wideband_blocks(const uint32_t* channels_hz, size_t count,
-                             WidebandBlock* blocks_out, size_t max_blocks);
+                             WidebandBlock* blocks_out, size_t max_blocks,
+                             uint32_t max_span_hz = 1920000u);
+
+uint32_t snap_paging_channel_hz(uint32_t raw_hz);
 
 struct BurstHit {
   bool detected = false;
+  bool unlisted = false;
   size_t channel_index = 0;
   uint32_t freq_hz = 0;
   float snr_db = 0.0f;
@@ -185,7 +189,10 @@ BurstHit detect_wideband_burst(const float* power_bins, size_t n_bins,
                                uint32_t sample_rate_sps,
                                const WidebandBlock& block,
                                const uint32_t* channels_hz, size_t channel_count,
-                               float threshold_db = 9.0f);
+                               float threshold_db = 9.0f,
+                               bool allow_blind_discovery = false,
+                               const uint32_t* excluded_hz = nullptr,
+                               size_t excluded_count = 0);
 
 // Carrier-triggered fast-retune state machine:
 // probes each quiet channel for kFastProbeDwellMs (150 ms) and immediately promotes

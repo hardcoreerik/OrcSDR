@@ -294,6 +294,24 @@ size_t build_candidates(bool in_us, const rf_db::Match* db_matches, size_t db_co
     }
   }
 
+  if (in_us) {
+    struct NatPreset { uint32_t hz; const char* svc; const char* label; };
+    static constexpr NatPreset kNationwidePresets[] = {
+        {929612500u, "GS", "Spok / USA Mobility 929"},
+        {929662500u, "GS", "Spok / USA Mobility Nat"},
+        {929937500u, "GS", "Spok / AMS Nationwide"},
+        {931862500u, "CD", "Spok / Multi-Hospital"},
+        {931887500u, "CD", "Nationwide 931 FLEX"},
+        {931912500u, "CD", "Nationwide 931 FLEX"},
+        {931937500u, "CD", "AMS / Nationwide 931"},
+    };
+    for (const auto& p : kNationwidePresets) {
+      if (add_candidate(p.hz, CandidateSource::us_default, "", p.label, p.svc)) {
+        used_defaults = true;
+      }
+    }
+  }
+
   if (default_freqs && default_count > 0 && (in_us || n == 0)) {
     for (size_t i = 0; i < default_count && n < cap; ++i) {
       if (add_candidate(default_freqs[i], CandidateSource::us_default, "",
@@ -739,30 +757,31 @@ void merge_saved_channels(ChannelState* dst, size_t dst_count, const ChannelStat
 }
 
 size_t build_wideband_blocks(const uint32_t* channels_hz, size_t count,
-                             WidebandBlock* blocks_out, size_t max_blocks) {
+                             WidebandBlock* blocks_out, size_t max_blocks,
+                             uint32_t max_span_hz) {
   if (!channels_hz || count == 0 || !blocks_out || max_blocks == 0) return 0;
   size_t idx[256]{};
   const size_t n = std::min<size_t>(count, 256);
   for (size_t i = 0; i < n; ++i) idx[i] = i;
   std::sort(idx, idx + n, [&](size_t a, size_t b) { return channels_hz[a] < channels_hz[b]; });
 
-  constexpr uint32_t kMaxSpanHz = 720000u;  // stays cleanly inside central 83% of 960 kHz even with DC shift
+  const uint32_t span_cap = std::max<uint32_t>(200000u, max_span_hz);
   size_t nb = 0;
   size_t start = 0;
   while (start < n && nb < max_blocks) {
     const uint32_t min_hz = channels_hz[idx[start]];
     if (min_hz == 0) { ++start; continue; }
     size_t end = start + 1;
-    while (end < n && (channels_hz[idx[end]] - min_hz) <= kMaxSpanHz && (end - start) < 64) {
+    while (end < n && (channels_hz[idx[end]] - min_hz) <= span_cap && (end - start) < 64) {
       ++end;
     }
     const uint32_t max_hz = channels_hz[idx[end - 1]];
     uint32_t center_hz = min_hz + (max_hz - min_hz) / 2u;
-    // Shift center by 12.5 kHz if a channel sits within +/-6 kHz of DC.
+    // Shift center by 12.5 kHz if a channel sits within +/-15 kHz of DC.
     for (size_t k = start; k < end; ++k) {
       const uint32_t f = channels_hz[idx[k]];
       const uint32_t d = f > center_hz ? (f - center_hz) : (center_hz - f);
-      if (d < 6000u) {
+      if (d < 15000u) {
         center_hz += 12500u;
         break;
       }
@@ -776,11 +795,27 @@ size_t build_wideband_blocks(const uint32_t* channels_hz, size_t count,
   return nb;
 }
 
+uint32_t snap_paging_channel_hz(uint32_t raw_hz) {
+  if (raw_hz >= 928900000u && raw_hz <= 932100000u) {
+    const int64_t k = std::llround(static_cast<double>(static_cast<int64_t>(raw_hz) - 929012500ll) / 25000.0);
+    return static_cast<uint32_t>(929012500ll + k * 25000ll);
+  }
+  if (raw_hz >= 454000000u && raw_hz <= 463000000u) {
+    const int64_t k = std::llround(static_cast<double>(raw_hz) / 25000.0);
+    return static_cast<uint32_t>(k * 25000ll);
+  }
+  const int64_t k = std::llround(static_cast<double>(raw_hz) / 2500.0);
+  return static_cast<uint32_t>(k * 2500ll);
+}
+
 BurstHit detect_wideband_burst(const float* power_bins, size_t n_bins,
                                uint32_t sample_rate_sps,
                                const WidebandBlock& block,
                                const uint32_t* channels_hz, size_t channel_count,
-                               float threshold_db) {
+                               float threshold_db,
+                               bool allow_blind_discovery,
+                               const uint32_t* excluded_hz,
+                               size_t excluded_count) {
   BurstHit hit{};
   if (!power_bins || n_bins < 64 || sample_rate_sps < 200000u ||
       block.member_count == 0 || !channels_hz) {
@@ -801,12 +836,23 @@ BurstHit detect_wideband_burst(const float* power_bins, size_t n_bins,
 
   const double hz_per_bin = static_cast<double>(sample_rate_sps) / static_cast<double>(n_bins);
   const int half_w = std::max(1, static_cast<int>(8000.0 / hz_per_bin + 0.5));
+  auto is_excluded = [&](uint32_t hz) -> bool {
+    if (!excluded_hz || excluded_count == 0) return false;
+    for (size_t i = 0; i < excluded_count; ++i) {
+      const uint32_t d = excluded_hz[i] > hz ? (excluded_hz[i] - hz) : (hz - excluded_hz[i]);
+      if (d <= 10000u) return true;
+    }
+    return false;
+  };
 
   for (size_t m = 0; m < block.member_count; ++m) {
     const size_t ch_idx = block.member_indices[m];
     if (ch_idx >= channel_count) continue;
     const uint32_t f_hz = channels_hz[ch_idx];
+    if (is_excluded(f_hz)) continue;
     const int64_t offset_hz = static_cast<int64_t>(f_hz) - static_cast<int64_t>(block.center_hz);
+    const int64_t abs_off = offset_hz < 0 ? -offset_hz : offset_hz;
+    if (abs_off < 15000) continue;
     const int center_bin = static_cast<int>(n_bins / 2) + static_cast<int>(static_cast<double>(offset_hz) / hz_per_bin);
     if (center_bin - half_w < static_cast<int>(span_lo) ||
         center_bin + half_w >= static_cast<int>(span_hi)) {
@@ -819,9 +865,47 @@ BurstHit detect_wideband_burst(const float* power_bins, size_t n_bins,
     const float snr_db = 10.0f * log10f(std::max(peak_pw, 1e-12f) / noise_floor);
     if (snr_db >= threshold_db && (!hit.detected || snr_db > hit.snr_db)) {
       hit.detected = true;
+      hit.unlisted = false;
       hit.channel_index = ch_idx;
       hit.freq_hz = f_hz;
       hit.snr_db = snr_db;
+    }
+  }
+
+  if (allow_blind_discovery) {
+    const int dc_guard_bins = std::max(2, static_cast<int>(18000.0 / hz_per_bin + 0.5));
+    const int dc_bin = static_cast<int>(n_bins / 2);
+    float best_blind_snr = 0.0f;
+    uint32_t best_blind_hz = 0;
+    const float blind_thresh = threshold_db + 2.0f;
+    for (size_t b = span_lo; b < span_hi; ++b) {
+      if (std::abs(static_cast<int>(b) - dc_bin) <= dc_guard_bins) continue;
+      const float snr_db = 10.0f * log10f(std::max(power_bins[b], 1e-12f) / noise_floor);
+      if (snr_db < blind_thresh) continue;
+      const int64_t off_hz = static_cast<int64_t>(std::llround(
+          (static_cast<double>(b) - static_cast<double>(dc_bin)) * hz_per_bin));
+      const int64_t cand_signed = static_cast<int64_t>(block.center_hz) + off_hz;
+      if (cand_signed <= 1000000) continue;
+      const uint32_t snapped_hz = snap_paging_channel_hz(static_cast<uint32_t>(cand_signed));
+      if (is_excluded(snapped_hz)) continue;
+      bool in_listed = false;
+      for (size_t i = 0; i < channel_count; ++i) {
+        const uint32_t d = channels_hz[i] > snapped_hz ? (channels_hz[i] - snapped_hz)
+                                                       : (snapped_hz - channels_hz[i]);
+        if (d <= 10000u) { in_listed = true; break; }
+      }
+      if (in_listed) continue;
+      if (snr_db > best_blind_snr) {
+        best_blind_snr = snr_db;
+        best_blind_hz = snapped_hz;
+      }
+    }
+    if (best_blind_hz != 0 && (!hit.detected || best_blind_snr >= hit.snr_db + 3.0f)) {
+      hit.detected = true;
+      hit.unlisted = true;
+      hit.channel_index = SIZE_MAX;
+      hit.freq_hz = best_blind_hz;
+      hit.snr_db = best_blind_snr;
     }
   }
   return hit;

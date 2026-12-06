@@ -104,6 +104,7 @@ struct Snapshot {
   uint8_t dwell_preset = 0;
   bool burst_watch = false;
   uint32_t burst_center_hz = 0;
+  uint32_t burst_ddc_hz = 0;
   uint32_t channels_revision = 0;
   uint32_t watchlist_revision = 0;
   uint32_t capcodes_revision = 0;

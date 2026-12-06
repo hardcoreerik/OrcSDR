@@ -98,7 +98,7 @@ int main(int argc, char** argv) {
   char summary[36]{};
   const size_t n_us = build_candidates(true, db_matches, 2, 41039u, cfg_freqs, 2, defaults, 3,
                                        TunerRange{}, cands, 32, summary, sizeof(summary));
-  CHECK(n_us == 5);  // 931.1375 (DB), 158.7000 (DB), 152.8400 (cfg), 152.0075 (def), 931.9375 (def)
+  CHECK(n_us == 11);  // 2 DB + 1 cfg + 7 nationwide 929/931 + 152.0075 (931.9375 deduped)
   CHECK(cands[0].freq_hz == 931137500u && cands[0].source == CandidateSource::db_local);
   CHECK(std::strcmp(cands[0].callsign, "KNKP219") == 0);
   CHECK(cands[1].freq_hz == 158700000u && cands[1].source == CandidateSource::db_nearby);
@@ -297,7 +297,7 @@ int main(int argc, char** argv) {
     uint32_t band931[40]{};
     for (uint32_t i = 0; i < 40; ++i) band931[i] = 931012500u + i * 25000u;
     WidebandBlock blocks[4]{};
-    const size_t nb = build_wideband_blocks(band931, 40, blocks, 4);
+    const size_t nb = build_wideband_blocks(band931, 40, blocks, 4, 720000u);
     CHECK(nb == 2);
     CHECK(blocks[0].member_count + blocks[1].member_count == 40);
 
@@ -358,19 +358,19 @@ int main(int argc, char** argv) {
     CHECK(is_strict_paging_match(matches[2]));
     CHECK(is_non_paging_service(matches[3].service_code));
 
-    Candidate cands[8]{};
+    Candidate cands[16]{};
     char sum[40]{};
     const size_t n_strict = build_scope_candidates(
         DiscoverScope::local_db, true, matches, 4, 41039, nullptr, 0, nullptr, 0,
-        nullptr, 0, orcsdr::rf_db::TunerRange{}, cands, 8, sum, sizeof(sum), true);
-    CHECK(n_strict == 2);
+        nullptr, 0, orcsdr::rf_db::TunerRange{}, cands, 16, sum, sizeof(sum), true);
+    CHECK(n_strict == 9);  // 2 strict DB + 7 US nationwide 929/931 presets
     CHECK(cands[0].freq_hz == 152007500u && std::strcmp(cands[0].service_code, "PW") == 0);
     CHECK(cands[1].freq_hz == 931137500u);
 
     const size_t n_all = build_scope_candidates(
         DiscoverScope::local_db, true, matches, 4, 41039, nullptr, 0, nullptr, 0,
-        nullptr, 0, orcsdr::rf_db::TunerRange{}, cands, 8, sum, sizeof(sum), false);
-    CHECK(n_all == 3);  // CG is always excluded
+        nullptr, 0, orcsdr::rf_db::TunerRange{}, cands, 16, sum, sizeof(sum), false);
+    CHECK(n_all == 10);  // CG is always excluded (3 DB + 7 US nationwide presets)
 
     ChannelState st[2]{};
     st[0].freq_hz = 454375000u;
@@ -396,6 +396,42 @@ int main(int argc, char** argv) {
     ChannelState v1p[2]{};
     CHECK(parse_channels_csv(v1, std::strlen(v1), v1p, 2) == 1);
     CHECK(!v1p[0].hidden && v1p[0].notes[0] == '\0' && std::strcmp(v1p[0].label, "Legacy Hospital") == 0);
+  }
+
+  // 19. Wideband 2.304 MHz single-block 929 MHz packing + snap + blind out-of-DB peak discovery
+  {
+    uint32_t band929[40]{};
+    for (uint32_t i = 0; i < 40; ++i) band929[i] = 929012500u + i * 25000u;
+    WidebandBlock blocks[4]{};
+    const size_t nb = build_wideband_blocks(band929, 40, blocks, 4, 1920000u);
+    CHECK(nb == 1);
+    CHECK(blocks[0].member_count == 40);
+
+    CHECK(snap_paging_channel_hz(929614000u) == 929612500u);
+    CHECK(snap_paging_channel_hz(454372000u) == 454375000u);
+
+    // Build a subset list missing 929.8125 MHz, inject a +20 dB peak at 929.8125 and DC spike at center
+    uint32_t listed[2] = {band929[0], band929[1]};
+    WidebandBlock b2{};
+    b2.center_hz = 929500000u;
+    b2.member_indices[0] = 0;
+    b2.member_indices[1] = 1;
+    b2.member_count = 2;
+
+    float power[2048]{};
+    for (size_t i = 0; i < 2048; ++i) power[i] = 1.0f;
+    power[1024] = 500.0f;  // DC spike must be ignored
+    const double hz_per_bin = 2304000.0 / 2048.0;
+    const size_t blind_bin = static_cast<size_t>(1024 + static_cast<int>((929812500.0 - 929500000.0) / hz_per_bin));
+    power[blind_bin] = 120.0f;
+
+    auto bh = detect_wideband_burst(power, 2048, 2304000u, b2, listed, 2, 9.0f, true);
+    CHECK(bh.detected && bh.unlisted && bh.freq_hz == 929812500u);
+
+    // When excluded (e.g. cooldown / hidden), must NOT fire
+    const uint32_t excl[1] = {929812500u};
+    auto bh2 = detect_wideband_burst(power, 2048, 2304000u, b2, listed, 2, 9.0f, true, excl, 1);
+    CHECK(!bh2.detected);
   }
 
   std::printf("POCSAG_VERIFIER_TESTS PASS\n");

@@ -150,7 +150,7 @@ int main() {
       // The value each tab has to bring up to date: a page's text, channel count, capcode hit count, or codeword total.
       char value[24];
       if (tab == 0 || tab == 1) std::snprintf(value, sizeof(value), "PAGE %u", static_cast<unsigned>(n));
-      else if (tab == 2) std::snprintf(value, sizeof(value), "V:1 M:%u", static_cast<unsigned>(n));
+      else if (tab == 2) std::snprintf(value, sizeof(value), "%u msgs", static_cast<unsigned>(n));
       else std::snprintf(value, sizeof(value), "%u", static_cast<unsigned>(tab == 4 ? 10 * n : n));
       CHECK(content_shows(value));
       for (const auto& c : host::direct) {
@@ -412,7 +412,7 @@ int main() {
     CHECK(host::full_clears == 0);
     CHECK(host::direct.empty());
     CHECK(host::pushes > 0);
-    CHECK(content_shows("V:5 M:2"));
+    CHECK(content_shows("2 msgs"));
 
     // CHANNELS action bar: SCAN ALL (500..626), BURST 960k (634..770), Dwell (778..906), SAVE SD (914..1030)
     CHECK(handle_touch(550, 180) == Action::scan_requested);
@@ -426,12 +426,12 @@ int main() {
     CHECK(handle_touch(752, 221) == Action::scope_changed);
     CHECK(selected_scope() == 4);
 
-    // Star toggle [*] on row 0 (x = 40, y = 282 + 13 = 295)
-    CHECK(handle_touch(40, 295) == Action::watchlist_toggled);
+    // Star toggle [*] on row 0 (x = 40, y = 302 + 13 = 315)
+    CHECK(handle_touch(40, 315) == Action::watchlist_toggled);
     CHECK(toggled_watchlist_hz() == 931137500u);
 
-    // Tap row 0 body (x = 200, y = 295) -> Channel Detail Popup -> RENAME (826, 438) -> text_editor -> channel_renamed
-    CHECK(handle_touch(200, 295) == Action::none);
+    // Tap row 0 body (x = 200, y = 315) -> Channel Detail Popup -> RENAME (826, 438) -> text_editor -> channel_renamed
+    CHECK(handle_touch(200, 315) == Action::none);
     CHECK(channel_detail_popup_hz() == 931137500u);
     CHECK(handle_touch(826, 438) == Action::none);
     CHECK(orcsdr::text_editor::g_stub_active);
@@ -628,6 +628,9 @@ int main() {
     set_view(View::channels);
     CHECK(content_shows("931.8625 MHz"));
     CHECK(content_shows("152.0075 MHz"));
+    CHECK(content_shows("PLAIN * FLEX"));
+    CHECK(content_shows("4 msgs"));
+    CHECK(content_shows("BURST 2.3M"));
     CHECK(content_shows("VERIFIED (1)"));
     CHECK(content_shows("HIDDEN (1)"));
     CHECK(content_shows("FCC: PAGING ONLY"));
@@ -651,9 +654,9 @@ int main() {
     CHECK(handle_touch(800, 260) == Action::none);
     CHECK(content_shows("SORT: FREQ"));
 
-    // Tap first channel row (x=300, y=300) -> opens Channel Detail Popup via compose (0 direct draws)
+    // Tap first channel row (x=300, y=315) -> opens Channel Detail Popup via compose (0 direct draws)
     host::reset();
-    CHECK(handle_touch(300, 300) == Action::none);
+    CHECK(handle_touch(300, 315) == Action::none);
     CHECK(content_shows("CHANNEL DETAILS"));
     CHECK(channel_detail_popup_hz() != 0);
 

@@ -172,6 +172,13 @@ uint8_t numeric_char_to_nibble(char c) {
 
 Decoder::Decoder() {
   design_channel_filter();
+  for (size_t i = 0; i < 1024; ++i) {
+    ddc_sin_lut_[i] = static_cast<int16_t>(std::llround(
+        std::sin(2.0 * kPi * static_cast<double>(i) / 1024.0) * 16383.0));
+  }
+  for (int i = 0; i < 256; ++i) {
+    ddc_u8_lut_[i] = static_cast<int16_t>(2 * i - 255);
+  }
   reset();
 }
 
@@ -256,6 +263,7 @@ void Decoder::reset() {
   wide_blocked_ = false;
   mark_mean_ = 0.5f;
   space_mean_ = -0.5f;
+  reset_ddc();
 
   struct Spec {
     uint16_t sps;
@@ -894,6 +902,124 @@ void Decoder::process_dual_discriminator_impl(float wide, float narrow_pocsag, f
   ++codeword_index_in_batch_;
 }
 
+void Decoder::reset_ddc() {
+  ddc_phase_ = 0;
+  ddc_last_offset_hz_ = 0;
+  ddc_last_rate_sps_ = 0;
+  ddc_cic_i1_ = ddc_cic_i2_ = 0;
+  ddc_cic_q1_ = ddc_cic_q2_ = 0;
+  ddc_cic_d1_i_ = ddc_cic_d2_i_ = 0;
+  ddc_cic_d1_q_ = ddc_cic_d2_q_ = 0;
+  ddc_cic_phase_ = 0;
+}
+
+void Decoder::process_iq_192k(float s2_i, float s2_q, MessageCallback callback, void* context) {
+  // Channel filter history at 192 kS/s (doubled buffer: no wrap in the dot product).
+  fir_hist_i_[fir_pos_] = fir_hist_i_[fir_pos_ + kFirTaps] = s2_i;
+  fir_hist_q_[fir_pos_] = fir_hist_q_[fir_pos_ + kFirTaps] = s2_q;
+  const size_t newest = fir_pos_;
+  fir_pos_ = fir_pos_ + 1 == kFirTaps ? 0 : fir_pos_ + 1;
+  if (!discriminator_primed_) {
+    discriminator_prev_i_ = s2_i;
+    discriminator_prev_q_ = s2_q;
+    discriminator_primed_ = true;
+    return;
+  }
+  const float cross = discriminator_prev_i_ * s2_q - discriminator_prev_q_ * s2_i;
+  const float dot = discriminator_prev_i_ * s2_i + discriminator_prev_q_ * s2_q;
+  discriminator_prev_i_ = s2_i;
+  discriminator_prev_q_ = s2_q;
+  // Discriminate at 192 kS/s before the final decimation: a displaced
+  // FSK tone near +/-19.2 kHz must not wrap at the old 38.4 kS/s rate.
+  cic_stage2_.integrator_i += atan2f(cross, dot) * (5.0f / kPi);
+  if (++cic_stage2_.phase < 5) return;
+  cic_stage2_.phase = 0;
+  const float sample = cic_stage2_.integrator_i * 0.2f;
+  cic_stage2_.integrator_i = 0.0f;
+  const float centre_rate = stats_.lock == LockState::locked ? 0.0001f : 0.001f;
+  discriminator_center_ += centre_rate * (sample - discriminator_center_);
+  stats_.frequency_offset_hz = discriminator_center_ * (kInternalSampleRateHz * 0.5f);
+  // The channel-filtered path: one FIR output per 38.4 kS/s instant, then the
+  // discriminator on consecutive outputs (a tone within +/-19.2 kHz cannot wrap).
+  float filtered_i = 0.0f, filtered_q = 0.0f;
+  for (size_t k = 0; k < kFirTaps; ++k) {
+    filtered_i += fir_taps_[k] * fir_hist_i_[newest + kFirTaps - k];
+    filtered_q += fir_taps_[k] * fir_hist_q_[newest + kFirTaps - k];
+  }
+  float narrow = 0.0f;
+  if (narrow_primed_) {
+    const float ncross = narrow_prev_i_ * filtered_q - narrow_prev_q_ * filtered_i;
+    const float ndot = narrow_prev_i_ * filtered_i + narrow_prev_q_ * filtered_q;
+    narrow = atan2f(ncross, ndot) * (1.0f / kPi);
+  }
+  narrow_prev_i_ = filtered_i;
+  narrow_prev_q_ = filtered_q;
+  narrow_primed_ = true;
+  if (!flex_.locked()) {
+    narrow_center_ += centre_rate * (narrow - narrow_center_);
+  }
+  {
+    constexpr float kAlpha = 1.0f / 2048.0f;   // about 53 ms
+    power_total_ += kAlpha * (s2_i * s2_i + s2_q * s2_q - power_total_);
+    power_in_channel_ += kAlpha * (filtered_i * filtered_i + filtered_q * filtered_q - power_in_channel_);
+    if (power_samples_ < 100000u) ++power_samples_;
+    if (power_total_ > 2e-5f) stats_.in_channel_ratio = power_in_channel_ / power_total_;
+    // Noise alone gives about 0.11 and a signal on the channel more; below 0.08
+    // a stronger signal outside the channel is dominating the wide path.
+    wide_blocked_ = power_samples_ > 4096u && power_total_ > 2e-5f &&
+                    power_in_channel_ < 0.08f * power_total_;
+  }
+  process_dual_discriminator_impl(sample - discriminator_center_, narrow - narrow_center_, narrow,
+                                  callback, context);
+}
+
+void Decoder::process_cu8_ddc(const uint8_t* iq, size_t bytes, uint32_t sample_rate_sps,
+                              int32_t offset_hz, MessageCallback callback, void* context) {
+  if (!iq || bytes < 2) return;
+  if (sample_rate_sps == kInputSampleRateHz && offset_hz == 0) {
+    process_cu8(iq, bytes, callback, context);
+    return;
+  }
+  if (sample_rate_sps == 0 || (sample_rate_sps % 192000u) != 0) return;
+  const uint32_t ratio = sample_rate_sps / 192000u;
+  if (ratio < 5u || ratio > 16u) return;
+  if (offset_hz != ddc_last_offset_hz_ || sample_rate_sps != ddc_last_rate_sps_) {
+    reset_ddc();
+    ddc_last_offset_hz_ = offset_hz;
+    ddc_last_rate_sps_ = sample_rate_sps;
+  }
+  const uint32_t step = static_cast<uint32_t>(static_cast<int64_t>(std::llround(
+      static_cast<double>(-offset_hz) * 4294967296.0 / static_cast<double>(sample_rate_sps))));
+  const float scale = 1.0f / (static_cast<float>(ratio * ratio) * 16384.0f);
+  bytes &= ~static_cast<size_t>(1);
+  for (size_t i = 0; i < bytes; i += 2) {
+    const int32_t xi = ddc_u8_lut_[iq[i]];
+    const int32_t xq = ddc_u8_lut_[iq[i + 1]];
+    const uint32_t idx = (ddc_phase_ >> 22) & 1023u;
+    ddc_phase_ += step;
+    const int32_t sn = ddc_sin_lut_[idx];
+    const int32_t cs = ddc_sin_lut_[(idx + 256u) & 1023u];
+    const int32_t mi = (xi * cs - xq * sn) >> 8;
+    const int32_t mq = (xi * sn + xq * cs) >> 8;
+    ddc_cic_i1_ += static_cast<uint32_t>(mi);
+    ddc_cic_i2_ += ddc_cic_i1_;
+    ddc_cic_q1_ += static_cast<uint32_t>(mq);
+    ddc_cic_q2_ += ddc_cic_q1_;
+    if (++ddc_cic_phase_ < ratio) continue;
+    ddc_cic_phase_ = 0;
+    const uint32_t c1i = ddc_cic_i2_ - ddc_cic_d1_i_;
+    ddc_cic_d1_i_ = ddc_cic_i2_;
+    const int32_t c2i = static_cast<int32_t>(c1i - ddc_cic_d2_i_);
+    ddc_cic_d2_i_ = c1i;
+    const uint32_t c1q = ddc_cic_q2_ - ddc_cic_d1_q_;
+    ddc_cic_d1_q_ = ddc_cic_q2_;
+    const int32_t c2q = static_cast<int32_t>(c1q - ddc_cic_d2_q_);
+    ddc_cic_d2_q_ = c1q;
+    process_iq_192k(static_cast<float>(c2i) * scale, static_cast<float>(c2q) * scale,
+                    callback, context);
+  }
+}
+
 void Decoder::process_cu8(const uint8_t* iq, size_t bytes, MessageCallback callback,
                           void* context) {
   if (!iq) return;
@@ -922,69 +1048,7 @@ void Decoder::process_cu8(const uint8_t* iq, size_t bytes, MessageCallback callb
     const float s2_q = cic_stage1_.integrator_q * 0.2f;
     cic_stage1_.integrator_i = 0.0f;
     cic_stage1_.integrator_q = 0.0f;
-    // Channel filter history at 192 kS/s (doubled buffer: no wrap in the dot product).
-    fir_hist_i_[fir_pos_] = fir_hist_i_[fir_pos_ + kFirTaps] = s2_i;
-    fir_hist_q_[fir_pos_] = fir_hist_q_[fir_pos_ + kFirTaps] = s2_q;
-    const size_t newest = fir_pos_;
-    fir_pos_ = fir_pos_ + 1 == kFirTaps ? 0 : fir_pos_ + 1;
-    if (!discriminator_primed_) {
-      discriminator_prev_i_ = s2_i;
-      discriminator_prev_q_ = s2_q;
-      discriminator_primed_ = true;
-      continue;
-    }
-    const float cross = discriminator_prev_i_ * s2_q - discriminator_prev_q_ * s2_i;
-    const float dot = discriminator_prev_i_ * s2_i + discriminator_prev_q_ * s2_q;
-    discriminator_prev_i_ = s2_i;
-    discriminator_prev_q_ = s2_q;
-    // Discriminate at 192 kS/s before the final decimation: a displaced
-    // FSK tone near +/-19.2 kHz must not wrap at the old 38.4 kS/s rate.
-    cic_stage2_.integrator_i += atan2f(cross, dot) * (5.0f / kPi);
-    if (++cic_stage2_.phase < 5) continue;
-    cic_stage2_.phase = 0;
-    const float sample = cic_stage2_.integrator_i * 0.2f;
-    cic_stage2_.integrator_i = 0.0f;
-    // Carrier error is DC after FM discrimination. Without centering, an
-    // offset greater than the deviation puts both FSK tones on one side of
-    // zero and the slicer cannot see any preamble transitions. Track slowly
-    // compared with 512 baud so message runs are not mistaken for tuning.
-    // Once locked, a run of identical bits (the zero padding that ends most alpha pages is 13 bits at 512 bit/s, 25 ms)
-    // must not drag the centre: at the acquisition rate it moved the slicer threshold across the tone and cost the word.
-    const float centre_rate = stats_.lock == LockState::locked ? 0.0001f : 0.001f;
-    discriminator_center_ += centre_rate * (sample - discriminator_center_);
-    stats_.frequency_offset_hz = discriminator_center_ * (kInternalSampleRateHz * 0.5f);
-    // The channel-filtered path: one FIR output per 38.4 kS/s instant, then the
-    // discriminator on consecutive outputs (a tone within +/-19.2 kHz cannot wrap).
-    float filtered_i = 0.0f, filtered_q = 0.0f;
-    for (size_t k = 0; k < kFirTaps; ++k) {
-      filtered_i += fir_taps_[k] * fir_hist_i_[newest + kFirTaps - k];
-      filtered_q += fir_taps_[k] * fir_hist_q_[newest + kFirTaps - k];
-    }
-    float narrow = 0.0f;
-    if (narrow_primed_) {
-      const float ncross = narrow_prev_i_ * filtered_q - narrow_prev_q_ * filtered_i;
-      const float ndot = narrow_prev_i_ * filtered_i + narrow_prev_q_ * filtered_q;
-      narrow = atan2f(ncross, ndot) * (1.0f / kPi);
-    }
-    narrow_prev_i_ = filtered_i;
-    narrow_prev_q_ = filtered_q;
-    narrow_primed_ = true;
-    if (!flex_.locked()) {
-      narrow_center_ += centre_rate * (narrow - narrow_center_);
-    }
-    {
-      constexpr float kAlpha = 1.0f / 2048.0f;   // about 53 ms
-      power_total_ += kAlpha * (s2_i * s2_i + s2_q * s2_q - power_total_);
-      power_in_channel_ += kAlpha * (filtered_i * filtered_i + filtered_q * filtered_q - power_in_channel_);
-      if (power_samples_ < 100000u) ++power_samples_;
-      if (power_total_ > 2e-5f) stats_.in_channel_ratio = power_in_channel_ / power_total_;
-      // Noise alone gives about 0.11 and a signal on the channel more; below 0.08
-      // a stronger signal outside the channel is dominating the wide path.
-      wide_blocked_ = power_samples_ > 4096u && power_total_ > 2e-5f &&
-                      power_in_channel_ < 0.08f * power_total_;
-    }
-    process_dual_discriminator_impl(sample - discriminator_center_, narrow - narrow_center_, narrow,
-                                    callback, context);
+    process_iq_192k(s2_i, s2_q, callback, context);
   }
 }
 

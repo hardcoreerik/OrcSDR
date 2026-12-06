@@ -17,6 +17,8 @@ namespace orcsdr::pocsag {
 // 960000 / kInternalSampleRateHz == 25, an exact two-stage (5x5)
 // decimation ratio with no fractional residue.
 constexpr uint32_t kInputSampleRateHz = 960000;
+// Wideband burst watch rate: exact RTL2832U ratio (28.8 MHz / 12.5) and exact 12:1 decimation to 192 kS/s.
+constexpr uint32_t kWidebandSampleRateHz = 2304000;
 // Post-decimation discriminator rate. Chosen so all three standard POCSAG
 // baud rates land on an exact integer samples-per-symbol count:
 // 38400/512=75, 38400/1200=32, 38400/2400=16.
@@ -185,6 +187,11 @@ class Decoder {
   // before symbol timing and framing.
   void process_cu8(const uint8_t* iq, size_t bytes, MessageCallback callback,
                     void* context);
+  // Zero-retune wideband DDC entry point: shifts `offset_hz` from `sample_rate_sps`
+  // (e.g. 2.304 MS/s -> 12:1 integer CIC) down to 192 kS/s baseband and feeds the same demodulator.
+  void process_cu8_ddc(const uint8_t* iq, size_t bytes, uint32_t sample_rate_sps,
+                       int32_t offset_hz, MessageCallback callback, void* context);
+  void reset_ddc();
 
   // Test/replay seam: one already-demodulated discriminator sample at
   // kInternalSampleRateHz, bypassing the IQ front end. Used by host tests
@@ -235,6 +242,7 @@ class Decoder {
   // true and sets *winner if one achieves sync-word correlation this call.
   void process_dual_discriminator_impl(float wide, float narrow_pocsag, float narrow_flex,
                                        MessageCallback callback, void* context);
+  void process_iq_192k(float s2_i, float s2_q, MessageCallback callback, void* context);
   bool search_channels(float wide, float narrow, size_t* winner);
   // Feeds one discriminator sample to the active (locked) channel's bit
   // slicer; returns true and sets *bit when a new symbol decision lands.
@@ -362,6 +370,22 @@ class Decoder {
   // once a channel is locked.
   float mark_mean_ = 0.5f;
   float space_mean_ = -0.5f;
+
+  // Zero-retune digital downconverter (allocated inside PSRAM Decoder instance).
+  int16_t ddc_sin_lut_[1024]{};
+  int16_t ddc_u8_lut_[256]{};
+  uint32_t ddc_phase_ = 0;
+  int32_t ddc_last_offset_hz_ = 0;
+  uint32_t ddc_last_rate_sps_ = 0;
+  uint32_t ddc_cic_i1_ = 0;
+  uint32_t ddc_cic_i2_ = 0;
+  uint32_t ddc_cic_q1_ = 0;
+  uint32_t ddc_cic_q2_ = 0;
+  uint32_t ddc_cic_d1_i_ = 0;
+  uint32_t ddc_cic_d2_i_ = 0;
+  uint32_t ddc_cic_d1_q_ = 0;
+  uint32_t ddc_cic_d2_q_ = 0;
+  uint32_t ddc_cic_phase_ = 0;
 
   orcsdr::flex::FlexDecoder flex_{};
 };
