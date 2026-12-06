@@ -5,8 +5,10 @@
 #include "flex_decoder_core.hpp"
 #include "pager_app_layer.hpp"
 #include "pocsag_decoder_core.hpp"
+#include "pocsag_keys.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -169,6 +171,7 @@ int main(int argc, char** argv) {
   std::vector<uint8_t> buf(65536);
   uint64_t total_iq_samples = 0;
   uint64_t total_38k_samples = 0;
+  uint64_t decode_ns = 0;
   size_t nread = 0;
   while ((nread = std::fread(buf.data(), 1, buf.size(), f)) > 0) {
     const size_t pairs = nread / 2u;
@@ -202,7 +205,11 @@ int main(int argc, char** argv) {
 
       while (resamp_phase < 1.0) {
         const float interp = prev_disc_filt + static_cast<float>(resamp_phase) * (df - prev_disc_filt);
+        const auto t0 = std::chrono::steady_clock::now();
         flex.process_sample(interp, &stats, on_replay_msg, &rs);
+        const auto t1 = std::chrono::steady_clock::now();
+        decode_ns += static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
         ++total_38k_samples;
         resamp_phase += step;
       }
@@ -225,6 +232,13 @@ int main(int argc, char** argv) {
   std::printf("  \"iq_samples\": %llu,\n", static_cast<unsigned long long>(total_iq_samples));
   std::printf("  \"duration_s\": %.3f,\n", total_iq_samples / in_rate);
   std::printf("  \"samples_38400\": %llu,\n", static_cast<unsigned long long>(total_38k_samples));
+  std::printf("  \"decode_total_ms\": %.3f,\n", static_cast<double>(decode_ns) / 1e6);
+  std::printf("  \"per_38k_sample_ns\": %.1f,\n",
+              total_38k_samples ? (static_cast<double>(decode_ns) / static_cast<double>(total_38k_samples)) : 0.0);
+  std::printf("  \"sizeof_flex_decoder\": %zu,\n", sizeof(orcsdr::flex::FlexDecoder));
+  std::printf("  \"sizeof_pocsag_message\": %zu,\n", sizeof(orcsdr::pocsag::Message));
+  std::printf("  \"sizeof_app_result\": %zu,\n", sizeof(orcsdr::pager_app::AppResult));
+  std::printf("  \"sizeof_key_ring\": %zu,\n", sizeof(orcsdr::pocsag_keys::KeyRing));
   std::printf("  \"batches_synced\": %u,\n", stats.batches_synced);
   std::printf("  \"detected_baud\": %u,\n", stats.detected_baud);
   std::printf("  \"inverted\": %s,\n", stats.inverted ? "true" : "false");

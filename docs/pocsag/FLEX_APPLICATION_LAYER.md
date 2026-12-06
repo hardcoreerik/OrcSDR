@@ -17,11 +17,11 @@
 | 5. BCH/error correction | `ui/flex_decoder_core.cpp` (`correct_codeword_soft`) | Complete (Chase-2 up to 3 bits) | Unchanged |
 | 6. Address/vector ID | `ui/flex_decoder_core.cpp` (`decode_phase`) | `vtype=0` (`SECURE`) skipped | `vtype=0` parsed & tagged `VectorType::flex_secure` |
 | 7. Page extraction | `ui/flex_decoder_core.cpp` | Complete | Unchanged |
-| 8. Fragment reconstruction | `ui/flex_decoder_core.cpp` (`FragSlot`) | Spliced `" ... "` on gap; no dedup | FNV-1a dedup, adjacent OOO reorder, `frag_gap` flag without text corruption |
+| 8. Fragment reconstruction | `ui/flex_decoder_core.cpp` (`FragSlot`) | Spliced `" ... "` on gap; no dedup | Exact-byte `memcmp` dedup (`vtype=5` & `vtype=6`), wraparound-safe reorder, `frag_gap` & `truncated` flags without text corruption |
 | 9. FLEX message classification | `ui/flex_decoder_core.cpp` | Mixed vector type & heuristic `encrypted` | Separated `VectorType` from application-layer classification |
-| 10. Application-layer interpretation | `core/pager_app_layer.hpp/.cpp` | **Missing** (only `looks_encrypted_armored()` heuristic) | Registered decoder pipeline (`armor64_0x30_lsb`, `hex`, `text_ascii7`, `unknown_opaque`) |
-| 11. Security identification | `core/pager_app_layer.hpp/.cpp`, `ui/pocsag_keys.hpp` | Unpacked opaque strings labeled `ENCRYPTED`; silent MSB fallback in `KeyRing` | Distinct `SecurityClass` states; explicit `try_decrypt_transport()` without silent MSB fallback |
-| 12. User-facing presentation | `ui/pocsag_dashboard.cpp`, `ui/main.cpp`, `ui/serial_pocsag.cpp` | Showed `ENCRYPTED` / `Sender-encrypted (RF clean)` | Shows `OPAQUE A64` / `SECURE VEC` / `TEXT`, transport, decoded byte length, `16B` alignment, and `RTL_POCSAG_APPSTATS` |
+| 10. Application-layer interpretation | `core/pager_app_layer.hpp/.cpp` | **Missing** (only `looks_encrypted_armored()` heuristic) | Registered decoder pipeline (`armor64_0x30_lsb`, `hex`, `text_ascii7`, `encoded_text`, `unknown_opaque`) |
+| 11. Security identification | `core/pager_app_layer.hpp/.cpp`, `ui/pocsag_keys.hpp` | Unpacked opaque strings labeled `ENCRYPTED`; printable-only plausibility accepted as decrypt success | Distinct `SecurityClass` states; 7-stage `DecryptResult`/`DecryptStatus` with explicit `PaddingMode`, binary plaintext support, and `authenticated = false` for legacy modes |
+| 12. User-facing presentation | `ui/pocsag_dashboard.cpp`, `ui/main.cpp`, `ui/serial_pocsag.cpp` | Showed `ENCRYPTED` / `Sender-encrypted (RF clean)` | Shows `OPAQUE A64` / `CAND A64` / `APP DATA` / `CAND DEC` / `APP VALID` / `AUTH DEC` / `DEC FAIL` / `SECURE VEC` / `TEXT`, `RTL_POCSAG_APPSTATS`, `RTL_POCSAG_PAGE_FILTER`, `RTL_POCSAG_PAGE_SELECT` |
 
 ---
 
@@ -58,6 +58,39 @@ Capture: `F:\AI\OrcSDR-data\captures\flex-931862500-20261206-080147-189s.cu8` (`
 
 Reproducible commands:
 - `bash tools/test-pager-app-layer.sh`
+- `bash tools/test-pocsag-crypto.sh`
 - `bash tools/test-flex-core.sh`
+- `bash tools/test-pocsag-core.sh`
+- `bash tools/test-pocsag-dashboard-render.sh`
+- `bash tools/test-pocsag-verifier.sh`
 - `bash tools/flex_capture_replay/run_replay.sh`
 - `python3 tools/flex_capture_replay/audit_multimon_jsonl.py`
+
+---
+
+## 4. Hardening Architecture (`pocsag_keys.hpp`, `pager_app_layer`, `flex_decoder_core`)
+
+### 7-Stage Decryption Pipeline (`ui/pocsag_keys.hpp`)
+`KeyRing::decrypt_transport()` separates:
+1. **Transport decoding:** strictly matches `TransportEncoding` (`armor64_0x30_lsb` or `hex`) without heuristic fallback.
+2. **Cipher transform:** AES-128 / AES-192 / AES-256 (`ecb`, `cbc`, `cbc_prefix`) using exact capcode match first, then wildcard `*` fallback (`matched_wildcard` recorded).
+3. **Explicit padding validation (`PaddingMode`):** `pkcs7` (default; rejects any invalid PKCS#7 pad length or byte mismatch as `DecryptStatus::invalid_padding`), `none` (requires exact 16-byte block alignment), or `null_pad` (strips trailing `0x00` bytes). Never falls back from `pkcs7` to null-stripping.
+4. **Raw buffer & overflow checks:** preserves arbitrary binary plaintext (`out_raw`, `raw_len`) and returns `DecryptStatus::output_buffer_overflow` instead of silent truncation.
+5. **Plaintext plausibility inspection:** records `printable_ascii` and `is_binary` without rejecting binary application plaintext; formats bounded `BIN:...` preview for UI display.
+6. **Authentication flag:** `authenticated` is explicitly `false` for all legacy unauthenticated ECB/CBC modes (never reports `authenticated_plaintext` without a MAC/AEAD).
+7. **Structured classification (`DecryptStatus`):** 14 distinct states (`not_attempted`, `no_applicable_key`, `unsupported_algorithm`, `unsupported_mode`, `invalid_transport`, `invalid_ciphertext_length`, `invalid_padding`, `candidate_plaintext`, `application_validated_plaintext`, `authenticated_plaintext`, `authentication_failure`, `malformed_app_payload`, `output_buffer_overflow`, `internal_error`).
+
+Independent reference verification (`tools/generate_crypto_vectors.py` via Python `cryptography`/OpenSSL + `tests/pocsag_crypto_tests.cpp`) verifies NIST FIPS-197 AES-128/192/256 KATs, OpenSSL ECB/CBC/CBC-prefix vectors, binary plaintext preservation, `null` vs `pkcs7` padding separation, wrong-key `invalid_padding` vs 1-in-256 wrong-key PKCS#7 coincidence (`candidate_plaintext`, `authenticated == false`), and overflow protection.
+
+### False-Positive & Fragment Hardening
+- **`is_armor0x30_candidate`:** requires all four symbol classes (`0-9`, `A-Z`, `[a-o]`, and `[;<=>?@[\]^_\`]`), rejects URLs, JSON/KV/CSV punctuation, 4+4 space-delimited word runs, and short `< 21`-char tokens without falling back to arbitrary entropy thresholds (`0/11` false positives in `tests/pager_app_layer_tests.cpp`, `0` false positives on capture replay).
+- **`FlexDecoder` fragment reconstruction (`ui/flex_decoder_core.cpp`):** replaced FNV-1a dedup with exact-byte `memcmp` across `vtype=5` (`ALPHA`) and `vtype=6` (`HEX`), handles `3->0->1->2->0` sequence wraparound, interleaved capcodes/`msg_n`, `reset()` mid-message, 24-frame timeout eviction, 17-slot buffer exhaustion eviction, and propagates `msg.truncated` into `classify_and_decode()`.
+
+### Measured Memory & Replay Timing (`replay_flex_cu8`)
+- `sizeof(FlexDecoder) = 21,976` bytes, `sizeof(pocsag::Message) = 724` bytes, `sizeof(pager_app::AppResult) = 12` bytes, `sizeof(pocsag_keys::KeyRing) = 1,928` bytes.
+- Host replay timing over `189.268 s` (`7,267,890` samples @ `38.4 kHz`): `decode_total_ms = 236.383 ms` (`32.5 ns/sample`).
+
+### Stacked-Branch Integration Plan
+- Base branch: `origin/antigravity/pocsag-db-verifier` (`7cfd58ea`).
+- Feature branch: `antigravity/flex-app-layer`.
+- Merge order: merge `antigravity/pocsag-db-verifier` first (if not already on `main`), then rebase/merge `antigravity/flex-app-layer`, and verify [TAB5_FLEX_HARDWARE_VERIFICATION.md](TAB5_FLEX_HARDWARE_VERIFICATION.md) before any production release.
