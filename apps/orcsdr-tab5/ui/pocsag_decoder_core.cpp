@@ -1089,14 +1089,15 @@ bool Decoder::self_check() {
     }
     builder.push_word(kSyncWord);  // following batch's sync, to force finalize
 
-    Decoder decoder;
-    decoder.configure(Baud::auto_detect, Polarity::auto_detect);
+    std::unique_ptr<Decoder> decoder(new (std::nothrow) Decoder());
+    if (!decoder) return false;
+    decoder->configure(Baud::auto_detect, Polarity::auto_detect);
     struct Captured {
       bool got = false;
       Message msg{};
     } captured;
     for (size_t i = 0; i < builder.count; ++i) {
-      decoder.process_discriminator_sample(
+      decoder->process_discriminator_sample(
           samples[i],
           [](const Message& m, void* ctx) {
             auto* c = static_cast<Captured*>(ctx);
@@ -1110,7 +1111,7 @@ bool Decoder::self_check() {
     if (captured.msg.type != MessageType::alpha) return false;
     if (captured.msg.baud != 1200) return false;
     if (std::strncmp(captured.msg.text, "TEST", 4) != 0) return false;
-    if (decoder.stats().codewords_uncorrectable != 0) return false;
+    if (decoder->stats().codewords_uncorrectable != 0) return false;
   }
 
   // Numeric round-trip and inverted-polarity detection, single check.
@@ -1147,14 +1148,15 @@ bool Decoder::self_check() {
     }
     builder.push_word(kSyncWord);
 
-    Decoder decoder;
-    decoder.configure(Baud::auto_detect, Polarity::auto_detect);
+    std::unique_ptr<Decoder> decoder(new (std::nothrow) Decoder());
+    if (!decoder) return false;
+    decoder->configure(Baud::auto_detect, Polarity::auto_detect);
     struct Captured {
       bool got = false;
       Message msg{};
     } captured;
     for (size_t i = 0; i < builder.count; ++i) {
-      decoder.process_discriminator_sample(
+      decoder->process_discriminator_sample(
           samples[i],
           [](const Message& m, void* ctx) {
             auto* c = static_cast<Captured*>(ctx);
@@ -1231,14 +1233,15 @@ bool Decoder::self_check() {
     }
     builder.push_word(kSyncWord);
 
-    Decoder decoder;
-    decoder.configure(Baud::auto_detect, Polarity::auto_detect);
+    std::unique_ptr<Decoder> decoder(new (std::nothrow) Decoder());
+    if (!decoder) return false;
+    decoder->configure(Baud::auto_detect, Polarity::auto_detect);
     struct Captured {
       bool got = false;
       Message msg{};
     } captured;
     for (size_t i = 0; i < builder.count; ++i) {
-      decoder.process_discriminator_sample(
+      decoder->process_discriminator_sample(
           samples[i],
           [](const Message& m, void* ctx) {
             auto* c = static_cast<Captured*>(ctx);
