@@ -100,28 +100,38 @@ int main() {
   settings.max_frequency_hz = 1766000000;
   enter(settings);
   set_live_snapshot(make(1));
-  static const char* names[] = {"live", "ids", "signal", "activity", "session", "pages"};
-  for (int tab = 0; tab < 6; ++tab) {
-    (void)handle_touch((tab * 1280) / 6 + 100, 683);
+  static const char* names[] = {"live", "pages", "channels", "capcodes", "signal"};
+  ChannelRow init_rows[2]{};
+  init_rows[0].freq_hz = 152007500u;
+  init_rows[0].tier = 3;
+  init_rows[0].valid = 1;
+  init_rows[0].messages = 1;
+  set_channel_list(init_rows, 1, 1);
+  for (int tab = 0; tab < 5; ++tab) {
+    (void)handle_touch((tab * 1280) / 5 + 100, 683);
     host::now_ms += 1500;
     set_live_snapshot(make(2 + tab * 10));
     update();
     for (uint32_t tick = 1; tick <= 4; ++tick) {
       host::now_ms += 1100;
       const uint32_t n = 100 + static_cast<uint32_t>(tab) * 10 + tick;
+      if (tab == 2) {
+        init_rows[0].messages = n;
+        set_channel_list(init_rows, 1, n);
+      }
       set_live_snapshot(make(n));
       host::reset();
       update();
       CHECK(host::full_clears == 0);
       CHECK(host::pushes > 0);                                   // the change reached the screen
-      // The value each tab has to bring up to date: a page's text, a hit count, the codeword or message totals.
+      // The value each tab has to bring up to date: a page's text, channel count, capcode hit count, or codeword total.
       char value[24];
-      if (tab == 0 || tab == 4 || tab == 5) std::snprintf(value, sizeof(value), "PAGE %u", static_cast<unsigned>(n));
-      else std::snprintf(value, sizeof(value), "%u", static_cast<unsigned>(tab == 2 ? 10 * n : n));
+      if (tab == 0 || tab == 1) std::snprintf(value, sizeof(value), "PAGE %u", static_cast<unsigned>(n));
+      else if (tab == 2) std::snprintf(value, sizeof(value), "V:1 M:%u", static_cast<unsigned>(n));
+      else std::snprintf(value, sizeof(value), "%u", static_cast<unsigned>(tab == 4 ? 10 * n : n));
       CHECK(content_shows(value));
-      if (tab == 3) CHECK(picture_has(20, 158, value));          // TOTAL MESSAGES itself, not another card with the same number
       for (const auto& c : host::direct) {
-        if (tab == 2 && in_strip(c)) continue;
+        if (tab == 4 && in_strip(c)) continue;
         std::printf("tab %s tick %u: drawn straight on the display: %s '%s' at %d,%d %dx%d\n", names[tab], tick,
                     c.text ? "text" : "shape", c.str.c_str(), c.x, c.y, c.w, c.h);
         return 1;
@@ -129,8 +139,8 @@ int main() {
     }
   }
   // A new revision carrying the same data repaints no card, and animation ticks without new samples paint nothing.
-  for (int tab : {2, 3, 4, 5}) {
-    (void)handle_touch((tab * 1280) / 6 + 100, 683);
+  for (int tab : {1, 2, 4}) {
+    (void)handle_touch((tab * 1280) / 5 + 100, 683);
     Snapshot same = make(300);
     set_live_snapshot(same);
     host::now_ms += 1500;
@@ -147,24 +157,24 @@ int main() {
     }
   }
   CHECK(interaction_check());
-  // A tap on a row that is still blank on screen selects nothing, even though a newer snapshot has an entry for it.
-  for (int tab : {2, 4}) {
-    (void)handle_touch((tab * 1280) / 6 + 100, 683);
+  // A tap on a Signal row that is still blank on screen selects nothing, even though a newer snapshot has an entry for it.
+  {
+    (void)handle_touch((4 * 1280) / 5 + 100, 683);
     host::now_ms += 1500;
-    set_live_snapshot(make(600 + static_cast<uint32_t>(tab)));
+    set_live_snapshot(make(604));
     update();
-    Snapshot grown = make(700 + static_cast<uint32_t>(tab));
+    Snapshot grown = make(704);
     grown.message_count = 3;
     grown.messages[2] = grown.messages[0];
     grown.messages[2].capcode = 3333;
     set_live_snapshot(grown);                                    // not painted yet
     host::reset();
-    (void)handle_touch(100, tab == 2 ? 202 + 2 * 44 + 10 : 240 + 2 * 32 + 10);   // the third row of the list
+    (void)handle_touch(100, 202 + 2 * 44 + 10);                  // the third row of the Signal list
     CHECK(host::pushes == 0 && host::direct.empty());
   }
   // The fifth page of the Signal list, tapped after a newer page has pushed it below the rows, is still the one shown.
   {
-    (void)handle_touch((2 * 1280) / 6 + 100, 683);
+    (void)handle_touch((4 * 1280) / 5 + 100, 683);
     Snapshot five = make(800);
     five.message_count = 5;
     for (size_t i = 0; i < five.message_count; ++i) {
@@ -346,19 +356,29 @@ int main() {
     CHECK(handle_touch(56, 550) == Action::tune_requested);
     CHECK(orcsdr::pocsag::settings().frequency_hz == 931137500u);
 
-    // Tapping EDIT button at (734, 508) opens CHANNELS & WATCHLIST
+    // Tapping EDIT button at (734, 508) switches to CHANNELS tab
     host::reset();
     CHECK(handle_touch(734, 508) == Action::none);
+    CHECK(view() == static_cast<uint8_t>(View::channels));
     CHECK(host::drew("CHANNELS & WATCHLIST"));
-    CHECK(handle_touch(1172, 180) == Action::none);  // BACK to LIVE
+    CHECK(handle_touch(100, 683) == Action::none);  // back to LIVE via tab bar
 
-    // Open CHANNELS & WATCHLIST sub-view via receiver bar CHANNELS button at (884 + 40, 108 + 20 = 128)
+    // Receiver bar: SINGLE mode pill at (80, 128) opens CHANNELS; quick SCAN button at (924, 128) requests scan
+    CHECK(host::drew("SINGLE"));
+    CHECK(handle_touch(924, 128) == Action::scan_requested);
     host::reset();
-    CHECK(handle_touch(924, 128) == Action::none);
+    CHECK(handle_touch(80, 128) == Action::none);
+    CHECK(view() == static_cast<uint8_t>(View::channels));
+    CHECK(host::drew("CHANNELS & WATCHLIST"));
+    CHECK(handle_touch(100, 683) == Action::none);  // back to LIVE
+
+    // Open CHANNELS tab via tab bar
+    host::reset();
+    CHECK(handle_touch((2 * 1280) / 5 + 100, 683) == Action::none);
     CHECK(host::drew("CHANNELS & WATCHLIST"));
     CHECK(host::drew("KNKP219 - ARCH WIRELESS"));
 
-    // Live update tick inside CHANNELS & WATCHLIST must be flicker-free (0 full clears, 0 direct draws)
+    // Live update tick inside CHANNELS must be flicker-free (0 full clears, 0 direct draws)
     rows[0].messages = 2;
     set_channel_list(rows, 2, 2);
     ch_snap.revision = 901;
@@ -381,18 +401,18 @@ int main() {
     CHECK(handle_touch(40, 256) == Action::watchlist_toggled);
     CHECK(toggled_watchlist_hz() == 931137500u);
 
-    // SAVE VERIFIED button at (816 + 20, 158 + 4 + 18 = 180)
-    CHECK(handle_touch(836, 180) == Action::save_verified_requested);
+    // SAVE VERIFIED button at (918 + 20 = 938, 180)
+    CHECK(handle_touch(938, 180) == Action::save_verified_requested);
 
-    // BACK button at (1152 + 20, 180) returns cleanly to LIVE, then re-open via LIVE CHANNELS (1074, 606) & tap row 0 body
-    CHECK(handle_touch(1172, 180) == Action::none);
-    CHECK(handle_touch(1074, 606) == Action::none);
+    // LIVE CHANNELS (1074, 606) opens CHANNELS tab & tap row 0 body tunes to 931.1375 MHz
+    CHECK(handle_touch(100, 683) == Action::none);  // LIVE
+    CHECK(handle_touch(1074, 606) == Action::none); // CHANNELS
     CHECK(handle_touch(200, 158 + 88 + 10) == Action::tune_requested);
     CHECK(orcsdr::pocsag::settings().frequency_hz == 931137500u);
     leave();
   }
 
-  // PAGES tab (6th screen): 96-page history, pagination, and FLEX/POCSAG filter.
+  // PAGES tab (2nd tab, index 1): 96-page history, 9-row pagination (< PREV / NEXT >), 2-tap CLEAR, and filters.
   {
     Settings settings{};
     settings.frequency_hz = 931862500;
@@ -410,13 +430,17 @@ int main() {
       hist[i].text_length = static_cast<uint16_t>(std::strlen(hist[i].text));
     }
     set_page_history(hist, 15, 42);
-    (void)handle_touch((5 * 1280) / 6 + 100, 683);
+    (void)handle_touch((1 * 1280) / 5 + 100, 683);
     CHECK(content_shows("ALL PAGES (15)"));
     CHECK(content_shows("HIST 0"));
     CHECK(content_shows("Sender-encrypted (RF clean)"));
-    // Next page button (x=700, y=170)
-    (void)handle_touch(715, 180);
-    CHECK(content_shows("HIST 10"));
+    // Large NEXT > button (x=614..744, y=578..620) moves to page 2 (row 9)
+    (void)handle_touch(670, 599);
+    CHECK(content_shows("HIST 9"));
+    CHECK(content_shows("PAGE 2 / 2"));
+    // Large < PREV button (x=36..166, y=578..620) moves back to page 1
+    (void)handle_touch(100, 599);
+    CHECK(content_shows("HIST 0"));
     // 6-pill bar: PLAIN (idx 1, x=34+120=154), ENCR (idx 2, x=34+240=274), FLEX (idx 3, x=34+360=394)
     (void)handle_touch(160, 220);
     CHECK(content_shows("ALL PAGES (10)"));
@@ -424,14 +448,73 @@ int main() {
     CHECK(content_shows("ALL PAGES (5)"));
     (void)handle_touch(400, 220);
     CHECK(content_shows("ALL PAGES (8)"));
-    // SAVE TO SD button at (416, 170, 160, 28)
-    CHECK(handle_touch(436, 184) == Action::save_pages_requested);
+    // SAVE SD button at (500, 168, 124, 34)
+    CHECK(handle_touch(550, 185) == Action::save_pages_requested);
+    // 2-tap CLEAR button at (634, 168, 112, 34)
+    CHECK(handle_touch(680, 185) == Action::none);
+    CHECK(content_shows("CONFIRM?"));
+    CHECK(handle_touch(680, 185) == Action::clear_pages_requested);
     Snapshot save_snap = make(43);
     std::snprintf(save_snap.save_status, sizeof(save_snap.save_status), "Saved 15 pages to SD");
     set_live_snapshot(save_snap);
     host::now_ms += 1100;
     update();
     CHECK(content_shows("Saved 15 pages to SD"));
+    leave();
+  }
+
+  // SIGNAL non-blocking popups (Message Details + absorbed Activity) & header (i) 3-page info guide.
+  {
+    Settings settings{};
+    settings.frequency_hz = 931862500;
+    settings.min_frequency_hz = 24000000;
+    settings.max_frequency_hz = 1766000000;
+    enter(settings);
+    set_live_snapshot(make(50));
+    // Open SIGNAL tab (index 4)
+    (void)handle_touch((4 * 1280) / 5 + 100, 683);
+    // Tap MESSAGE DETAILS card (x=100, y=500) -> non-blocking FULL MESSAGE DETAILS popup
+    host::reset();
+    CHECK(handle_touch(100, 500) == Action::none);
+    CHECK(content_shows("FULL MESSAGE DETAILS"));
+    // Live tick while popup open: trace & lattice still animate via compose, zero direct draws (strip suppressed!)
+    host::now_ms += 1100;
+    set_live_snapshot(make(51));
+    host::reset();
+    update();
+    CHECK(host::full_clears == 0);
+    CHECK(host::direct.empty());
+    CHECK(host::pushes > 0);
+    // Tap popup to dismiss
+    CHECK(handle_touch(400, 500) == Action::none);
+    CHECK(!host::drew("FULL MESSAGE DETAILS"));
+
+    // Tap RECENT CODEWORDS card (x=600, y=410) -> live Activity overlay
+    host::reset();
+    CHECK(handle_touch(600, 410) == Action::none);
+    CHECK(content_shows("TOTAL MESSAGES"));
+    CHECK(content_shows("MESSAGE TYPE DISTRIBUTION"));
+    CHECK(content_shows("TOP CAPCODES"));
+    host::now_ms += 1100;
+    set_live_snapshot(make(52));
+    host::reset();
+    update();
+    CHECK(host::full_clears == 0);
+    CHECK(host::direct.empty());
+    CHECK(picture_has(20, 158, "52"));
+    // Tap Activity overlay to dismiss
+    CHECK(handle_touch(600, 410) == Action::none);
+
+    // Header (i) info button (x=804+10, y=16+10) -> 3-page guide
+    host::reset();
+    CHECK(handle_touch(814, 26) == Action::none);
+    CHECK(host::drew("GUIDE (1/3)"));
+    CHECK(handle_touch(350, 595) == Action::none);  // NEXT >
+    CHECK(host::drew("GUIDE (2/3)"));
+    CHECK(handle_touch(350, 595) == Action::none);  // NEXT >
+    CHECK(host::drew("GUIDE (3/3)"));
+    CHECK(handle_touch(1050, 595) == Action::none); // CLOSE
+    CHECK(!host::drew("GUIDE (3/3)"));
     leave();
   }
 

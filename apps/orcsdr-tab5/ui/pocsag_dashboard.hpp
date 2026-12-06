@@ -130,7 +130,7 @@ struct ChannelRow {
   char label[32]{};
 };
 
-enum class View : uint8_t { live, ids, signal, activity, archive, pages, count };
+enum class View : uint8_t { live, pages, channels, capcodes, signal, count };
 
 enum class Action : uint8_t {
   none,
@@ -141,6 +141,7 @@ enum class Action : uint8_t {
   multipass_toggled,
   save_verified_requested,
   save_pages_requested,
+  clear_pages_requested,
   mode_single_requested,
   mode_watchlist_requested,
   scope_changed,

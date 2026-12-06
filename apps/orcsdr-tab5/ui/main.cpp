@@ -1449,6 +1449,7 @@ static std::atomic<uint8_t> pocsag_polarity_mode{0};  // 0=AUTO,1=NORMAL,2=INVER
 // actual Decoder::configure() call -- and the reset() it performs -- only
 // ever happens from the one task that also calls process_cu8() on it.
 static std::atomic<bool> pocsag_config_apply_pending{false};
+static std::atomic<bool> pocsag_stats_reset_pending{false};
 static bool pocsag_config_loaded = false;
 
 // "FIND PAGERS" discovery scan (Streaming task only, same ownership
@@ -9093,6 +9094,9 @@ static void rtl_dsp_task(void *) {
                               : polarity_mode == 2 ? orcsdr::pocsag::Polarity::inverted
                                                     : orcsdr::pocsag::Polarity::auto_detect;
         pocsag_decoder_instance->configure(baud, polarity);
+      }
+      if (pocsag_stats_reset_pending.exchange(false, std::memory_order_acq_rel)) {
+        pocsag_decoder_instance->reset();
       }
       pocsag_decoder_instance->process_cu8(block.data, block.bytes, on_pocsag_message, nullptr);
       if (g_iq_rec_kind.load(std::memory_order_relaxed) == IqCaptureKind::pocsag)
@@ -17701,6 +17705,20 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       save_verified_pocsag_channels();
     } else if (action == orcsdr::pocsag::Action::save_pages_requested) {
       save_pocsag_pages_to_sd();
+    } else if (action == orcsdr::pocsag::Action::clear_pages_requested) {
+      if (pocsag_messages) {
+        portENTER_CRITICAL(&pocsag_messages_mux);
+        for (size_t i = 0; i < kPocsagMessageCount; ++i) pocsag_messages[i].used = false;
+        pocsag_message_write = 0;
+        pocsag_message_count = 0;
+        portEXIT_CRITICAL(&pocsag_messages_mux);
+      }
+      const uint32_t rev = pocsag_message_revision.fetch_add(1, std::memory_order_release) + 1;
+      orcsdr::pocsag::set_page_history(nullptr, 0, rev);
+      pocsag_stats_reset_pending.store(true, std::memory_order_release);
+      strlcpy(pocsag_save_status_text, "Cleared RAM pages", sizeof(pocsag_save_status_text));
+      pocsag_save_status_until_ms = millis() + 3000u;
+      pocsag_ui_force_publish.store(true, std::memory_order_release);
     } else if (action == orcsdr::pocsag::Action::settings_changed) {
       const auto& settings = orcsdr::pocsag::settings();
       pocsag_baud_bps.store(settings.baud_bps, std::memory_order_relaxed);
