@@ -426,12 +426,14 @@ int main() {
     CHECK(handle_touch(752, 221) == Action::scope_changed);
     CHECK(selected_scope() == 4);
 
-    // Star toggle [*] on row 0 (x = 40, y = 246 + 10 = 256)
-    CHECK(handle_touch(40, 256) == Action::watchlist_toggled);
+    // Star toggle [*] on row 0 (x = 40, y = 282 + 13 = 295)
+    CHECK(handle_touch(40, 295) == Action::watchlist_toggled);
     CHECK(toggled_watchlist_hz() == 931137500u);
 
-    // REN button on row 0 (x = 20 + 644 + 20 = 684, y = 256) -> text_editor accept -> channel_renamed
-    CHECK(handle_touch(684, 256) == Action::none);
+    // Tap row 0 body (x = 200, y = 295) -> Channel Detail Popup -> RENAME (826, 438) -> text_editor -> channel_renamed
+    CHECK(handle_touch(200, 295) == Action::none);
+    CHECK(channel_detail_popup_hz() == 931137500u);
+    CHECK(handle_touch(826, 438) == Action::none);
     CHECK(orcsdr::text_editor::g_stub_active);
     std::snprintf(orcsdr::text_editor::g_stub_val, sizeof(orcsdr::text_editor::g_stub_val), "County Hospital");
     orcsdr::text_editor::g_stub_next = orcsdr::text_editor::Result::accepted;
@@ -439,10 +441,9 @@ int main() {
     CHECK(edited_channel_hz() == 931137500u);
     CHECK(std::strcmp(edited_text(), "County Hospital") == 0);
 
-    // LIVE CHANNELS (1074, 606) opens CHANNELS tab & tap row 0 body tunes to 931.1375 MHz
-    CHECK(handle_touch(100, 683) == Action::none);  // LIVE
-    CHECK(handle_touch(1074, 606) == Action::none); // CHANNELS
-    CHECK(handle_touch(200, 158 + 88 + 10) == Action::tune_requested);
+    // TUNE / LISTEN in popup (270, 438) tunes to 931.1375 MHz
+    CHECK(channel_detail_popup_hz() == 931137500u);
+    CHECK(handle_touch(270, 438) == Action::tune_requested);
     CHECK(orcsdr::pocsag::settings().frequency_hz == 931137500u);
     leave();
   }
@@ -588,6 +589,87 @@ int main() {
     host::reset();
     CHECK(handle_touch(1050, 595) == Action::none); // CLOSE
     CHECK(!host::drew("GUIDE (3/3)"));
+    leave();
+  }
+
+  // CHANNELS filter/sort bar, PAGING ONLY toggle, and non-flicker Channel Detail Popup.
+  {
+    Settings settings{};
+    settings.frequency_hz = 931862500;
+    settings.min_frequency_hz = 24000000;
+    settings.max_frequency_hz = 1766000000;
+    enter(settings);
+    Snapshot s = make(60);
+    s.paging_only = true;
+    set_live_snapshot(s);
+
+    ChannelRow rows[3]{};
+    rows[0].freq_hz = 931862500;
+    rows[0].badge = 2;  // PLAIN (verified)
+    rows[0].protocol_mask = 2;
+    rows[0].plain_messages = 4;
+    rows[0].peak_ratio_pct = 72;
+    std::snprintf(rows[0].callsign, sizeof(rows[0].callsign), "KNKP219");
+    std::snprintf(rows[0].label, sizeof(rows[0].label), "Spok Hospital");
+    std::snprintf(rows[0].service_code, sizeof(rows[0].service_code), "CD");
+
+    rows[1].freq_hz = 152007500;
+    rows[1].badge = 1;  // RF ONLY (active)
+    rows[1].peak_ratio_pct = 45;
+    std::snprintf(rows[1].label, sizeof(rows[1].label), "EMS Dispatch");
+    std::snprintf(rows[1].service_code, sizeof(rows[1].service_code), "PW");
+
+    rows[2].freq_hz = 454375000;
+    rows[2].hidden = true;
+    std::snprintf(rows[2].label, sizeof(rows[2].label), "Silke Voice");
+    std::snprintf(rows[2].service_code, sizeof(rows[2].service_code), "CD");
+
+    set_channel_list(rows, 3, 1);
+    set_view(View::channels);
+    CHECK(content_shows("931.8625 MHz"));
+    CHECK(content_shows("152.0075 MHz"));
+    CHECK(content_shows("VERIFIED (1)"));
+    CHECK(content_shows("HIDDEN (1)"));
+    CHECK(content_shows("FCC: PAGING ONLY"));
+
+    // Filter VERIFIED (x=150, y=260) -> row 0 unchanged (not redrawn), row 1 cleared (152.0075 gone)
+    host::reset();
+    CHECK(handle_touch(150, 260) == Action::none);
+    CHECK(content_shows("1 ch (p.1/1)"));
+    CHECK(!content_shows("152.0075 MHz"));
+
+    // Filter HIDDEN (x=420, y=260) -> shows Silke Voice
+    host::reset();
+    CHECK(handle_touch(420, 260) == Action::none);
+    CHECK(content_shows("Silke Voice"));
+
+    // Back to ALL (x=60, y=260) and tap PAGING ONLY toggle (x=600, y=260)
+    CHECK(handle_touch(60, 260) == Action::none);
+    CHECK(handle_touch(600, 260) == Action::paging_only_toggled);
+
+    // Cycle SORT (x=800, y=260)
+    CHECK(handle_touch(800, 260) == Action::none);
+    CHECK(content_shows("SORT: FREQ"));
+
+    // Tap first channel row (x=300, y=300) -> opens Channel Detail Popup via compose (0 direct draws)
+    host::reset();
+    CHECK(handle_touch(300, 300) == Action::none);
+    CHECK(content_shows("CHANNEL DETAILS"));
+    CHECK(channel_detail_popup_hz() != 0);
+
+    // Live tick while Channel Detail Popup open: zero direct draws, popup stays intact
+    host::now_ms += 1100;
+    Snapshot s2 = make(61);
+    set_live_snapshot(s2);
+    host::reset();
+    update();
+    CHECK(host::full_clears == 0);
+    CHECK(host::direct.empty());
+
+    // Popup buttons: +WATCHLIST (x=600, y=440), HIDE CHANNEL (x=600, y=500)
+    CHECK(handle_touch(600, 440) == Action::watchlist_toggled);
+    CHECK(handle_touch(600, 500) == Action::channel_hide_toggled);
+    CHECK(channel_detail_popup_hz() == 0);
     leave();
   }
 

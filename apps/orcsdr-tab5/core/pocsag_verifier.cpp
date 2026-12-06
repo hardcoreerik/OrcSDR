@@ -127,6 +127,38 @@ const char* scope_label(DiscoverScope scope) {
   }
 }
 
+bool is_non_paging_service(const char* svc) {
+  if (!svc || !svc[0]) return false;
+  return std::strcmp(svc, "CG") == 0 || std::strcmp(svc, "YG") == 0 || std::strcmp(svc, "YW") == 0;
+}
+
+bool is_strict_paging_match(const rf_db::Match& m) {
+  if (is_non_paging_service(m.service_code)) return false;
+  if (m.source == rf_db::Source::sd_user_system) return true;
+  if (std::strcmp(m.service_code, "CP") == 0 || std::strcmp(m.service_code, "CZ") == 0 ||
+      std::strcmp(m.service_code, "GC") == 0 || std::strcmp(m.service_code, "GS") == 0 ||
+      std::strcmp(m.service_code, "PW") == 0 || std::strcmp(m.service_code, "IK") == 0) {
+    return true;
+  }
+  if (m.freq_hz >= 929000000u && m.freq_hz <= 932000000u) return true;
+  if (freq_close(m.freq_hz, 152007500u) || freq_close(m.freq_hz, 157450000u) ||
+      freq_close(m.freq_hz, 163250000u)) {
+    return true;
+  }
+  return false;
+}
+
+const char* service_code_desc(const char* svc) {
+  if (!svc || !svc[0]) return "Preset / User";
+  if (std::strcmp(svc, "PW") == 0) return "Pub Safety Paging";
+  if (std::strcmp(svc, "GS") == 0 || std::strcmp(svc, "GC") == 0) return "929 MHz Paging";
+  if (std::strcmp(svc, "CP") == 0 || std::strcmp(svc, "CZ") == 0) return "Dedicated Paging";
+  if (std::strcmp(svc, "IK") == 0) return "Commercial Paging";
+  if (std::strcmp(svc, "CD") == 0) return "Part 22 Paging/Radio";
+  if (std::strcmp(svc, "IG") == 0) return "Business On-Site";
+  return svc;
+}
+
 bool watchlist_contains(const uint32_t* wl, size_t count, uint32_t freq_hz) {
   if (!wl || freq_hz == 0) return false;
   for (size_t i = 0; i < count; ++i) {
@@ -163,9 +195,14 @@ size_t seed_default_watchlist(bool in_us, const rf_db::Match* db_matches, size_t
     wl_out[n++] = hz;
   };
   if (db_matches && db_count > 0) {
-    for (size_t i = 0; i < db_count && n < max_seed; ++i) {
-      if (!in_us && db_matches[i].source != rf_db::Source::sd_user_system) continue;
-      push(db_matches[i].freq_hz);
+    for (int pass = 0; pass < 2 && n < max_seed; ++pass) {
+      for (size_t i = 0; i < db_count && n < max_seed; ++i) {
+        if (!in_us && db_matches[i].source != rf_db::Source::sd_user_system) continue;
+        if (is_non_paging_service(db_matches[i].service_code)) continue;
+        const bool strict = is_strict_paging_match(db_matches[i]);
+        if ((pass == 0 && !strict) || (pass == 1 && strict)) continue;
+        push(db_matches[i].freq_hz);
+      }
     }
   }
   if (cfg_freqs && cfg_count > 0) {
@@ -197,7 +234,7 @@ size_t build_candidates(bool in_us, const rf_db::Match* db_matches, size_t db_co
                         uint32_t user_county_fips, const uint32_t* cfg_freqs, size_t cfg_count,
                         const uint32_t* default_freqs, size_t default_count,
                         const rf_db::TunerRange& tuner, Candidate* out, size_t cap,
-                        char* source_summary, size_t summary_cap) {
+                        char* source_summary, size_t summary_cap, bool paging_only) {
   if (source_summary && summary_cap > 0) source_summary[0] = '\0';
   if (!out || cap == 0) return 0;
 
@@ -206,7 +243,8 @@ size_t build_candidates(bool in_us, const rf_db::Match* db_matches, size_t db_co
   bool used_cfg = false;
   bool used_defaults = false;
 
-  auto add_candidate = [&](uint32_t hz, CandidateSource src, const char* callsign, const char* label) {
+  auto add_candidate = [&](uint32_t hz, CandidateSource src, const char* callsign,
+                           const char* label, const char* svc) {
     if (hz == 0 || !tuner.allows(hz)) return false;
     for (size_t i = 0; i < n; ++i) {
       if (freq_close(out[i].freq_hz, hz)) return false;
@@ -218,6 +256,7 @@ size_t build_candidates(bool in_us, const rf_db::Match* db_matches, size_t db_co
     c.source = src;
     copy_str(c.callsign, sizeof(c.callsign), callsign);
     copy_str(c.label, sizeof(c.label), label);
+    copy_str(c.service_code, sizeof(c.service_code), svc);
     return true;
   };
 
@@ -226,6 +265,8 @@ size_t build_candidates(bool in_us, const rf_db::Match* db_matches, size_t db_co
     for (size_t i = 0; i < db_count && n < cap; ++i) {
       const rf_db::Match& m = db_matches[i];
       if (!in_us && m.source != rf_db::Source::sd_user_system) continue;
+      if (is_non_paging_service(m.service_code)) continue;
+      if (paging_only && !is_strict_paging_match(m)) continue;
       CandidateSource src = CandidateSource::db_local;
       if (m.source != rf_db::Source::sd_user_system) {
         if (user_county_fips != 0 && m.county_fips == user_county_fips) {
@@ -238,7 +279,7 @@ size_t build_candidates(bool in_us, const rf_db::Match* db_matches, size_t db_co
         }
       }
       const char* lbl = m.entity_name[0] ? m.entity_name : "FCC Paging";
-      if (add_candidate(m.freq_hz, src, m.callsign, lbl)) {
+      if (add_candidate(m.freq_hz, src, m.callsign, lbl, m.service_code)) {
         used_db = true;
         if (src == CandidateSource::db_state) ++state_added;
       }
@@ -247,7 +288,7 @@ size_t build_candidates(bool in_us, const rf_db::Match* db_matches, size_t db_co
 
   if (cfg_freqs && cfg_count > 0) {
     for (size_t i = 0; i < cfg_count && n < cap; ++i) {
-      if (add_candidate(cfg_freqs[i], CandidateSource::scan_cfg, "", "pocsag_scan.cfg")) {
+      if (add_candidate(cfg_freqs[i], CandidateSource::scan_cfg, "", "pocsag_scan.cfg", "")) {
         used_cfg = true;
       }
     }
@@ -256,7 +297,7 @@ size_t build_candidates(bool in_us, const rf_db::Match* db_matches, size_t db_co
   if (default_freqs && default_count > 0 && (in_us || n == 0)) {
     for (size_t i = 0; i < default_count && n < cap; ++i) {
       if (add_candidate(default_freqs[i], CandidateSource::us_default, "",
-                        in_us ? "US VHF default" : "Default VHF")) {
+                        in_us ? "US VHF default" : "Default VHF", "")) {
         used_defaults = true;
       }
     }
@@ -286,14 +327,14 @@ size_t build_scope_candidates(DiscoverScope scope, bool in_us,
                               const uint32_t* default_freqs, size_t default_count,
                               const uint32_t* watchlist_freqs, size_t watchlist_count,
                               const rf_db::TunerRange& tuner, Candidate* out, size_t cap,
-                              char* source_summary, size_t summary_cap) {
+                              char* source_summary, size_t summary_cap, bool paging_only) {
   if (source_summary && summary_cap > 0) source_summary[0] = '\0';
   if (!out || cap == 0) return 0;
 
   if (scope == DiscoverScope::local_db) {
     const size_t n = build_candidates(in_us, db_matches, db_count, user_county_fips,
                                       cfg_freqs, cfg_count, default_freqs, default_count,
-                                      tuner, out, cap, source_summary, summary_cap);
+                                      tuner, out, cap, source_summary, summary_cap, paging_only);
     annotate_watchlist(out, n, watchlist_freqs, watchlist_count);
     return n;
   }
@@ -314,6 +355,7 @@ size_t build_scope_candidates(DiscoverScope scope, bool in_us,
                      : CandidateSource::db_nearby;
       copy_str(c.callsign, sizeof(c.callsign), m->callsign);
       copy_str(c.label, sizeof(c.label), m->entity_name[0] ? m->entity_name : fallback_lbl);
+      copy_str(c.service_code, sizeof(c.service_code), m->service_code);
     } else {
       c.source = fallback_src;
       copy_str(c.label, sizeof(c.label), fallback_lbl);
@@ -559,25 +601,27 @@ size_t format_channels_csv(const ChannelState* channels, size_t count, char* out
   size_t pos = 0;
   const int hdr = std::snprintf(
       out, out_cap,
-      "freq_hz,badge,proto,custom,passes,plain,enc,valid,peak_ratio_pct,peak_dbfs_x10,label\n");
+      "freq_hz,badge,proto,custom,passes,plain,enc,valid,peak_ratio_pct,peak_dbfs_x10,label,hidden,notes\n");
   if (hdr > 0) pos = std::min<size_t>(static_cast<size_t>(hdr), out_cap - 1);
   if (channels) {
-    for (size_t i = 0; i < count && pos + 96 < out_cap; ++i) {
+    for (size_t i = 0; i < count && pos + 160 < out_cap; ++i) {
       const ChannelState& c = channels[i];
       if (c.freq_hz == 0) continue;
-      if (!c.custom_label && c.passes == 0 && c.valid == 0 && c.messages == 0 &&
-          c.plain_messages == 0 && c.encrypted_messages == 0) {
+      if (!c.custom_label && !c.hidden && c.notes[0] == '\0' && c.passes == 0 &&
+          c.valid == 0 && c.messages == 0 && c.plain_messages == 0 && c.encrypted_messages == 0) {
         continue;
       }
       const ChannelBadge badge = classify_badge(c.plain_messages, c.encrypted_messages, c.valid,
                                                 c.corrected, c.peak_in_channel_ratio);
       char lbl[32]{};
+      char notes[48]{};
       sanitize_csv_field(c.label, lbl, sizeof(lbl));
+      sanitize_csv_field(c.notes, notes, sizeof(notes));
       const int ratio_pct = static_cast<int>(std::clamp(c.peak_in_channel_ratio, 0.0f, 1.0f) * 100.0f + 0.5f);
       const int dbfs_x10 = static_cast<int>(c.peak_dbfs * 10.0f + (c.peak_dbfs >= 0 ? 0.5f : -0.5f));
       const int n = std::snprintf(
           out + pos, out_cap - pos,
-          "%lu,%u,%u,%u,%u,%lu,%lu,%lu,%d,%d,%s\n",
+          "%lu,%u,%u,%u,%u,%lu,%lu,%lu,%d,%d,%s,%u,%s\n",
           static_cast<unsigned long>(c.freq_hz),
           static_cast<unsigned>(badge),
           static_cast<unsigned>(c.protocol_mask),
@@ -588,7 +632,9 @@ size_t format_channels_csv(const ChannelState* channels, size_t count, char* out
           static_cast<unsigned long>(c.valid),
           ratio_pct,
           dbfs_x10,
-          lbl);
+          lbl,
+          c.hidden ? 1u : 0u,
+          notes);
       if (n > 0) pos += std::min<size_t>(static_cast<size_t>(n), out_cap - 1 - pos);
     }
   }
@@ -610,16 +656,16 @@ size_t parse_channels_csv(const char* text, size_t len, ChannelState* out, size_
     i = (line_end < len) ? (line_end + 1) : len;
     if (llen == 0 || line[0] == '#' || std::strncmp(line, "freq_hz,", 8) == 0) continue;
 
-    // Split up to 11 comma-separated fields cleanly into a bounded stack copy.
-    char buf[160]{};
+    // Split up to 13 comma-separated fields cleanly into a bounded stack copy (v1=11 cols, v2=13 cols).
+    char buf[240]{};
     const size_t blen = std::min(llen, sizeof(buf) - 1);
     std::memcpy(buf, line, blen);
     buf[blen] = '\0';
-    const char* fields[11]{};
+    const char* fields[13]{};
     size_t nf = 0;
     char* p = buf;
     fields[nf++] = p;
-    while (*p && nf < 11) {
+    while (*p && nf < 13) {
       if (*p == ',') {
         *p = '\0';
         fields[nf++] = p + 1;
@@ -651,6 +697,12 @@ size_t parse_channels_csv(const char* text, size_t len, ChannelState* out, size_
     if (nf >= 11 && fields[10][0]) {
       copy_str(c.label, sizeof(c.label), fields[10]);
     }
+    if (nf >= 12) {
+      c.hidden = std::strtoul(fields[11], nullptr, 10) != 0;
+    }
+    if (nf >= 13 && fields[12][0]) {
+      copy_str(c.notes, sizeof(c.notes), fields[12]);
+    }
   }
   return count;
 }
@@ -665,6 +717,11 @@ void merge_saved_channels(ChannelState* dst, size_t dst_count, const ChannelStat
       if (s.custom_label && s.label[0]) {
         copy_str(d.label, sizeof(d.label), s.label);
         d.custom_label = true;
+      }
+      if (s.hidden) d.hidden = true;
+      if (s.notes[0]) copy_str(d.notes, sizeof(d.notes), s.notes);
+      if (s.service_code[0] && !d.service_code[0]) {
+        copy_str(d.service_code, sizeof(d.service_code), s.service_code);
       }
       d.protocol_mask |= s.protocol_mask;
       d.passes = std::max(d.passes, s.passes);

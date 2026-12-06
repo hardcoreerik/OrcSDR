@@ -72,6 +72,7 @@ struct Candidate {
   bool in_watchlist = false;
   char callsign[12]{};
   char label[32]{};
+  char service_code[8]{};
 };
 
 struct ChannelState {
@@ -80,6 +81,8 @@ struct ChannelState {
   bool in_watchlist = false;
   char callsign[12]{};
   char label[32]{};
+  char service_code[8]{};
+  char notes[48]{};
   uint16_t passes = 0;
   uint32_t valid = 0;
   uint32_t corrected = 0;
@@ -88,6 +91,7 @@ struct ChannelState {
   uint32_t encrypted_messages = 0;
   uint8_t protocol_mask = 0;
   bool custom_label = false;
+  bool hidden = false;
   float peak_dbfs = -120.0f;
   float peak_in_channel_ratio = 0.0f;
 };
@@ -106,12 +110,18 @@ VerifyTier classify(uint32_t valid, uint32_t corrected, uint32_t messages,
 const char* tier_label(VerifyTier tier);
 const char* scope_label(DiscoverScope scope);
 
+// FCC paging-service classification helpers to exclude voice/air-ground repeaters.
+bool is_non_paging_service(const char* svc);
+bool is_strict_paging_match(const rf_db::Match& m);
+const char* service_code_desc(const char* svc);
+
 // Builds a deduplicated, geography-respecting discovery list (Local DB mode).
 size_t build_candidates(bool in_us, const rf_db::Match* db_matches, size_t db_count,
                         uint32_t user_county_fips, const uint32_t* cfg_freqs, size_t cfg_count,
                         const uint32_t* default_freqs, size_t default_count,
                         const rf_db::TunerRange& tuner, Candidate* out, size_t cap,
-                        char* source_summary, size_t summary_cap);
+                        char* source_summary, size_t summary_cap,
+                        bool paging_only = false);
 
 // Builds a candidate list for any DiscoverScope, annotating DB callsigns/labels
 // and marking channels present in watchlist_freqs.
@@ -122,7 +132,8 @@ size_t build_scope_candidates(DiscoverScope scope, bool in_us,
                               const uint32_t* default_freqs, size_t default_count,
                               const uint32_t* watchlist_freqs, size_t watchlist_count,
                               const rf_db::TunerRange& tuner, Candidate* out, size_t cap,
-                              char* source_summary, size_t summary_cap);
+                              char* source_summary, size_t summary_cap,
+                              bool paging_only = false);
 
 // Watchlist management helpers (2.5 kHz frequency matching).
 bool watchlist_contains(const uint32_t* wl, size_t count, uint32_t freq_hz);

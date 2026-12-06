@@ -45,6 +45,12 @@ struct Hooks {
   void (*set_view)(uint8_t view) = nullptr;
   void (*set_info)(bool open, uint8_t page) = nullptr;
   void (*set_popup)(uint8_t mode) = nullptr;
+  void (*set_channel_filter)(uint8_t filter) = nullptr;
+  void (*set_channel_sort)(uint8_t sort) = nullptr;
+  size_t (*set_paging_only)(bool paging_only) = nullptr;
+  bool (*hide_channel)(uint32_t freq_hz, bool hidden) = nullptr;
+  bool (*set_channel_notes)(uint32_t freq_hz, const char* notes) = nullptr;
+  bool (*open_channel_detail)(uint32_t freq_hz) = nullptr;
 };
 
 // Page text as it appears between the quotes of an RTL_POCSAG_MESSAGE line: anything that is not printable ASCII, and

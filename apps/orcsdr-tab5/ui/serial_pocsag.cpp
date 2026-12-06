@@ -338,6 +338,115 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
     say(hooks, "RTL_POCSAG_POPUP_OK popup=%s\n", canonical);
     return true;
   }
+  if (strncmp(command, "RTL_POCSAG_CHANNEL_FILTER ", 26) == 0 && authenticated) {
+    const char* arg = command + 26;
+    uint8_t filter = 0;
+    const char* canonical = nullptr;
+    if (strcasecmp(arg, "ALL") == 0) { filter = 0; canonical = "ALL"; }
+    else if (strcasecmp(arg, "VERIFIED") == 0) { filter = 1; canonical = "VERIFIED"; }
+    else if (strcasecmp(arg, "ACTIVE") == 0) { filter = 2; canonical = "ACTIVE"; }
+    else if (strcasecmp(arg, "HIDDEN") == 0) { filter = 3; canonical = "HIDDEN"; }
+    else {
+      hooks.write_line("RTL_POCSAG_CHANNEL_FILTER_INVALID use ALL|VERIFIED|ACTIVE|HIDDEN");
+      return true;
+    }
+    if (hooks.set_channel_filter) hooks.set_channel_filter(filter);
+    say(hooks, "RTL_POCSAG_CHANNEL_FILTER_OK filter=%s\n", canonical);
+    return true;
+  }
+  if (strncmp(command, "RTL_POCSAG_CHANNEL_SORT ", 24) == 0 && authenticated) {
+    const char* arg = command + 24;
+    uint8_t sort = 0;
+    const char* canonical = nullptr;
+    if (strcasecmp(arg, "VERIFIED") == 0) { sort = 0; canonical = "VERIFIED"; }
+    else if (strcasecmp(arg, "FREQ") == 0) { sort = 1; canonical = "FREQ"; }
+    else if (strcasecmp(arg, "RF") == 0) { sort = 2; canonical = "RF"; }
+    else if (strcasecmp(arg, "LABEL") == 0) { sort = 3; canonical = "LABEL"; }
+    else {
+      hooks.write_line("RTL_POCSAG_CHANNEL_SORT_INVALID use VERIFIED|FREQ|RF|LABEL");
+      return true;
+    }
+    if (hooks.set_channel_sort) hooks.set_channel_sort(sort);
+    say(hooks, "RTL_POCSAG_CHANNEL_SORT_OK sort=%s\n", canonical);
+    return true;
+  }
+  if (strncmp(command, "RTL_POCSAG_PAGING_ONLY ", 23) == 0 && authenticated) {
+    const char* arg = command + 23;
+    bool val = false;
+    if (strcmp(arg, "1") == 0 || strcasecmp(arg, "ON") == 0 || strcasecmp(arg, "TRUE") == 0) val = true;
+    else if (strcmp(arg, "0") == 0 || strcasecmp(arg, "OFF") == 0 || strcasecmp(arg, "FALSE") == 0) val = false;
+    else {
+      hooks.write_line("RTL_POCSAG_PAGING_ONLY_INVALID use 0|1");
+      return true;
+    }
+    const size_t cnt = hooks.set_paging_only ? hooks.set_paging_only(val) : 0;
+    say(hooks, "RTL_POCSAG_PAGING_ONLY_OK paging_only=%u count=%u\n",
+        val ? 1u : 0u, static_cast<unsigned>(cnt));
+    return true;
+  }
+  if (strncmp(command, "RTL_POCSAG_HIDE_CHANNEL ", 24) == 0 && authenticated) {
+    unsigned long hz = 0;
+    unsigned hidden = 2;
+    if (sscanf(command + 24, "%lu %u", &hz, &hidden) != 2 || hz < 1000000ul || hidden > 1) {
+      hooks.write_line("RTL_POCSAG_HIDE_CHANNEL_INVALID usage: RTL_POCSAG_HIDE_CHANNEL <HZ> <0|1>");
+      return true;
+    }
+    const bool ok = hooks.hide_channel &&
+                    hooks.hide_channel(static_cast<uint32_t>(hz), hidden != 0);
+    if (ok) {
+      say(hooks, "RTL_POCSAG_HIDE_CHANNEL_OK freq_hz=%lu hidden=%u\n", hz, hidden);
+    } else {
+      hooks.write_line("RTL_POCSAG_HIDE_CHANNEL_INVALID not_found");
+    }
+    return true;
+  }
+  if (strncmp(command, "RTL_POCSAG_CHANNEL_NOTES ", 25) == 0 && authenticated) {
+    char* end = nullptr;
+    const unsigned long hz = strtoul(command + 25, &end, 10);
+    if (end == command + 25 || hz < 1000000ul || *end != ' ') {
+      hooks.write_line("RTL_POCSAG_CHANNEL_NOTES_INVALID usage: RTL_POCSAG_CHANNEL_NOTES <HZ> <NOTES|CLEAR>");
+      return true;
+    }
+    const char* raw_notes = end + 1;
+    while (*raw_notes == ' ') ++raw_notes;
+    if (!raw_notes[0]) {
+      hooks.write_line("RTL_POCSAG_CHANNEL_NOTES_INVALID usage: RTL_POCSAG_CHANNEL_NOTES <HZ> <NOTES|CLEAR>");
+      return true;
+    }
+    const char* notes = (strcasecmp(raw_notes, "CLEAR") == 0) ? "" : raw_notes;
+    const bool ok = hooks.set_channel_notes &&
+                    hooks.set_channel_notes(static_cast<uint32_t>(hz), notes);
+    if (ok) {
+      char esc[96]{};
+      escape_text(notes, strlen(notes), esc, sizeof(esc));
+      say(hooks, "RTL_POCSAG_CHANNEL_NOTES_OK freq_hz=%lu notes=\"%s\"\n", hz, esc);
+    } else {
+      hooks.write_line("RTL_POCSAG_CHANNEL_NOTES_INVALID not_found");
+    }
+    return true;
+  }
+  if (strncmp(command, "RTL_POCSAG_CHANNEL_DETAIL ", 26) == 0 && authenticated) {
+    const char* arg = command + 26;
+    if (strcasecmp(arg, "CLOSE") == 0 || strcmp(arg, "0") == 0) {
+      if (hooks.open_channel_detail) hooks.open_channel_detail(0);
+      hooks.write_line("RTL_POCSAG_CHANNEL_DETAIL_OK freq_hz=0");
+      return true;
+    }
+    char* end = nullptr;
+    const unsigned long hz = strtoul(arg, &end, 10);
+    if (end == arg || hz < 1000000ul || *end != '\0') {
+      hooks.write_line("RTL_POCSAG_CHANNEL_DETAIL_INVALID usage: RTL_POCSAG_CHANNEL_DETAIL <HZ|CLOSE>");
+      return true;
+    }
+    const bool ok = hooks.open_channel_detail &&
+                    hooks.open_channel_detail(static_cast<uint32_t>(hz));
+    if (ok) {
+      say(hooks, "RTL_POCSAG_CHANNEL_DETAIL_OK freq_hz=%lu\n", hz);
+    } else {
+      hooks.write_line("RTL_POCSAG_CHANNEL_DETAIL_INVALID not_found");
+    }
+    return true;
+  }
   return false;
 }
 

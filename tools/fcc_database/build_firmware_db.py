@@ -359,7 +359,7 @@ def parse_uls_zip(
                         continue
                     em_seen.add((usi, loc_num, hz))
                     em_seen_usi.add((usi, hz))
-                    if em.endswith(("D", "B", "W")):
+                    if em.endswith("D"):
                         em_has_data.add((usi, loc_num, hz))
                         em_has_data_usi.add((usi, hz))
 
@@ -390,7 +390,11 @@ def parse_uls_zip(
                     if (usi, loc_num, hz) in em_seen:
                         if (usi, loc_num, hz) not in em_has_data:
                             continue
-                    elif (usi, hz) in em_seen_usi and (usi, hz) not in em_has_data_usi:
+                    elif (usi, hz) in em_seen_usi:
+                        if (usi, hz) not in em_has_data_usi:
+                            continue
+                    elif hz < 900_000_000 and svc == "CD":
+                        # Part 22 CD <900 MHz without explicit F1D/F2D EM data is commonly FM/DMR voice.
                         continue
                 sfips, cfips = locs.get((usi, loc_num), (0, 0))
                 if sfips == 0:
@@ -590,7 +594,8 @@ def main():
     if pag_zip is None:
         pag_zip = args.raw / "us" / "l_paging.zip"
     pag_raw = parse_uls_zip(
-        pag_zip, None, abbr_to_sfips, name_to_cfips, require_digital_paging=True
+        pag_zip, {"CD", "CP", "CZ", "GC", "GS", "IK", "PW"}, abbr_to_sfips, name_to_cfips,
+        require_digital_paging=True
     )
     pag_dedup = {}
     for hz, cfips, sfips, svc, cs, ent in pag_raw:
@@ -680,6 +685,15 @@ def main():
     ps_sort = lambda r: (0 if r[3] in TRUNKED_PS_CODES else 1, 0 if r[0] >= 700_000_000 else 1, r[0])
     bcast_sort = lambda r: (0 if r[3] in ("FM", "AM") else 1, r[0])
     freq_sort = lambda r: r[0]
+    def pag_priority_sort(r):
+        hz, _cf, _sf, svc = r[0], r[1], r[2], r[3]
+        if (929_000_000 <= hz <= 932_000_000) or svc in ("CP", "CZ", "GC", "GS", "PW", "IK"):
+            prio = 0
+        elif svc == "IG":
+            prio = 1
+        else:
+            prio = 2
+        return (prio, hz)
 
     if args.sd_pack:
         max_z = 3_800 * 1024 if args.max_bytes == MAX_Z_BYTES else args.max_bytes
@@ -746,7 +760,7 @@ def main():
             pag_grouped[(rec[2], rec[1])].append(rec)
         pag_rank1 = []
         for _ck, clist in sorted(pag_grouped.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-            clist_sorted = sorted(clist, key=freq_sort)
+            clist_sorted = sorted(clist, key=pag_priority_sort)
             pag_rank1.append(clist_sorted[0])
 
         def extras(vals, base_sel, sort_key, n_each=3):
@@ -764,7 +778,7 @@ def main():
         ex = [
             extras(fm_vals, fm_sel, freq_sort),
             extras(ps_vals, ps_sel, ps_sort),
-            extras(pag_vals, pag_rank1, freq_sort),
+            extras(pag_vals, pag_rank1, pag_priority_sort),
             extras(am_vals, am_sel, freq_sort),
         ]
         pool, tags = list(pag_rank1), [2] * len(pag_rank1)

@@ -234,21 +234,27 @@ order	guard	match	auth	deny
 232	-	prefix[16]:"RTL_POCSAG_VIEW "	condition	-
 233	-	prefix[16]:"RTL_POCSAG_INFO "	condition	-
 234	-	prefix[17]:"RTL_POCSAG_POPUP "	condition	-
-235	-	exact:"RTL_PRESET_LIST"	none	-
-236	-	prefix[17]:"RTL_PRESET_TUNE "	condition	-
-237	-	exact:"RTL_RDS_CAPTURE_START"	none	-
-238	-	exact:"RTL_RDS_CAPTURE_STOP" | exact:"RTL_RDS_CAPTURE_SAVE"	none	-
-239	-	exact:"RTL_RDS_CAPTURE_STATUS"	none	-
-240	-	prefix[15]:"RTL_RDS_REPLAY "	none	-
-241	#if ORCSDR_DSP_AB	prefix[22]:"RTL_RDS_REPLAY_SAMPLE "	none	-
-242	-	exact:"RTL_RDS_STATUS"	none	-
-243	-	prefix[5]:"PAIR "	none	-
-244	-	prefix[5]:"AUTH "	inside	-
-245	-	exact:"PING"	condition	-
-246	-	prefix[14]:"PREPARE_FLASH "	condition	-
-247	-	prefix[9]:"SET_WIFI "	condition	-
-248	-	prefix[15]:"INSTALL_STATUS "	condition	-
-249	-	prefix[11]:"ROTATE_KEY "	condition	-
-250	-	exact:"TEST_PRESSURE"	condition	-
-251	-	exact:"PRESSURE_ACK"	condition	-
-252	-	prefix[4]:"ACK "	condition	-
+235	-	prefix[26]:"RTL_POCSAG_CHANNEL_FILTER "	condition	-
+236	-	prefix[24]:"RTL_POCSAG_CHANNEL_SORT "	condition	-
+237	-	prefix[23]:"RTL_POCSAG_PAGING_ONLY "	condition	-
+238	-	prefix[24]:"RTL_POCSAG_HIDE_CHANNEL "	condition	-
+239	-	prefix[25]:"RTL_POCSAG_CHANNEL_NOTES "	condition	-
+240	-	prefix[26]:"RTL_POCSAG_CHANNEL_DETAIL "	condition	-
+241	-	exact:"RTL_PRESET_LIST"	none	-
+242	-	prefix[17]:"RTL_PRESET_TUNE "	condition	-
+243	-	exact:"RTL_RDS_CAPTURE_START"	none	-
+244	-	exact:"RTL_RDS_CAPTURE_STOP" | exact:"RTL_RDS_CAPTURE_SAVE"	none	-
+245	-	exact:"RTL_RDS_CAPTURE_STATUS"	none	-
+246	-	prefix[15]:"RTL_RDS_REPLAY "	none	-
+247	#if ORCSDR_DSP_AB	prefix[22]:"RTL_RDS_REPLAY_SAMPLE "	none	-
+248	-	exact:"RTL_RDS_STATUS"	none	-
+249	-	prefix[5]:"PAIR "	none	-
+250	-	prefix[5]:"AUTH "	inside	-
+251	-	exact:"PING"	condition	-
+252	-	prefix[14]:"PREPARE_FLASH "	condition	-
+253	-	prefix[9]:"SET_WIFI "	condition	-
+254	-	prefix[15]:"INSTALL_STATUS "	condition	-
+255	-	prefix[11]:"ROTATE_KEY "	condition	-
+256	-	exact:"TEST_PRESSURE"	condition	-
+257	-	exact:"PRESSURE_ACK"	condition	-
+258	-	prefix[4]:"ACK "	condition	-

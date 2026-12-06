@@ -126,15 +126,18 @@ bool g_info_open = false;
 uint8_t g_info_page = 0;
 constexpr uint8_t kInfoPages = 3;
 uint32_t g_clear_confirm_until_ms = 0;
-enum class PopupMode : uint8_t { none, message_detail, activity_stats };
+enum class PopupMode : uint8_t { none, message_detail, activity_stats, channel_detail };
 PopupMode g_popup = PopupMode::none;
 DisplayMessage g_popup_msg{};
-enum class TextEditTarget : uint8_t { none, channel_label, capcode_alias, capcode_group };
+uint32_t g_popup_channel_hz = 0;
+enum class TextEditTarget : uint8_t { none, channel_label, channel_notes, capcode_alias, capcode_group };
 TextEditTarget g_text_edit = TextEditTarget::none;
 uint32_t g_edited_channel_hz = 0;
 uint32_t g_edited_capcode = 0;
 uint32_t g_edited_capcode_freq_hz = 0;
-char g_edited_text[36]{};
+char g_edited_text[52]{};
+ChannelFilter g_chan_filter = ChannelFilter::all;
+ChannelSort g_chan_sort = ChannelSort::verified;
 bool g_capcode_this_freq = false;
 size_t g_capcode_page = 0;
 uint32_t g_pages_capcode_filter = 0;
@@ -2126,22 +2129,147 @@ constexpr int kChanBarY = kBodyY, kChanBarH = 44;
 constexpr int kScopeBarY = kBodyY + 48, kScopeBarH = 34;
 constexpr int kScopeCount = 7;
 constexpr int kScopeBtnW = 170, kScopeBtnGap = 8;
-constexpr int kChanRowY0 = kBodyY + 88, kChanRowH = 48, kChanRowsPerPage = 8;
+constexpr int kChanFilterBarY = kBodyY + 86, kChanFilterBarH = 34;
+constexpr int kFiltAllX = 28, kFiltAllW = 78;
+constexpr int kFiltVerX = 112, kFiltVerW = 148;
+constexpr int kFiltActX = 266, kFiltActW = 104;
+constexpr int kFiltHidX = 376, kFiltHidW = 132;
+constexpr int kPagingOnlyBtnX = 524, kPagingOnlyBtnW = 196;
+constexpr int kSortBtnX = 732, kSortBtnW = 228;
+constexpr int kChanRowY0 = kBodyY + 124, kChanRowH = 50, kChanRowsPerPage = 7;
 constexpr int kChanScanBtnX = 500, kChanScanBtnW = 126;
 constexpr int kChanBurstBtnX = 634, kChanBurstBtnW = 136;
 constexpr int kChanDwellBtnX = 778, kChanDwellBtnW = 128;
 constexpr int kSaveBtnX = 914, kSaveBtnY = kChanBarY + 4, kSaveBtnW = 116, kSaveBtnH = 36;
 constexpr int kPrevBtnX = 1038, kNextBtnX = 1142, kPageBtnW = 96;
 constexpr int kStarHitW = 54;
-constexpr int kRenBtnX = kChanX + 644, kRenBtnW = 58;
+
+// Channel Detail Popup (860 * 388 = 333,680 px <= kLargestCardPixels)
+constexpr int kChPopX = 210, kChPopY = 196, kChPopW = 860, kChPopH = 388;
+constexpr int kChPopBtnW = 264, kChPopBtnH = 48;
+constexpr int kChPopBtnX0 = 230, kChPopBtnX1 = 508, kChPopBtnX2 = 786;
+constexpr int kChPopBtnY1 = 418, kChPopBtnY2 = 478;
 
 struct ChanKeys {
   uint32_t bar = 0;
   uint32_t scope = 0;
+  uint32_t filter = 0;
+  uint32_t popup = 0;
   uint32_t rows[kChanRowsPerPage]{};
   bool valid = false;
 };
 ChanKeys g_chan_keys;
+
+uint8_t effective_badge(const ChannelRow& row) {
+  return (row.badge == 0 && row.tier > 0) ? (row.tier >= 2 ? 2 : 1) : row.badge;
+}
+
+bool chan_freq_close(uint32_t a, uint32_t b) {
+  const uint32_t d = a > b ? (a - b) : (b - a);
+  return d <= 2500u;
+}
+
+int find_channel_row_index(uint32_t freq_hz) {
+  if (!g_channel_store || freq_hz == 0) return -1;
+  for (size_t i = 0; i < g_channel_store->count; ++i) {
+    if (chan_freq_close(g_channel_store->rows[i].freq_hz, freq_hz)) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+const char* channel_sort_label(ChannelSort s) {
+  switch (s) {
+    case ChannelSort::freq: return "SORT: FREQ";
+    case ChannelSort::rf: return "SORT: RF%";
+    case ChannelSort::label: return "SORT: LABEL";
+    default: return "SORT: VERIFIED";
+  }
+}
+
+const char* channel_svc_desc(const char* svc) {
+  if (!svc || !svc[0]) return "Preset / User";
+  if (std::strcmp(svc, "PW") == 0) return "Pub Safety Paging";
+  if (std::strcmp(svc, "GS") == 0 || std::strcmp(svc, "GC") == 0) return "929 MHz Paging";
+  if (std::strcmp(svc, "CP") == 0 || std::strcmp(svc, "CZ") == 0) return "Dedicated Paging";
+  if (std::strcmp(svc, "IK") == 0) return "Commercial Paging";
+  if (std::strcmp(svc, "CD") == 0) return "Part 22 Paging/Radio";
+  if (std::strcmp(svc, "IG") == 0) return "Business On-Site";
+  return svc;
+}
+
+int ci_strcmp(const char* a, const char* b) {
+  while (*a && *b) {
+    char ca = *a++, cb = *b++;
+    if (ca >= 'A' && ca <= 'Z') ca = static_cast<char>(ca + ('a' - 'A'));
+    if (cb >= 'A' && cb <= 'Z') cb = static_cast<char>(cb + ('a' - 'A'));
+    if (ca != cb) return static_cast<unsigned char>(ca) - static_cast<unsigned char>(cb);
+  }
+  return static_cast<unsigned char>(*a) - static_cast<unsigned char>(*b);
+}
+
+size_t collect_visible_channels(size_t* out_indices, size_t cap,
+                                size_t* out_verified_cnt = nullptr,
+                                size_t* out_hidden_cnt = nullptr) {
+  size_t ver_cnt = 0, hid_cnt = 0, n = 0;
+  if (g_channel_store) {
+    for (size_t i = 0; i < g_channel_store->count; ++i) {
+      const ChannelRow& r = g_channel_store->rows[i];
+      if (r.hidden) {
+        ++hid_cnt;
+        if (g_chan_filter == ChannelFilter::hidden && n < cap) out_indices[n++] = i;
+        continue;
+      }
+      const uint8_t eb = effective_badge(r);
+      if (eb >= 2) ++ver_cnt;
+      if (g_chan_filter == ChannelFilter::hidden) continue;
+      if (g_chan_filter == ChannelFilter::verified && eb < 2) continue;
+      if (g_chan_filter == ChannelFilter::active && eb < 1) continue;
+      if (n < cap) out_indices[n++] = i;
+    }
+    auto before = [&](size_t ia, size_t ib) -> bool {
+      const ChannelRow& a = g_channel_store->rows[ia];
+      const ChannelRow& b = g_channel_store->rows[ib];
+      if (g_chan_sort == ChannelSort::freq) {
+        return a.freq_hz < b.freq_hz;
+      }
+      if (g_chan_sort == ChannelSort::rf) {
+        if (a.peak_ratio_pct != b.peak_ratio_pct) return a.peak_ratio_pct > b.peak_ratio_pct;
+        if (a.peak_dbfs_x10 != b.peak_dbfs_x10) return a.peak_dbfs_x10 > b.peak_dbfs_x10;
+        const uint8_t ba = effective_badge(a), bb = effective_badge(b);
+        if (ba != bb) return ba > bb;
+        return a.freq_hz < b.freq_hz;
+      }
+      if (g_chan_sort == ChannelSort::label) {
+        const char* la = a.label[0] ? a.label : a.callsign;
+        const char* lb = b.label[0] ? b.label : b.callsign;
+        const int cmp = ci_strcmp(la, lb);
+        if (cmp != 0) return cmp < 0;
+        return a.freq_hz < b.freq_hz;
+      }
+      // ChannelSort::verified (default)
+      const uint8_t ba = effective_badge(a), bb = effective_badge(b);
+      if (ba != bb) return ba > bb;
+      if (a.messages != b.messages) return a.messages > b.messages;
+      if (a.valid != b.valid) return a.valid > b.valid;
+      if (a.peak_ratio_pct != b.peak_ratio_pct) return a.peak_ratio_pct > b.peak_ratio_pct;
+      return a.freq_hz < b.freq_hz;
+    };
+    for (size_t i = 1; i < n; ++i) {
+      const size_t key = out_indices[i];
+      size_t j = i;
+      while (j > 0 && before(key, out_indices[j - 1])) {
+        out_indices[j] = out_indices[j - 1];
+        --j;
+      }
+      out_indices[j] = key;
+    }
+  }
+  if (out_verified_cnt) *out_verified_cnt = ver_cnt;
+  if (out_hidden_cnt) *out_hidden_cnt = hid_cnt;
+  return n;
+}
 
 const char* chan_badge_text(uint8_t badge) {
   switch (badge) {
@@ -2178,10 +2306,33 @@ uint32_t mix_str(uint32_t h, const char* s, size_t max_len) {
   return h;
 }
 
+uint32_t mix_chan_row(uint32_t rh, const ChannelRow& row, uint32_t active_hz) {
+  rh = mix(rh, row.freq_hz);
+  rh = mix(rh, static_cast<uint32_t>(row.badge) | (static_cast<uint32_t>(row.protocol_mask) << 8) |
+                   (row.custom_label ? 0x10000u : 0u) | (row.hidden ? 0x20000u : 0u));
+  rh = mix(rh, row.passes);
+  rh = mix(rh, row.valid);
+  rh = mix(rh, row.messages);
+  rh = mix(rh, row.plain_messages);
+  rh = mix(rh, row.encrypted_messages);
+  rh = mix(rh, row.peak_ratio_pct);
+  rh = mix(rh, row.in_watchlist ? 1u : 0u);
+  rh = mix(rh, static_cast<uint32_t>(static_cast<int32_t>(row.peak_dbfs_x10)));
+  rh = mix(rh, row.freq_hz == active_hz ? 1u : 0u);
+  rh = mix_str(rh, row.callsign, sizeof(row.callsign));
+  rh = mix_str(rh, row.label, sizeof(row.label));
+  rh = mix_str(rh, row.service_code, sizeof(row.service_code));
+  rh = mix_str(rh, row.notes, sizeof(row.notes));
+  return rh;
+}
+
 ChanKeys compute_chan_keys(const Snapshot& snapshot) {
   ChanKeys k;
+  size_t visible[kChannelListCapacity]{};
+  size_t ver_cnt = 0, hid_cnt = 0;
+  const size_t total = collect_visible_channels(visible, kChannelListCapacity, &ver_cnt, &hid_cnt);
+
   uint32_t h = 2166136261u;
-  const size_t total = g_channel_store ? g_channel_store->count : 0;
   h = mix(h, static_cast<uint32_t>(total));
   h = mix(h, static_cast<uint32_t>(g_channels_page));
   h = mix(h, snapshot.verified_count);
@@ -2195,27 +2346,30 @@ ChanKeys compute_chan_keys(const Snapshot& snapshot) {
   k.bar = h;
   k.scope = mix(2166136261u, snapshot.discover_scope);
 
+  uint32_t fh = 2166136261u;
+  fh = mix(fh, static_cast<uint32_t>(g_chan_filter));
+  fh = mix(fh, static_cast<uint32_t>(g_chan_sort));
+  fh = mix(fh, snapshot.paging_only ? 1u : 0u);
+  fh = mix(fh, static_cast<uint32_t>(ver_cnt));
+  fh = mix(fh, static_cast<uint32_t>(hid_cnt));
+  fh = mix(fh, static_cast<uint32_t>(total));
+  fh = mix(fh, static_cast<uint32_t>(g_channels_page));
+  k.filter = fh;
+
   const uint32_t active_hz = snapshot.scanning ? snapshot.scan_frequency_hz
                              : (snapshot.frequency_hz ? snapshot.frequency_hz : g_settings.frequency_hz);
+  if (g_popup == PopupMode::channel_detail && g_popup_channel_hz != 0) {
+    const int pidx = find_channel_row_index(g_popup_channel_hz);
+    k.popup = (pidx >= 0) ? mix_chan_row(mix(2166136261u, g_popup_channel_hz),
+                                         g_channel_store->rows[pidx], active_hz)
+                          : 1u;
+  }
+
   for (int r = 0; r < kChanRowsPerPage; ++r) {
-    const size_t idx = g_channels_page * static_cast<size_t>(kChanRowsPerPage) + static_cast<size_t>(r);
+    const size_t vi = g_channels_page * static_cast<size_t>(kChanRowsPerPage) + static_cast<size_t>(r);
     uint32_t rh = 2166136261u;
-    if (g_channel_store && idx < g_channel_store->count) {
-      const ChannelRow& row = g_channel_store->rows[idx];
-      rh = mix(rh, row.freq_hz);
-      rh = mix(rh, static_cast<uint32_t>(row.badge) | (static_cast<uint32_t>(row.protocol_mask) << 8) |
-                       (row.custom_label ? 0x10000u : 0u));
-      rh = mix(rh, row.passes);
-      rh = mix(rh, row.valid);
-      rh = mix(rh, row.messages);
-      rh = mix(rh, row.plain_messages);
-      rh = mix(rh, row.encrypted_messages);
-      rh = mix(rh, row.peak_ratio_pct);
-      rh = mix(rh, row.in_watchlist ? 1u : 0u);
-      rh = mix(rh, static_cast<uint32_t>(static_cast<int32_t>(row.peak_dbfs_x10)));
-      rh = mix(rh, row.freq_hz == active_hz ? 1u : 0u);
-      rh = mix_str(rh, row.callsign, sizeof(row.callsign));
-      rh = mix_str(rh, row.label, sizeof(row.label));
+    if (g_channel_store && vi < total) {
+      rh = mix_chan_row(rh, g_channel_store->rows[visible[vi]], active_hz);
     }
     k.rows[r] = rh;
   }
@@ -2227,7 +2381,8 @@ void draw_channels_bar(const Snapshot& snapshot) {
   compose(kChanX, kChanBarY, kChanW, kChanBarH, kBg, [&] {
     card(kChanX, kChanBarY, kChanW, kChanBarH);
     text("CHANNELS & SCAN", kChanX + 18, kChanBarY + 14, kCyan, 1, middle_left);
-    const size_t total = g_channel_store ? g_channel_store->count : 0;
+    size_t visible[kChannelListCapacity]{};
+    const size_t total = collect_visible_channels(visible, kChannelListCapacity);
     const size_t pages = std::max<size_t>(1, (total + kChanRowsPerPage - 1) / kChanRowsPerPage);
     char sub[96];
     uint16_t sub_col = kMuted;
@@ -2240,7 +2395,7 @@ void draw_channels_bar(const Snapshot& snapshot) {
                static_cast<unsigned>(g_channels_page + 1), static_cast<unsigned>(pages));
       sub_col = kYellow;
     } else {
-      snprintf(sub, sizeof(sub), "Watch %u/8 | Tap [*] star, REN label, row tune (p.%u/%u)",
+      snprintf(sub, sizeof(sub), "Watch %u/8 | Tap [*] star or tap row for details (p.%u/%u)",
                static_cast<unsigned>(snapshot.watchlist_count),
                static_cast<unsigned>(g_channels_page + 1), static_cast<unsigned>(pages));
     }
@@ -2261,7 +2416,7 @@ void draw_channels_bar(const Snapshot& snapshot) {
     text(dwell_label_text(snapshot.dwell_preset), kChanDwellBtnX + kChanDwellBtnW / 2,
          kSaveBtnY + kSaveBtnH / 2, kCyan, 1);
 
-    const bool can_save = total > 0;
+    const bool can_save = g_channel_store && g_channel_store->count > 0;
     ink.fillRoundRect(kSaveBtnX, kSaveBtnY, kSaveBtnW, kSaveBtnH, 7, can_save ? 0x0320 : kBg);
     ink.drawRoundRect(kSaveBtnX, kSaveBtnY, kSaveBtnW, kSaveBtnH, 7, can_save ? kGreen : kBorder);
     text("SAVE SD", kSaveBtnX + kSaveBtnW / 2, kSaveBtnY + kSaveBtnH / 2,
@@ -2294,50 +2449,106 @@ void draw_channels_scope_bar(const Snapshot& snapshot) {
   });
 }
 
-void draw_channels_row(const Snapshot& snapshot, int r) {
+void draw_channels_filter_bar(const Snapshot& snapshot) {
+  compose(kChanX, kChanFilterBarY, kChanW, kChanFilterBarH, kBg, [&] {
+    size_t visible[kChannelListCapacity]{};
+    size_t ver_cnt = 0, hid_cnt = 0;
+    const size_t total = collect_visible_channels(visible, kChannelListCapacity, &ver_cnt, &hid_cnt);
+    const size_t pages = std::max<size_t>(1, (total + kChanRowsPerPage - 1) / kChanRowsPerPage);
+    const int cy = kChanFilterBarY + kChanFilterBarH / 2;
+
+    auto draw_pill = [&](int x, int w, const char* lbl, bool sel, uint16_t fill, uint16_t col) {
+      ink.fillRoundRect(x, kChanFilterBarY, w, kChanFilterBarH, 6, sel ? fill : kPanel);
+      ink.drawRoundRect(x, kChanFilterBarY, w, kChanFilterBarH, 6, sel ? col : kBorder);
+      text(lbl, x + w / 2, cy, sel ? col : TFT_LIGHTGREY, 1);
+    };
+
+    draw_pill(kFiltAllX, kFiltAllW, "ALL", g_chan_filter == ChannelFilter::all, 0x0928, kCyan);
+    char ver_lbl[24];
+    snprintf(ver_lbl, sizeof(ver_lbl), "VERIFIED (%u)", static_cast<unsigned>(ver_cnt));
+    draw_pill(kFiltVerX, kFiltVerW, ver_lbl, g_chan_filter == ChannelFilter::verified, 0x0320, kGreen);
+    draw_pill(kFiltActX, kFiltActW, "ACTIVE", g_chan_filter == ChannelFilter::active, 0x0928, kCyan);
+    char hid_lbl[24];
+    snprintf(hid_lbl, sizeof(hid_lbl), "HIDDEN (%u)", static_cast<unsigned>(hid_cnt));
+    draw_pill(kFiltHidX, kFiltHidW, hid_lbl, g_chan_filter == ChannelFilter::hidden, 0x4200, kYellow);
+
+    const bool pg_only = snapshot.paging_only;
+    ink.fillRoundRect(kPagingOnlyBtnX, kChanFilterBarY, kPagingOnlyBtnW, kChanFilterBarH, 6,
+                      pg_only ? 0x0320 : 0x4200);
+    ink.drawRoundRect(kPagingOnlyBtnX, kChanFilterBarY, kPagingOnlyBtnW, kChanFilterBarH, 6,
+                      pg_only ? kGreen : kYellow);
+    text(pg_only ? "FCC: PAGING ONLY" : "FCC: ALL SERVICES",
+         kPagingOnlyBtnX + kPagingOnlyBtnW / 2, cy, pg_only ? kGreen : kYellow, 1);
+
+    ink.fillRoundRect(kSortBtnX, kChanFilterBarY, kSortBtnW, kChanFilterBarH, 6, 0x0928);
+    ink.drawRoundRect(kSortBtnX, kChanFilterBarY, kSortBtnW, kChanFilterBarH, 6, kCyan);
+    text(channel_sort_label(g_chan_sort), kSortBtnX + kSortBtnW / 2, cy, kCyan, 1);
+
+    char sum[32];
+    snprintf(sum, sizeof(sum), "%u ch (p.%u/%u)", static_cast<unsigned>(total),
+             static_cast<unsigned>(g_channels_page + 1), static_cast<unsigned>(pages));
+    text(sum, kChanX + kChanW - 14, cy, kMuted, 1, middle_right);
+  });
+}
+
+void draw_channels_row(const Snapshot& snapshot, int r, const size_t* visible, size_t total) {
   const int y = kChanRowY0 + r * kChanRowH;
   compose(kChanX, y, kChanW, kChanRowH - 4, kBg, [&] {
-    const size_t idx = g_channels_page * static_cast<size_t>(kChanRowsPerPage) + static_cast<size_t>(r);
-    if (!g_channel_store || idx >= g_channel_store->count) {
+    const size_t vi = g_channels_page * static_cast<size_t>(kChanRowsPerPage) + static_cast<size_t>(r);
+    if (!g_channel_store || vi >= total) {
       ink.fillRect(kChanX, y, kChanW, kChanRowH - 4, kBg);
+      if (total == 0 && r == 1) {
+        const char* msg = (g_chan_filter == ChannelFilter::verified)
+                              ? "No verified channels yet - run SCAN ALL or BURST 960k"
+                          : (g_chan_filter == ChannelFilter::hidden)
+                              ? "No hidden channels - tap any channel row to hide it"
+                          : (g_chan_filter == ChannelFilter::active)
+                              ? "No active RF channels yet"
+                              : "No matching channels in this scope";
+        text(msg, kChanX + kChanW / 2, y + (kChanRowH - 4) / 2, kMuted, 1);
+      }
       return;
     }
-    const ChannelRow& row = g_channel_store->rows[idx];
+    const ChannelRow& row = g_channel_store->rows[visible[vi]];
     const uint32_t active_hz = snapshot.scanning ? snapshot.scan_frequency_hz
                                : (snapshot.frequency_hz ? snapshot.frequency_hz : g_settings.frequency_hz);
     const bool is_active = row.freq_hz == active_hz;
     const uint16_t fill = is_active ? 0x08a4 : kPanel;
-    const uint16_t border = is_active ? (snapshot.scanning ? kYellow : kCyan) : kBorder;
+    const uint16_t border = row.hidden ? kYellow : (is_active ? (snapshot.scanning ? kYellow : kCyan) : kBorder);
     ink.fillRoundRect(kChanX, y, kChanW, kChanRowH - 4, 8, fill);
     ink.drawRoundRect(kChanX, y, kChanW, kChanRowH - 4, 8, border);
     const int cy = y + (kChanRowH - 4) / 2;
 
     // Watchlist toggle star box on left
-    ink.fillRoundRect(kChanX + 8, y + 5, 38, kChanRowH - 14, 6, row.in_watchlist ? 0x0320 : 0x18E3);
-    ink.drawRoundRect(kChanX + 8, y + 5, 38, kChanRowH - 14, 6, row.in_watchlist ? kGreen : kBorder);
+    ink.fillRoundRect(kChanX + 8, y + 6, 38, kChanRowH - 16, 6, row.in_watchlist ? 0x0320 : 0x18E3);
+    ink.drawRoundRect(kChanX + 8, y + 6, 38, kChanRowH - 16, 6, row.in_watchlist ? kGreen : kBorder);
     text(row.in_watchlist ? "*" : "+", kChanX + 27, cy, row.in_watchlist ? kYellow : TFT_LIGHTGREY, 2);
 
     char freq[24];
     snprintf(freq, sizeof(freq), "%.4f MHz", row.freq_hz / 1000000.0);
-    text(freq, kChanX + 58, cy, TFT_WHITE, 2, middle_left);
+    text(freq, kChanX + 56, cy, TFT_WHITE, 2, middle_left);
 
-    char desc[48];
+    char desc[64];
     if (row.callsign[0] && row.label[0]) snprintf(desc, sizeof(desc), "%s - %s", row.callsign, row.label);
     else if (row.callsign[0]) snprintf(desc, sizeof(desc), "%s", row.callsign);
     else snprintf(desc, sizeof(desc), "%s", row.label[0] ? row.label : "Candidate");
-    preview(desc, kChanX + 246, cy, 390, (row.custom_label || row.callsign[0]) ? kCyan : TFT_LIGHTGREY);
+    if (row.notes[0]) {
+      const size_t dl = std::strlen(desc);
+      if (dl + 4 < sizeof(desc)) std::strcat(desc, " [N]");
+    }
+    preview(desc, kChanX + 240, cy, 362, (row.custom_label || row.callsign[0]) ? kCyan : TFT_LIGHTGREY);
 
-    ink.fillRoundRect(kRenBtnX, y + 6, kRenBtnW, kChanRowH - 16, 6, 0x18E3);
-    ink.drawRoundRect(kRenBtnX, y + 6, kRenBtnW, kChanRowH - 16, 6, kBorder);
-    text("REN", kRenBtnX + kRenBtnW / 2, cy, TFT_WHITE, 1);
+    const char* svc = row.service_code[0] ? row.service_code
+                    : (row.freq_hz >= 929000000u ? "900+" : "STD");
+    ink.fillRoundRect(kChanX + 612, y + 9, 68, 28, 6, 0x18E3);
+    ink.drawRoundRect(kChanX + 612, y + 9, 68, 28, 6, kBorder);
+    text(svc, kChanX + 646, cy, TFT_LIGHTGREY, 1);
 
-    const uint8_t badge_val = (row.badge == 0 && row.tier > 0)
-                                  ? (row.tier >= 2 ? 2 : 1)
-                                  : row.badge;
-    const uint16_t bcol = chan_badge_color(badge_val);
-    ink.fillRoundRect(kChanX + 712, y + 8, 126, 28, 14, kBg);
-    ink.drawRoundRect(kChanX + 712, y + 8, 126, 28, 14, bcol);
-    text(chan_badge_text(badge_val), kChanX + 775, cy, bcol, 1);
+    const uint8_t badge_val = effective_badge(row);
+    const uint16_t bcol = row.hidden ? kYellow : chan_badge_color(badge_val);
+    ink.fillRoundRect(kChanX + 692, y + 9, 128, 28, 14, kBg);
+    ink.drawRoundRect(kChanX + 692, y + 9, 128, 28, 14, bcol);
+    text(row.hidden ? "HIDDEN" : chan_badge_text(badge_val), kChanX + 756, cy, bcol, 1);
 
     const char* proto_lbl = (row.protocol_mask == 3) ? "F+P"
                           : (row.protocol_mask & 2)  ? "FLEX"
@@ -2345,7 +2556,7 @@ void draw_channels_row(const Snapshot& snapshot, int r) {
     const uint16_t pcol = (row.protocol_mask == 3) ? kYellow
                         : (row.protocol_mask & 2)  ? kGreen
                         : (row.protocol_mask & 1)  ? kCyan : kMuted;
-    text(proto_lbl, kChanX + 878, cy, pcol, 1);
+    text(proto_lbl, kChanX + 860, cy, pcol, 1);
 
     char counts[32];
     if (row.plain_messages > 0 || row.encrypted_messages > 0) {
@@ -2356,7 +2567,7 @@ void draw_channels_row(const Snapshot& snapshot, int r) {
       snprintf(counts, sizeof(counts), "V:%lu M:%lu",
                static_cast<unsigned long>(row.valid), static_cast<unsigned long>(row.messages));
     }
-    text(counts, kChanX + 920, cy, (row.messages > 0 || row.plain_messages > 0) ? kGreen : TFT_LIGHTGREY, 1, middle_left);
+    text(counts, kChanX + 908, cy, (row.messages > 0 || row.plain_messages > 0) ? kGreen : TFT_LIGHTGREY, 1, middle_left);
 
     char rf[24];
     if (row.passes > 0) {
@@ -2369,14 +2580,103 @@ void draw_channels_row(const Snapshot& snapshot, int r) {
   });
 }
 
+void draw_channel_detail_popup() {
+  const int idx = find_channel_row_index(g_popup_channel_hz);
+  if (idx < 0) {
+    g_popup = PopupMode::none;
+    g_popup_channel_hz = 0;
+    return;
+  }
+  const ChannelRow& row = g_channel_store->rows[idx];
+  compose(kChPopX, kChPopY, kChPopW, kChPopH, kBg, [&] {
+    ink.fillRoundRect(kChPopX, kChPopY, kChPopW, kChPopH, 12, kPanel);
+    ink.drawRoundRect(kChPopX, kChPopY, kChPopW, kChPopH, 12, kCyan);
+    ink.drawRoundRect(kChPopX + 1, kChPopY + 1, kChPopW - 2, kChPopH - 2, 11, kCyan);
+    ink.fillRoundRect(kChPopX + 2, kChPopY + 2, kChPopW - 4, 38, 10, 0x08a4);
+
+    text("CHANNEL DETAILS", kChPopX + 20, kChPopY + 21, kCyan, 1, middle_left);
+    char hdr_f[24];
+    snprintf(hdr_f, sizeof(hdr_f), "%.4f MHz", row.freq_hz / 1000000.0);
+    text(hdr_f, kChPopX + kChPopW / 2, kChPopY + 21, TFT_WHITE, 2);
+
+    const uint8_t eb = effective_badge(row);
+    const uint16_t bcol = row.hidden ? kYellow : chan_badge_color(eb);
+    ink.fillRoundRect(kChPopX + kChPopW - 150, kChPopY + 7, 134, 28, 14, kBg);
+    ink.drawRoundRect(kChPopX + kChPopW - 150, kChPopY + 7, 134, 28, 14, bcol);
+    text(row.hidden ? "HIDDEN" : chan_badge_text(eb), kChPopX + kChPopW - 83, kChPopY + 21, bcol, 1);
+
+    char lbl[48];
+    snprintf(lbl, sizeof(lbl), "%s%s", row.label[0] ? row.label : "Candidate",
+             row.custom_label ? " [CUSTOM]" : "");
+    preview(lbl, kChPopX + 22, kChPopY + 62, kChPopW - 44, kCyan, 2);
+
+    char line1[96];
+    snprintf(line1, sizeof(line1), "CALLSIGN: %s   |   FCC SVC: %s (%s)",
+             row.callsign[0] ? row.callsign : "--",
+             row.service_code[0] ? row.service_code : "--",
+             channel_svc_desc(row.service_code));
+    text(line1, kChPopX + 22, kChPopY + 96, TFT_WHITE, 1, middle_left);
+
+    const char* proto_lbl = (row.protocol_mask == 3) ? "FLEX+POCSAG"
+                          : (row.protocol_mask & 2)  ? "FLEX"
+                          : (row.protocol_mask & 1)  ? "POCSAG" : "Untested";
+    char line2[96];
+    snprintf(line2, sizeof(line2), "PROTO: %s   |   PLAIN: %lu   ENC: %lu   VALID: %lu",
+             proto_lbl, static_cast<unsigned long>(row.plain_messages),
+             static_cast<unsigned long>(row.encrypted_messages),
+             static_cast<unsigned long>(row.valid));
+    text(line2, kChPopX + 22, kChPopY + 122, kGreen, 1, middle_left);
+
+    char line3[96];
+    snprintf(line3, sizeof(line3), "SIGNAL: %u%% RF   |   PEAK: %.1f dBFS   |   PASSES: %u   |   %s",
+             static_cast<unsigned>(row.peak_ratio_pct),
+             static_cast<double>(row.peak_dbfs_x10) / 10.0,
+             static_cast<unsigned>(row.passes),
+             row.hidden ? "HIDDEN FROM LIST" : "VISIBLE");
+    text(line3, kChPopX + 22, kChPopY + 148, row.hidden ? kYellow : kMuted, 1, middle_left);
+
+    ink.fillRoundRect(kChPopX + 20, kChPopY + 164, kChPopW - 40, 44, 6, kBg);
+    ink.drawRoundRect(kChPopX + 20, kChPopY + 164, kChPopW - 40, 44, 6, kBorder);
+    char nbuf[72];
+    snprintf(nbuf, sizeof(nbuf), "NOTES: %s",
+             row.notes[0] ? row.notes : "(none - tap NOTES to add)");
+    preview(nbuf, kChPopX + 30, kChPopY + 186, kChPopW - 60, row.notes[0] ? TFT_WHITE : kMuted);
+
+    auto pop_btn = [&](int bx, int by, const char* btext, uint16_t fill, uint16_t border, uint16_t tcol) {
+      ink.fillRoundRect(bx, by, kChPopBtnW, kChPopBtnH, 8, fill);
+      ink.drawRoundRect(bx, by, kChPopBtnW, kChPopBtnH, 8, border);
+      text(btext, bx + kChPopBtnW / 2, by + kChPopBtnH / 2, tcol, 1);
+    };
+
+    pop_btn(kChPopBtnX0, kChPopBtnY1, "TUNE / LISTEN", 0x0320, kGreen, TFT_WHITE);
+    pop_btn(kChPopBtnX1, kChPopBtnY1,
+            row.in_watchlist ? "REMOVE WATCH" : "+ WATCHLIST",
+            row.in_watchlist ? 0x4200 : 0x0928, row.in_watchlist ? kYellow : kCyan,
+            row.in_watchlist ? kYellow : TFT_WHITE);
+    pop_btn(kChPopBtnX2, kChPopBtnY1, "RENAME", 0x0928, kCyan, TFT_WHITE);
+
+    pop_btn(kChPopBtnX0, kChPopBtnY2, "NOTES", 0x0928, kCyan, TFT_WHITE);
+    pop_btn(kChPopBtnX1, kChPopBtnY2,
+            row.hidden ? "UNHIDE CHANNEL" : "HIDE CHANNEL",
+            row.hidden ? 0x0320 : 0x4000, row.hidden ? kGreen : kYellow,
+            row.hidden ? kGreen : kYellow);
+    pop_btn(kChPopBtnX2, kChPopBtnY2, "CLOSE", 0x18E3, kBorder, TFT_WHITE);
+
+    text("Auto-saves to /orcsdr/pocsag_channels.csv  |  Tap outside or CLOSE",
+         kChPopX + kChPopW / 2, kChPopY + 360, kMuted, 1);
+  });
+}
+
 void draw_channels_view() {
   const Snapshot& snapshot = live_snapshot();
-  const size_t total = g_channel_store ? g_channel_store->count : 0;
+  size_t visible[kChannelListCapacity]{};
+  const size_t total = collect_visible_channels(visible, kChannelListCapacity);
   const size_t pages = std::max<size_t>(1, (total + kChanRowsPerPage - 1) / kChanRowsPerPage);
   if (g_channels_page >= pages) g_channels_page = pages - 1;
   draw_channels_bar(snapshot);
   draw_channels_scope_bar(snapshot);
-  for (int r = 0; r < kChanRowsPerPage; ++r) draw_channels_row(snapshot, r);
+  draw_channels_filter_bar(snapshot);
+  for (int r = 0; r < kChanRowsPerPage; ++r) draw_channels_row(snapshot, r, visible, total);
   g_chan_keys = compute_chan_keys(snapshot);
 }
 
@@ -2384,10 +2684,29 @@ void update_channels_view() {
   const Snapshot& snapshot = live_snapshot();
   if (!g_chan_keys.valid) { draw_channels_view(); return; }
   const ChanKeys now = compute_chan_keys(snapshot);
+  if (g_popup == PopupMode::channel_detail) {
+    if (now.bar != g_chan_keys.bar) draw_channels_bar(snapshot);
+    if (now.popup != g_chan_keys.popup) {
+      if (g_popup_channel_hz != 0 && find_channel_row_index(g_popup_channel_hz) >= 0) {
+        draw_channel_detail_popup();
+      } else {
+        g_popup = PopupMode::none;
+        g_popup_channel_hz = 0;
+        draw_channels_view();
+      }
+    }
+    g_chan_keys = now;
+    return;
+  }
+  size_t visible[kChannelListCapacity]{};
+  const size_t total = collect_visible_channels(visible, kChannelListCapacity);
+  const size_t pages = std::max<size_t>(1, (total + kChanRowsPerPage - 1) / kChanRowsPerPage);
+  if (g_channels_page >= pages) g_channels_page = pages - 1;
   if (now.bar != g_chan_keys.bar) draw_channels_bar(snapshot);
   if (now.scope != g_chan_keys.scope) draw_channels_scope_bar(snapshot);
+  if (now.filter != g_chan_keys.filter) draw_channels_filter_bar(snapshot);
   for (int r = 0; r < kChanRowsPerPage; ++r) {
-    if (now.rows[r] != g_chan_keys.rows[r]) draw_channels_row(snapshot, r);
+    if (now.rows[r] != g_chan_keys.rows[r]) draw_channels_row(snapshot, r, visible, total);
   }
   g_chan_keys = now;
 }
@@ -2419,13 +2738,13 @@ void draw_info_modal() {
           "Tip: Tap MESSAGE DETAILS (or LIVE newest page) for a non-blocking full reader.",
       },
       {
-          "2. SCANNING, BURST WATCH & BADGES",
-          "SCAN ALL sweeps the active scope; Dwell cycles FAST 6s / PAT 30s / DEEP 5m / EXT 30m.",
+          "2. SCANNING, BURST WATCH & CHANNELS",
+          "SCAN ALL sweeps the scope; Dwell cycles FAST 6s / PAT 30s / DEEP 5m / EXT 30m.",
           "BURST 960k monitors up to 32 channels across 960 kHz FFT and jumps onto key-ups.",
-          "Badges: PLAIN, ENCRYPTED, MIXED, RF ONLY, QUIET + FLEX/POC protocol tag.",
-          "REN on any channel row edits its label (saved to /orcsdr/pocsag_channels.csv).",
-          "SIGNAL -> RECENT CODEWORDS opens the live Activity overlay without stopping scan.",
-          "Non-blocking popups keep scanning and 2-FSK animations running live underneath.",
+          "CHANNELS filters: ALL, VERIFIED, ACTIVE, HIDDEN + FCC: PAGING ONLY / ALL + SORT.",
+          "Tap any channel row for DETAILS: Tune, Watchlist, Rename, Notes, or Hide.",
+          "Notes, custom labels, badges & hidden flags auto-save to /orcsdr/pocsag_channels.csv.",
+          "SIGNAL -> RECENT CODEWORDS opens Activity; popups keep animations running live.",
           "Tap < PREV / NEXT > below to switch pages, or CLOSE / tap outside to return.",
       },
       {
@@ -2472,6 +2791,7 @@ void redraw_content() {
   }
   if (g_popup == PopupMode::message_detail) draw_message_popup();
   else if (g_popup == PopupMode::activity_stats) draw_activity_overlay();
+  else if (g_popup == PopupMode::channel_detail) draw_channel_detail_popup();
   if (g_info_open) draw_info_modal();
   g_card_keys = compute_card_keys();
 }
@@ -2553,11 +2873,14 @@ void enter(const Settings& settings_value) {
   g_info_open = false;
   g_info_page = 0;
   g_popup = PopupMode::none;
+  g_popup_channel_hz = 0;
   g_text_edit = TextEditTarget::none;
   g_clear_confirm_until_ms = 0;
   g_capcode_page = 0;
   g_pages_capcode_filter = 0;
   g_channels_page = 0;
+  g_chan_filter = ChannelFilter::all;
+  g_chan_sort = ChannelSort::verified;
   g_entry_rejected = false;
   g_entry[0] = '\0';
   ensure_painted();
@@ -2577,6 +2900,7 @@ void leave() {
   g_keypad = false;
   g_info_open = false;
   g_popup = PopupMode::none;
+  g_popup_channel_hz = 0;
   if (g_text_edit != TextEditTarget::none) {
     text_editor::close();
     g_text_edit = TextEditTarget::none;
@@ -2697,6 +3021,7 @@ Action handle_touch(int32_t x, int32_t y) {
       g_text_edit = TextEditTarget::none;
       redraw();
       if (target == TextEditTarget::channel_label) return Action::channel_renamed;
+      if (target == TextEditTarget::channel_notes) return Action::channel_notes_changed;
       if (target == TextEditTarget::capcode_alias) return Action::capcode_alias_changed;
       if (target == TextEditTarget::capcode_group) return Action::capcode_group_changed;
     }
@@ -2767,6 +3092,58 @@ Action handle_touch(int32_t x, int32_t y) {
     }
     return Action::none;
   }
+  if (g_popup == PopupMode::channel_detail) {
+    if (y >= kTabsY && y < 720 && x >= 0 && x < 1280) {
+      g_popup = PopupMode::none;
+      g_popup_channel_hz = 0;
+      g_view = static_cast<View>(std::clamp<int>((x * kTabCount) / 1280, 0, kTabCount - 1));
+      redraw();
+      return Action::none;
+    }
+    const int pidx = find_channel_row_index(g_popup_channel_hz);
+    if (pidx < 0 || !hit(x, y, kChPopX, kChPopY, kChPopW, kChPopH) ||
+        hit(x, y, kChPopBtnX2, kChPopBtnY2, kChPopBtnW, kChPopBtnH)) {
+      g_popup = PopupMode::none;
+      g_popup_channel_hz = 0;
+      redraw_content();
+      return Action::none;
+    }
+    const ChannelRow& prow = g_channel_store->rows[pidx];
+    if (hit(x, y, kChPopBtnX0, kChPopBtnY1, kChPopBtnW, kChPopBtnH)) {
+      g_settings.frequency_hz = prow.freq_hz;
+      g_popup = PopupMode::none;
+      g_popup_channel_hz = 0;
+      g_view = View::live;
+      redraw();
+      return Action::tune_requested;
+    }
+    if (hit(x, y, kChPopBtnX1, kChPopBtnY1, kChPopBtnW, kChPopBtnH)) {
+      g_toggled_wl_hz = prow.freq_hz;
+      return Action::watchlist_toggled;
+    }
+    if (hit(x, y, kChPopBtnX2, kChPopBtnY1, kChPopBtnW, kChPopBtnH)) {
+      g_edited_channel_hz = prow.freq_hz;
+      g_text_edit = TextEditTarget::channel_label;
+      text_editor::begin("CHANNEL LABEL", prow.label, 31, false, "SAVE");
+      return Action::none;
+    }
+    if (hit(x, y, kChPopBtnX0, kChPopBtnY2, kChPopBtnW, kChPopBtnH)) {
+      g_edited_channel_hz = prow.freq_hz;
+      g_text_edit = TextEditTarget::channel_notes;
+      text_editor::begin("CHANNEL NOTES", prow.notes, 47, false, "SAVE");
+      return Action::none;
+    }
+    if (hit(x, y, kChPopBtnX1, kChPopBtnY2, kChPopBtnW, kChPopBtnH)) {
+      g_edited_channel_hz = prow.freq_hz;
+      if (!prow.hidden && g_chan_filter != ChannelFilter::hidden) {
+        g_popup = PopupMode::none;
+        g_popup_channel_hz = 0;
+        redraw_content();
+      }
+      return Action::channel_hide_toggled;
+    }
+    return Action::none;
+  }
   if (g_popup != PopupMode::none) {
     if (y >= kTabsY && y < 720 && x >= 0 && x < 1280) {
       g_popup = PopupMode::none;
@@ -2821,7 +3198,43 @@ Action handle_touch(int32_t x, int32_t y) {
         return Action::scope_changed;
       }
     }
-    const size_t total = g_channel_store ? g_channel_store->count : 0;
+    if (hit(x, y, kFiltAllX, kChanFilterBarY, kFiltAllW, kChanFilterBarH)) {
+      g_chan_filter = ChannelFilter::all;
+      g_channels_page = 0;
+      update_channels_view();
+      return Action::none;
+    }
+    if (hit(x, y, kFiltVerX, kChanFilterBarY, kFiltVerW, kChanFilterBarH)) {
+      g_chan_filter = ChannelFilter::verified;
+      g_channels_page = 0;
+      update_channels_view();
+      return Action::none;
+    }
+    if (hit(x, y, kFiltActX, kChanFilterBarY, kFiltActW, kChanFilterBarH)) {
+      g_chan_filter = ChannelFilter::active;
+      g_channels_page = 0;
+      update_channels_view();
+      return Action::none;
+    }
+    if (hit(x, y, kFiltHidX, kChanFilterBarY, kFiltHidW, kChanFilterBarH)) {
+      g_chan_filter = ChannelFilter::hidden;
+      g_channels_page = 0;
+      update_channels_view();
+      return Action::none;
+    }
+    if (hit(x, y, kPagingOnlyBtnX, kChanFilterBarY, kPagingOnlyBtnW, kChanFilterBarH)) {
+      g_channels_page = 0;
+      return Action::paging_only_toggled;
+    }
+    if (hit(x, y, kSortBtnX, kChanFilterBarY, kSortBtnW, kChanFilterBarH)) {
+      g_chan_sort = static_cast<ChannelSort>((static_cast<uint8_t>(g_chan_sort) + 1u) %
+                                             static_cast<uint8_t>(ChannelSort::count));
+      g_channels_page = 0;
+      update_channels_view();
+      return Action::none;
+    }
+    size_t visible[kChannelListCapacity]{};
+    const size_t total = collect_visible_channels(visible, kChannelListCapacity);
     const size_t pages = std::max<size_t>(1, (total + kChanRowsPerPage - 1) / kChanRowsPerPage);
     if (hit(x, y, kPrevBtnX, kSaveBtnY, kPageBtnW, kSaveBtnH) && g_channels_page > 0) {
       --g_channels_page;
@@ -2835,22 +3248,18 @@ Action handle_touch(int32_t x, int32_t y) {
     }
     if (x >= kChanX && x < kChanX + kChanW && y >= kChanRowY0 && y < kChanRowY0 + kChanRowsPerPage * kChanRowH) {
       const size_t r = static_cast<size_t>((y - kChanRowY0) / kChanRowH);
-      const size_t idx = g_channels_page * static_cast<size_t>(kChanRowsPerPage) + r;
-      if (g_channel_store && idx < g_channel_store->count) {
+      const size_t vi = g_channels_page * static_cast<size_t>(kChanRowsPerPage) + r;
+      if (g_channel_store && vi < total) {
+        const uint32_t row_hz = g_channel_store->rows[visible[vi]].freq_hz;
         if (x < kChanX + kStarHitW) {
-          g_toggled_wl_hz = g_channel_store->rows[idx].freq_hz;
+          g_toggled_wl_hz = row_hz;
           return Action::watchlist_toggled;
         }
-        if (x >= kRenBtnX && x < kRenBtnX + kRenBtnW) {
-          g_edited_channel_hz = g_channel_store->rows[idx].freq_hz;
-          g_text_edit = TextEditTarget::channel_label;
-          text_editor::begin("CHANNEL LABEL", g_channel_store->rows[idx].label, 31, false, "SAVE");
-          return Action::none;
-        }
-        g_settings.frequency_hz = g_channel_store->rows[idx].freq_hz;
-        g_view = View::live;
-        redraw();
-        return Action::tune_requested;
+        g_popup_channel_hz = row_hz;
+        g_popup = PopupMode::channel_detail;
+        draw_channel_detail_popup();
+        g_chan_keys = compute_chan_keys(live_snapshot());
+        return Action::none;
       }
       return Action::none;
     }
@@ -3162,6 +3571,7 @@ uint8_t view() { return static_cast<uint8_t>(g_view); }
 void set_view(View v) {
   if (static_cast<uint8_t>(v) >= static_cast<uint8_t>(View::count)) return;
   g_popup = PopupMode::none;
+  g_popup_channel_hz = 0;
   g_info_open = false;
   g_clear_confirm_until_ms = 0;
   g_view = v;
@@ -3172,11 +3582,13 @@ void set_info_guide(bool open, uint8_t page) {
   g_info_open = open;
   g_info_page = std::min<uint8_t>(page, kInfoPages - 1);
   g_popup = PopupMode::none;
+  g_popup_channel_hz = 0;
   if (g_active) redraw();
 }
 
 void set_popup(uint8_t mode) {
   g_info_open = false;
+  g_popup_channel_hz = 0;
   if (mode == 1) {
     const Snapshot& snapshot = live_snapshot();
     if (snapshot.message_count == 0) {
@@ -3192,6 +3604,52 @@ void set_popup(uint8_t mode) {
     g_popup = PopupMode::none;
   }
   if (g_active) redraw_content();
+}
+
+void set_channel_filter(ChannelFilter f) {
+  if (static_cast<uint8_t>(f) >= static_cast<uint8_t>(ChannelFilter::count)) return;
+  g_chan_filter = f;
+  g_channels_page = 0;
+  if (g_active && g_view == View::channels) {
+    g_popup = PopupMode::none;
+    g_popup_channel_hz = 0;
+    draw_channels_view();
+  }
+}
+
+ChannelFilter channel_filter() { return g_chan_filter; }
+
+void set_channel_sort(ChannelSort s) {
+  if (static_cast<uint8_t>(s) >= static_cast<uint8_t>(ChannelSort::count)) return;
+  g_chan_sort = s;
+  g_channels_page = 0;
+  if (g_active && g_view == View::channels) {
+    g_popup = PopupMode::none;
+    g_popup_channel_hz = 0;
+    draw_channels_view();
+  }
+}
+
+ChannelSort channel_sort() { return g_chan_sort; }
+
+void set_channel_detail_popup(uint32_t freq_hz) {
+  g_info_open = false;
+  if (freq_hz == 0 || find_channel_row_index(freq_hz) < 0) {
+    g_popup = PopupMode::none;
+    g_popup_channel_hz = 0;
+    if (g_active) redraw_content();
+    return;
+  }
+  g_popup_channel_hz = g_channel_store->rows[find_channel_row_index(freq_hz)].freq_hz;
+  g_popup = PopupMode::channel_detail;
+  if (g_active) {
+    draw_channel_detail_popup();
+    g_chan_keys = compute_chan_keys(live_snapshot());
+  }
+}
+
+uint32_t channel_detail_popup_hz() {
+  return (g_popup == PopupMode::channel_detail) ? g_popup_channel_hz : 0u;
 }
 
 bool info_open() { return g_info_open; }

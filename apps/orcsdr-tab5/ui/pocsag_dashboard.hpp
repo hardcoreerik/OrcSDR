@@ -107,10 +107,14 @@ struct Snapshot {
   uint32_t channels_revision = 0;
   uint32_t watchlist_revision = 0;
   uint32_t capcodes_revision = 0;
+  bool paging_only = true;
   char scan_source[36]{};
   char save_status[40]{};
   char db_match[48]{};
 };
+
+enum class ChannelFilter : uint8_t { all = 0, verified = 1, active = 2, hidden = 3, count = 4 };
+enum class ChannelSort : uint8_t { verified = 0, freq = 1, rf = 2, label = 3, count = 4 };
 
 constexpr size_t kChannelListCapacity = 64;
 constexpr size_t kWatchlistDisplayCapacity = 8;
@@ -132,6 +136,7 @@ struct ChannelRow {
   uint8_t peak_ratio_pct = 0;
   bool in_watchlist = false;
   bool custom_label = false;
+  bool hidden = false;
   uint16_t passes = 0;
   uint32_t valid = 0;
   uint32_t messages = 0;
@@ -140,6 +145,8 @@ struct ChannelRow {
   int16_t peak_dbfs_x10 = -1200;
   char callsign[12]{};
   char label[32]{};
+  char service_code[8]{};
+  char notes[48]{};
 };
 
 enum class View : uint8_t { live, pages, channels, capcodes, signal, count };
@@ -161,6 +168,9 @@ enum class Action : uint8_t {
   dwell_cycled,
   burst_watch_toggled,
   channel_renamed,
+  channel_notes_changed,
+  channel_hide_toggled,
+  paging_only_toggled,
   capcode_alias_changed,
   capcode_group_changed,
   capcode_watch_toggled,
@@ -191,6 +201,12 @@ uint8_t view();
 void set_view(View v);
 void set_info_guide(bool open, uint8_t page);
 void set_popup(uint8_t mode);
+void set_channel_filter(ChannelFilter f);
+ChannelFilter channel_filter();
+void set_channel_sort(ChannelSort s);
+ChannelSort channel_sort();
+void set_channel_detail_popup(uint32_t freq_hz);
+uint32_t channel_detail_popup_hz();
 bool info_open();
 uint8_t popup_mode();
 bool active();

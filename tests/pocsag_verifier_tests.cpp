@@ -337,6 +337,67 @@ int main(int argc, char** argv) {
     CHECK(idx >= 0 && std::strcmp(tbl2.at(static_cast<size_t>(idx))->alias, "Hosp A") == 0);
   }
 
+  // 18. Strict FCC Paging-Only filtering + CSV v2 hidden/notes persistence & v1 backward-compat
+  {
+    orcsdr::rf_db::Match matches[4]{};
+    matches[0].freq_hz = 152007500u;
+    std::snprintf(matches[0].service_code, sizeof(matches[0].service_code), "PW");
+    std::snprintf(matches[0].entity_name, sizeof(matches[0].entity_name), "Hospital");
+    matches[1].freq_hz = 454375000u;
+    std::snprintf(matches[1].service_code, sizeof(matches[1].service_code), "CD");
+    std::snprintf(matches[1].entity_name, sizeof(matches[1].entity_name), "Silke Voice");
+    matches[2].freq_hz = 931137500u;
+    std::snprintf(matches[2].service_code, sizeof(matches[2].service_code), "CD");
+    std::snprintf(matches[2].entity_name, sizeof(matches[2].entity_name), "AMS 931 Pager");
+    matches[3].freq_hz = 454900000u;
+    std::snprintf(matches[3].service_code, sizeof(matches[3].service_code), "CG");
+    std::snprintf(matches[3].entity_name, sizeof(matches[3].entity_name), "AirGround");
+
+    CHECK(is_strict_paging_match(matches[0]));
+    CHECK(!is_strict_paging_match(matches[1]));
+    CHECK(is_strict_paging_match(matches[2]));
+    CHECK(is_non_paging_service(matches[3].service_code));
+
+    Candidate cands[8]{};
+    char sum[40]{};
+    const size_t n_strict = build_scope_candidates(
+        DiscoverScope::local_db, true, matches, 4, 41039, nullptr, 0, nullptr, 0,
+        nullptr, 0, orcsdr::rf_db::TunerRange{}, cands, 8, sum, sizeof(sum), true);
+    CHECK(n_strict == 2);
+    CHECK(cands[0].freq_hz == 152007500u && std::strcmp(cands[0].service_code, "PW") == 0);
+    CHECK(cands[1].freq_hz == 931137500u);
+
+    const size_t n_all = build_scope_candidates(
+        DiscoverScope::local_db, true, matches, 4, 41039, nullptr, 0, nullptr, 0,
+        nullptr, 0, orcsdr::rf_db::TunerRange{}, cands, 8, sum, sizeof(sum), false);
+    CHECK(n_all == 3);  // CG is always excluded
+
+    ChannelState st[2]{};
+    st[0].freq_hz = 454375000u;
+    st[0].hidden = true;
+    std::snprintf(st[0].label, sizeof(st[0].label), "Silke Voice");
+    std::snprintf(st[0].notes, sizeof(st[0].notes), "DMR voice repeater");
+    st[1].freq_hz = 931862500u;
+    st[1].plain_messages = 3;
+    std::snprintf(st[1].notes, sizeof(st[1].notes), "Local hospital");
+
+    char csv[1024]{};
+    const size_t len = format_channels_csv(st, 2, csv, sizeof(csv));
+    CHECK(len > 0);
+    ChannelState parsed[4]{};
+    const size_t pn = parse_channels_csv(csv, len, parsed, 4);
+    CHECK(pn == 2);
+    CHECK(parsed[0].hidden && std::strcmp(parsed[0].notes, "DMR voice repeater") == 0);
+    CHECK(!parsed[1].hidden && std::strcmp(parsed[1].notes, "Local hospital") == 0);
+
+    // Backward-compatible 11-column v1 row
+    const char* v1 = "freq_hz,badge,proto,custom,passes,plain,enc,valid,peak_ratio_pct,peak_dbfs_x10,label\n"
+                     "931862500,2,2,1,4,5,0,10,60,-420,Legacy Hospital\n";
+    ChannelState v1p[2]{};
+    CHECK(parse_channels_csv(v1, std::strlen(v1), v1p, 2) == 1);
+    CHECK(!v1p[0].hidden && v1p[0].notes[0] == '\0' && std::strcmp(v1p[0].label, "Legacy Hospital") == 0);
+  }
+
   std::printf("POCSAG_VERIFIER_TESTS PASS\n");
   return 0;
 }

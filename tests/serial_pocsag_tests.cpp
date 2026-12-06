@@ -74,6 +74,24 @@ Hooks make_hooks() {
   hooks.set_view = [](uint8_t v) { g_log.push_back("C:view " + std::to_string(v)); };
   hooks.set_info = [](bool o, uint8_t p) { g_log.push_back("C:info " + std::to_string(o ? 1 : 0) + " " + std::to_string(p)); };
   hooks.set_popup = [](uint8_t p) { g_log.push_back("C:popup " + std::to_string(p)); };
+  hooks.set_channel_filter = [](uint8_t f) { g_log.push_back("C:ch_filter " + std::to_string(f)); };
+  hooks.set_channel_sort = [](uint8_t s) { g_log.push_back("C:ch_sort " + std::to_string(s)); };
+  hooks.set_paging_only = [](bool p) -> size_t {
+    g_log.push_back(std::string("C:paging_only ") + (p ? "1" : "0"));
+    return 14;
+  };
+  hooks.hide_channel = [](uint32_t hz, bool h) -> bool {
+    g_log.push_back("C:hide_ch " + std::to_string(hz) + " " + (h ? "1" : "0"));
+    return hz == 454375000u;
+  };
+  hooks.set_channel_notes = [](uint32_t hz, const char* n) -> bool {
+    g_log.push_back("C:ch_notes " + std::to_string(hz) + " " + n);
+    return hz == 931862500u;
+  };
+  hooks.open_channel_detail = [](uint32_t hz) -> bool {
+    g_log.push_back("C:ch_detail " + std::to_string(hz));
+    return hz == 0 || hz == 931862500u;
+  };
   return hooks;
 }
 
@@ -252,6 +270,45 @@ int main() {
   EXPECT({"C:info 1 1", "W:RTL_POCSAG_INFO_OK open=1 page=2\n"});
   CHECK(handle_command("RTL_POCSAG_POPUP ACTIVITY", true, hooks));
   EXPECT({"C:popup 2", "W:RTL_POCSAG_POPUP_OK popup=ACTIVITY\n"});
+
+  // Channel filter/sort, paging_only, hide, notes, detail routes: silent when unauthenticated.
+  for (const char* line : {"RTL_POCSAG_CHANNEL_FILTER VERIFIED", "RTL_POCSAG_CHANNEL_SORT FREQ",
+                           "RTL_POCSAG_PAGING_ONLY 1", "RTL_POCSAG_HIDE_CHANNEL 454375000 1",
+                           "RTL_POCSAG_CHANNEL_NOTES 931862500 Hosp", "RTL_POCSAG_CHANNEL_DETAIL 931862500"}) {
+    CHECK(!handle_command(line, false, hooks));
+    CHECK(g_log.empty());
+    g_log.clear();
+  }
+
+  CHECK(handle_command("RTL_POCSAG_CHANNEL_FILTER verified", true, hooks));
+  EXPECT({"C:ch_filter 1", "W:RTL_POCSAG_CHANNEL_FILTER_OK filter=VERIFIED\n"});
+  CHECK(handle_command("RTL_POCSAG_CHANNEL_FILTER nope", true, hooks));
+  EXPECT({"L:RTL_POCSAG_CHANNEL_FILTER_INVALID use ALL|VERIFIED|ACTIVE|HIDDEN"});
+
+  CHECK(handle_command("RTL_POCSAG_CHANNEL_SORT rf", true, hooks));
+  EXPECT({"C:ch_sort 2", "W:RTL_POCSAG_CHANNEL_SORT_OK sort=RF\n"});
+  CHECK(handle_command("RTL_POCSAG_CHANNEL_SORT bad", true, hooks));
+  EXPECT({"L:RTL_POCSAG_CHANNEL_SORT_INVALID use VERIFIED|FREQ|RF|LABEL"});
+
+  CHECK(handle_command("RTL_POCSAG_PAGING_ONLY 1", true, hooks));
+  EXPECT({"C:paging_only 1", "W:RTL_POCSAG_PAGING_ONLY_OK paging_only=1 count=14\n"});
+  CHECK(handle_command("RTL_POCSAG_PAGING_ONLY maybe", true, hooks));
+  EXPECT({"L:RTL_POCSAG_PAGING_ONLY_INVALID use 0|1"});
+
+  CHECK(handle_command("RTL_POCSAG_HIDE_CHANNEL 454375000 1", true, hooks));
+  EXPECT({"C:hide_ch 454375000 1", "W:RTL_POCSAG_HIDE_CHANNEL_OK freq_hz=454375000 hidden=1\n"});
+  CHECK(handle_command("RTL_POCSAG_HIDE_CHANNEL 999999999 1", true, hooks));
+  EXPECT({"C:hide_ch 999999999 1", "L:RTL_POCSAG_HIDE_CHANNEL_INVALID not_found"});
+
+  CHECK(handle_command("RTL_POCSAG_CHANNEL_NOTES 931862500 Spok Hospital", true, hooks));
+  EXPECT({"C:ch_notes 931862500 Spok Hospital", "W:RTL_POCSAG_CHANNEL_NOTES_OK freq_hz=931862500 notes=\"Spok Hospital\"\n"});
+  CHECK(handle_command("RTL_POCSAG_CHANNEL_NOTES 931862500 CLEAR", true, hooks));
+  EXPECT({"C:ch_notes 931862500 ", "W:RTL_POCSAG_CHANNEL_NOTES_OK freq_hz=931862500 notes=\"\"\n"});
+
+  CHECK(handle_command("RTL_POCSAG_CHANNEL_DETAIL 931862500", true, hooks));
+  EXPECT({"C:ch_detail 931862500", "W:RTL_POCSAG_CHANNEL_DETAIL_OK freq_hz=931862500\n"});
+  CHECK(handle_command("RTL_POCSAG_CHANNEL_DETAIL CLOSE", true, hooks));
+  EXPECT({"C:ch_detail 0", "L:RTL_POCSAG_CHANNEL_DETAIL_OK freq_hz=0"});
 
   if (failures == 0) {
     std::printf("PASS: RTL_POCSAG STATUS, SCAN, SCAN_STOP, SET_BAUD, SET_POLARITY and TUNE replies, silent "
