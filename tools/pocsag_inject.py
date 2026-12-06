@@ -65,7 +65,7 @@ def wsl_path(p: Path) -> str:
 def build_runner(decoder_dir: Path) -> tuple[str, str]:
     """Builds the replay runner against the decoder in decoder_dir. The binary's name carries the source digest and this
     process id, so concurrent runs and builds of other sources never share it. Returns (WSL path, source digest)."""
-    sources = [HERE / "pocsag_replay.cpp", decoder_dir / "pocsag_decoder_core.cpp", decoder_dir / "pocsag_decoder_core.hpp"]
+    sources = [HERE / "pocsag_replay.cpp", decoder_dir / "pocsag_decoder_core.cpp", decoder_dir / "flex_decoder_core.cpp", decoder_dir / "pocsag_decoder_core.hpp"]
     digest = hashlib.sha256(b"".join(p.read_bytes() for p in sources)).hexdigest()
     # not /tmp: that is wiped when an idle WSL instance stops
     runner = f"/var/tmp/pocsag_replay-{digest[:12]}-{os.getpid()}"

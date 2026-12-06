@@ -2520,6 +2520,7 @@ struct PocsagStoredMessage {
   orcsdr::pocsag::MessageType type = orcsdr::pocsag::MessageType::unknown;
   uint16_t baud = 0;
   bool inverted = false;
+  bool is_flex = false;
   bool truncated = false;
   bool incomplete = false;
   bool format_inferred = false;
@@ -2577,6 +2578,7 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   slot.type = msg.type;
   slot.baud = msg.baud;
   slot.inverted = msg.inverted;
+  slot.is_flex = msg.is_flex;
   slot.truncated = msg.truncated;
   slot.incomplete = msg.incomplete;
   slot.format_inferred = msg.format_inferred;
@@ -2704,6 +2706,7 @@ void publish_pocsag_snapshot(uint32_t now) {
     out.type = stored.type;
     out.baud = stored.baud;
     out.inverted = stored.inverted;
+    out.is_flex = stored.is_flex;
     out.truncated = stored.truncated;
     out.incomplete = stored.incomplete;
     out.format_inferred = stored.format_inferred;

@@ -1,0 +1,605 @@
+#include "flex_decoder_core.hpp"
+#include "pocsag_decoder_core.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <new>
+
+#if defined(ESP_PLATFORM)
+#include <esp_heap_caps.h>
+#endif
+
+namespace orcsdr::flex {
+namespace {
+
+constexpr uint16_t kBchPoly = 0x369u;
+
+int popcount32(uint32_t v) {
+  int c = 0;
+  while (v) {
+    v &= (v - 1u);
+    ++c;
+  }
+  return c;
+}
+
+int popcount64(uint64_t v) {
+  int c = 0;
+  while (v) {
+    v &= (v - 1ULL);
+    ++c;
+  }
+  return c;
+}
+
+uint32_t rev32(uint32_t v) {
+  uint32_t r = 0;
+  for (int i = 0; i < 32; ++i) {
+    r = (r << 1) | (v & 1u);
+    v >>= 1;
+  }
+  return r;
+}
+
+uint16_t bch_remainder(uint32_t value31) {
+  uint32_t reg = 0;
+  for (int i = 30; i >= 0; --i) {
+    reg = (reg << 1) | ((value31 >> i) & 1u);
+    if (reg & 0x400u) reg ^= (0x400u | kBchPoly);
+  }
+  return static_cast<uint16_t>(reg & 0x3FFu);
+}
+
+struct FlexBchTable {
+  std::array<int32_t, 1024> pattern{};
+  std::array<uint8_t, 1024> weight{};
+  FlexBchTable() {
+    pattern.fill(-1);
+    weight.fill(255);
+    pattern[0] = 0;
+    weight[0] = 0;
+    for (int i = 0; i < 31; ++i) {
+      const uint32_t e = 1u << i;
+      const uint16_t s = bch_remainder(e);
+      if (pattern[s] < 0) {
+        pattern[s] = static_cast<int32_t>(e);
+        weight[s] = 1;
+      }
+    }
+    for (int i = 0; i < 31; ++i) {
+      for (int j = i + 1; j < 31; ++j) {
+        const uint32_t e = (1u << i) | (1u << j);
+        const uint16_t s = bch_remainder(e);
+        if (pattern[s] < 0) {
+          pattern[s] = static_cast<int32_t>(e);
+          weight[s] = 2;
+        }
+      }
+    }
+  }
+};
+
+const FlexBchTable* bch_table() {
+#if defined(ESP_PLATFORM)
+  // PSRAM-allocated on target so the 5 KB syndrome table does not reserve
+  // internal-DRAM BSS at link time (same guard as pocsag_decoder_core.cpp).
+  static FlexBchTable* table = nullptr;
+  if (!table) {
+    void* mem = heap_caps_malloc(sizeof(FlexBchTable), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!mem) mem = heap_caps_malloc(sizeof(FlexBchTable), MALLOC_CAP_8BIT);
+    if (mem) table = new (mem) FlexBchTable();
+  }
+  return table;
+#else
+  static const FlexBchTable table;
+  return &table;
+#endif
+}
+
+struct SyncMode {
+  uint16_t code;
+  uint16_t baud;
+  uint8_t levels;
+  uint8_t phases;
+  uint16_t sps;
+};
+
+constexpr SyncMode kSyncModes[4] = {
+    {0x870Cu, 1600, 2, 1, 24},  // 1600 bps, 2-FSK, 1 phase (1600 sps)
+    {0xB068u, 3200, 4, 2, 24},  // 3200 bps, 4-FSK, 2 phases (1600 sps)
+    {0x7B18u, 3200, 2, 2, 12},  // 3200 bps, 2-FSK, 2 phases (3200 sps)
+    {0xDEA0u, 6400, 4, 4, 12},  // 6400 bps, 4-FSK, 4 phases (3200 sps)
+};
+
+bool valid_4bit_checksum(uint32_t data21) {
+  const uint32_t sum = ((data21 >> 4) + (data21 >> 8) + (data21 >> 12) + (data21 >> 16)) & 0xFu;
+  return ((~sum) & 0xFu) == (data21 & 0xFu);
+}
+
+constexpr char kFlexNumericChars[17] = "0123456789 U -][";
+
+}  // namespace
+
+uint32_t FlexDecoder::encode_codeword(uint32_t data21) {
+  // MSB-first 31-bit BCH word with data in bits 30..10 (rev of LSB-first data21).
+  uint32_t msb31 = 0;
+  for (int i = 0; i < 21; ++i) {
+    if ((data21 >> i) & 1u) msb31 |= (1u << (30 - i));
+  }
+  msb31 |= bch_remainder(msb31);
+  // Put MSB-first 31-bit word into bits 31..1, even parity in bit 0, then reverse to LSB-first.
+  uint32_t msb32 = msb31 << 1;
+  if (popcount32(msb32) & 1) msb32 |= 1u;
+  return rev32(msb32);
+}
+
+int FlexDecoder::correct_codeword(uint32_t word32, uint32_t* out_data21) {
+  const uint32_t msb32 = rev32(word32);
+  uint32_t v31 = (msb32 >> 1) & 0x7FFFFFFFu;
+  const uint16_t syn = bch_remainder(v31);
+  const FlexBchTable* tbl = bch_table();
+  if (!tbl) return -1;
+  const int32_t err = tbl->pattern[syn];
+  if (err < 0) return -1;
+  v31 ^= static_cast<uint32_t>(err);
+  int errs = tbl->weight[syn];
+  // Check overall even parity against bit 0 (the LSB of msb32); a 1-bit parity-only error
+  // only flips the parity bit if syndrome == 0.
+  const uint32_t full = (v31 << 1) | (msb32 & 1u);
+  if (popcount32(full) & 1) {
+    if (errs == 0) errs = 1;
+    else if (errs == 2) return -1;  // 3+ bit error
+    else ++errs;
+  }
+  if (out_data21) *out_data21 = rev32(v31 << 1) & 0x1FFFFFu;
+  return errs;
+}
+
+FlexDecoder::FlexDecoder() { reset(); }
+
+void FlexDecoder::enter_search() {
+  state_ = State::search_sync1;
+  baud_ = 0;
+  levels_ = 2;
+  num_phases_ = 1;
+  sps_ = 24;
+  inverted_ = false;
+  sync_shift_ = 0;
+  soft_hist_pos_ = 0;
+  std::memset(soft_hist_, 0, sizeof(soft_hist_));
+  sym_count_ = 0;
+  block_idx_ = 0;
+  block_bit_ = 0;
+  has_fiw_ = false;
+}
+
+void FlexDecoder::reset() {
+  enter_search();
+  sample_counter_ = 0;
+  symbol_accum_ = 0.0f;
+  symbol_accum_count_ = 0;
+  head_sum_ = 0.0f;
+  tail_sum_ = 0.0f;
+  last_tail_sum_ = 0.0f;
+  last_soft_ = 0.0f;
+  timing_residue_ = 0.0f;
+  dc_center_ = 0.0f;
+  outer_env_ = 0.1f;
+}
+
+bool FlexDecoder::step_timing(float signed_sample, uint16_t sps, float* out_soft) {
+  const float s_in = (state_ == State::search_sync1) ? signed_sample : (signed_sample - dc_center_);
+  const int16_t half = static_cast<int16_t>(sps / 2);
+  symbol_accum_ += s_in;
+  ++symbol_accum_count_;
+  if (sample_counter_ < half) head_sum_ += s_in;
+  else tail_sum_ += s_in;
+
+  if (++sample_counter_ < static_cast<int16_t>(sps)) return false;
+
+  const float soft = symbol_accum_ / static_cast<float>(std::max<uint16_t>(1, symbol_accum_count_));
+  *out_soft = soft;
+
+  // Only track timing on clear sign transitions (and symmetric crossings in 4-FSK).
+  const bool sign_cross = (last_soft_ != 0.0f) && ((soft > 0.0f) != (last_soft_ > 0.0f));
+  const bool sym_ok = (state_ != State::read_blocks || levels_ != 4) ||
+                      (std::fabs(std::fabs(soft) - std::fabs(last_soft_)) < outer_env_ * 0.45f);
+  if (sign_cross && sym_ok) {
+    const float edge = head_sum_ + last_tail_sum_;
+    const float sign = (soft > 0.0f) ? 1.0f : -1.0f;
+    const float norm = std::max(0.02f, std::fabs(soft)) * static_cast<float>(sps);
+    const float gain = (state_ == State::read_blocks && levels_ == 4) ? 0.5f : 1.5f;
+    const float step = std::clamp((edge * sign) / norm, -1.0f, 1.0f) * gain;
+    timing_residue_ += step;
+    const int adjust = static_cast<int>(std::lround(timing_residue_));
+    timing_residue_ -= static_cast<float>(adjust);
+    sample_counter_ = static_cast<int16_t>(std::clamp(adjust, -2, 2));
+  } else {
+    sample_counter_ = 0;
+  }
+
+  last_tail_sum_ = tail_sum_;
+  last_soft_ = soft;
+  head_sum_ = 0.0f;
+  tail_sum_ = 0.0f;
+  symbol_accum_ = 0.0f;
+  symbol_accum_count_ = 0;
+  return true;
+}
+
+void FlexDecoder::record_soft(pocsag::Stats* stats, float norm_sample, bool idle) {
+  if (!stats) return;
+  const size_t w = stats->soft_symbol_write;
+  stats->soft_symbols[w] = std::clamp(norm_sample, -1.5f, 1.5f);
+  if (idle) stats->soft_idle_mask |= (1ULL << w);
+  else stats->soft_idle_mask &= ~(1ULL << w);
+  stats->soft_symbol_write = (w + 1u) % pocsag::Stats::kSoftSymbolCapacity;
+  if (stats->soft_symbol_count < pocsag::Stats::kSoftSymbolCapacity) ++stats->soft_symbol_count;
+  ++stats->soft_samples_total;
+}
+
+void FlexDecoder::record_fec(pocsag::Stats* stats, uint8_t outcome) {
+  if (!stats) return;
+  stats->fec_history[stats->fec_history_write] = outcome;
+  stats->fec_history_write = (stats->fec_history_write + 1u) % pocsag::Stats::kFecHistoryCapacity;
+  if (stats->fec_history_count < pocsag::Stats::kFecHistoryCapacity) ++stats->fec_history_count;
+}
+
+void FlexDecoder::on_sync1_symbol(float soft) {
+  soft_hist_[soft_hist_pos_] = soft;
+  soft_hist_pos_ = static_cast<uint8_t>((soft_hist_pos_ + 1u) & 63u);
+
+  const uint8_t bit = (soft >= 0.0f) ? 1u : 0u;
+  sync_shift_ = (sync_shift_ << 1) | bit;
+
+  // Match 64-bit Sync1 core: ~A1(16b) | 0x5939(16b, ~A2) | 0x5555(16b, B) | A1(16b)
+  for (const auto& mode : kSyncModes) {
+    const uint64_t expected = (static_cast<uint64_t>(mode.code ^ 0xFFFFu) << 48) |
+                              (0x59395555ULL << 16) |
+                              static_cast<uint64_t>(mode.code);
+    const int d_norm = popcount64(sync_shift_ ^ expected);
+    const int d_inv = popcount64(sync_shift_ ^ (~expected));
+    if (d_norm <= 3 || d_inv <= 3) {
+      inverted_ = (d_inv < d_norm);
+      baud_ = mode.baud;
+      levels_ = mode.levels;
+      num_phases_ = mode.phases;
+      sps_ = mode.sps;
+
+      float sum = 0.0f;
+      for (float v : soft_hist_) sum += v;
+      dc_center_ = sum * (1.0f / 64.0f);
+      float env = 0.0f;
+      for (float v : soft_hist_) env += std::fabs(v - dc_center_);
+      outer_env_ = std::max(0.02f, env * (1.0f / 64.0f));
+
+      state_ = State::skip_sync1_tail;
+      sym_count_ = 0;
+      word_accum_ = 0;
+      return;
+    }
+  }
+}
+
+void FlexDecoder::push_phase_bit(uint8_t phase, uint8_t bit) {
+  if (phase >= 4 || block_bit_ >= 256) return;
+  const uint8_t w = static_cast<uint8_t>(block_bit_ & 7u);
+  const uint8_t b = static_cast<uint8_t>(block_bit_ >> 3);
+  if (bit) block_words_[phase][w] |= (1u << b);
+}
+
+void FlexDecoder::finish_block(pocsag::Stats* stats) {
+  for (uint8_t p = 0; p < num_phases_; ++p) {
+    for (uint8_t w = 0; w < 8; ++w) {
+      const uint16_t slot = static_cast<uint16_t>(block_idx_) * 8u + w;
+      uint32_t data21 = 0;
+      const int errs = correct_codeword(block_words_[p][w], &data21);
+      phases_[p][slot] = data21;
+      phase_word_valid_[p][slot] = (errs >= 0);
+      phase_word_errs_[p][slot] = static_cast<uint8_t>(errs >= 0 ? errs : 0);
+      if (stats) {
+        ++stats->codewords_total;
+        if (errs == 0) {
+          ++stats->codewords_valid;
+          record_fec(stats, 0);
+        } else if (errs > 0) {
+          ++stats->codewords_corrected;
+          stats->corrected_bit_count += static_cast<uint32_t>(errs);
+          record_fec(stats, 1);
+        } else {
+          ++stats->codewords_uncorrectable;
+          record_fec(stats, 2);
+        }
+      }
+    }
+  }
+  std::memset(block_words_, 0, sizeof(block_words_));
+}
+
+void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
+                               pocsag::MessageCallback callback, void* context) {
+  if (!phase_word_valid_[phase][0]) return;
+  const uint32_t biw = phases_[phase][0];
+  if (!valid_4bit_checksum(biw)) return;
+
+  const uint8_t addr_start = static_cast<uint8_t>(((biw >> 8) & 0x3u) + 1u);
+  const uint8_t vec_start = static_cast<uint8_t>((biw >> 10) & 0x3Fu);
+  if (addr_start >= vec_start || vec_start >= 88) return;
+
+  for (uint8_t i = addr_start; i < vec_start; ++i) {
+    if (!phase_word_valid_[phase][i]) continue;
+    const uint32_t aw = phases_[phase][i];
+    if (aw == 0x000000u || aw == 0x1FFFFFu) continue;
+
+    bool is_long = false;
+    uint32_t capcode = 0;
+    if (aw >= 0x008001u && aw <= 0x1E7FFFu) {
+      capcode = aw - 0x008000u;
+    } else if (aw >= 0x1E8000u && aw <= 0x1FFFFEu) {
+      if (i + 1 >= vec_start || !phase_word_valid_[phase][i + 1]) continue;
+      const uint32_t aw2 = phases_[phase][i + 1];
+      const uint64_t long_cc = static_cast<uint64_t>(aw2 ^ 0x1FFFFFu) * 32768ULL +
+                               static_cast<uint64_t>(aw) + 2068480ULL;
+      capcode = static_cast<uint32_t>(std::min<uint64_t>(long_cc, 0xFFFFFFFFULL));
+      is_long = true;
+    } else {
+      continue;
+    }
+
+    const uint8_t vec_idx = static_cast<uint8_t>(vec_start + (i - addr_start));
+    if (is_long) ++i;  // consume second address word for next loop iteration
+    if (vec_idx >= 88 || !phase_word_valid_[phase][vec_idx]) continue;
+    const uint32_t vw = phases_[phase][vec_idx];
+    if (!valid_4bit_checksum(vw)) continue;
+
+    const uint8_t vtype = static_cast<uint8_t>((vw >> 4) & 0x7u);
+    const uint8_t mw_start = static_cast<uint8_t>((vw >> 7) & 0x7Fu);
+    const uint8_t mw_len = static_cast<uint8_t>((vw >> 14) & 0x7Fu);
+
+    pocsag::Message msg{};
+    msg.capcode = capcode;
+    msg.baud = baud_;
+    msg.inverted = inverted_;
+    msg.is_flex = true;
+
+    if (vtype == 2) {
+      // Tone-only
+      msg.type = pocsag::MessageType::tone_only;
+      if (stats) ++stats->messages_decoded;
+      if (callback) callback(msg, context);
+      continue;
+    }
+
+    if (vtype == 5) {
+      // Alphanumeric
+      if (mw_start >= 88 || mw_len == 0) continue;
+      const uint8_t end = static_cast<uint8_t>(std::min<int>(88, mw_start + mw_len));
+      size_t out_len = 0;
+      uint16_t corr_bits = 0;
+      uint16_t bad_words = 0;
+      // Word 0 (and word 1 on initial fragment) are FLEX alpha header/checksum words.
+      const uint8_t first_text = static_cast<uint8_t>(mw_start + ((mw_len > 1 && (phases_[phase][mw_start] & 0x1u) == 0) ? 2 : 1));
+      bool done = false;
+      for (uint8_t wi = first_text; wi < end && !done; ++wi) {
+        if (!phase_word_valid_[phase][wi]) {
+          ++bad_words;
+          continue;
+        }
+        corr_bits += phase_word_errs_[phase][wi];
+        const uint32_t w = phases_[phase][wi];
+        for (int c = 0; c < 3; ++c) {
+          const uint8_t ch = static_cast<uint8_t>((w >> (c * 7)) & 0x7Fu);
+          if (ch == 0x03 || ch == 0x04 || ch == 0x00) {
+            done = true;
+            break;
+          }
+          if (out_len + 1 < pocsag::kMaxMessageChars) {
+            msg.text[out_len++] = (ch >= 0x20 && ch <= 0x7E) ? static_cast<char>(ch) : ' ';
+          } else {
+            msg.truncated = true;
+          }
+        }
+      }
+      msg.text[out_len] = '\0';
+      msg.text_length = static_cast<uint16_t>(out_len);
+      msg.type = pocsag::MessageType::alpha;
+      msg.corrected_bits = corr_bits;
+      msg.uncorrectable_words = bad_words;
+      if (stats) {
+        ++stats->messages_decoded;
+        ++stats->messages_alpha;
+      }
+      if (callback) callback(msg, context);
+    } else if (vtype == 3 || vtype == 4 || vtype == 7) {
+      // Numeric
+      if (mw_start >= 88 || mw_len == 0) continue;
+      const uint8_t end = static_cast<uint8_t>(std::min<int>(88, mw_start + mw_len));
+      size_t out_len = 0;
+      uint16_t corr_bits = 0;
+      uint16_t bad_words = 0;
+      uint8_t nibble_skip = (vtype == 4) ? 2 : 0;
+      for (uint8_t wi = mw_start; wi < end; ++wi) {
+        if (!phase_word_valid_[phase][wi]) {
+          ++bad_words;
+          continue;
+        }
+        corr_bits += phase_word_errs_[phase][wi];
+        uint32_t w = phases_[phase][wi];
+        // 21 bits = 5 full 4-bit nibbles (1st word may carry 1 header bit)
+        for (int k = 0; k < 5; ++k) {
+          const uint8_t nib = static_cast<uint8_t>((w >> (k * 4)) & 0xFu);
+          if (nibble_skip > 0) {
+            --nibble_skip;
+            continue;
+          }
+          const char ch = kFlexNumericChars[nib];
+          if (ch == ' ' && out_len == 0) continue;
+          if (out_len + 1 < pocsag::kMaxMessageChars) msg.text[out_len++] = ch;
+        }
+      }
+      while (out_len > 0 && msg.text[out_len - 1] == ' ') --out_len;
+      msg.text[out_len] = '\0';
+      msg.text_length = static_cast<uint16_t>(out_len);
+      msg.type = pocsag::MessageType::numeric;
+      msg.corrected_bits = corr_bits;
+      msg.uncorrectable_words = bad_words;
+      if (stats) {
+        ++stats->messages_decoded;
+        ++stats->messages_numeric;
+      }
+      if (callback) callback(msg, context);
+    }
+  }
+}
+
+void FlexDecoder::decode_frame(pocsag::Stats* stats, pocsag::MessageCallback callback, void* context) {
+  for (uint8_t p = 0; p < num_phases_; ++p) {
+    decode_phase(p, stats, callback, context);
+  }
+}
+
+void FlexDecoder::on_payload_symbol(float soft, pocsag::Stats* stats,
+                                    pocsag::MessageCallback callback, void* context) {
+  // Note: step_timing() already subtracted dc_center_ for all payload states.
+  const float pol = inverted_ ? -1.0f : 1.0f;
+  const float centered = soft * pol;
+  const float norm = centered / std::max(0.02f, outer_env_);
+
+  if (state_ == State::skip_sync1_tail) {
+    // 16 bits of A2 (0xA6C6) at 1600 bps before FIW.
+    if (++sym_count_ >= 16) {
+      state_ = State::read_fiw;
+      sym_count_ = 0;
+      word_accum_ = 0;
+    }
+    return;
+  }
+
+  if (state_ == State::read_fiw) {
+    const uint8_t bit = (centered >= 0.0f) ? 1u : 0u;
+    if (bit) word_accum_ |= (1u << sym_count_);
+    if (++sym_count_ >= 32) {
+      uint32_t fiw21 = 0;
+      const int errs = correct_codeword(word_accum_, &fiw21);
+      if (errs < 0 || !valid_4bit_checksum(fiw21)) {
+        if (stats) ++stats->sync_losses;
+        enter_search();
+        return;
+      }
+      has_fiw_ = true;
+      cycle_ = static_cast<uint8_t>((fiw21 >> 4) & 0xFu);
+      frame_ = static_cast<uint8_t>((fiw21 >> 8) & 0x7Fu);
+      if (stats) {
+        stats->lock = pocsag::LockState::locked;
+        stats->is_flex = true;
+        stats->detected_baud = baud_;
+        stats->inverted = inverted_;
+        stats->narrow_filter = true;
+        stats->fsk_deviation_hz = outer_env_ * (38400.0f / (2.0f * 3.14159265f));
+        ++stats->batches_synced;
+      }
+      state_ = State::sync2_idle;
+      sym_count_ = 0;
+      if (sps_ == 12) {
+        last_tail_sum_ = 0.0f;
+        timing_residue_ = 0.0f;
+      }
+      sync2_dc_sum_ = 0.0f;
+      sync2_env_sum_ = 0.0f;
+      sync2_dc_count_ = 0;
+    }
+    return;
+  }
+
+  if (state_ == State::sync2_idle) {
+    // 25 ms Sync2: 40 symbols @ 1600 sps, 80 symbols @ 3200 sps.
+    const uint16_t sync2_syms = (sps_ == 24) ? 40u : 80u;
+    sync2_dc_sum_ += (soft + dc_center_);
+    sync2_env_sum_ += std::fabs(soft);
+    ++sync2_dc_count_;
+    if (++sym_count_ >= sync2_syms) {
+      if (sync2_dc_count_ > 0) {
+        dc_center_ = sync2_dc_sum_ / static_cast<float>(sync2_dc_count_);
+        outer_env_ = std::max(0.02f, sync2_env_sum_ / static_cast<float>(sync2_dc_count_));
+        if (stats) {
+          stats->fsk_deviation_hz = outer_env_ * (38400.0f / (2.0f * 3.14159265f));
+        }
+      }
+      state_ = State::read_blocks;
+      sym_count_ = 0;
+      block_idx_ = 0;
+      block_bit_ = 0;
+      std::memset(block_words_, 0, sizeof(block_words_));
+      std::memset(phases_, 0, sizeof(phases_));
+      std::memset(phase_word_valid_, 0, sizeof(phase_word_valid_));
+      std::memset(phase_word_errs_, 0, sizeof(phase_word_errs_));
+    }
+    return;
+  }
+
+  if (state_ == State::read_blocks) {
+    record_soft(stats, norm * 0.785f, false);
+    if (levels_ == 2) {
+      const uint8_t bit = (centered >= 0.0f) ? 1u : 0u;
+      if (num_phases_ == 1) {
+        push_phase_bit(0, bit);
+        ++block_bit_;
+      } else {
+        // 3200/2-FSK: alternating Phase 0, Phase 1
+        const uint8_t p = static_cast<uint8_t>(sym_count_ & 1u);
+        push_phase_bit(p, bit);
+        if (p == 1) ++block_bit_;
+        ++sym_count_;
+      }
+    } else {
+      // 4-FSK Gray-coded symbol levels: -3 -> (0,1)? Wait: standard FLEX 4-FSK Gray:
+      // -3 -> 00 (msb=0,lsb=0)? No, in 4-FSK Gray: -3=00, -1=01, +1=11, +3=10 (adjacent differ by 1 bit).
+      const float thr = outer_env_ * 0.6667f;
+      const uint8_t msb = (centered >= 0.0f) ? 1u : 0u;
+      const uint8_t lsb = (centered >= -thr && centered < thr) ? 1u : 0u;
+      if (num_phases_ == 2) {
+        push_phase_bit(0, msb);
+        push_phase_bit(1, lsb);
+        ++block_bit_;
+      } else {
+        const uint8_t base_p = static_cast<uint8_t>((sym_count_ & 1u) * 2u);
+        push_phase_bit(base_p, msb);
+        push_phase_bit(static_cast<uint8_t>(base_p + 1u), lsb);
+        if (base_p == 2u) ++block_bit_;
+        ++sym_count_;
+      }
+    }
+
+    if (block_bit_ >= 256) {
+      finish_block(stats);
+      block_bit_ = 0;
+      sym_count_ = 0;
+      ++block_idx_;
+      if (block_idx_ >= 11) {
+        decode_frame(stats, callback, context);
+        enter_search();
+      }
+    }
+  }
+}
+
+void FlexDecoder::process_sample(float sample, pocsag::Stats* stats,
+                                 pocsag::MessageCallback callback, void* context) {
+  float soft = 0.0f;
+  const uint16_t active_sps = (state_ == State::search_sync1 ||
+                               state_ == State::skip_sync1_tail ||
+                               state_ == State::read_fiw)
+                                  ? 24u
+                                  : sps_;
+  if (!step_timing(sample, active_sps, &soft)) return;
+
+  if (state_ == State::search_sync1) {
+    on_sync1_symbol(soft);
+  } else {
+    on_payload_symbol(soft, stats, callback, context);
+  }
+}
+
+}  // namespace orcsdr::flex

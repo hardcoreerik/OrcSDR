@@ -1,0 +1,93 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace orcsdr::pocsag {
+struct Message;
+struct Stats;
+using MessageCallback = void (*)(const Message&, void*);
+}  // namespace orcsdr::pocsag
+
+namespace orcsdr::flex {
+
+// Clean-room Motorola FLEX (1600/3200/6400 bps, 2-FSK & 4-FSK) decoder
+// consuming the shared 38,400 Hz narrow FM discriminator stream.
+class FlexDecoder {
+ public:
+  FlexDecoder();
+
+  void reset();
+  void process_sample(float sample, pocsag::Stats* stats,
+                      pocsag::MessageCallback callback, void* context);
+  bool locked() const { return state_ != State::search_sync1; }
+
+  // BCH(31,21) + even-parity helpers (32-bit FLEX word transmitted LSB-first).
+  static uint32_t encode_codeword(uint32_t data21);
+  // Returns 0, 1, or 2 (corrected bit errors), or -1 if uncorrectable.
+  static int correct_codeword(uint32_t word32, uint32_t* out_data21);
+
+ private:
+  enum class State : uint8_t {
+    search_sync1,
+    skip_sync1_tail,
+    read_fiw,
+    sync2_idle,
+    read_blocks,
+  };
+
+  void enter_search();
+  bool step_timing(float signed_sample, uint16_t sps, float* out_soft);
+  void on_sync1_symbol(float soft);
+  void on_payload_symbol(float soft, pocsag::Stats* stats,
+                         pocsag::MessageCallback callback, void* context);
+  void push_phase_bit(uint8_t phase, uint8_t bit);
+  void finish_block(pocsag::Stats* stats);
+  void decode_frame(pocsag::Stats* stats, pocsag::MessageCallback callback, void* context);
+  void decode_phase(uint8_t phase, pocsag::Stats* stats,
+                    pocsag::MessageCallback callback, void* context);
+  void record_soft(pocsag::Stats* stats, float norm_sample, bool idle);
+  void record_fec(pocsag::Stats* stats, uint8_t outcome);
+
+  State state_ = State::search_sync1;
+  uint16_t baud_ = 0;
+  uint8_t levels_ = 2;
+  uint8_t num_phases_ = 1;
+  uint16_t sps_ = 24;
+  bool inverted_ = false;
+
+  // Symbol timing (data-transition tracking loop, same principle as pocsag_decoder_core).
+  int16_t sample_counter_ = 0;
+  float symbol_accum_ = 0.0f;
+  uint16_t symbol_accum_count_ = 0;
+  float head_sum_ = 0.0f;
+  float tail_sum_ = 0.0f;
+  float last_tail_sum_ = 0.0f;
+  float last_soft_ = 0.0f;
+  float timing_residue_ = 0.0f;
+
+  // Sync1 acquisition & envelope tracking.
+  uint64_t sync_shift_ = 0;
+  float soft_hist_[64]{};
+  uint8_t soft_hist_pos_ = 0;
+  float dc_center_ = 0.0f;
+  float outer_env_ = 0.1f;
+
+  // Frame / block state.
+  uint32_t word_accum_ = 0;
+  uint16_t sym_count_ = 0;
+  uint8_t block_idx_ = 0;
+  uint16_t block_bit_ = 0;
+  uint32_t block_words_[4][8]{};
+  uint32_t phases_[4][88]{};
+  bool phase_word_valid_[4][88]{};
+  uint8_t phase_word_errs_[4][88]{};
+  uint8_t cycle_ = 0;
+  uint8_t frame_ = 0;
+  bool has_fiw_ = false;
+  uint8_t sync2_dc_count_ = 0;
+  float sync2_dc_sum_ = 0.0f;
+  float sync2_env_sum_ = 0.0f;
+};
+
+}  // namespace orcsdr::flex

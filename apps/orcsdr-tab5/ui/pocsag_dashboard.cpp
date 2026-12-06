@@ -350,7 +350,7 @@ void draw_header() {
   // logo and title are drawn oversized on every tab except the first.
   ink.setFont(nullptr);
   ink.setTextSize(1);
-  audio_header::draw_brand("POCSAG PAGER MONITOR");
+  audio_header::draw_brand("POCSAG / FLEX MONITOR");
   ink.drawFastVLine(370, 12, 76, kBorder);
   draw_header_live_values();
   audio_header::draw_home_button();
@@ -470,7 +470,8 @@ void draw_hero_detail(const DisplayMessage& m) {
     char age[16];
     age_label(m.timestamp_ms, age, sizeof(age));
     char detail[64];
-    snprintf(detail, sizeof(detail), "%u bps  FUNC %u  %s ago", m.baud, m.function, age);
+    snprintf(detail, sizeof(detail), "%s%u bps  FUNC %u  %s ago",
+             m.is_flex ? "FLEX " : "", m.baud, m.function, age);
     text(detail, kHeroX + kHeroW - 24, kHeroY + 52, kMuted, 1, middle_right);
   });
 }
@@ -596,8 +597,11 @@ void draw_status_region(const Snapshot& snapshot) {
     ink.fillRoundRect(kStatusX + 20, kStatusY + 36, 150, 36, 18, locked ? TFT_DARKGREEN : TFT_DARKGREY);
     text(lock_state_label(stats.lock), kStatusX + 95, kStatusY + 54, lock_state_color(stats.lock), 1);
     char value[40];
-    if (stats.detected_baud) snprintf(value, sizeof(value), "%u bps", stats.detected_baud);
-    else snprintf(value, sizeof(value), "-- bps");
+    if (stats.detected_baud) {
+      snprintf(value, sizeof(value), "%s%u bps", stats.is_flex ? "FLEX " : "", stats.detected_baud);
+    } else {
+      snprintf(value, sizeof(value), "-- bps");
+    }
     text(value, kStatusX + kStatusW - 20, kStatusY + 54, TFT_WHITE, 2, middle_right);
     // Polarity and filter path, as the decoder resolved them.
     text("POLARITY", kStatusX + 20, kStatusY + 94, kMuted, 1, middle_left);

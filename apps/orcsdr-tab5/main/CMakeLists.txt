@@ -299,6 +299,7 @@ idf_component_register(
         "../ui/vdl2_rs.cpp"
         "../ui/pocsag_dashboard.cpp"
         "../ui/pocsag_decoder_core.cpp"
+        "../ui/flex_decoder_core.cpp"
         "../ui/pocsag_scan_list.cpp"
         "../ui/pocsag_store.cpp"
         "../ui/radio_session.cpp"

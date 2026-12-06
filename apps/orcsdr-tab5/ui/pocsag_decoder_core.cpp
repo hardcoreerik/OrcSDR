@@ -211,6 +211,7 @@ void Decoder::design_channel_filter() {
 
 void Decoder::reset() {
   stats_ = Stats{};
+  flex_.reset();
   active_channel_ = -1;
   held_channel_ = -1;
   held_samples_left_ = 0;
@@ -805,9 +806,15 @@ void Decoder::process_discriminator_sample(float sample, MessageCallback callbac
 void Decoder::process_dual_discriminator(float wide, float narrow, MessageCallback callback,
                                          void* context) {
   if (active_channel_ < 0) {
+    if (configured_baud_ == Baud::auto_detect) {
+      flex_.process_sample(narrow, &stats_, callback, context);
+      if (flex_.locked()) return;
+    }
     sample_idle(narrow);
     size_t winner = 0;
     if (search_channels(wide, narrow, &winner)) {
+      flex_.reset();
+      stats_.is_flex = false;
       active_channel_ = static_cast<int>(winner);
       Channel& ch = channels_[winner];
       ch.bit_shift = 0;

@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "flex_decoder_core.hpp"
+
 // Hardware-independent POCSAG pager receiver: FSK demodulation, symbol
 // timing/baud detection, BCH(31,21) forward error correction, and batch/
 // codeword framing. No FreeRTOS, M5GFX, USB, SD, or network dependency --
@@ -62,6 +64,7 @@ struct Message {
   MessageType type = MessageType::unknown;
   uint16_t baud = 0;
   bool inverted = false;
+  bool is_flex = false;
   bool truncated = false;
   // The transmission ended (lost batch sync) before the message ended, so the
   // text is only the part that was received.
@@ -111,6 +114,7 @@ struct Stats {
   float in_channel_ratio = 0.0f;
   uint16_t detected_baud = 0;
   bool inverted = false;
+  bool is_flex = false;
 
   // Estimated from the FSK mark/space discriminator clusters once locked,
   // not a hardcoded constant.
@@ -332,6 +336,8 @@ class Decoder {
   // once a channel is locked.
   float mark_mean_ = 0.5f;
   float space_mean_ = -0.5f;
+
+  orcsdr::flex::FlexDecoder flex_{};
 };
 
 }  // namespace orcsdr::pocsag
