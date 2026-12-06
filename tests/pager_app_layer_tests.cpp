@@ -154,7 +154,7 @@ void test_padding_and_alignment() {
     char arm[80]{};
     const size_t alen = encode_armor64_0x30_lsb(raw, sz, arm, sizeof(arm));
     const AppResult r = classify_and_decode(VectorType::flex_alpha, arm, alen, false, false,
-                                            buf, sizeof(buf));
+                                            false, buf, sizeof(buf));
     CHECK(r.transport == TransportEncoding::armor64_0x30_lsb);
     CHECK(r.format == PayloadFormat::binary_unaligned);
     CHECK(!r.aligned16);
@@ -253,6 +253,55 @@ void test_keyring_ecb_and_nist_kat() {
                                     out_txt, sizeof(out_txt), &out_len));
 }
 
+void test_unpack_hex_bits_and_flex_binary() {
+  uint8_t out[64]{};
+  size_t ob = 0;
+  size_t obits = 0;
+
+  // Canonical high-nibble-first byte unpacking
+  CHECK(unpack_hex_bits("DEADBEEF1234", 12, 48, out, sizeof(out), &ob, &obits) == DecodeError::ok);
+  CHECK(ob == 6 && obits == 48);
+  const uint8_t exp_even[6] = {0xDE, 0xAD, 0xBE, 0xEF, 0x12, 0x34};
+  CHECK(std::memcmp(out, exp_even, 6) == 0);
+
+  // Odd-nibble payload (e.g. B=4, 5 nibbles = 20 bits) -> valid, trailing low nibble preserved
+  CHECK(unpack_hex_bits("1A2B5", 5, 20, out, sizeof(out), &ob, &obits) == DecodeError::ok);
+  CHECK(ob == 3 && obits == 20);
+  CHECK(out[0] == 0x1A && out[1] == 0x2B && out[2] == 0x05);
+
+  // Non-nibble-aligned bit_len (e.g. B=1, 17 bits -> 5 hex chars)
+  CHECK(unpack_hex_bits("ABCD1", 5, 17, out, sizeof(out), &ob, &obits) == DecodeError::ok);
+  CHECK(ob == 3 && obits == 17);
+  CHECK(out[0] == 0xAB && out[1] == 0xCD && out[2] == 0x01);
+
+  // Mismatched bit_len for hex length -> malformed_payload
+  CHECK(unpack_hex_bits("ABCD", 4, 8, out, sizeof(out), &ob, &obits) == DecodeError::malformed_payload);
+  CHECK(unpack_hex_bits("ABCD", 4, 20, out, sizeof(out), &ob, &obits) == DecodeError::malformed_payload);
+
+  // Invalid '?' char -> invalid_char; overflow -> length_overflow
+  CHECK(unpack_hex_bits("AB?D", 4, 16, out, sizeof(out), &ob, &obits) == DecodeError::invalid_char);
+  CHECK(unpack_hex_bits("DEADBEEF", 8, 32, out, 3, &ob, &obits) == DecodeError::length_overflow);
+
+  // classify_and_decode(VectorType::flex_binary) with odd-nibble 84-bit payload
+  const char* odd84 = "123456789ABCDEF12345F";
+  const AppResult r_odd = classify_and_decode(
+      VectorType::flex_binary, odd84, std::strlen(odd84), false, false, false, out, sizeof(out), 84);
+  CHECK(r_odd.error == DecodeError::ok);
+  CHECK(r_odd.transport == TransportEncoding::hex);
+  CHECK(r_odd.format == PayloadFormat::binary_unaligned);
+  CHECK(r_odd.decoded_bytes == 11 && r_odd.payload_bits == 84);
+  CHECK(!r_odd.aligned16);
+  CHECK(out[0] == 0x12 && out[9] == 0x45 && out[10] == 0x0F);
+
+  // 16-byte aligned FLEX binary
+  const char* hex16 = "00112233445566778899AABBCCDDEEFF";
+  const AppResult r_16 = classify_and_decode(
+      VectorType::flex_binary, hex16, std::strlen(hex16), false, false, false, out, sizeof(out), 128);
+  CHECK(r_16.error == DecodeError::ok);
+  CHECK(r_16.format == PayloadFormat::binary_block16);
+  CHECK(r_16.aligned16 && r_16.decoded_bytes == 16 && r_16.payload_bits == 128);
+}
+
 }  // namespace
 
 int main() {
@@ -262,6 +311,7 @@ int main() {
   test_padding_and_alignment();
   test_malformed_and_unknown();
   test_keyring_ecb_and_nist_kat();
+  test_unpack_hex_bits_and_flex_binary();
   if (g_failures != 0) {
     std::fprintf(stderr, "PAGER_APP_LAYER_TESTS FAILED (%d failures)\n", g_failures);
     return 1;

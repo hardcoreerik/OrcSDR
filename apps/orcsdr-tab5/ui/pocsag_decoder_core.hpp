@@ -96,6 +96,8 @@ struct Message {
   uint16_t uncorrectable_words = 0;
   char text[kMaxMessageChars] = {};
   uint16_t text_length = 0;
+  uint16_t payload_bit_len = 0;
+  uint8_t binary_blocking = 0;
   // The message codewords' 20-bit payloads after error correction (a word that
   // could not be corrected is kRawLost), so an interpretation can be redone.
   uint8_t raw_word_count = 0;

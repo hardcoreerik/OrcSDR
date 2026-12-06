@@ -87,10 +87,29 @@ Independent reference verification (`tools/generate_crypto_vectors.py` via Pytho
 - **`FlexDecoder` fragment reconstruction (`ui/flex_decoder_core.cpp`):** replaced FNV-1a dedup with exact-byte `memcmp` across `vtype=5` (`ALPHA`) and `vtype=6` (`HEX`), handles `3->0->1->2->0` sequence wraparound, interleaved capcodes/`msg_n`, `reset()` mid-message, 24-frame timeout eviction, 17-slot buffer exhaustion eviction, and propagates `msg.truncated` into `classify_and_decode()`.
 
 ### Measured Memory & Replay Timing (`replay_flex_cu8`)
-- `sizeof(FlexDecoder) = 21,976` bytes, `sizeof(pocsag::Message) = 724` bytes, `sizeof(pager_app::AppResult) = 12` bytes, `sizeof(pocsag_keys::KeyRing) = 1,928` bytes.
-- Host replay timing over `189.268 s` (`7,267,890` samples @ `38.4 kHz`): `decode_total_ms = 236.383 ms` (`32.5 ns/sample`).
+- `sizeof(FlexDecoder) = 22,168` bytes, `sizeof(pocsag::Message) = 728` bytes, `sizeof(pager_app::AppResult) = 14` bytes, `sizeof(pocsag_keys::KeyRing) = 1,928` bytes.
+- Host replay timing over `189.268 s` (`7,267,890` samples @ `38.4 kHz`): `decode_total_ms = 208.553 ms` (`28.7 ns/sample`).
 
 ### Stacked-Branch Integration Plan
 - Base branch: `origin/antigravity/pocsag-db-verifier` (`7cfd58ea`).
 - Feature branch: `antigravity/flex-app-layer`.
 - Merge order: merge `antigravity/pocsag-db-verifier` first (if not already on `main`), then rebase/merge `antigravity/flex-app-layer`, and verify [TAB5_FLEX_HARDWARE_VERIFICATION.md](TAB5_FLEX_HARDWARE_VERIFICATION.md) before any production release.
+
+---
+
+## 5. FLEX `vtype=6` (HEX / Binary) Payload Integrity Fixes
+
+Independent audit against **ARIB STD-43A Section 3.10.1.2**, **SDRangel `modemradiopaging`** (`radiopagingflex.cpp`, `radiopagingflexdecodermsg.cpp`), and **`multimon-ng FLEX_NEXT`** (`demod_flex_next.c`) resolved 6 defects in `0d4324ce`:
+
+| Defect Area | Before (`0d4324ce`) | After (Hardened) |
+|---|---|---|
+| **Hex nibble order** | `flex_decoder_core.cpp` emitted nibble-LSB-first hex (`"BA"` for `0xAB`), while `unpack_hex()` parsed MSB-nibble-first (`0xBA`), reversing nibbles on every byte | `serialize_canonical_hex()` emits canonical MSB-nibble-first hex from LSB-first bytes (`"AB"` -> `unpack_hex_bits()` -> `0xAB`) |
+| **Termination fill removal** | Ignored `hdr2.B` (`bits 4..7`); unconditionally stripped trailing `0x000000`/`0x1FFFFF` words and trailing bit runs, corrupting valid bytes ending in `0x00`/`0xFF`/`0x0F`/`0xF0`/`0x01`/`0xFE` | Parses `hdr2.B` (`0 -> 16`, `1..15 -> 1..15`), implements exact ARIB STD-43A Section 3.10.1.2 Rule (2) & Rule (3), and strips `n % B` unused bits on non-final fragments |
+| **Multi-fragment reassembly** | Concatenated hex strings per fragment, dropping `bit_count % 4` bits and injecting `0` nibbles on non-byte-aligned fragments; no `vtype=6` OOO or whole-message `S` check | Bit-level `FragSlot` union (`kMaxBinBits = 2040`, zero extra buffer RAM) stitches fragments bit-for-bit across word/nibble/byte boundaries with `3->1->0` OOO support and whole-message `S` verification |
+| **Odd-nibble & exact bit length** | `decode_flex_binary()` rejected odd-nibble payloads; `Message` and `AppResult` lacked bit length | `pocsag::Message::payload_bit_len`, `AppResult::payload_bits`, and `unpack_hex_bits()` preserve exact bit length and decode odd-nibble `B=4` payloads cleanly |
+| **UI type label** | `pocsag_dashboard.cpp` displayed `"RAW WORDS"` (yellow) for reconstructed FLEX `vtype=6` payloads | Displays `"BINARY"` (`kCyan`) for FLEX `vtype=6` (`HEX <N>B (<M>b)` detail), reserving `"RAW WORDS"` (`kYellow`) for undecoded POCSAG codewords |
+
+Verified in `tests/flex_decoder_tests.cpp` (Test 9a–9e) and `tests/pager_app_layer_tests.cpp`:
+- Byte-for-byte equality across all `256` byte values (`0x00..0xFF`).
+- Exact recovery across `1..32` byte lengths and `21`-byte word-boundary tails (`0x00`, `0xFF`, `0x0F`, `0xF0`, `0x01`, `0xFE`).
+- Odd-nibble `B=4` (`84` bits), `B=1` (`17` bits), `B=7` (`28` bits), multi-fragment `B=8` / `B=1` / OOO (`3->1->0`), corrupted `K` and `S` detection, and end-to-end `vtype=6` -> `KeyRing::decrypt_transport(TransportEncoding::hex)`.

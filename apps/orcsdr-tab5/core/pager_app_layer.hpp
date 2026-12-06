@@ -84,6 +84,7 @@ struct AppResult {
   SecurityClass security = SecurityClass::plain_text;
   DecodeError error = DecodeError::ok;
   uint16_t decoded_bytes = 0;
+  uint16_t payload_bits = 0;
   uint8_t padding_bits = 0;
   bool padding_valid = false;
   bool aligned16 = false;
@@ -120,10 +121,16 @@ DecodeError unpack_armor64_0x30_msb(const char* in, size_t in_len,
                                     uint8_t* out, size_t out_cap,
                                     size_t* out_len, uint8_t* out_pad_bits);
 
-// Strict even-length hex decoder for FLEX binary/hex payloads.
+// Strict even-length hex decoder for FLEX/POCSAG encrypted payloads.
 DecodeError unpack_hex(const char* in, size_t in_len,
                        uint8_t* out, size_t out_cap,
                        size_t* out_len);
+
+// Bit-length-aware canonical hex decoder for FLEX vtype=6 binary payloads.
+// Supports both even and odd nibble lengths and non-byte-aligned bit_len.
+DecodeError unpack_hex_bits(const char* in, size_t in_len, size_t bit_len,
+                            uint8_t* out, size_t out_cap,
+                            size_t* out_bytes, size_t* out_bits);
 
 // Runs the registered application-layer decoders on a reconstructed message.
 // If out_bytes != nullptr and out_cap > 0, writes decoded binary bytes there
@@ -132,7 +139,8 @@ AppResult classify_and_decode(VectorType vec,
                                 const char* raw_text, size_t raw_len,
                                 bool incomplete, bool frag_gap,
                                 bool truncated = false,
-                                uint8_t* out_bytes = nullptr, size_t out_cap = 0);
+                                uint8_t* out_bytes = nullptr, size_t out_cap = 0,
+                                uint16_t payload_bit_len = 0);
 
 const char* vector_type_name(VectorType vec);
 const char* transport_name(TransportEncoding enc);

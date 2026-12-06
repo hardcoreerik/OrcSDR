@@ -264,6 +264,16 @@ const char* message_type_label(MessageType type) {
   }
 }
 
+bool is_flex_binary_msg(const DisplayMessage& m) {
+  return m.vector_type == pager_app::VectorType::flex_binary ||
+         (m.is_flex && m.type == MessageType::raw);
+}
+
+const char* message_type_label(const DisplayMessage& m) {
+  if (is_flex_binary_msg(m)) return "BINARY";
+  return message_type_label(m.type);
+}
+
 // One honest quality line for a page: anything that makes the text less than
 // the full, certain message the transmitter sent is named, worst first.
 const char* message_quality(const DisplayMessage& m, uint16_t* color) {
@@ -527,6 +537,11 @@ uint16_t type_color(MessageType type) {
   }
 }
 
+uint16_t type_color(const DisplayMessage& m) {
+  if (is_flex_binary_msg(m)) return kCyan;
+  return type_color(m.type);
+}
+
 // "12 s", "4 min", "2 h": how long ago a page arrived.
 void age_label(uint64_t timestamp_ms, char* out, size_t size) {
   const uint32_t seconds = (millis() - static_cast<uint32_t>(timestamp_ms)) / 1000u;
@@ -573,11 +588,11 @@ size_t wrap_text(const char* source, int width, size_t max_lines, char (*lines)[
   return line_count;
 }
 
-void draw_type_chip(int x, int y, int w, int h, MessageType type) {
-  const uint16_t color = type_color(type);
+void draw_type_chip(int x, int y, int w, int h, const DisplayMessage& m) {
+  const uint16_t color = type_color(m);
   ink.fillRoundRect(x, y, w, h, h / 2, kBg);
   ink.drawRoundRect(x, y, w, h, h / 2, color);
-  text(message_type_label(type), x + w / 2, y + h / 2, color, 1);
+  text(message_type_label(m), x + w / 2, y + h / 2, color, 1);
 }
 
 // The rate / function / age line of the hero; repainted alone every second while the page is young.
@@ -632,13 +647,13 @@ void draw_hero_region(const Snapshot& snapshot) {
       return;
     }
     const DisplayMessage& m = snapshot.messages[0];
-    const uint16_t accent = type_color(m.type);
+    const uint16_t accent = type_color(m);
     ink.fillRoundRect(kHeroX + 8, kHeroY + 10, 6, kHeroH - 20, 3, accent);
     text("NEWEST PAGE", kHeroX + 32, kHeroY + 22, kCyan, 1, middle_left);
     uint16_t quality_color = kGreen;
     const char* quality = message_quality(m, &quality_color);
     text(quality, kHeroX + kHeroW - 24, kHeroY + 22, quality_color, 1, middle_right);
-    draw_type_chip(kHeroX + 32, kHeroY + 38, 104, 26, m.type);
+    draw_type_chip(kHeroX + 32, kHeroY + 38, 104, 26, m);
     char meta[48];
     snprintf(meta, sizeof(meta), "CAPCODE %lu", static_cast<unsigned long>(m.capcode));
     text(meta, kHeroX + 152, kHeroY + 51, TFT_WHITE, 2, middle_left);
@@ -677,7 +692,7 @@ void draw_feed_row(const Snapshot& snapshot, size_t row) {
   const DisplayMessage& m = snapshot.messages[index];
   if (row > 0) ink.drawFastHLine(kFeedX + 20, y, kFeedW - 40, kBorder);
   const int cy = y + kFeedRowH / 2;
-  draw_type_chip(kFeedX + 20, cy - 13, 112, 26, m.type);
+  draw_type_chip(kFeedX + 20, cy - 13, 112, 26, m);
   char code[16];
   snprintf(code, sizeof(code), "%lu", static_cast<unsigned long>(m.capcode));
   text(code, kFeedX + 148, cy, kCyan, 1, middle_left);
@@ -1164,7 +1179,7 @@ void draw_sig_details(const Snapshot& snapshot) {
     snprintf(value, sizeof(value), "CAPCODE %lu", static_cast<unsigned long>(m.capcode));
     text(value, kSgLX + 20, kSgDetY + 50, TFT_WHITE, 1, middle_left);
     snprintf(value, sizeof(value), "%s %u bps / %s / FUNC %u",
-           m.is_flex ? "FLEX" : "POCSAG", m.baud, message_type_label(m.type), m.function);
+           m.is_flex ? "FLEX" : "POCSAG", m.baud, message_type_label(m), m.function);
     text(value, kSgLX + 20, kSgDetY + 76, kMuted, 1, middle_left);
     uint16_t quality_color = kGreen;
     const char* quality = message_quality(m, &quality_color);
@@ -1448,7 +1463,7 @@ void draw_message_popup() {
     char meta[96];
     snprintf(meta, sizeof(meta), "CAPCODE %lu   |   %s %u bps / %s / FUNC %u",
              static_cast<unsigned long>(m.capcode),
-             m.is_flex ? "FLEX" : "POCSAG", m.baud, message_type_label(m.type), m.function);
+             m.is_flex ? "FLEX" : "POCSAG", m.baud, message_type_label(m), m.function);
     text(meta, kMsgPopX + 20, kMsgPopY + 54, TFT_WHITE, 1, middle_left);
 
     uint16_t quality_color = kGreen;
@@ -1471,6 +1486,12 @@ void draw_message_popup() {
                static_cast<unsigned>(m.app.decoded_bytes),
                m.app.aligned16 ? " (16B)" : "");
       text(app_info, kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kYellow, 1, middle_right);
+    } else if (is_flex_binary_msg(m) && m.app.payload_bits > 0) {
+      char app_info[64];
+      snprintf(app_info, sizeof(app_info), "HEX %uB (%ub)",
+               static_cast<unsigned>(m.app.decoded_bytes),
+               static_cast<unsigned>(m.app.payload_bits));
+      text(app_info, kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kCyan, 1, middle_right);
     } else if (m.app.security != pager_app::SecurityClass::plain_text) {
       text(pager_app::security_class_detail(m.app.security),
            kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kMuted, 1, middle_right);
@@ -2108,7 +2129,7 @@ void draw_pages_detail() {
     }
 
     snprintf(value, sizeof(value), "%s %u bps / %s / F%u",
-             m.is_flex ? "FLEX" : "POCSAG", m.baud, message_type_label(m.type), m.function);
+             m.is_flex ? "FLEX" : "POCSAG", m.baud, message_type_label(m), m.function);
     text(value, 800, 268, kMuted, 1, middle_left);
 
     uint16_t quality_color = kGreen;
@@ -2130,6 +2151,14 @@ void draw_pages_detail() {
                static_cast<unsigned>(m.app.decoded_bytes),
                m.app.aligned16 ? " (16B)" : "");
       text(app_info, 800, 328, kYellow, 1, middle_left);
+    } else if (is_flex_binary_msg(m) && m.app.payload_bits > 0) {
+      char app_info[64];
+      snprintf(app_info, sizeof(app_info), "%s / %s / %uB (%ub)",
+               pager_app::vector_type_name(m.vector_type),
+               pager_app::transport_name(m.app.transport),
+               static_cast<unsigned>(m.app.decoded_bytes),
+               static_cast<unsigned>(m.app.payload_bits));
+      text(app_info, 800, 328, kCyan, 1, middle_left);
     } else if (m.app.security != pager_app::SecurityClass::plain_text) {
       text(pager_app::security_class_detail(m.app.security), 800, 328, kMuted, 1, middle_left);
     }

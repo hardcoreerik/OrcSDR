@@ -35,6 +35,144 @@ int popcount64(uint64_t v) {
   return c;
 }
 
+inline bool bit_get(const uint8_t* buf, size_t idx) {
+  return ((buf[idx >> 3] >> (idx & 7u)) & 1u) != 0;
+}
+
+inline void bit_set(uint8_t* buf, size_t idx, bool v) {
+  const uint8_t mask = static_cast<uint8_t>(1u << (idx & 7u));
+  if (v) buf[idx >> 3] |= mask;
+  else buf[idx >> 3] &= static_cast<uint8_t>(~mask);
+}
+
+bool bits_equal(const uint8_t* d1, const uint8_t* l1, size_t off1,
+                const uint8_t* d2, const uint8_t* l2, size_t off2, size_t n_bits) {
+  for (size_t i = 0; i < n_bits; ++i) {
+    const bool lost1 = bit_get(l1, off1 + i);
+    const bool lost2 = bit_get(l2, off2 + i);
+    if (lost1 != lost2) return false;
+    if (!lost1 && bit_get(d1, off1 + i) != bit_get(d2, off2 + i)) return false;
+  }
+  return true;
+}
+
+// ARIB STD-43A Section 3.10.1.2 termination fill removal.
+size_t terminate_flex_binary_bits(const uint8_t* bits, const uint8_t* lost,
+                                  size_t n_bits, uint8_t blocking, bool is_last,
+                                  bool* out_fill_invalid) {
+  if (out_fill_invalid) *out_fill_invalid = false;
+  if (n_bits == 0 || blocking == 0) return n_bits;
+  if (n_bits >= 21u) {
+    for (size_t i = n_bits - 21u; i < n_bits; ++i) {
+      if (bit_get(lost, i)) return n_bits;
+    }
+  }
+  if (!is_last) {
+    return n_bits - (n_bits % blocking);
+  }
+  if (n_bits >= 42u && ((n_bits - 21u) % blocking) == 0 && (n_bits - 21u) >= blocking) {
+    const bool v = bit_get(bits, n_bits - 21u);
+    bool uniform = true;
+    for (size_t i = n_bits - 20u; i < n_bits; ++i) {
+      if (bit_get(bits, i) != v) {
+        uniform = false;
+        break;
+      }
+    }
+    if (uniform) {
+      bool inverse = true;
+      for (size_t i = 1u; i <= blocking; ++i) {
+        const size_t idx = n_bits - 21u - i;
+        if (bit_get(lost, idx) || bit_get(bits, idx) == v) {
+          inverse = false;
+          break;
+        }
+      }
+      if (inverse) return n_bits - 21u;
+    }
+  }
+  const size_t word_base = (n_bits >= 21u) ? (n_bits - 21u) : 0u;
+  const bool top = bit_get(bits, n_bits - 1u);
+  size_t run = 0;
+  while (run < (n_bits - word_base) && bit_get(bits, n_bits - 1u - run) == top) {
+    ++run;
+  }
+  if (run == (n_bits - word_base)) {
+    return n_bits - (n_bits % blocking);
+  }
+  if (run >= blocking) {
+    if (((n_bits - run) % blocking) == 0) return n_bits - run;
+    if (out_fill_invalid) *out_fill_invalid = true;
+    return n_bits;
+  }
+  return n_bits - (n_bits % blocking);
+}
+
+// ARIB STD-43A Section 3.10.1.2 8-bit signature: 1's complement of bytewise LSB-first sum.
+uint8_t flex_binary_signature(const uint8_t* bits, size_t n_bits) {
+  uint32_t sum = 0;
+  uint8_t acc = 0;
+  for (size_t i = 0; i < n_bits; ++i) {
+    if (bit_get(bits, i)) acc |= static_cast<uint8_t>(1u << (i & 7u));
+    if ((i & 7u) == 7u) {
+      sum += acc;
+      acc = 0;
+    }
+  }
+  if ((n_bits & 7u) != 0) sum += acc;
+  return static_cast<uint8_t>((~sum) & 0xFFu);
+}
+
+// Canonical MSB-nibble-first hex serialization of an LSB-first FLEX binary bit stream.
+void serialize_canonical_hex(const uint8_t* bits, const uint8_t* lost, size_t n_bits,
+                             char* out, size_t out_cap, size_t* out_len, bool* out_trunc) {
+  static constexpr char kHex[17] = "0123456789ABCDEF";
+  size_t hi = 0;
+  bool trunc = false;
+  auto emit = [&](char ch) {
+    if (hi + 1u < out_cap) out[hi++] = ch;
+    else trunc = true;
+  };
+  const size_t full_bytes = n_bits / 8u;
+  for (size_t k = 0; k < full_bytes; ++k) {
+    const size_t base = k * 8u;
+    uint8_t lo = 0, hi_n = 0;
+    bool lo_lost = false, hi_lost = false;
+    for (size_t b = 0; b < 4u; ++b) {
+      if (bit_get(lost, base + b)) lo_lost = true;
+      else if (bit_get(bits, base + b)) lo |= static_cast<uint8_t>(1u << b);
+      if (bit_get(lost, base + 4u + b)) hi_lost = true;
+      else if (bit_get(bits, base + 4u + b)) hi_n |= static_cast<uint8_t>(1u << b);
+    }
+    emit(hi_lost ? '?' : kHex[hi_n]);
+    emit(lo_lost ? '?' : kHex[lo]);
+  }
+  const size_t rem = n_bits % 8u;
+  if (rem > 0) {
+    const size_t base = full_bytes * 8u;
+    uint8_t lo = 0;
+    bool lo_lost = false;
+    const size_t lo_bits = std::min<size_t>(rem, 4u);
+    for (size_t b = 0; b < lo_bits; ++b) {
+      if (bit_get(lost, base + b)) lo_lost = true;
+      else if (bit_get(bits, base + b)) lo |= static_cast<uint8_t>(1u << b);
+    }
+    if (rem > 4u) {
+      uint8_t hi_n = 0;
+      bool hi_lost = false;
+      for (size_t b = 4u; b < rem; ++b) {
+        if (bit_get(lost, base + b)) hi_lost = true;
+        else if (bit_get(bits, base + b)) hi_n |= static_cast<uint8_t>(1u << (b - 4u));
+      }
+      emit(hi_lost ? '?' : kHex[hi_n]);
+    }
+    emit(lo_lost ? '?' : kHex[lo]);
+  }
+  if (out_cap > 0) out[hi] = '\0';
+  if (out_len) *out_len = hi;
+  if (out_trunc) *out_trunc = trunc;
+}
+
 uint32_t rev32(uint32_t v) {
   uint32_t r = 0;
   for (int i = 0; i < 32; ++i) {
@@ -903,114 +1041,73 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
       }
 
       uint8_t rx_sig = 0;
+      uint8_t blocking = 0;
       bool has_sig = false;
       uint8_t data_start = body_start;
       if (frag == 3u) {
         if (phase_word_valid_[phase][body_start]) {
-          rx_sig = static_cast<uint8_t>((phases_[phase][body_start] >> 13) & 0xFFu);
+          const uint32_t hdr2 = phases_[phase][body_start];
+          const uint8_t raw_b = static_cast<uint8_t>((hdr2 >> 4) & 0xFu);
+          blocking = (raw_b == 0u) ? 16u : raw_b;
+          rx_sig = static_cast<uint8_t>((hdr2 >> 13) & 0xFFu);
           has_sig = true;
           corr_bits += phase_word_errs_[phase][body_start];
         } else {
           ++bad_words;
         }
         ++data_start;
+      } else {
+        for (const auto& s : frag_slots_) {
+          if (s.active && s.is_hex && s.capcode == capcode && s.msg_n == msg_n && s.has_sig) {
+            blocking = s.hex_blocking;
+            break;
+          }
+        }
       }
       if (data_start >= end) continue;
-      const uint8_t data_len = static_cast<uint8_t>(end - data_start);
 
-      char hex_text[pocsag::kMaxMessageChars]{};
-      size_t hi = 0;
-      int bit_count = 0;
-      uint8_t nibble_acc = 0;
-      bool hex_trunc = false;
-      static constexpr char kHexDigits[17] = "0123456789ABCDEF";
+      uint8_t frag_data[kFragTextCap / 2]{};
+      uint8_t frag_lost[kFragTextCap / 2]{};
+      size_t raw_bits = 0;
+      bool frag_trunc = false;
       for (uint8_t wi = data_start; wi < end; ++wi) {
-        if (!phase_word_valid_[phase][wi]) {
+        const bool w_ok = phase_word_valid_[phase][wi];
+        if (w_ok) {
+          corr_bits += phase_word_errs_[phase][wi];
+        } else {
           ++bad_words;
-          for (int b = 0; b < 21; ++b) {
-            if ((bit_count % 4) == 3) {
-              if (hi + 1 < pocsag::kMaxMessageChars) hex_text[hi++] = '?';
-              else hex_trunc = true;
-            }
-            ++bit_count;
-          }
-          continue;
         }
-        corr_bits += phase_word_errs_[phase][wi];
-        const uint32_t dw = phases_[phase][wi];
+        const uint32_t dw = w_ok ? phases_[phase][wi] : 0u;
         for (int b = 0; b < 21; ++b) {
-          const int npos = bit_count % 4;
-          if (npos == 0) nibble_acc = 0;
-          nibble_acc |= static_cast<uint8_t>(((dw >> b) & 1u) << npos);
-          if (npos == 3) {
-            if (hi + 1 < pocsag::kMaxMessageChars) hex_text[hi++] = kHexDigits[nibble_acc & 0xFu];
-            else hex_trunc = true;
+          if (raw_bits < kMaxBinBits) {
+            if (!w_ok) bit_set(frag_lost, raw_bits, true);
+            else if ((dw >> b) & 1u) bit_set(frag_data, raw_bits, true);
+            ++raw_bits;
+          } else {
+            frag_trunc = true;
           }
-          ++bit_count;
         }
       }
 
-      // Strip Section 3.10.1.2 termination fill on final/complete fragment.
-      if (cont == 0u && data_len > 0) {
-        uint8_t last_w = static_cast<uint8_t>(end - 1u);
-        bool handled_rule3 = false;
-        if (last_w > data_start && phase_word_valid_[phase][last_w]) {
-          const uint32_t lw = phases_[phase][last_w] & 0x1FFFFFu;
-          if (lw == 0x000000u || lw == 0x1FFFFFu) {
-            const size_t nibs_before = (static_cast<size_t>(last_w - data_start) * 21u) / 4u;
-            if (nibs_before > 0 && nibs_before <= hi) {
-              hi = nibs_before;
-              handled_rule3 = true;
-            }
-          }
-        }
-        if (!handled_rule3 && phase_word_valid_[phase][last_w]) {
-          const uint32_t lw = phases_[phase][last_w];
-          const uint32_t top_bit = (lw >> 20) & 1u;
-          int fill_start = 21;
-          for (int b = 20; b >= 0; --b) {
-            if (((lw >> b) & 1u) != top_bit) break;
-            fill_start = b;
-          }
-          if (fill_start < 21 && fill_start > 0) {
-            const size_t real_bits = static_cast<size_t>(last_w - data_start) * 21u +
-                                     static_cast<size_t>(fill_start);
-            const size_t real_nibbles = (real_bits + 3u) / 4u;
-            if (real_nibbles < hi) hi = real_nibbles;
-          }
-        }
-      }
-      hex_text[hi] = '\0';
+      bool fill_invalid = false;
+      const size_t frag_bits = terminate_flex_binary_bits(
+          frag_data, frag_lost, raw_bits, blocking, cont == 0u, &fill_invalid);
+      if (fill_invalid) ++bad_words;
 
       if (frag == 3u && cont == 0u) {
-        if (bad_words == 0 && has_sig) {
-          const size_t total_data_bits = hi * 4u;
-          uint32_t sig_sum = 0;
-          size_t bit_pos = 0;
-          uint8_t accum = 0;
-          int accum_bits = 0;
-          for (uint8_t wi = data_start; wi < end && bit_pos < total_data_bits; ++wi) {
-            if (!phase_word_valid_[phase][wi]) break;
-            const uint32_t dw = phases_[phase][wi];
-            for (int b = 0; b < 21 && bit_pos < total_data_bits; ++b) {
-              accum |= static_cast<uint8_t>(((dw >> b) & 1u) << accum_bits);
-              ++accum_bits;
-              ++bit_pos;
-              if (accum_bits == 8) {
-                sig_sum += accum;
-                accum = 0;
-                accum_bits = 0;
-              }
-            }
-          }
-          if (accum_bits > 0) sig_sum += accum;
-          if (((~sig_sum) & 0xFFu) != rx_sig) ++bad_words;
+        if (bad_words == 0 && has_sig && !frag_trunc) {
+          if (flex_binary_signature(frag_data, frag_bits) != rx_sig) ++bad_words;
         }
-        std::memcpy(msg.text, hex_text, hi + 1);
+        size_t hi = 0;
+        bool hex_trunc = false;
+        serialize_canonical_hex(frag_data, frag_lost, frag_bits,
+                                msg.text, sizeof(msg.text), &hi, &hex_trunc);
         msg.text_length = static_cast<uint16_t>(hi);
+        msg.payload_bit_len = static_cast<uint16_t>(frag_bits);
+        msg.binary_blocking = blocking;
         msg.type = pocsag::MessageType::raw;
         msg.vector_type = pager_app::VectorType::flex_binary;
-        msg.truncated = hex_trunc;
+        msg.truncated = frag_trunc || hex_trunc;
         msg.incomplete = false;
         msg.corrected_bits = corr_bits;
         msg.uncorrectable_words = bad_words;
@@ -1023,7 +1120,8 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
             break;
           }
         }
-        if (target && hi == target->frag3_len && std::memcmp(target->text, hex_text, hi) == 0) {
+        if (target && frag_bits == target->frag3_bits &&
+            bits_equal(target->bin.data, target->bin.lost, 0, frag_data, frag_lost, 0, frag_bits)) {
           ++target->dup_count;
           target->age_frames = 0;
           continue;
@@ -1043,10 +1141,13 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
         *target = FragSlot{};
         target->active = true;
         target->is_hex = true;
+        target->has_sig = has_sig;
+        target->hex_blocking = blocking;
+        target->rx_sig = rx_sig;
         target->last_frag = 3u;
-        target->frag3_len = static_cast<uint16_t>(hi);
-        target->last_frag_off = 0;
-        target->last_frag_len = static_cast<uint16_t>(hi);
+        target->frag3_bits = static_cast<uint16_t>(frag_bits);
+        target->last_frag_bit_off = 0;
+        target->last_frag_bits = static_cast<uint16_t>(frag_bits);
         target->capcode = capcode;
         target->msg_n = msg_n;
         target->expected_f = 0;
@@ -1055,9 +1156,12 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
         target->inverted = inverted_;
         target->corr_bits = corr_bits;
         target->bad_words = bad_words;
-        target->truncated = hex_trunc;
-        std::memcpy(target->text, hex_text, hi + 1);
-        target->text_len = static_cast<uint16_t>(hi);
+        target->truncated = frag_trunc;
+        for (size_t i = 0; i < frag_bits; ++i) {
+          if (bit_get(frag_lost, i)) bit_set(target->bin.lost, i, true);
+          else if (bit_get(frag_data, i)) bit_set(target->bin.data, i, true);
+        }
+        target->bin_bits = static_cast<uint16_t>(frag_bits);
       } else {
         FragSlot* target = nullptr;
         for (auto& s : frag_slots_) {
@@ -1067,38 +1171,86 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
           }
         }
         if (target) {
-          if (frag == target->last_frag && hi == target->last_frag_len &&
-              target->last_frag_off + hi <= target->text_len &&
-              std::memcmp(target->text + target->last_frag_off, hex_text, hi) == 0) {
+          if ((frag == target->last_frag && frag_bits == target->last_frag_bits &&
+               target->last_frag_bit_off + frag_bits <= target->bin_bits &&
+               bits_equal(target->bin.data, target->bin.lost, target->last_frag_bit_off,
+                          frag_data, frag_lost, 0, frag_bits)) ||
+              (target->has_ooo && frag == target->ooo_frag && frag_bits == target->ooo_bits &&
+               bits_equal(target->ooo_bin.data, target->ooo_bin.lost, 0,
+                          frag_data, frag_lost, 0, frag_bits))) {
             ++target->dup_count;
             target->age_frames = 0;
             continue;
           }
-          if (frag != target->expected_f) target->frag_gap = true;
-          const uint16_t prev_len = target->text_len;
-          for (size_t k = 0; k < hi; ++k) {
-            if (static_cast<size_t>(target->text_len) + 1u < kFragTextCap) {
-              target->text[target->text_len++] = hex_text[k];
-            } else {
-              target->truncated = true;
+          auto append_bits = [&](const uint8_t* src_d, const uint8_t* src_l, size_t n) {
+            for (size_t k = 0; k < n; ++k) {
+              if (target->bin_bits < kMaxBinBits) {
+                const size_t dst_i = target->bin_bits++;
+                bit_set(target->bin.lost, dst_i, bit_get(src_l, k));
+                bit_set(target->bin.data, dst_i, bit_get(src_d, k));
+              } else {
+                target->truncated = true;
+              }
             }
+          };
+          auto apply_bin_frag = [&](uint8_t f, const uint8_t* src_d, const uint8_t* src_l, size_t n,
+                                    uint16_t f_corr, uint16_t f_bad, bool f_trunc) {
+            const uint16_t prev_bits = target->bin_bits;
+            append_bits(src_d, src_l, n);
+            target->corr_bits = static_cast<uint16_t>(target->corr_bits + f_corr);
+            target->bad_words = static_cast<uint16_t>(target->bad_words + f_bad);
+            target->truncated = target->truncated || f_trunc;
+            target->age_frames = 0;
+            target->last_frag = f;
+            target->last_frag_bit_off = prev_bits;
+            target->last_frag_bits = static_cast<uint16_t>(target->bin_bits - prev_bits);
+            target->expected_f = static_cast<uint8_t>((f + 1u) % 3u);
+          };
+
+          bool finalize = false;
+          if (frag == target->expected_f) {
+            apply_bin_frag(frag, frag_data, frag_lost, frag_bits, corr_bits, bad_words, frag_trunc);
+            if (cont == 0u) {
+              finalize = true;
+            } else if (target->has_ooo && target->ooo_frag == target->expected_f) {
+              apply_bin_frag(target->ooo_frag, target->ooo_bin.data, target->ooo_bin.lost,
+                             target->ooo_bits, target->ooo_corr_bits, target->ooo_bad_words,
+                             target->ooo_trunc);
+              target->has_ooo = false;
+              if (target->ooo_cont == 0u) finalize = true;
+            }
+          } else if (!target->has_ooo && frag == static_cast<uint8_t>((target->expected_f + 1u) % 3u)) {
+            target->has_ooo = true;
+            target->ooo_frag = frag;
+            target->ooo_cont = cont;
+            target->ooo_bits = static_cast<uint16_t>(frag_bits);
+            std::memset(target->ooo_bin.data, 0, sizeof(target->ooo_bin.data));
+            std::memset(target->ooo_bin.lost, 0, sizeof(target->ooo_bin.lost));
+            for (size_t i = 0; i < frag_bits; ++i) {
+              if (bit_get(frag_lost, i)) bit_set(target->ooo_bin.lost, i, true);
+              else if (bit_get(frag_data, i)) bit_set(target->ooo_bin.data, i, true);
+            }
+            target->ooo_corr_bits = corr_bits;
+            target->ooo_bad_words = bad_words;
+            target->ooo_trunc = frag_trunc;
+            target->age_frames = 0;
+          } else {
+            target->frag_gap = true;
+            apply_bin_frag(frag, frag_data, frag_lost, frag_bits, corr_bits, bad_words, frag_trunc);
+            if (cont == 0u) finalize = true;
           }
-          target->text[target->text_len] = '\0';
-          target->last_frag = frag;
-          target->last_frag_off = prev_len;
-          target->last_frag_len = static_cast<uint16_t>(target->text_len - prev_len);
-          target->corr_bits = static_cast<uint16_t>(target->corr_bits + corr_bits);
-          target->bad_words = static_cast<uint16_t>(target->bad_words + bad_words);
-          target->truncated = target->truncated || hex_trunc;
-          target->age_frames = 0;
-          target->expected_f = static_cast<uint8_t>((frag + 1u) % 3u);
-          if (cont == 0u) emit_frag_slot(*target, false, stats, callback, context);
+          if (finalize) emit_frag_slot(*target, false, stats, callback, context);
         } else {
-          std::memcpy(msg.text, hex_text, hi + 1);
+          size_t hi = 0;
+          bool hex_trunc = false;
+          serialize_canonical_hex(frag_data, frag_lost, frag_bits,
+                                  msg.text, sizeof(msg.text), &hi, &hex_trunc);
           msg.text_length = static_cast<uint16_t>(hi);
+          msg.payload_bit_len = static_cast<uint16_t>(frag_bits);
+          msg.binary_blocking = blocking;
           msg.type = pocsag::MessageType::raw;
           msg.vector_type = pager_app::VectorType::flex_binary;
-          msg.truncated = hex_trunc;
+          msg.truncated = frag_trunc || hex_trunc;
           msg.incomplete = true;
           msg.frag_gap = true;
           msg.corrected_bits = corr_bits;
@@ -1114,7 +1266,8 @@ void FlexDecoder::dispatch_message(const pocsag::Message& msg_in, bool clear_gro
                                    pocsag::MessageCallback callback, void* context) {
   pocsag::Message msg = msg_in;
   msg.app = pager_app::classify_and_decode(
-      msg.vector_type, msg.text, msg.text_length, msg.incomplete, msg.frag_gap, msg.truncated);
+      msg.vector_type, msg.text, msg.text_length, msg.incomplete, msg.frag_gap,
+      msg.truncated, nullptr, 0, msg.payload_bit_len);
   msg.encrypted = (msg.app.security == pager_app::SecurityClass::secure_vector ||
                    msg.app.security == pager_app::SecurityClass::encrypted_documented);
   msg.decrypted = false;
@@ -1150,26 +1303,36 @@ void FlexDecoder::emit_frag_slot(FragSlot& slot, bool incomplete, pocsag::Stats*
   if (!slot.active) return;
   if (slot.has_ooo) {
     slot.frag_gap = true;
-    for (uint16_t k = 0; k < slot.ooo_len; ++k) {
-      if (static_cast<size_t>(slot.text_len) + 1u < kFragTextCap) {
-        slot.text[slot.text_len++] = slot.ooo_text[k];
-      } else {
-        slot.truncated = true;
+    if (slot.is_hex) {
+      for (uint16_t k = 0; k < slot.ooo_bits; ++k) {
+        if (slot.bin_bits < kMaxBinBits) {
+          const size_t dst_i = slot.bin_bits++;
+          bit_set(slot.bin.lost, dst_i, bit_get(slot.ooo_bin.lost, k));
+          bit_set(slot.bin.data, dst_i, bit_get(slot.ooo_bin.data, k));
+        } else {
+          slot.truncated = true;
+        }
       }
+    } else {
+      for (uint16_t k = 0; k < slot.ooo_len; ++k) {
+        if (static_cast<size_t>(slot.text_len) + 1u < kFragTextCap) {
+          slot.text[slot.text_len++] = slot.ooo_text[k];
+        } else {
+          slot.truncated = true;
+        }
+      }
+      slot.text[slot.text_len] = '\0';
     }
-    slot.text[slot.text_len] = '\0';
     slot.corr_bits = static_cast<uint16_t>(slot.corr_bits + slot.ooo_corr_bits);
     slot.bad_words = static_cast<uint16_t>(slot.bad_words + slot.ooo_bad_words);
     slot.truncated = slot.truncated || slot.ooo_trunc;
     slot.has_ooo = false;
   }
-  const size_t len = slot.is_hex ? slot.text_len : trim_spaces_inplace(slot.text, slot.text_len);
   const bool is_hex = slot.is_hex;
   const bool is_secure = slot.is_secure;
   const bool frag_gap = slot.frag_gap || incomplete;
   const uint8_t dup_count = slot.dup_count;
   slot.active = false;
-  if (len == 0 && slot.bad_words > 0) return;
   pocsag::Message msg{};
   msg.capcode = slot.capcode;
   msg.baud = slot.baud;
@@ -1184,9 +1347,29 @@ void FlexDecoder::emit_frag_slot(FragSlot& slot, bool incomplete, pocsag::Stats*
   msg.frag_gap = frag_gap;
   msg.duplicate_frags = dup_count;
   msg.corrected_bits = slot.corr_bits;
-  msg.uncorrectable_words = slot.bad_words;
-  std::memcpy(msg.text, slot.text, len + 1);
-  msg.text_length = static_cast<uint16_t>(len);
+  if (is_hex) {
+    if (!incomplete && !frag_gap && slot.bad_words == 0 && slot.has_sig && !slot.truncated) {
+      if (flex_binary_signature(slot.bin.data, slot.bin_bits) != slot.rx_sig) {
+        ++slot.bad_words;
+      }
+    }
+    size_t len = 0;
+    bool hex_trunc = false;
+    serialize_canonical_hex(slot.bin.data, slot.bin.lost, slot.bin_bits,
+                            msg.text, sizeof(msg.text), &len, &hex_trunc);
+    if (len == 0 && slot.bad_words > 0) return;
+    msg.text_length = static_cast<uint16_t>(len);
+    msg.payload_bit_len = slot.bin_bits;
+    msg.binary_blocking = slot.hex_blocking;
+    msg.truncated = slot.truncated || hex_trunc;
+    msg.uncorrectable_words = slot.bad_words;
+  } else {
+    const size_t len = trim_spaces_inplace(slot.text, slot.text_len);
+    if (len == 0 && slot.bad_words > 0) return;
+    msg.uncorrectable_words = slot.bad_words;
+    std::memcpy(msg.text, slot.text, len + 1);
+    msg.text_length = static_cast<uint16_t>(len);
+  }
   dispatch_message(msg, true, stats, callback, context);
 }
 

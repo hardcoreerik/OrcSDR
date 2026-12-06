@@ -111,6 +111,7 @@ struct DecodeContext {
   bool truncated;
   uint8_t* out_bytes;
   size_t out_cap;
+  uint16_t payload_bit_len;
   ArmorStats armor_stats;
 };
 
@@ -192,11 +193,14 @@ AppResult decode_flex_binary(const DecodeContext& ctx) {
   uint8_t* dst = (ctx.out_bytes && ctx.out_cap > 0) ? ctx.out_bytes : scratch;
   const size_t cap = (ctx.out_bytes && ctx.out_cap > 0) ? ctx.out_cap : sizeof(scratch);
   size_t out_len = 0;
-  const DecodeError err = unpack_hex(ctx.text, ctx.len, dst, cap, &out_len);
+  size_t out_bits = 0;
+  const DecodeError err = unpack_hex_bits(ctx.text, ctx.len, ctx.payload_bit_len,
+                                          dst, cap, &out_len, &out_bits);
   r.error = err;
   if (err == DecodeError::ok && out_len > 0) {
     r.decoded_bytes = static_cast<uint16_t>(out_len);
-    r.aligned16 = (out_len % 16u) == 0;
+    r.payload_bits = static_cast<uint16_t>(out_bits);
+    r.aligned16 = ((out_bits % 8u) == 0) && ((out_len % 16u) == 0) && out_len >= 16u;
     r.format = r.aligned16 ? PayloadFormat::binary_block16 : PayloadFormat::binary_unaligned;
   } else {
     r.format = PayloadFormat::malformed;
@@ -229,6 +233,7 @@ AppResult decode_armor_common(const DecodeContext& ctx, bool force_secure_vec) {
   if (err == DecodeError::ok && out_len > 0) {
     r.padding_valid = true;
     r.decoded_bytes = static_cast<uint16_t>(out_len);
+    r.payload_bits = static_cast<uint16_t>(out_len * 8u);
     r.aligned16 = (out_len % 16u) == 0;
     const bool decoded_text = is_printable_plain_text(reinterpret_cast<const char*>(dst), out_len);
     if (decoded_text) {
@@ -305,6 +310,7 @@ AppResult decode_plain_text(const DecodeContext& ctx) {
                            : (ctx.frag_gap ? DecodeError::fragment_gap
                                            : (ctx.truncated ? DecodeError::truncated_payload : DecodeError::ok));
   r.decoded_bytes = static_cast<uint16_t>(ctx.len);
+  r.payload_bits = static_cast<uint16_t>(ctx.len * 8u);
   r.unique_symbols = ctx.armor_stats.unique_symbols;
   return r;
 }
@@ -456,11 +462,42 @@ DecodeError unpack_hex(const char* in, size_t in_len,
   return DecodeError::ok;
 }
 
+DecodeError unpack_hex_bits(const char* in, size_t in_len, size_t bit_len,
+                            uint8_t* out, size_t out_cap,
+                            size_t* out_bytes, size_t* out_bits) {
+  if (out_bytes) *out_bytes = 0;
+  if (out_bits) *out_bits = 0;
+  if (!in || in_len == 0) return DecodeError::empty_input;
+  const size_t eff_bits = (bit_len == 0) ? (in_len * 4u) : bit_len;
+  if (eff_bits > in_len * 4u || ((eff_bits + 3u) / 4u) != in_len) {
+    return DecodeError::malformed_payload;
+  }
+  const size_t full_bytes = in_len / 2u;
+  const bool has_odd_nibble = (in_len % 2u) != 0;
+  const size_t total_bytes = full_bytes + (has_odd_nibble ? 1u : 0u);
+  if (out && total_bytes > out_cap) return DecodeError::length_overflow;
+  for (size_t i = 0; i < full_bytes; ++i) {
+    const int hi = hex_nibble(in[i * 2u]);
+    const int lo = hex_nibble(in[i * 2u + 1u]);
+    if (hi < 0 || lo < 0) return DecodeError::invalid_char;
+    if (out) out[i] = static_cast<uint8_t>((hi << 4) | lo);
+  }
+  if (has_odd_nibble) {
+    const int lo = hex_nibble(in[in_len - 1u]);
+    if (lo < 0) return DecodeError::invalid_char;
+    if (out) out[full_bytes] = static_cast<uint8_t>(lo);
+  }
+  if (out_bytes) *out_bytes = total_bytes;
+  if (out_bits) *out_bits = eff_bits;
+  return DecodeError::ok;
+}
+
 AppResult classify_and_decode(VectorType vec,
                                 const char* raw_text, size_t raw_len,
                                 bool incomplete, bool frag_gap,
                                 bool truncated,
-                                uint8_t* out_bytes, size_t out_cap) {
+                                uint8_t* out_bytes, size_t out_cap,
+                                uint16_t payload_bit_len) {
   DecodeContext ctx{};
   ctx.vec = vec;
   ctx.text = raw_text;
@@ -470,6 +507,7 @@ AppResult classify_and_decode(VectorType vec,
   ctx.truncated = truncated;
   ctx.out_bytes = out_bytes;
   ctx.out_cap = out_cap;
+  ctx.payload_bit_len = payload_bit_len;
   ctx.armor_stats = analyze_armor0x30(raw_text, raw_len);
 
   for (const auto& entry : kDecoderRegistry) {

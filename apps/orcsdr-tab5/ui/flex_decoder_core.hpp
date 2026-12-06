@@ -40,6 +40,7 @@ class FlexDecoder {
 
   static constexpr size_t kMaxFragSlots = 16;
   static constexpr size_t kFragTextCap = 512;
+  static constexpr size_t kMaxBinBits = 2040;
   static constexpr uint8_t kFragTimeoutFrames = 24;
   static constexpr size_t kFlexGroupSlots = 16;
   static constexpr size_t kFlexGroupMaxMembers = 16;
@@ -50,8 +51,10 @@ class FlexDecoder {
     bool active = false;
     bool is_hex = false;
     bool is_secure = false;
+    bool has_sig = false;
     bool frag_gap = false;
     bool has_ooo = false;
+    uint8_t hex_blocking = 0;
     uint8_t dup_count = 0;
     uint8_t last_frag = 0xFF;
     uint16_t frag3_len = 0;
@@ -68,17 +71,34 @@ class FlexDecoder {
     uint16_t corr_bits = 0;
     uint16_t bad_words = 0;
     bool truncated = false;
-    char text[kFragTextCap]{};
     uint16_t text_len = 0;
+    uint16_t bin_bits = 0;
+    uint16_t frag3_bits = 0;
+    uint16_t last_frag_bit_off = 0;
+    uint16_t last_frag_bits = 0;
+    union {
+      char text[kFragTextCap]{};
+      struct {
+        uint8_t data[kFragTextCap / 2];
+        uint8_t lost[kFragTextCap / 2];
+      } bin;
+    };
     // Single-slot reorder buffer for adjacent out-of-order continuations.
     uint8_t ooo_frag = 0;
     uint8_t ooo_cont = 0;
     uint16_t ooo_len = 0;
+    uint16_t ooo_bits = 0;
     uint32_t ooo_sig_sum = 0;
     uint16_t ooo_corr_bits = 0;
     uint16_t ooo_bad_words = 0;
     bool ooo_trunc = false;
-    char ooo_text[kFragTextCap]{};
+    union {
+      char ooo_text[kFragTextCap]{};
+      struct {
+        uint8_t data[kFragTextCap / 2];
+        uint8_t lost[kFragTextCap / 2];
+      } ooo_bin;
+    };
   };
 
   struct GroupSlot {
