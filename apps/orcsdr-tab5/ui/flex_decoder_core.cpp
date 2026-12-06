@@ -114,7 +114,9 @@ constexpr SyncMode kSyncModes[4] = {
 };
 
 bool valid_4bit_checksum(uint32_t data21) {
-  const uint32_t sum = ((data21 >> 4) + (data21 >> 8) + (data21 >> 12) + (data21 >> 16)) & 0xFu;
+  const uint32_t sum = (((data21 >> 4) & 0xFu) + ((data21 >> 8) & 0xFu) +
+                        ((data21 >> 12) & 0xFu) + ((data21 >> 16) & 0xFu) +
+                        ((data21 >> 20) & 0x1u)) & 0xFu;
   return ((~sum) & 0xFu) == (data21 & 0xFu);
 }
 
@@ -185,6 +187,70 @@ int FlexDecoder::correct_codeword(uint32_t word32, uint32_t* out_data21) {
   return errs;
 }
 
+int FlexDecoder::correct_codeword_soft(uint32_t word32, const uint8_t conf[32],
+                                       uint32_t* out_data21) {
+  const int hard_errs = correct_codeword(word32, out_data21);
+  if (hard_errs >= 0 || !conf) return hard_errs;
+
+  // Chase-2: locate the 4 lowest-confidence bit positions in the 32-bit codeword.
+  uint8_t weak[4] = {0, 1, 2, 3};
+  for (int i = 0; i < 4; ++i) {
+    uint8_t idx = static_cast<uint8_t>(i);
+    uint8_t best_c = 255;
+    for (int j = 0; j < 32; ++j) {
+      bool used = false;
+      for (int k = 0; k < i; ++k) {
+        if (weak[k] == static_cast<uint8_t>(j)) { used = true; break; }
+      }
+      if (!used && conf[j] < best_c) {
+        best_c = conf[j];
+        idx = static_cast<uint8_t>(j);
+      }
+    }
+    weak[i] = idx;
+  }
+
+  int best_cost = 1000000;
+  uint32_t best_data = 0;
+  int best_errs = -1;
+
+  // 1-bit forced flips on weak[0..3]
+  for (int a = 0; a < 4; ++a) {
+    if (conf[weak[a]] >= 120u) continue;
+    uint32_t cand = 0;
+    const int e = correct_codeword(word32 ^ (1u << weak[a]), &cand);
+    if (e >= 0 && 1 + e <= 3) {
+      const int cost = static_cast<int>(conf[weak[a]]) + e * 128;
+      if (cost < best_cost) {
+        best_cost = cost;
+        best_data = cand;
+        best_errs = 1 + e;
+      }
+    }
+  }
+
+  // 2-bit forced flips on pairs of weak[0..3]
+  for (int a = 0; a < 4; ++a) {
+    if (conf[weak[a]] >= 100u) continue;
+    for (int b = a + 1; b < 4; ++b) {
+      if (conf[weak[b]] >= 100u) continue;
+      uint32_t cand = 0;
+      const int e = correct_codeword(word32 ^ (1u << weak[a]) ^ (1u << weak[b]), &cand);
+      if (e >= 0 && 2 + e <= 3) {
+        const int cost = static_cast<int>(conf[weak[a]]) + static_cast<int>(conf[weak[b]]) + e * 128;
+        if (cost < best_cost) {
+          best_cost = cost;
+          best_data = cand;
+          best_errs = 2 + e;
+        }
+      }
+    }
+  }
+
+  if (best_errs >= 0 && out_data21) *out_data21 = best_data;
+  return best_errs;
+}
+
 FlexDecoder::FlexDecoder() { reset(); }
 
 void FlexDecoder::enter_search() {
@@ -214,6 +280,7 @@ void FlexDecoder::reset() {
   last_soft_ = 0.0f;
   timing_residue_ = 0.0f;
   dc_center_ = 0.0f;
+  sync_dc_ = 0.0f;
   outer_env_ = 0.1f;
   for (auto& slot : frag_slots_) slot = FragSlot{};
 }
@@ -221,8 +288,11 @@ void FlexDecoder::reset() {
 bool FlexDecoder::step_timing(float signed_sample, uint16_t sps, float* out_soft) {
   const float s_in = (state_ == State::search_sync1) ? signed_sample : (signed_sample - dc_center_);
   const int16_t half = static_cast<int16_t>(sps / 2);
-  symbol_accum_ += s_in;
-  ++symbol_accum_count_;
+  const int16_t edge_skip = static_cast<int16_t>(sps / 8);
+  if (sample_counter_ >= edge_skip && sample_counter_ < static_cast<int16_t>(sps) - edge_skip) {
+    symbol_accum_ += s_in;
+    ++symbol_accum_count_;
+  }
   if (sample_counter_ < half) head_sum_ += s_in;
   else tail_sum_ += s_in;
 
@@ -232,13 +302,17 @@ bool FlexDecoder::step_timing(float signed_sample, uint16_t sps, float* out_soft
   *out_soft = soft;
 
   // Only track timing on clear sign transitions (and symmetric crossings in 4-FSK).
-  const bool sign_cross = (last_soft_ != 0.0f) && ((soft > 0.0f) != (last_soft_ > 0.0f));
+  const float ref = (state_ == State::search_sync1) ? sync_dc_ : 0.0f;
+  const float soft_c = soft - ref;
+  const float last_c = last_soft_ - ref;
+  const bool sign_cross = (last_c != 0.0f) && ((soft_c > 0.0f) != (last_c > 0.0f));
   const bool sym_ok = (state_ != State::read_blocks || levels_ != 4) ||
-                      (std::fabs(std::fabs(soft) - std::fabs(last_soft_)) < outer_env_ * 0.45f);
+                      (std::fabs(std::fabs(soft_c) - std::fabs(last_c)) < outer_env_ * 0.45f);
   if (sign_cross && sym_ok) {
-    const float edge = head_sum_ + last_tail_sum_;
-    const float sign = (soft > 0.0f) ? 1.0f : -1.0f;
-    const float norm = std::max(0.02f, std::fabs(soft)) * static_cast<float>(sps);
+    const float edge = (head_sum_ - ref * static_cast<float>(half)) +
+                       (last_tail_sum_ - ref * static_cast<float>(sps - half));
+    const float sign = (soft_c > 0.0f) ? 1.0f : -1.0f;
+    const float norm = std::max(0.02f, std::fabs(soft_c)) * static_cast<float>(sps);
     const float gain = (state_ == State::read_blocks && levels_ == 4) ? 0.5f : 1.5f;
     const float step = std::clamp((edge * sign) / norm, -1.0f, 1.0f) * gain;
     timing_residue_ += step;
@@ -280,7 +354,8 @@ void FlexDecoder::on_sync1_symbol(float soft) {
   soft_hist_[soft_hist_pos_] = soft;
   soft_hist_pos_ = static_cast<uint8_t>((soft_hist_pos_ + 1u) & 63u);
 
-  const uint8_t bit = (soft >= 0.0f) ? 1u : 0u;
+  sync_dc_ += 0.04f * (soft - sync_dc_);
+  const uint8_t bit = (soft >= sync_dc_) ? 1u : 0u;
   sync_shift_ = (sync_shift_ << 1) | bit;
 
   // Match 64-bit Sync1 core: ~A1(16b) | 0x5939(16b, ~A2) | 0x5555(16b, B) | A1(16b)
@@ -312,11 +387,12 @@ void FlexDecoder::on_sync1_symbol(float soft) {
   }
 }
 
-void FlexDecoder::push_phase_bit(uint8_t phase, uint8_t bit) {
+void FlexDecoder::push_phase_bit(uint8_t phase, uint8_t bit, uint8_t conf) {
   if (phase >= 4 || block_bit_ >= 256) return;
   const uint8_t w = static_cast<uint8_t>(block_bit_ & 7u);
   const uint8_t b = static_cast<uint8_t>(block_bit_ >> 3);
   if (bit) block_words_[phase][w] |= (1u << b);
+  block_conf_[phase][w][b] = conf;
 }
 
 void FlexDecoder::finish_block(pocsag::Stats* stats) {
@@ -324,7 +400,7 @@ void FlexDecoder::finish_block(pocsag::Stats* stats) {
     for (uint8_t w = 0; w < 8; ++w) {
       const uint16_t slot = static_cast<uint16_t>(block_idx_) * 8u + w;
       uint32_t data21 = 0;
-      const int errs = correct_codeword(block_words_[p][w], &data21);
+      const int errs = correct_codeword_soft(block_words_[p][w], block_conf_[p][w], &data21);
       phases_[p][slot] = data21;
       phase_word_valid_[p][slot] = (errs >= 0);
       phase_word_errs_[p][slot] = static_cast<uint8_t>(errs >= 0 ? errs : 0);
@@ -345,6 +421,7 @@ void FlexDecoder::finish_block(pocsag::Stats* stats) {
     }
   }
   std::memset(block_words_, 0, sizeof(block_words_));
+  std::memset(block_conf_, 0, sizeof(block_conf_));
 }
 
 void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
@@ -799,6 +876,7 @@ void FlexDecoder::on_payload_symbol(float soft, pocsag::Stats* stats,
       block_idx_ = 0;
       block_bit_ = 0;
       std::memset(block_words_, 0, sizeof(block_words_));
+      std::memset(block_conf_, 0, sizeof(block_conf_));
       std::memset(phases_, 0, sizeof(phases_));
       std::memset(phase_word_valid_, 0, sizeof(phase_word_valid_));
       std::memset(phase_word_errs_, 0, sizeof(phase_word_errs_));
@@ -808,35 +886,43 @@ void FlexDecoder::on_payload_symbol(float soft, pocsag::Stats* stats,
 
   if (state_ == State::read_blocks) {
     record_soft(stats, norm * 0.785f, false);
+    const float env_safe = std::max(0.02f, outer_env_);
+    auto quant_conf = [&](float margin_norm) -> uint8_t {
+      const int v = static_cast<int>(std::clamp(margin_norm, 0.0f, 1.5f) * 170.0f);
+      return static_cast<uint8_t>(std::clamp(v, 0, 255));
+    };
     if (levels_ == 2) {
       const uint8_t bit = (centered >= 0.0f) ? 1u : 0u;
+      const uint8_t conf = quant_conf(std::fabs(centered) / env_safe);
       if (num_phases_ == 1) {
-        push_phase_bit(0, bit);
+        push_phase_bit(0, bit, conf);
         ++block_bit_;
       } else {
         // 3200/2-FSK: alternating Phase 0, Phase 1
         const uint8_t p = static_cast<uint8_t>(sym_count_ & 1u);
-        push_phase_bit(p, bit);
+        push_phase_bit(p, bit, conf);
         if (p == 1) ++block_bit_;
         ++sym_count_;
       }
     } else {
       // 4-FSK Gray-coded symbol levels: -3 -> 00, -1 -> 01, +1 -> 11, +3 -> 10.
       const float mag = std::fabs(centered);
-      if (mag > outer_env_ * 0.75f && mag < outer_env_ * 1.4f) {
-        outer_env_ += 0.005f * (mag - outer_env_);
+      if (mag > outer_env_ * 0.80f && mag < outer_env_ * 1.35f) {
+        outer_env_ += 0.003f * (mag - outer_env_);
       }
       const float thr = outer_env_ * 0.6667f;
       const uint8_t msb = (centered >= 0.0f) ? 1u : 0u;
       const uint8_t lsb = (centered >= -thr && centered < thr) ? 1u : 0u;
+      const uint8_t conf_msb = quant_conf(mag / env_safe);
+      const uint8_t conf_lsb = quant_conf(std::fabs(mag - thr) / env_safe);
       if (num_phases_ == 2) {
-        push_phase_bit(0, msb);
-        push_phase_bit(1, lsb);
+        push_phase_bit(0, msb, conf_msb);
+        push_phase_bit(1, lsb, conf_lsb);
         ++block_bit_;
       } else {
         const uint8_t base_p = static_cast<uint8_t>((sym_count_ & 1u) * 2u);
-        push_phase_bit(base_p, msb);
-        push_phase_bit(static_cast<uint8_t>(base_p + 1u), lsb);
+        push_phase_bit(base_p, msb, conf_msb);
+        push_phase_bit(static_cast<uint8_t>(base_p + 1u), lsb, conf_lsb);
         if (base_p == 2u) ++block_bit_;
         ++sym_count_;
       }

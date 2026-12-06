@@ -40,6 +40,7 @@ constexpr int kBodyY = kRowY + kRowH + 6;
 constexpr int kContentH = kTabsY - kBodyY - 12;
 constexpr int kListRows = 12;   // rows the IDs and Session lists show: everything the snapshot retains
 constexpr int kListPitch = 32;
+constexpr size_t kWrapLineCap = 96;
 // The widest card: the session list. Everything repainted on a live tick is composed off screen (pocsag_canvas.hpp).
 constexpr size_t kLargestCardPixels = 740u * static_cast<size_t>(kContentH);
 Ink ink;
@@ -184,7 +185,7 @@ void card(int x, int y, int w, int h) {
 
 void preview(const char* value, int x, int y, int width, uint16_t color = TFT_WHITE,
              int size = 1) {
-  char line[kMaxMessageChars];
+  char line[kWrapLineCap];
   snprintf(line, sizeof(line), "%s", value);
   for (char* p = line; *p; ++p) if (*p < ' ') *p = ' ';
   ink.setFont(size == 1 ? &fonts::DejaVu18 : &fonts::DejaVu24);
@@ -451,7 +452,7 @@ void age_label(uint64_t timestamp_ms, char* out, size_t size) {
 
 // Greedy word wrap of a page's text into at most max_lines lines of the given pixel width (the font must be set).
 // Control characters become spaces; text that does not fit ends in "...".
-size_t wrap_text(const char* source, int width, size_t max_lines, char (*lines)[kMaxMessageChars]) {
+size_t wrap_text(const char* source, int width, size_t max_lines, char (*lines)[kWrapLineCap]) {
   size_t line_count = 0;
   size_t length = std::strlen(source);
   size_t pos = 0;
@@ -459,7 +460,7 @@ size_t wrap_text(const char* source, int width, size_t max_lines, char (*lines)[
     size_t n = 0;
     size_t last_space = 0;
     char* line = lines[line_count];
-    while (pos + n < length && n + 1 < kMaxMessageChars) {
+    while (pos + n < length && n + 1 < kWrapLineCap) {
       char c = source[pos + n];
       if (c < ' ') c = ' ';
       line[n] = c;
@@ -482,7 +483,7 @@ size_t wrap_text(const char* source, int width, size_t max_lines, char (*lines)[
     char* last = lines[line_count - 1];
     size_t n = std::strlen(last);
     while (n > 0 && ink.textWidth(last) + ink.textWidth("...") > width) last[--n] = '\0';
-    if (n + 4 < kMaxMessageChars) std::strcat(last, "...");
+    if (n + 4 < kWrapLineCap) std::strcat(last, "...");
   }
   return line_count;
 }
@@ -559,7 +560,7 @@ void draw_hero_region(const Snapshot& snapshot) {
     draw_hero_detail(m);
     const bool numeric = m.type == MessageType::numeric;
     ink.setFont(numeric ? &fonts::DejaVu40 : &fonts::DejaVu24);
-    char lines[3][kMaxMessageChars];
+    char lines[3][kWrapLineCap];
     const size_t line_count = m.text_length ? wrap_text(m.text, kHeroW - 64, numeric ? 1 : 3, lines) : 0;
     if (line_count == 0) {
       text(m.type == MessageType::tone_only ? "TONE ONLY - no message" : "(no text)", kHeroX + 32, kHeroY + 106,
@@ -1077,7 +1078,7 @@ void draw_sig_details(const Snapshot& snapshot) {
     snprintf(value, sizeof(value), "%s / fixed %u / bad %u", quality, m.corrected_bits, m.uncorrectable_words);
     text(value, kSgLX + 20, kSgDetY + 102, quality_color, 1, middle_left);
     ink.setFont(&fonts::DejaVu18);
-    char lines[2][kMaxMessageChars];
+    char lines[2][kWrapLineCap];
     const size_t line_count = m.text_length ? wrap_text(m.text, kSgLW - 40, 2, lines) : 0;
     for (size_t i = 0; i < line_count; ++i)
       text(lines[i], kSgLX + 20, kSgDetY + 136 + static_cast<int>(i) * 26, TFT_WHITE, 1, middle_left);
@@ -1624,7 +1625,7 @@ void draw_archive_detail() {
   text("MESSAGE TEXT", 800, 362, kCyan, 1, middle_left);
   // Word-wrapped to the detail card, as many lines as fit; a longer text ends in "...".
   ink.setFont(&fonts::DejaVu18);
-  char lines[7][kMaxMessageChars];
+  char lines[7][kWrapLineCap];
   const size_t line_count = m.text_length ? wrap_text(m.text, 440, 7, lines) : 0;
   for (size_t i = 0; i < line_count; ++i)
     text(lines[i], 800, 400 + static_cast<int>(i) * 26, TFT_WHITE, 1, middle_left);
@@ -1796,7 +1797,7 @@ void draw_pages_detail() {
 
     text("MESSAGE TEXT", 800, 356, kCyan, 1, middle_left);
     ink.setFont(&fonts::DejaVu18);
-    char lines[9][kMaxMessageChars];
+    char lines[9][kWrapLineCap];
     const size_t line_count = m.text_length ? wrap_text(m.text, 440, 9, lines) : 0;
     for (size_t i = 0; i < line_count; ++i)
       text(lines[i], 800, 390 + static_cast<int>(i) * 24, TFT_WHITE, 1, middle_left);

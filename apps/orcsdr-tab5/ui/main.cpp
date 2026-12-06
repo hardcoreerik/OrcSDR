@@ -2664,6 +2664,13 @@ void print_pocsag_messages() {
   for (size_t i = 0; i < count; ++i)
     copy[i] = pocsag_messages[(pocsag_message_write + kPocsagMessageCount - 1 - i) % kPocsagMessageCount];
   portEXIT_CRITICAL(&pocsag_messages_mux);
+  constexpr size_t kEscCap = orcsdr::pocsag::kMaxMessageChars * 4 + 1;
+  char* text = static_cast<char*>(heap_caps_malloc(kEscCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!text) {
+    heap_caps_free(copy);
+    Serial.println("RTL_POCSAG_MESSAGES_ERROR no_memory");
+    return;
+  }
   Serial.printf("RTL_POCSAG_MESSAGES count=%u\n", static_cast<unsigned>(count));
   for (size_t i = 0; i < count; ++i) {
     const PocsagStoredMessage& m = copy[i];
@@ -2671,8 +2678,7 @@ void print_pocsag_messages() {
                        : m.type == orcsdr::pocsag::MessageType::numeric ? "numeric"
                        : m.type == orcsdr::pocsag::MessageType::tone_only ? "tone"
                        : m.type == orcsdr::pocsag::MessageType::raw ? "raw" : "unknown";
-    char text[orcsdr::pocsag::kMaxMessageChars * 4 + 1];
-    orcsdr::serial_pocsag::escape_text(m.text, m.text_length, text, sizeof(text));
+    orcsdr::serial_pocsag::escape_text(m.text, m.text_length, text, kEscCap);
     Serial.printf("RTL_POCSAG_MESSAGE index=%u age_ms=%lu capcode=%lu function=%u type=%s baud=%u inverted=%u "
                   "corrected_bits=%u bad_words=%u truncated=%u incomplete=%u inferred=%u encrypted=%u text=\"%s\"\n",
                   static_cast<unsigned>(i), static_cast<unsigned long>(millis() - m.timestamp_ms),
@@ -2681,6 +2687,7 @@ void print_pocsag_messages() {
                   static_cast<unsigned>(m.uncorrectable_words), m.truncated ? 1u : 0u, m.incomplete ? 1u : 0u,
                   m.format_inferred ? 1u : 0u, m.encrypted ? 1u : 0u, text);
   }
+  heap_caps_free(text);
   heap_caps_free(copy);
 }
 
@@ -2736,8 +2743,12 @@ void save_pocsag_pages_to_sd() {
              static_cast<unsigned long>(millis() / 1000u));
   }
 
+  constexpr size_t kQuotedCap = orcsdr::pocsag::kMaxMessageChars * 2 + 4;
+  constexpr size_t kLineCap = kQuotedCap + 160;
+  char* quoted = static_cast<char*>(heap_caps_malloc(kQuotedCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  char* line = static_cast<char*>(heap_caps_malloc(kLineCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   bool ok = false;
-  File out = fs.open(path, FILE_WRITE);
+  File out = (quoted && line) ? fs.open(path, FILE_WRITE) : File();
   if (out) {
     ok = true;
     out.print("index,uptime_ms,freq_hz,protocol,baud,inverted,capcode,function,type,quality,"
@@ -2753,11 +2764,10 @@ void save_pocsag_pages_to_sd() {
                             : m.incomplete ? "INCOMPLETE"
                             : m.encrypted ? "ENCRYPTED"
                             : m.corrected_bits ? "FEC" : "CLEAN";
-      char quoted[orcsdr::pocsag::kMaxMessageChars * 2 + 4]{};
       size_t qp = 0;
       quoted[qp++] = '"';
       const size_t tlen = std::min<size_t>(m.text_length, sizeof(m.text) - 1);
-      for (size_t j = 0; j < tlen && qp + 3 < sizeof(quoted); ++j) {
+      for (size_t j = 0; j < tlen && qp + 3 < kQuotedCap; ++j) {
         char c = m.text[j];
         if (c == '\r' || c == '\n') c = ' ';
         if (c == '"') quoted[qp++] = '"';
@@ -2765,9 +2775,8 @@ void save_pocsag_pages_to_sd() {
       }
       quoted[qp++] = '"';
       quoted[qp] = '\0';
-      char line[orcsdr::pocsag::kMaxMessageChars * 2 + 160]{};
       const int n = snprintf(
-          line, sizeof(line), "%u,%lu,%lu,%s,%u,%u,%lu,%u,%s,%s,%u,%u,%u,%u,%s\n",
+          line, kLineCap, "%u,%lu,%lu,%s,%u,%u,%lu,%u,%s,%s,%u,%u,%u,%u,%s\n",
           static_cast<unsigned>(i), static_cast<unsigned long>(m.timestamp_ms),
           static_cast<unsigned long>(pocsag_config_frequency_hz), proto,
           static_cast<unsigned>(m.baud), m.inverted ? 1u : 0u,
@@ -2783,6 +2792,8 @@ void save_pocsag_pages_to_sd() {
     out.flush();
     out.close();
   }
+  if (quoted) heap_caps_free(quoted);
+  if (line) heap_caps_free(line);
   heap_caps_free(copy);
 
   snprintf(pocsag_save_status_text, sizeof(pocsag_save_status_text),

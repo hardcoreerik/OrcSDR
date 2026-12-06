@@ -26,6 +26,8 @@ class FlexDecoder {
   static uint32_t encode_codeword(uint32_t data21);
   // Returns 0, 1, or 2 (corrected bit errors), or -1 if uncorrectable.
   static int correct_codeword(uint32_t word32, uint32_t* out_data21);
+  // Chase-2 soft-decision BCH recovery using per-bit reliability [0..255] (recovers up to 3 bit errors).
+  static int correct_codeword_soft(uint32_t word32, const uint8_t conf[32], uint32_t* out_data21);
 
  private:
   enum class State : uint8_t {
@@ -37,7 +39,7 @@ class FlexDecoder {
   };
 
   static constexpr size_t kMaxFragSlots = 16;
-  static constexpr size_t kFragTextCap = 192;
+  static constexpr size_t kFragTextCap = 512;
   static constexpr uint8_t kFragTimeoutFrames = 24;
 
   struct FragSlot {
@@ -62,7 +64,7 @@ class FlexDecoder {
   void on_sync1_symbol(float soft);
   void on_payload_symbol(float soft, pocsag::Stats* stats,
                          pocsag::MessageCallback callback, void* context);
-  void push_phase_bit(uint8_t phase, uint8_t bit);
+  void push_phase_bit(uint8_t phase, uint8_t bit, uint8_t conf);
   void finish_block(pocsag::Stats* stats);
   void decode_frame(pocsag::Stats* stats, pocsag::MessageCallback callback, void* context);
   void decode_phase(uint8_t phase, pocsag::Stats* stats,
@@ -94,6 +96,7 @@ class FlexDecoder {
   float soft_hist_[64]{};
   uint8_t soft_hist_pos_ = 0;
   float dc_center_ = 0.0f;
+  float sync_dc_ = 0.0f;
   float outer_env_ = 0.1f;
 
   // Frame / block state.
@@ -102,6 +105,7 @@ class FlexDecoder {
   uint8_t block_idx_ = 0;
   uint16_t block_bit_ = 0;
   uint32_t block_words_[4][8]{};
+  uint8_t block_conf_[4][8][32]{};
   uint32_t phases_[4][88]{};
   bool phase_word_valid_[4][88]{};
   uint8_t phase_word_errs_[4][88]{};
