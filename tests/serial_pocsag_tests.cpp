@@ -38,6 +38,42 @@ Hooks make_hooks() {
     g_log.push_back("C:tune " + std::to_string(hz));
     return g_clamp_to != 0 ? g_clamp_to : hz;
   };
+  hooks.set_mode = [](uint8_t m) { g_log.push_back("C:mode " + std::to_string(m)); };
+  hooks.set_dwell = [](uint8_t d) { g_log.push_back("C:dwell " + std::to_string(d)); };
+  hooks.set_scope = [](uint8_t s) -> size_t { g_log.push_back("C:scope " + std::to_string(s)); return 40; };
+  hooks.print_channels = [] { g_log.push_back("C:channels"); };
+  hooks.rename_channel = [](uint32_t hz, const char* lbl) -> bool {
+    g_log.push_back("C:rename " + std::to_string(hz) + " " + lbl);
+    return true;
+  };
+  hooks.watchlist_toggle = [](uint32_t hz) -> int {
+    g_log.push_back("C:wl_toggle " + std::to_string(hz));
+    return 1;
+  };
+  hooks.print_watchlist = [] { g_log.push_back("C:wl_list"); };
+  hooks.save_channels = []() -> uint16_t { g_log.push_back("C:save_ch"); return 3; };
+  hooks.print_capcodes = [](bool tf) { g_log.push_back(std::string("C:capcodes ") + (tf ? "1" : "0")); };
+  hooks.set_capcode_alias = [](uint32_t hz, uint32_t cap, const char* a) -> bool {
+    g_log.push_back("C:cap_alias " + std::to_string(hz) + " " + std::to_string(cap) + " " + a);
+    return cap == 1234;
+  };
+  hooks.set_capcode_group = [](uint32_t hz, uint32_t cap, const char* g) -> bool {
+    g_log.push_back("C:cap_group " + std::to_string(hz) + " " + std::to_string(cap) + " " + g);
+    return cap == 1234;
+  };
+  hooks.set_capcode_watch = [](uint32_t hz, uint32_t cap, bool w) -> bool {
+    g_log.push_back("C:cap_watch " + std::to_string(hz) + " " + std::to_string(cap) + " " + (w ? "1" : "0"));
+    return cap == 1234;
+  };
+  hooks.set_capcode_mute = [](uint32_t hz, uint32_t cap, bool m) -> bool {
+    g_log.push_back("C:cap_mute " + std::to_string(hz) + " " + std::to_string(cap) + " " + (m ? "1" : "0"));
+    return cap == 1234;
+  };
+  hooks.save_pages = [] { g_log.push_back("C:save_pages"); };
+  hooks.clear_pages = [] { g_log.push_back("C:clear_pages"); };
+  hooks.set_view = [](uint8_t v) { g_log.push_back("C:view " + std::to_string(v)); };
+  hooks.set_info = [](bool o, uint8_t p) { g_log.push_back("C:info " + std::to_string(o ? 1 : 0) + " " + std::to_string(p)); };
+  hooks.set_popup = [](uint8_t p) { g_log.push_back("C:popup " + std::to_string(p)); };
   return hooks;
 }
 
@@ -158,6 +194,64 @@ int main() {
     char tiny[6];
     CHECK(escape_text("ab\n", 3, tiny, sizeof(tiny)) == 2 && std::string(tiny) == "ab");
   }
+
+  // New Milestone 1 & 2 serial routes: silent fall-through when unauthenticated.
+  for (const char* line : {"RTL_POCSAG_MODE BURST", "RTL_POCSAG_SET_DWELL DEEP", "RTL_POCSAG_SCOPE 931",
+                           "RTL_POCSAG_CHANNELS", "RTL_POCSAG_RENAME_CHANNEL 931862500 Hosp",
+                           "RTL_POCSAG_WATCHLIST LIST", "RTL_POCSAG_SAVE_CHANNELS", "RTL_POCSAG_CAPCODES",
+                           "RTL_POCSAG_CAPCODE_ALIAS 931862500 1234 A", "RTL_POCSAG_CLEAR_PAGES",
+                           "RTL_POCSAG_VIEW CHANNELS", "RTL_POCSAG_INFO OPEN", "RTL_POCSAG_POPUP ACTIVITY"}) {
+    CHECK(!handle_command(line, false, hooks));
+    CHECK(g_log.empty());
+    g_log.clear();
+  }
+
+  CHECK(handle_command("RTL_POCSAG_MODE burst", true, hooks));
+  EXPECT({"C:mode 3", "W:RTL_POCSAG_MODE_OK mode=BURST\n"});
+  CHECK(handle_command("RTL_POCSAG_MODE bad", true, hooks));
+  EXPECT({"L:RTL_POCSAG_MODE_INVALID use SINGLE|WATCH|SCAN|BURST"});
+
+  CHECK(handle_command("RTL_POCSAG_SET_DWELL ext", true, hooks));
+  EXPECT({"C:dwell 3", "W:RTL_POCSAG_SET_DWELL_OK dwell=EXT dwell_ms=1800000\n"});
+  CHECK(handle_command("RTL_POCSAG_SET_DWELL nope", true, hooks));
+  EXPECT({"L:RTL_POCSAG_SET_DWELL_INVALID use FAST|PAT|DEEP|EXT"});
+
+  CHECK(handle_command("RTL_POCSAG_SCOPE 931", true, hooks));
+  EXPECT({"C:scope 4", "W:RTL_POCSAG_SCOPE_OK scope=931 count=40\n"});
+  CHECK(handle_command("RTL_POCSAG_CHANNELS", true, hooks));
+  EXPECT({"C:channels"});
+  CHECK(handle_command("RTL_POCSAG_RENAME_CHANNEL 931862500 Spok Hosp", true, hooks));
+  EXPECT({"C:rename 931862500 Spok Hosp", "W:RTL_POCSAG_RENAME_CHANNEL_OK freq_hz=931862500 label=\"Spok Hosp\"\n"});
+
+  CHECK(handle_command("RTL_POCSAG_WATCHLIST LIST", true, hooks));
+  EXPECT({"C:wl_list"});
+  CHECK(handle_command("RTL_POCSAG_WATCHLIST TOGGLE 931862500", true, hooks));
+  EXPECT({"C:wl_toggle 931862500", "W:RTL_POCSAG_WATCHLIST_OK freq_hz=931862500 count=1\n"});
+  CHECK(handle_command("RTL_POCSAG_SAVE_CHANNELS", true, hooks));
+  EXPECT({"C:save_ch", "W:RTL_POCSAG_SAVE_CHANNELS_OK verified=3\n"});
+
+  CHECK(handle_command("RTL_POCSAG_CAPCODES THIS_FREQ", true, hooks));
+  EXPECT({"C:capcodes 1"});
+  CHECK(handle_command("RTL_POCSAG_CAPCODE_ALIAS 931862500 1234 Med", true, hooks));
+  EXPECT({"C:cap_alias 931862500 1234 Med", "L:RTL_POCSAG_CAPCODE_OK"});
+  CHECK(handle_command("RTL_POCSAG_CAPCODE_ALIAS 931862500 9999 Med", true, hooks));
+  EXPECT({"C:cap_alias 931862500 9999 Med", "L:RTL_POCSAG_CAPCODE_NOT_FOUND"});
+  CHECK(handle_command("RTL_POCSAG_CAPCODE_WATCH 931862500 1234 1", true, hooks));
+  EXPECT({"C:cap_watch 931862500 1234 1", "L:RTL_POCSAG_CAPCODE_OK"});
+  CHECK(handle_command("RTL_POCSAG_CAPCODE_MUTE 931862500 1234 1", true, hooks));
+  EXPECT({"C:cap_mute 931862500 1234 1", "L:RTL_POCSAG_CAPCODE_OK"});
+
+  CHECK(handle_command("RTL_POCSAG_SAVE_PAGES", true, hooks));
+  EXPECT({"C:save_pages", "L:RTL_POCSAG_SAVE_PAGES_OK"});
+  CHECK(handle_command("RTL_POCSAG_CLEAR_PAGES", true, hooks));
+  EXPECT({"C:clear_pages", "L:RTL_POCSAG_CLEAR_PAGES_OK"});
+
+  CHECK(handle_command("RTL_POCSAG_VIEW CHANNELS", true, hooks));
+  EXPECT({"C:view 2", "W:RTL_POCSAG_VIEW_OK view=CHANNELS\n"});
+  CHECK(handle_command("RTL_POCSAG_INFO 2", true, hooks));
+  EXPECT({"C:info 1 1", "W:RTL_POCSAG_INFO_OK open=1 page=2\n"});
+  CHECK(handle_command("RTL_POCSAG_POPUP ACTIVITY", true, hooks));
+  EXPECT({"C:popup 2", "W:RTL_POCSAG_POPUP_OK popup=ACTIVITY\n"});
 
   if (failures == 0) {
     std::printf("PASS: RTL_POCSAG STATUS, SCAN, SCAN_STOP, SET_BAUD, SET_POLARITY and TUNE replies, silent "

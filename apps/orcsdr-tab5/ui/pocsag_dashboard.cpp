@@ -3159,6 +3159,45 @@ const char* edited_text() { return g_edited_text; }
 
 uint8_t view() { return static_cast<uint8_t>(g_view); }
 
+void set_view(View v) {
+  if (static_cast<uint8_t>(v) >= static_cast<uint8_t>(View::count)) return;
+  g_popup = PopupMode::none;
+  g_info_open = false;
+  g_clear_confirm_until_ms = 0;
+  g_view = v;
+  if (g_active) redraw();
+}
+
+void set_info_guide(bool open, uint8_t page) {
+  g_info_open = open;
+  g_info_page = std::min<uint8_t>(page, kInfoPages - 1);
+  g_popup = PopupMode::none;
+  if (g_active) redraw();
+}
+
+void set_popup(uint8_t mode) {
+  g_info_open = false;
+  if (mode == 1) {
+    const Snapshot& snapshot = live_snapshot();
+    if (snapshot.message_count == 0) {
+      g_popup = PopupMode::none;
+    } else {
+      const size_t idx = (g_view == View::signal) ? sig_selected(snapshot) : 0;
+      g_popup_msg = snapshot.messages[idx];
+      g_popup = PopupMode::message_detail;
+    }
+  } else if (mode == 2) {
+    g_popup = PopupMode::activity_stats;
+  } else {
+    g_popup = PopupMode::none;
+  }
+  if (g_active) redraw_content();
+}
+
+bool info_open() { return g_info_open; }
+
+uint8_t popup_mode() { return static_cast<uint8_t>(g_popup); }
+
 bool active() { return g_active; }
 
 bool keypad_open() { return g_active && g_keypad; }

@@ -27,6 +27,24 @@ struct Hooks {
   uint32_t (*tune)(uint32_t frequency_hz) = nullptr;
   void (*print_messages)() = nullptr;               // the whole RTL_POCSAG MESSAGES reply (decoded pages: authenticated)
   size_t (*reload_keys)() = nullptr;                // optional: reloads /orcsdr/pocsag_keys.cfg, returns loaded key count
+  void (*set_mode)(uint8_t mode) = nullptr;         // 0=SINGLE, 1=WATCH, 2=SCAN, 3=BURST
+  void (*set_dwell)(uint8_t preset) = nullptr;      // 0=FAST 6s, 1=PAT 30s, 2=DEEP 5m, 3=EXT 30m
+  size_t (*set_scope)(uint8_t scope) = nullptr;     // 0..6, returns candidate count
+  void (*print_channels)() = nullptr;
+  bool (*rename_channel)(uint32_t freq_hz, const char* label) = nullptr;
+  int (*watchlist_toggle)(uint32_t freq_hz) = nullptr;  // returns new count or -1 if full
+  void (*print_watchlist)() = nullptr;
+  uint16_t (*save_channels)() = nullptr;            // returns verified count
+  void (*print_capcodes)(bool this_freq_only) = nullptr;
+  bool (*set_capcode_alias)(uint32_t freq_hz, uint32_t capcode, const char* alias) = nullptr;
+  bool (*set_capcode_group)(uint32_t freq_hz, uint32_t capcode, const char* group) = nullptr;
+  bool (*set_capcode_watch)(uint32_t freq_hz, uint32_t capcode, bool watched) = nullptr;
+  bool (*set_capcode_mute)(uint32_t freq_hz, uint32_t capcode, bool muted) = nullptr;
+  void (*save_pages)() = nullptr;
+  void (*clear_pages)() = nullptr;
+  void (*set_view)(uint8_t view) = nullptr;
+  void (*set_info)(bool open, uint8_t page) = nullptr;
+  void (*set_popup)(uint8_t mode) = nullptr;
 };
 
 // Page text as it appears between the quotes of an RTL_POCSAG_MESSAGE line: anything that is not printable ASCII, and

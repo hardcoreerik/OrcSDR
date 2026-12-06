@@ -188,6 +188,11 @@ uint32_t edited_capcode();
 uint32_t edited_capcode_freq_hz();
 const char* edited_text();
 uint8_t view();
+void set_view(View v);
+void set_info_guide(bool open, uint8_t page);
+void set_popup(uint8_t mode);
+bool info_open();
+uint8_t popup_mode();
 bool active();
 bool keypad_open();   // the frequency editor (shared numpad) is showing
 // Fills the live snapshot with illustrative pages and counters for documentation screenshots (the UI
