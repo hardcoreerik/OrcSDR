@@ -4,6 +4,12 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### esp-rtl-sdr v0.99
+- Moved the Tab5 driver pin from `6208f01ec020507ede93fe5e68ba8bd24f11d6d0` to release [`v0.99`](https://github.com/hardcoreerik/esp-rtl-sdr/releases/tag/v0.99) `f24844cf579fab1b74137edc80901f1c502cc478` (17 commits ahead, none behind). No OrcSDR source change.
+- Driver changes that reach OrcSDR: bulk IQ restarts only after the control transfer has retired (or the stream faults); a stop that times out no longer leaves a paused stream; a failed bias-tee write keeps the OFF obligation and reset, device replacement and uninstall now require a confirmed OFF; better retry of temporary USB discovery conflicts.
+- Not used by the Tab5 app: the legacy pull-read fencing across live rate changes (OrcSDR uses callback delivery) and the experimental P1 retune executor (`CONFIG_ESP_RTL_SDR_P1`, off by default).
+- Build-verified with ESP-IDF 5.5.4 only; not yet flashed or hardware-verified. The Tab5 results below belong to `6208f01`.
+
 ### Digital voice persistent Last Heard (confirmed voice only)
 - `LAST HEARD` now records only confirmed decoded voice (`s.voice.speech_frames` advancing) instead of control-channel or data-only bursts, upgrading an initial `ID UNKNOWN` voice row in place if late-entry identity arrives on the same visit.
 - Capacity raised from 8 to 32 entries (`kHistory = 32`) and persisted to `/orcsdr/dv_last_heard.tsv` via the shared non-blocking SD writer (`apps/orcsdr-tab5/ui/dv_last_heard.hpp`, PSRAM buffer), reloaded automatically when Digital Voice opens. The selected-event card now also displays the channel frequency in MHz. Host-tested with ASan/UBSan (`dv_last_heard_tests`); Tab5 hardware verification pending.
