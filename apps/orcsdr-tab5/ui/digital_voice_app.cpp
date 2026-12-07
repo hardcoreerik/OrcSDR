@@ -2007,8 +2007,15 @@ void apply_radio_action(State& st, const Action& a) {
     case ActionKind::discover_stop: if (st.disc_phase) stop_discover(st); else { stop_scan(st); st.disc_running = false; } break;
     case ActionKind::discover_save: save_found(st); break;
     case ActionKind::toggle_band: {
-      if (a.value >= dv::kBandPresetCount) { ++g_unapplied_actions; return; }
-      st.band_mask = static_cast<uint16_t>(st.band_mask ^ (1u << a.value));
+      if (a.value == kBandToggleAll) {
+        st.band_mask = static_cast<uint16_t>((1u << dv::kBandPresetCount) - 1u);
+      } else if (a.value == kBandToggleNone) {
+        st.band_mask = 0u;
+      } else if (a.value < dv::kBandPresetCount) {
+        st.band_mask = static_cast<uint16_t>(st.band_mask ^ (1u << a.value));
+      } else {
+        ++g_unapplied_actions; return;
+      }
       if (g_hooks.u32_store) g_hooks.u32_store("dv_bands", st.band_mask);
       if (st.plan_option == 1 + dv::kBandPresetCount) apply_plan_option(st);      // the plan follows the picker (a no-op while scanning)
       ++st.snapshot.revision;
