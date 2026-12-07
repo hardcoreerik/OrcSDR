@@ -304,7 +304,7 @@ int main(){
     Dashboard id;lgfx::LovyanGFX idisp;UiState iu{};iu.density=Density::discovery_first;
     Snapshot is{};is.revision=1;is.receiver=Receiver::receiving;is.can_scan=true;is.systems_available=true;is.last_heard_available=true;
     const View views[]={View::explore,View::live,View::last_heard,View::systems,View::signal,View::setup,View::discover,View::follow};
-    const char* words[]={"The scanner steps through channels","what you are listening to right now","Events the receiver verified","Every system the receiver has found",
+    const char* words[]={"The scanner steps through channels","what you are listening to right now","Persistent list of confirmed voice calls","Every system the receiver has found",
                          "Health numbers for the receiver","Choose the bands to scan","Discovery looks for digital voice systems","FOLLOW stays on one channel"};
     for(size_t k=0;k<sizeof(views)/sizeof(views[0]);++k) {
       iu.view=views[k];iu.info_open=false;++is.revision;

@@ -172,7 +172,8 @@ struct State {
   uint16_t speech_files = 0;
   bool have_identity = false;        // the current-activity fields hold an identity-validated call (kept over later control bursts)
   uint32_t last_identity_ms = 0, identity_freq = 0;
-  bool visit_voice_confirmed = false;  // confirmed decoded speech heard on this visit
+  bool voice_upgrade_pending = false;  // pending ID-unknown row for the currently active confirmed voice call
+  uint32_t voice_confirmed_epoch = 0, voice_confirmed_hz = 0;
   bool heard_dirty = false, heard_saving = false;
   uint32_t heard_last_save_ms = 0, heard_saves = 0, heard_save_failures = 0;
 };
@@ -648,13 +649,14 @@ NxdnChannel nxdn_channel(uint8_t rfct) {
 }
 
 void record_confirmed_voice(State& st, bool allow_upgrade) {
+  if (st.replaying) return;   // keep recorded-IQ replays out of persistent live Last Heard
   Snapshot& s = st.snapshot;
   const uint32_t hz = s.has_frequency && s.frequency_hz ? s.frequency_hz : st.scanner.status().frequency_hz;
   if (hz == 0 || s.protocol == Protocol::unknown) return;
   Heard h{};
   h.protocol = s.protocol;
   h.evidence = s.evidence != Evidence::none ? s.evidence : Evidence::integrity_valid;
-  h.origin = st.replaying ? Origin::real_iq_replay : Origin::live;
+  h.origin = Origin::live;
   h.frequency_hz = hz;
   h.source_id = s.source_id; h.destination_id = s.destination_id;
   h.has_source = s.has_source; h.has_destination = s.has_destination;
@@ -668,7 +670,10 @@ void record_confirmed_voice(State& st, bool allow_upgrade) {
   if (clock_utc) { h.has_time = true; format_utc(clock_utc, h.time_utc, sizeof(h.time_utc)); }
   if (dv_last_heard::upsert(s.history, s.history_count, kHistory, h, allow_upgrade)) {
     ++s.revision;
-    if (!st.replaying) st.heard_dirty = true;
+    st.heard_dirty = true;
+    st.voice_confirmed_epoch = st.call_epoch;
+    st.voice_confirmed_hz = hz;
+    st.voice_upgrade_pending = !dv_last_heard::has_identity(h);
   }
 }
 
@@ -1104,8 +1109,10 @@ void note_event(State& st, const dv_radio::Event& e) {
   }
   st.have_call = true;
   st.call_epoch = e.epoch;
-  // Last Heard tracks confirmed voice only: if speech was already confirmed on this visit, upgrade its identity in place.
-  if (st.visit_voice_confirmed) record_confirmed_voice(st, true);
+  // Last Heard tracks confirmed voice only: upgrade a pending ID-unknown row only while it belongs to this same active call.
+  if (st.voice_upgrade_pending && !e.replay && e.epoch == st.voice_confirmed_epoch && e.frequency_hz == st.voice_confirmed_hz) {
+    record_confirmed_voice(st, true);
+  }
   fill_systems(st);
   ++s.revision;
 }
@@ -1124,7 +1131,9 @@ void clear_call(State& st) {
   s.live_role_flags = 0; s.live_has_sys = false; s.live_sys_model = 0; s.live_net_id = 0; s.live_site_id = 0;
   st.have_call = false;
   st.have_identity = false;
-  st.visit_voice_confirmed = false;
+  st.voice_upgrade_pending = false;
+  st.voice_confirmed_epoch = 0;
+  st.voice_confirmed_hz = 0;
   st.visit_sync_logged = st.visit_counted = false;
   st.plot.symbol_valid = false;
   st.plot.symbol_count = 0;
@@ -1364,9 +1373,9 @@ void refresh(State& st) {
       size_t k = 0;
       while (k < st.voice_n && st.voice_hz[k] != hz) ++k;
       if (k == st.voice_n && st.voice_n < 4) st.voice_hz[st.voice_n++] = hz;
-      st.visit_voice_confirmed = true;
-      record_confirmed_voice(st, true);
+      record_confirmed_voice(st, st.voice_upgrade_pending && st.call_epoch == st.voice_confirmed_epoch && hz == st.voice_confirmed_hz);
     }
+    if (s.voice.phase == VoicePhase::call_ended || s.voice.phase == VoicePhase::listening) st.voice_upgrade_pending = false;
     st.voice_last_speech = sp;
   }
   {
@@ -2173,6 +2182,10 @@ void close() {
   service_persistence(*g_state, true);        // flush what was learned; the buffer outlives this call
   g_state->scanner.stop();
   service_candidates(*g_state, true);          // hands the last ledger to the writer; the buffer is global and outlives the screen
+  for (uint32_t t0 = now(); (g_state->db_saving || g_state->cand_saving) && now() - t0 < 1500u;) {
+    if (g_state->db_saving && g_hooks.db_save_result && g_hooks.db_save_result() != 0) g_state->db_saving = false;
+    if (g_state->cand_saving && g_hooks.file_save_result && g_hooks.file_save_result() != 0) g_state->cand_saving = false;
+  }
   service_last_heard(*g_state, true);          // flushes confirmed-voice Last Heard to SD; the buffer is global and outlives the screen
   g_state->survey.stop();
   dv_survey::install(nullptr);

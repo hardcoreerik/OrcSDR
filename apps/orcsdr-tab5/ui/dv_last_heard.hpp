@@ -21,6 +21,8 @@ constexpr const char* kStoragePath = "/orcsdr/dv_last_heard.tsv";
 constexpr size_t kMaxSerializedBytes = 8192;
 
 inline bool same_heard(const Heard& a, const Heard& b) noexcept {
+  if (a.colour_code_valid && b.colour_code_valid && a.colour_code != b.colour_code) return false;
+  if (a.timeslot_valid && b.timeslot_valid && a.timeslot != b.timeslot) return false;
   return a.protocol == b.protocol && a.frequency_hz == b.frequency_hz &&
          a.source_id == b.source_id && a.destination_id == b.destination_id &&
          a.has_source == b.has_source && a.has_destination == b.has_destination &&
@@ -51,10 +53,8 @@ inline bool upsert(Heard* rows, uint8_t& count, size_t cap, const Heard& incomin
   for (size_t i = 0; i < count; ++i) {
     if (same_heard(rows[i], incoming)) { idx = i; break; }
   }
-  if (idx == cap && allow_upgrade) {
-    for (size_t i = 0; i < count; ++i) {
-      if (can_upgrade_unknown(rows[i], incoming)) { idx = i; break; }
-    }
+  if (idx == cap && allow_upgrade && count > 0 && can_upgrade_unknown(rows[0], incoming)) {
+    idx = 0;
   }
   Heard merged = incoming;
   if (idx < count) {

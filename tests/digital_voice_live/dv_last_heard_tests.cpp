@@ -74,6 +74,19 @@ void test_upsert_order_dedupe_and_upgrade() {
   CHECK(count == 2);
   CHECK(rows[0].source_id == 3024109u && std::strcmp(rows[0].label, "DISPATCH") == 0);
   CHECK(std::strcmp(rows[0].time_utc, "12:02:00") == 0);
+
+  // Conflicting valid timeslot or colour code must not merge with an existing row.
+  const Heard id1_ts2 = make_dmr(453000000u, 3024109u, 99u, 1, 2, "12:02:10");
+  CHECK(upsert(rows, count, kHistory, id1_ts2, false));
+  CHECK(count == 3 && rows[0].timeslot == 2 && rows[1].timeslot == 1);
+
+  // An older unknown row (not at index 0) must not be upgraded by a later unrelated call.
+  const Heard unk_old = make_dmr(460050000u, 0, 0, 3, 1, "12:03:00");
+  CHECK(upsert(rows, count, kHistory, unk_old, false));
+  CHECK(upsert(rows, count, kHistory, make_dmr(460575000u, 555u, 666u, 3, 1, "12:03:05"), false));
+  const uint8_t before_cnt = count;
+  CHECK(upsert(rows, count, kHistory, make_dmr(460050000u, 777u, 888u, 3, 1, "12:03:10"), true));
+  CHECK(count == before_cnt + 1);
 }
 
 void test_capacity_bound() {
