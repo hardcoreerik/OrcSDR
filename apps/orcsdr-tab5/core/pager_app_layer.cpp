@@ -1,6 +1,8 @@
 #include "pager_app_layer.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdio>
 #include <cstring>
 
 namespace orcsdr::pager_app {
@@ -526,6 +528,290 @@ AppResult classify_and_decode(VectorType vec,
   fallback.error = DecodeError::malformed_payload;
   fallback.unique_symbols = ctx.armor_stats.unique_symbols;
   return fallback;
+}
+
+const char* inspect_profile_name(InspectProfile profile) {
+  switch (profile) {
+    case InspectProfile::auto_detect: return "AUTO";
+    case InspectProfile::raw: return "RAW";
+    case InspectProfile::ascii7: return "ASCII-7";
+    case InspectProfile::latin1: return "LATIN-1";
+    case InspectProfile::windows1252: return "WIN-1252";
+    case InspectProfile::utf16le: return "UTF-16LE";
+    case InspectProfile::utf16be: return "UTF-16BE";
+    case InspectProfile::ucs2le: return "UCS-2LE";
+    case InspectProfile::ucs2be: return "UCS-2BE";
+    case InspectProfile::jis_x0201: return "JIS0201";
+    case InspectProfile::jis_x0208: return "JIS0208";
+    case InspectProfile::shift_jis_ascii: return "SHIFT-JIS";
+    case InspectProfile::base64_std: return "BASE64";
+    case InspectProfile::armor64_lsb: return "ARMOR64";
+    default: return "AUTO";
+  }
+}
+
+namespace {
+
+bool eq_ci_norm(const char* a, const char* b) {
+  if (!a || !b) return false;
+  while (*a || *b) {
+    while (*a == '-' || *a == '_') ++a;
+    while (*b == '-' || *b == '_') ++b;
+    const unsigned char ca = static_cast<unsigned char>(*a);
+    const unsigned char cb = static_cast<unsigned char>(*b);
+    if (std::tolower(ca) != std::tolower(cb)) return false;
+    if (*a == '\0') break;
+    ++a;
+    ++b;
+  }
+  return true;
+}
+
+bool to_character_encoding(InspectProfile profile, CharacterEncoding* out) {
+  switch (profile) {
+    case InspectProfile::ascii7: *out = CharacterEncoding::ascii7; return true;
+    case InspectProfile::latin1: *out = CharacterEncoding::latin1; return true;
+    case InspectProfile::windows1252: *out = CharacterEncoding::windows1252; return true;
+    case InspectProfile::utf16le: *out = CharacterEncoding::utf16le; return true;
+    case InspectProfile::utf16be: *out = CharacterEncoding::utf16be; return true;
+    case InspectProfile::ucs2le: *out = CharacterEncoding::ucs2le; return true;
+    case InspectProfile::ucs2be: *out = CharacterEncoding::ucs2be; return true;
+    case InspectProfile::jis_x0201: *out = CharacterEncoding::jis_x0201; return true;
+    case InspectProfile::jis_x0208: *out = CharacterEncoding::jis_x0208; return true;
+    case InspectProfile::shift_jis_ascii: *out = CharacterEncoding::shift_jis_ascii; return true;
+    default: return false;
+  }
+}
+
+size_t format_hex_upper(const uint8_t* bytes, size_t nbytes, char* out, size_t out_cap) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  if (!out || out_cap == 0) return 0;
+  size_t w = 0;
+  for (size_t i = 0; i < nbytes; ++i) {
+    if (i > 0 && w + 1u < out_cap) out[w++] = ' ';
+    if (w + 2u >= out_cap) break;
+    out[w++] = kHex[(bytes[i] >> 4) & 0xFu];
+    out[w++] = kHex[bytes[i] & 0xFu];
+  }
+  out[w] = '\0';
+  return w;
+}
+
+}  // namespace
+
+bool parse_inspect_profile(const char* name, InspectProfile* out) {
+  if (!name || !name[0] || !out) return false;
+  if (eq_ci_norm(name, "AUTO")) { *out = InspectProfile::auto_detect; return true; }
+  if (eq_ci_norm(name, "RAW")) { *out = InspectProfile::raw; return true; }
+  if (eq_ci_norm(name, "ASCII7")) { *out = InspectProfile::ascii7; return true; }
+  if (eq_ci_norm(name, "LATIN1")) { *out = InspectProfile::latin1; return true; }
+  if (eq_ci_norm(name, "WIN1252") || eq_ci_norm(name, "WINDOWS1252")) {
+    *out = InspectProfile::windows1252;
+    return true;
+  }
+  if (eq_ci_norm(name, "UTF16LE")) { *out = InspectProfile::utf16le; return true; }
+  if (eq_ci_norm(name, "UTF16BE")) { *out = InspectProfile::utf16be; return true; }
+  if (eq_ci_norm(name, "UCS2LE")) { *out = InspectProfile::ucs2le; return true; }
+  if (eq_ci_norm(name, "UCS2BE")) { *out = InspectProfile::ucs2be; return true; }
+  if (eq_ci_norm(name, "JIS0201") || eq_ci_norm(name, "JISX0201")) {
+    *out = InspectProfile::jis_x0201;
+    return true;
+  }
+  if (eq_ci_norm(name, "JIS0208") || eq_ci_norm(name, "JISX0208")) {
+    *out = InspectProfile::jis_x0208;
+    return true;
+  }
+  if (eq_ci_norm(name, "SHIFTJIS") || eq_ci_norm(name, "SJIS")) {
+    *out = InspectProfile::shift_jis_ascii;
+    return true;
+  }
+  if (eq_ci_norm(name, "BASE64") || eq_ci_norm(name, "B64")) {
+    *out = InspectProfile::base64_std;
+    return true;
+  }
+  if (eq_ci_norm(name, "ARMOR64") || eq_ci_norm(name, "A64")) {
+    *out = InspectProfile::armor64_lsb;
+    return true;
+  }
+  return false;
+}
+
+ProfileDecodeResult apply_inspect_profile(InspectProfile profile,
+                                          VectorType vec,
+                                          TransportEncoding detected_transport,
+                                          const char* raw_text, size_t raw_len,
+                                          uint16_t payload_bit_len,
+                                          char* out_text, size_t out_text_cap,
+                                          uint8_t* scratch_bytes, size_t scratch_cap) {
+  ProfileDecodeResult res{};
+  if (!out_text || out_text_cap == 0) {
+    res.error = DecodeError::length_overflow;
+    return res;
+  }
+  out_text[0] = '\0';
+  if (!raw_text || raw_len == 0) {
+    res.error = DecodeError::empty_input;
+    return res;
+  }
+
+  if (profile == InspectProfile::auto_detect || profile == InspectProfile::raw) {
+    const size_t n = std::min(raw_len, out_text_cap - 1u);
+    std::memcpy(out_text, raw_text, n);
+    out_text[n] = '\0';
+    res.text_len = n;
+    res.error = (n < raw_len) ? DecodeError::length_overflow : DecodeError::ok;
+    return res;
+  }
+
+  if (profile == InspectProfile::base64_std) {
+    if (!scratch_bytes || scratch_cap == 0) {
+      res.error = DecodeError::length_overflow;
+      return res;
+    }
+    size_t nbytes = 0;
+    res.error = unpack_base64_std(raw_text, raw_len, scratch_bytes, scratch_cap, &nbytes);
+    if (res.error != DecodeError::ok) return res;
+    res.decoded_bytes = nbytes;
+    res.binary_output = true;
+    res.text_len = format_hex_upper(scratch_bytes, nbytes, out_text, out_text_cap);
+    return res;
+  }
+
+  if (profile == InspectProfile::armor64_lsb) {
+    if (!scratch_bytes || scratch_cap == 0) {
+      res.error = DecodeError::length_overflow;
+      return res;
+    }
+    size_t nbytes = 0;
+    uint8_t pad = 0;
+    res.error = unpack_armor64_0x30_lsb(raw_text, raw_len, scratch_bytes, scratch_cap, &nbytes, &pad);
+    if (res.error != DecodeError::ok) return res;
+    res.decoded_bytes = nbytes;
+    res.binary_output = true;
+    res.text_len = format_hex_upper(scratch_bytes, nbytes, out_text, out_text_cap);
+    return res;
+  }
+
+  CharacterEncoding enc = CharacterEncoding::ascii7;
+  if (!to_character_encoding(profile, &enc)) {
+    res.error = DecodeError::malformed_payload;
+    return res;
+  }
+
+  const uint8_t* src_bytes = reinterpret_cast<const uint8_t*>(raw_text);
+  size_t src_len = raw_len;
+  const bool is_hex_payload = (vec == VectorType::flex_binary || detected_transport == TransportEncoding::hex);
+  if (is_hex_payload) {
+    if (!scratch_bytes || scratch_cap == 0) {
+      res.error = DecodeError::length_overflow;
+      return res;
+    }
+    if (payload_bit_len != 0u && (payload_bit_len % 8u) != 0u) {
+      res.non_byte_aligned = true;
+      res.error = DecodeError::invalid_padding;
+      return res;
+    }
+    size_t nbytes = 0;
+    size_t nbits = 0;
+    res.error = unpack_hex_bits(raw_text, raw_len, payload_bit_len, scratch_bytes, scratch_cap, &nbytes, &nbits);
+    if (res.error != DecodeError::ok) return res;
+    src_bytes = scratch_bytes;
+    src_len = nbytes;
+    res.decoded_bytes = nbytes;
+  }
+
+  size_t out_len = 0;
+  res.error = decode_text_profile(enc, src_bytes, src_len, out_text, out_text_cap - 1u, &out_len);
+  if (res.error != DecodeError::ok) {
+    out_text[0] = '\0';
+    res.text_len = 0;
+    return res;
+  }
+  out_text[out_len] = '\0';
+  res.text_len = out_len;
+  if (!is_hex_payload) res.decoded_bytes = src_len;
+  return res;
+}
+
+size_t format_lcd_utf8(const char* utf8, size_t utf8_len,
+                       char* out, size_t out_cap,
+                       bool* out_unrenderable) {
+  if (out_unrenderable) *out_unrenderable = false;
+  if (!out || out_cap == 0) return 0;
+  if (!utf8 || utf8_len == 0) {
+    out[0] = '\0';
+    return 0;
+  }
+  size_t i = 0;
+  size_t w = 0;
+  while (i < utf8_len && w + 1u < out_cap) {
+    const unsigned char b0 = static_cast<unsigned char>(utf8[i]);
+    if (b0 >= 0x20u && b0 <= 0x7Eu) {
+      out[w++] = static_cast<char>(b0);
+      ++i;
+    } else if (b0 == '\r' || b0 == '\n' || b0 == '\t') {
+      out[w++] = ' ';
+      ++i;
+    } else if (b0 < 0x80u) {
+      char tok[8];
+      const int n = std::snprintf(tok, sizeof(tok), "<%02X>", static_cast<unsigned>(b0));
+      if (n <= 0 || w + static_cast<size_t>(n) >= out_cap) break;
+      std::memcpy(out + w, tok, static_cast<size_t>(n));
+      w += static_cast<size_t>(n);
+      ++i;
+    } else {
+      uint32_t cp = 0;
+      size_t seq = 1;
+      bool ok = false;
+      if ((b0 & 0xE0u) == 0xC0u && i + 1u < utf8_len) {
+        const unsigned char b1 = static_cast<unsigned char>(utf8[i + 1u]);
+        if ((b1 & 0xC0u) == 0x80u) {
+          cp = (static_cast<uint32_t>(b0 & 0x1Fu) << 6) | (b1 & 0x3Fu);
+          ok = (cp >= 0x80u);
+          seq = 2;
+        }
+      } else if ((b0 & 0xF0u) == 0xE0u && i + 2u < utf8_len) {
+        const unsigned char b1 = static_cast<unsigned char>(utf8[i + 1u]);
+        const unsigned char b2 = static_cast<unsigned char>(utf8[i + 2u]);
+        if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
+          cp = (static_cast<uint32_t>(b0 & 0x0Fu) << 12) |
+               (static_cast<uint32_t>(b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+          ok = (cp >= 0x800u && !(cp >= 0xD800u && cp <= 0xDFFFu));
+          seq = 3;
+        }
+      } else if ((b0 & 0xF8u) == 0xF0u && i + 3u < utf8_len) {
+        const unsigned char b1 = static_cast<unsigned char>(utf8[i + 1u]);
+        const unsigned char b2 = static_cast<unsigned char>(utf8[i + 2u]);
+        const unsigned char b3 = static_cast<unsigned char>(utf8[i + 3u]);
+        if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u && (b3 & 0xC0u) == 0x80u) {
+          cp = (static_cast<uint32_t>(b0 & 0x07u) << 18) |
+               (static_cast<uint32_t>(b1 & 0x3Fu) << 12) |
+               (static_cast<uint32_t>(b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+          ok = (cp >= 0x10000u && cp <= 0x10FFFFu);
+          seq = 4;
+        }
+      }
+      if (ok) {
+        if (out_unrenderable) *out_unrenderable = true;
+        char tok[16];
+        const int n = std::snprintf(tok, sizeof(tok), "U+%04lX", static_cast<unsigned long>(cp));
+        if (n <= 0 || w + static_cast<size_t>(n) >= out_cap) break;
+        std::memcpy(out + w, tok, static_cast<size_t>(n));
+        w += static_cast<size_t>(n);
+        i += seq;
+      } else {
+        if (out_unrenderable) *out_unrenderable = true;
+        char tok[8];
+        const int n = std::snprintf(tok, sizeof(tok), "<%02X>", static_cast<unsigned>(b0));
+        if (n <= 0 || w + static_cast<size_t>(n) >= out_cap) break;
+        std::memcpy(out + w, tok, static_cast<size_t>(n));
+        w += static_cast<size_t>(n);
+        ++i;
+      }
+    }
+  }
+  out[w] = '\0';
+  return w;
 }
 
 const char* vector_type_name(VectorType vec) {

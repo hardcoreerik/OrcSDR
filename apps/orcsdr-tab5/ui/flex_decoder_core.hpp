@@ -35,9 +35,13 @@ struct BinaryHeader {
   bool right_to_left() const { return second & 4u; }
   bool header_message() const { return second & 8u; }
   uint8_t blocking() const { return ((second >> 4) & 15u) ? ((second >> 4) & 15u) : 16u; }
-  // Bit 8 is spare in FLEX G1.9; ARIB-derived decoders call it I.
+  // Bit 8 is spare in FLEX G1.9 (multimon-ng treats it as status); ARIB STD-43A
+  // Fig. 3.10.1.2-1 places s3..s0 in bits 8..11 and I in bit 12. Expose both
+  // conventions transparently without stripping payload bits on either bit.
   bool status_bit() const { return second & 256u; }
   uint8_t reserved() const { return (second >> 9) & 15u; }
+  bool arib_status_bit() const { return has_second() && (second & 4096u) != 0; }
+  uint8_t arib_reserved() const { return has_second() ? static_cast<uint8_t>((second >> 8) & 15u) : 0u; }
   uint8_t signature() const { return (second >> 13) & 255u; }
 };
 inline const char* integrity_name(Integrity status) {
@@ -87,6 +91,8 @@ class FlexDecoder {
 
   struct FragSlot {
     BinaryHeader header{};
+    Integrity first_frag_checksum = Integrity::not_checked;
+    Integrity ooo_checksum = Integrity::not_checked;
     uint32_t ooo_header = BinaryHeader::absent;
     bool active = false;
     bool is_hex = false;
@@ -148,7 +154,7 @@ class FlexDecoder {
     uint8_t remaining = 0;
   };
   void associate_binary(pocsag::Message& msg);
-  void age_header_links();
+  uint16_t age_header_links();
 
   struct GroupSlot {
     uint32_t members[kFlexGroupMaxMembers]{};

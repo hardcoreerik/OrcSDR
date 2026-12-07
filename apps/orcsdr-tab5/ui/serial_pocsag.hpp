@@ -54,12 +54,19 @@ struct Hooks {
   void (*print_appstats)() = nullptr;
   void (*set_page_filter)(uint8_t filter) = nullptr;
   bool (*select_page)(size_t index) = nullptr;
+  void (*set_page_view)(uint8_t view) = nullptr;
+  bool (*set_page_profile)(const char* profile, const char** out_canonical) = nullptr;
+  void (*reset_page_inspector)() = nullptr;
+  bool (*inspect_page)(size_t index, const char* profile) = nullptr;
 };
 
 // Page text as it appears between the quotes of an RTL_POCSAG_MESSAGE line: anything that is not printable ASCII, and
 // the quote, backslash and '<' that would make the line ambiguous, as <hh>. Writes a NUL-terminated string of whole
 // characters and returns its length.
 size_t escape_text(const char* text, size_t length, char* out, size_t capacity);
+// Same as escape_text, but preserves valid UTF-8 multibyte sequences (>= 0x80)
+// so Japanese/Latin-1/UTF-16 profiles emit real UTF-8 on authenticated serial.
+size_t escape_utf8_text(const char* text, size_t length, char* out, size_t capacity);
 
 // Returns true when `command` (not null) was an RTL_POCSAG command that matched a route, whether it ran or replied
 // with an error.

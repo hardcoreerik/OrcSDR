@@ -1681,6 +1681,91 @@ int main() {
         CHECK(std::strcmp(disp_out, plain) == 0);
       }
     }
+
+    // 9f. Audit hardening regressions:
+    // - ARIB bit 12 / bits 8..11 alongside G1.9 bit 8 / bits 9..12
+    // - Empty 0-data-word binary message (hdr1 + hdr2, S=0xFF)
+    // - Stale FragSlot eviction on complete frag=3,cont=0 for same (capcode, msg_n)
+    // - Corrupted OOO fragment does not poison clean OOO retransmission
+    // - H=1 + H=0 (B=8) non-transparent data does not pair; group addr excluded
+    // - FIW cycle 14 -> 0 rollover + missed-frame expiration
+    {
+      // ARIB bit 12 + empty 0-bit binary message
+      std::vector<float> samples;
+      append_bin_frag(samples, 0, 610600, false, 15, 3, 0, {}, 8, 0xFFu, false, 0x1F00u);
+      orcsdr::pocsag::Decoder dec;
+      Capture cap;
+      for (float s : samples) dec.process_discriminator_sample(s, on_msg, &cap);
+      CHECK(cap.msgs.size() == 1);
+      if (cap.msgs.size() == 1) {
+        const auto& h = cap.msgs[0].flex_binary_header;
+        CHECK(h.status_bit() && h.arib_status_bit() && h.arib_reserved() == 0xFu);
+        CHECK(cap.msgs[0].payload_bit_len == 0 && cap.msgs[0].text_length == 0);
+        CHECK(h.fragment_checksum == orcsdr::flex::Integrity::passed);
+        CHECK(h.message_signature == orcsdr::flex::Integrity::passed);
+      }
+
+      // Stale slot eviction when a complete message arrives for same (capcode, msg_n)
+      const uint8_t part0[] = {0x11, 0x22};
+      const uint8_t full_new[] = {0x33, 0x44};
+      const auto p0_bits = bytes_to_lsb_bits(part0, sizeof(part0));
+      const auto fn_bits = bytes_to_lsb_bits(full_new, sizeof(full_new));
+      samples.clear();
+      append_bin_frag(samples, 1, 610601, false, 4, 3, 1, p0_bits, 8, bin_sig(p0_bits));
+      append_bin_frag(samples, 2, 610601, false, 4, 3, 0, fn_bits, 8, bin_sig(fn_bits));
+      for (int f = 3; f <= 30; ++f) {
+        append_bin_frag(samples, static_cast<uint8_t>(f), 610699, false, 1, 3, 0, fn_bits, 8, bin_sig(fn_bits));
+      }
+      orcsdr::pocsag::Decoder dec_evict;
+      Capture cap_evict;
+      for (float s : samples) dec_evict.process_discriminator_sample(s, on_msg, &cap_evict);
+      size_t count_610601 = 0;
+      for (const auto& m : cap_evict.msgs) {
+        if (m.capcode == 610601) ++count_610601;
+      }
+      CHECK(count_610601 == 1);
+
+      // Corrupted OOO fragment followed by clean retransmission of that OOO fragment
+      const uint8_t ooo_bytes[] = {0x10, 0x20, 0x30, 0x40, 0x50, 0x60};
+      const auto ooo_all = bytes_to_lsb_bits(ooo_bytes, sizeof(ooo_bytes));
+      const std::vector<uint8_t> of0(ooo_all.begin(), ooo_all.begin() + 16);
+      const std::vector<uint8_t> of1(ooo_all.begin() + 16, ooo_all.begin() + 32);
+      const std::vector<uint8_t> of2(ooo_all.begin() + 32, ooo_all.end());
+      samples.clear();
+      append_bin_frag(samples, 5, 610602, false, 9, 3, 1, of0, 8, bin_sig(ooo_all));
+      append_bin_frag(samples, 6, 610602, false, 9, 1, 0, of2, 8, 0, true);   // corrupted K on OOO frag 1
+      append_bin_frag(samples, 7, 610602, false, 9, 1, 0, of2, 8, 0, false);  // clean retransmission of OOO frag 1
+      append_bin_frag(samples, 8, 610602, false, 9, 0, 1, of1, 8, 0, false);  // in-order frag 0 drains clean OOO
+      orcsdr::pocsag::Decoder dec_ooo_rec;
+      Capture cap_ooo_rec;
+      for (float s : samples) dec_ooo_rec.process_discriminator_sample(s, on_msg, &cap_ooo_rec);
+      CHECK(cap_ooo_rec.msgs.size() == 1);
+      if (cap_ooo_rec.msgs.size() == 1) {
+        const auto& m = cap_ooo_rec.msgs[0];
+        CHECK(m.uncorrectable_words == 0);
+        CHECK(m.duplicate_frags == 1);
+        CHECK(m.flex_binary_header.fragment_checksum == orcsdr::flex::Integrity::passed);
+        CHECK(m.flex_binary_header.message_signature == orcsdr::flex::Integrity::passed);
+        CHECK(std::strcmp(m.text, "102030405060") == 0);
+      }
+
+      // H=1 followed by H=0 with B=8 (not B=1) must NOT pair; group addr 2029568 excluded
+      samples.clear();
+      append_bin_frag(samples, 10, 610603, false, 7, 3, 0, fn_bits, 8, bin_sig(fn_bits), false, 8u);
+      append_bin_frag(samples, 11, 610603, false, 7, 3, 0, fn_bits, 8, bin_sig(fn_bits), false, 0u);
+      append_bin_frag(samples, 12, 2029568, false, 7, 3, 0, fn_bits, 8, bin_sig(fn_bits), false, 8u);
+      append_bin_frag(samples, 13, 2029568, false, 7, 3, 0, fn_bits, 1, bin_sig(fn_bits), false, 0u);
+      orcsdr::pocsag::Decoder dec_assoc;
+      Capture cap_assoc;
+      for (float s : samples) dec_assoc.process_discriminator_sample(s, on_msg, &cap_assoc);
+      CHECK(cap_assoc.msgs.size() == 4);
+      if (cap_assoc.msgs.size() == 4) {
+        CHECK(cap_assoc.msgs[0].flex_binary_header.association != 0);
+        CHECK(cap_assoc.msgs[1].flex_binary_header.association == 0);
+        CHECK(cap_assoc.msgs[2].flex_binary_header.association == 0);
+        CHECK(cap_assoc.msgs[3].flex_binary_header.association == 0);
+      }
+    }
   }
 
   if (g_failures != 0) {

@@ -128,7 +128,24 @@ constexpr uint8_t kInfoPages = 3;
 uint32_t g_clear_confirm_until_ms = 0;
 enum class PopupMode : uint8_t { none, message_detail, activity_stats, channel_detail };
 PopupMode g_popup = PopupMode::none;
-DisplayMessage g_popup_msg{};
+struct InspectorState {
+  DisplayMessage popup_msg{};
+  uint8_t scratch_bytes[kMaxMessageChars]{};
+  char decoded_text[kMaxMessageChars * 4]{};
+  char lcd_text[kMaxMessageChars * 4]{};
+};
+InspectorState* g_inspector = nullptr;
+InspectView g_inspect_view = InspectView::text;
+pager_app::InspectProfile g_inspect_profile = pager_app::InspectProfile::auto_detect;
+
+bool ensure_inspector() {
+  if (!g_inspector) {
+    void* memory = heap_caps_malloc(sizeof(InspectorState), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!memory) memory = heap_caps_malloc(sizeof(InspectorState), MALLOC_CAP_8BIT);
+    if (memory) g_inspector = new (memory) InspectorState();
+  }
+  return g_inspector != nullptr;
+}
 uint32_t g_popup_channel_hz = 0;
 enum class TextEditTarget : uint8_t { none, channel_label, channel_notes, capcode_alias, capcode_group };
 TextEditTarget g_text_edit = TextEditTarget::none;
@@ -1448,67 +1465,379 @@ SigKeys compute_sig_keys(const Snapshot& snapshot) {
   return k;
 }
 
-constexpr int kMsgPopX = 20, kMsgPopY = 354, kMsgPopW = 882, kMsgPopH = 280;
+constexpr int kMsgPopX = 20, kMsgPopY = 236, kMsgPopW = 882, kMsgPopH = 398;
+constexpr int kMsgPopCloseX = kMsgPopX + kMsgPopW - 108, kMsgPopCloseY = kMsgPopY + 5;
+constexpr int kMsgPopCloseW = 94, kMsgPopCloseH = 26;
+constexpr int kMsgPopTabX0 = kMsgPopX + 20, kMsgPopTabY = kMsgPopY + 114, kMsgPopTabW = 108, kMsgPopTabGap = 8, kMsgPopTabH = 26;
+constexpr int kMsgPopProfY = kMsgPopY + 146, kMsgPopProfH = 26;
+constexpr int kMsgPopPrevX = kMsgPopX + 20, kMsgPopPrevW = 46;
+constexpr int kMsgPopProfLblX = kMsgPopPrevX + kMsgPopPrevW + 6, kMsgPopProfLblW = 280;
+constexpr int kMsgPopNextX = kMsgPopProfLblX + kMsgPopProfLblW + 6, kMsgPopNextW = 46;
+constexpr int kMsgPopRstX = kMsgPopNextX + kMsgPopNextW + 8, kMsgPopRstW = 64;
+constexpr int kMsgPopBodyY = kMsgPopY + 196;
+
+constexpr int kDetTabX0 = 790, kDetTabY = 342, kDetTabW = 86, kDetTabGap = 6, kDetTabH = 26;
+constexpr int kDetProfY = 374, kDetProfH = 26;
+constexpr int kDetPrevX = 790, kDetPrevW = 46;
+constexpr int kDetProfLblX = kDetPrevX + kDetPrevW + 6, kDetProfLblW = 284;
+constexpr int kDetNextX = kDetProfLblX + kDetProfLblW + 6, kDetNextW = 46;
+constexpr int kDetRstX = kDetNextX + kDetNextW + 6, kDetRstW = 60;
+constexpr int kDetBodyY = 416;
+
+const char* inspect_view_label(InspectView v) {
+  switch (v) {
+    case InspectView::text: return "TEXT";
+    case InspectView::hex: return "HEX";
+    case InspectView::bits: return "BITS";
+    case InspectView::header: return "HDR";
+    case InspectView::app: return "APP";
+    default: return "TEXT";
+  }
+}
+
+bool find_paired_association(const DisplayMessage& target, bool* out_has_partner) {
+  if (out_has_partner) *out_has_partner = false;
+  const uint32_t tok = target.flex_binary_header.association;
+  if (tok == 0) return false;
+  size_t count = 0;
+  uint32_t rev = 0;
+  const DisplayMessage* items = nullptr;
+  if (g_page_history && g_page_history->count > 0) {
+    items = g_page_history->items;
+    count = g_page_history->count;
+  } else if (g_snapshot) {
+    items = g_snapshot->messages;
+    count = std::min(g_snapshot->message_count, kRecentMessageCapacity);
+  }
+  (void)rev;
+  if (!items) return true;
+  for (size_t i = 0; i < count; ++i) {
+    const DisplayMessage& other = items[i];
+    if (other.flex_binary_header.association == tok &&
+        other.capcode == target.capcode &&
+        other.flex_binary_header.has_second() &&
+        target.flex_binary_header.has_second() &&
+        other.flex_binary_header.header_message() != target.flex_binary_header.header_message()) {
+      if (out_has_partner) *out_has_partner = true;
+      return true;
+    }
+  }
+  return true;
+}
+
+void draw_inspector_controls(int tab_x0, int tab_y, int tab_w, int tab_gap, int tab_h,
+                             int prev_x, int prof_x, int prof_w, int next_x, int rst_x,
+                             int rst_w, int prof_y, int prof_h) {
+  for (int i = 0; i < static_cast<int>(InspectView::count); ++i) {
+    const int bx = tab_x0 + i * (tab_w + tab_gap);
+    const bool sel = (g_inspect_view == static_cast<InspectView>(i));
+    ink.fillRoundRect(bx, tab_y, tab_w, tab_h, 5, sel ? 0x0928 : 0x1082);
+    ink.drawRoundRect(bx, tab_y, tab_w, tab_h, 5, sel ? kCyan : kBorder);
+    text(inspect_view_label(static_cast<InspectView>(i)), bx + tab_w / 2, tab_y + tab_h / 2,
+         sel ? kCyan : TFT_LIGHTGREY, 1);
+  }
+  ink.fillRoundRect(prev_x, prof_y, 46, prof_h, 5, 0x1082);
+  ink.drawRoundRect(prev_x, prof_y, 46, prof_h, 5, kBorder);
+  text("<", prev_x + 23, prof_y + prof_h / 2, TFT_WHITE, 1);
+
+  const bool custom_prof = (g_inspect_profile != pager_app::InspectProfile::auto_detect);
+  ink.fillRoundRect(prof_x, prof_y, prof_w, prof_h, 5, custom_prof ? 0x0928 : 0x1082);
+  ink.drawRoundRect(prof_x, prof_y, prof_w, prof_h, 5, custom_prof ? kCyan : kBorder);
+  char plbl[40];
+  snprintf(plbl, sizeof(plbl), "PROF: %s", pager_app::inspect_profile_name(g_inspect_profile));
+  text(plbl, prof_x + prof_w / 2, prof_y + prof_h / 2, custom_prof ? kCyan : TFT_WHITE, 1);
+
+  ink.fillRoundRect(next_x, prof_y, 46, prof_h, 5, 0x1082);
+  ink.drawRoundRect(next_x, prof_y, 46, prof_h, 5, kBorder);
+  text(">", next_x + 23, prof_y + prof_h / 2, TFT_WHITE, 1);
+
+  ink.fillRoundRect(rst_x, prof_y, rst_w, prof_h, 5, 0x1082);
+  ink.drawRoundRect(rst_x, prof_y, rst_w, prof_h, 5, kBorder);
+  text("RST", rst_x + rst_w / 2, prof_y + prof_h / 2, kYellow, 1);
+}
+
+void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
+                          char* notice, size_t notice_cap, uint16_t* notice_col) {
+  if (!out || out_cap == 0) return;
+  out[0] = '\0';
+  if (notice && notice_cap > 0) notice[0] = '\0';
+  if (notice_col) *notice_col = kMuted;
+
+  const char* orig = m.original_text();
+  const size_t orig_len = m.original_length();
+
+  if (g_inspect_view == InspectView::text) {
+    if (g_inspect_profile == pager_app::InspectProfile::auto_detect) {
+      if (m.type == MessageType::tone_only && m.text_length == 0) {
+        snprintf(out, out_cap, "TONE ONLY - no message body");
+        return;
+      }
+      if (m.text_length == 0) {
+        snprintf(out, out_cap, "(no message text)");
+        return;
+      }
+      bool unrenderable = false;
+      pager_app::format_lcd_utf8(m.text, m.text_length, out, out_cap, &unrenderable);
+      if (m.decrypted && notice && notice_cap > 0) {
+        snprintf(notice, notice_cap, "Decrypted preview (raw payload preserved)");
+        if (notice_col) *notice_col = kGreen;
+      } else if (unrenderable && notice && notice_cap > 0) {
+        snprintf(notice, notice_cap, "Non-LCD glyphs -> U+XXXX (serial=UTF-8)");
+        if (notice_col) *notice_col = kYellow;
+      }
+      return;
+    }
+    if (!ensure_inspector()) {
+      snprintf(out, out_cap, "Inspector memory unavailable");
+      return;
+    }
+    const auto res = pager_app::apply_inspect_profile(
+        g_inspect_profile, m.vector_type, m.app.transport, orig, orig_len, m.payload_bit_len,
+        g_inspector->decoded_text, sizeof(g_inspector->decoded_text),
+        g_inspector->scratch_bytes, sizeof(g_inspector->scratch_bytes));
+    if (res.error != pager_app::DecodeError::ok) {
+      if (res.non_byte_aligned) {
+        snprintf(out, out_cap, "Profile %s error: non-byte-aligned (%ub)",
+                 pager_app::inspect_profile_name(g_inspect_profile),
+                 static_cast<unsigned>(m.payload_bit_len));
+      } else {
+        snprintf(out, out_cap, "Profile %s error: %s",
+                 pager_app::inspect_profile_name(g_inspect_profile),
+                 pager_app::decode_error_name(res.error));
+      }
+      if (notice && notice_cap > 0) {
+        snprintf(notice, notice_cap, "Original raw payload preserved");
+        if (notice_col) *notice_col = kRed;
+      }
+      return;
+    }
+    bool unrenderable = false;
+    pager_app::format_lcd_utf8(g_inspector->decoded_text, res.text_len, out, out_cap, &unrenderable);
+    if (notice && notice_cap > 0) {
+      if (unrenderable) {
+        snprintf(notice, notice_cap, "Non-LCD glyphs -> U+XXXX (serial=UTF-8)");
+        if (notice_col) *notice_col = kYellow;
+      } else {
+        snprintf(notice, notice_cap, "Profile %s (%uB)",
+                 pager_app::inspect_profile_name(g_inspect_profile),
+                 static_cast<unsigned>(res.decoded_bytes));
+        if (notice_col) *notice_col = kCyan;
+      }
+    }
+    return;
+  }
+
+  if (g_inspect_view == InspectView::hex) {
+    if (orig_len == 0) {
+      snprintf(out, out_cap, "(empty payload, 0 bits)");
+      return;
+    }
+    if (is_flex_binary_msg(m)) {
+      size_t w = 0;
+      for (size_t i = 0; i < orig_len && w + 4u < out_cap; ++i) {
+        if (i > 0 && (i % 2u) == 0u) out[w++] = ' ';
+        out[w++] = orig[i];
+      }
+      out[w] = '\0';
+      if (notice && notice_cap > 0) {
+        snprintf(notice, notice_cap, "RAW HEX %u bits (%u hex chars)%s",
+                 static_cast<unsigned>(m.payload_bit_len),
+                 static_cast<unsigned>(orig_len),
+                 (m.payload_bit_len % 8u) ? " [non-octet]" : "");
+        if (notice_col) *notice_col = kCyan;
+      }
+      return;
+    }
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    size_t w = 0;
+    for (size_t i = 0; i < orig_len && w + 3u < out_cap; ++i) {
+      if (i > 0) out[w++] = ' ';
+      const unsigned char b = static_cast<unsigned char>(orig[i]);
+      out[w++] = kHex[(b >> 4) & 0xFu];
+      out[w++] = kHex[b & 0xFu];
+    }
+    out[w] = '\0';
+    if (notice && notice_cap > 0) {
+      snprintf(notice, notice_cap, "RAW BYTES (%uB / %ub)",
+               static_cast<unsigned>(orig_len), static_cast<unsigned>(orig_len * 8u));
+      if (notice_col) *notice_col = kCyan;
+    }
+    return;
+  }
+
+  if (g_inspect_view == InspectView::bits) {
+    if (orig_len == 0) {
+      snprintf(out, out_cap, "(0 bits)");
+      return;
+    }
+    size_t bit_total = 0;
+    if (is_flex_binary_msg(m) && ensure_inspector()) {
+      size_t nbytes = 0, nbits = 0;
+      if (pager_app::unpack_hex_bits(orig, orig_len, m.payload_bit_len,
+                                     g_inspector->scratch_bytes, sizeof(g_inspector->scratch_bytes),
+                                     &nbytes, &nbits) == pager_app::DecodeError::ok) {
+        bit_total = nbits;
+        size_t w = 0;
+        for (size_t bi = 0; bi < nbits && w + 2u < out_cap; ++bi) {
+          if (bi > 0 && (bi % 8u) == 0u) out[w++] = ' ';
+          const uint8_t bit = (g_inspector->scratch_bytes[bi / 8u] >> (bi % 8u)) & 1u;
+          out[w++] = bit ? '1' : '0';
+        }
+        out[w] = '\0';
+      }
+    } else {
+      bit_total = orig_len * 8u;
+      size_t w = 0;
+      for (size_t i = 0; i < orig_len && w + 9u < out_cap; ++i) {
+        if (i > 0) out[w++] = ' ';
+        const unsigned char b = static_cast<unsigned char>(orig[i]);
+        for (int bit = 0; bit < 8 && w + 1u < out_cap; ++bit) {
+          out[w++] = ((b >> bit) & 1u) ? '1' : '0';
+        }
+      }
+      out[w] = '\0';
+    }
+    if (notice && notice_cap > 0) {
+      snprintf(notice, notice_cap, "LSB-first payload bits: %u bits", static_cast<unsigned>(bit_total));
+      if (notice_col) *notice_col = kCyan;
+    }
+    return;
+  }
+
+  if (g_inspect_view == InspectView::header) {
+    if (!m.flex_binary_header.has_first()) {
+      snprintf(out, out_cap, "Vector: %s | %s %u bps | No FLEX binary header",
+               pager_app::vector_type_name(m.vector_type),
+               m.is_flex ? "FLEX" : "POCSAG", m.baud);
+      return;
+    }
+    const auto& h = m.flex_binary_header;
+    bool paired = false;
+    const bool has_tok = find_paired_association(m, &paired);
+    const char* assoc_lbl = paired ? "PAIRED" : (has_tok ? "CANDIDATE" : "NONE");
+    snprintf(out, out_cap,
+             "W1:%06lX W2:%06lX WL:%06lX N:%u F:%u->%u C:%u B:%u %s R:%u M:%u D:%s "
+             "b8:%u b12:%u s8..12:%u S:%02X K:%s S_chk:%s bits:%u %s #%lu",
+             static_cast<unsigned long>(h.first & 0x1FFFFFu),
+             h.has_second() ? static_cast<unsigned long>(h.second & 0x1FFFFFu) : 0ul,
+             static_cast<unsigned long>(h.last & 0x1FFFFFu),
+             static_cast<unsigned>(h.number()),
+             static_cast<unsigned>(h.first_fragment()),
+             static_cast<unsigned>(h.last_fragment()),
+             h.continued() ? 1u : 0u,
+             h.has_second() ? static_cast<unsigned>(h.blocking()) : 0u,
+             h.has_second() ? (h.header_message() ? "HDR" : "DATA") : "?",
+             h.retrieval() ? 1u : 0u,
+             h.maildrop() ? 1u : 0u,
+             h.right_to_left() ? "RTL" : "LTR",
+             h.status_bit() ? 1u : 0u,
+             h.arib_status_bit() ? 1u : 0u,
+             static_cast<unsigned>(h.arib_reserved()),
+             static_cast<unsigned>(h.signature()),
+             flex::integrity_name(h.fragment_checksum),
+             flex::integrity_name(h.message_signature),
+             static_cast<unsigned>(m.payload_bit_len),
+             assoc_lbl,
+             static_cast<unsigned long>(h.association));
+    if (notice && notice_cap > 0) {
+      snprintf(notice, notice_cap, "gap:%u dup:%u K:%s S:%s",
+               m.frag_gap ? 1u : 0u, static_cast<unsigned>(m.duplicate_frags),
+               flex::integrity_name(h.fragment_checksum),
+               flex::integrity_name(h.message_signature));
+      if (notice_col) *notice_col = kCyan;
+    }
+    return;
+  }
+
+  // InspectView::app
+  snprintf(out, out_cap,
+           "Vec:%s Trans:%s Fmt:%s Sec:%s Err:%s Bytes:%u Bits:%u Align16:%u Dec:%u Status:%u Wild:%u RawLen:%u",
+           pager_app::vector_type_name(m.vector_type),
+           pager_app::transport_name(m.app.transport),
+           pager_app::payload_format_name(m.app.format),
+           pager_app::security_class_badge(m.app.security, m.app.transport),
+           pager_app::decode_error_name(m.app.error),
+           static_cast<unsigned>(m.app.decoded_bytes),
+           static_cast<unsigned>(m.app.payload_bits),
+           m.app.aligned16 ? 1u : 0u,
+           m.decrypted ? 1u : 0u,
+           static_cast<unsigned>(m.decrypt_status),
+           m.decrypt_wildcard ? 1u : 0u,
+           static_cast<unsigned>(orig_len));
+}
 
 void draw_message_popup() {
+  if (!ensure_inspector()) return;
   compose(kMsgPopX, kMsgPopY, kMsgPopW, kMsgPopH, kBg, [&] {
     ink.fillRoundRect(kMsgPopX, kMsgPopY, kMsgPopW, kMsgPopH, 12, kPanel);
     ink.drawRoundRect(kMsgPopX, kMsgPopY, kMsgPopW, kMsgPopH, 12, kCyan);
     ink.drawRoundRect(kMsgPopX + 1, kMsgPopY + 1, kMsgPopW - 2, kMsgPopH - 2, 11, kCyan);
     ink.fillRoundRect(kMsgPopX + 2, kMsgPopY + 2, kMsgPopW - 4, 34, 10, 0x08a4);
     text("FULL MESSAGE DETAILS", kMsgPopX + 20, kMsgPopY + 19, kCyan, 1, middle_left);
-    text("TAP TO CLOSE", kMsgPopX + kMsgPopW - 20, kMsgPopY + 19, kYellow, 1, middle_right);
+    ink.fillRoundRect(kMsgPopCloseX, kMsgPopCloseY, kMsgPopCloseW, kMsgPopCloseH, 5, 0x18E3);
+    ink.drawRoundRect(kMsgPopCloseX, kMsgPopCloseY, kMsgPopCloseW, kMsgPopCloseH, 5, kYellow);
+    text("CLOSE", kMsgPopCloseX + kMsgPopCloseW / 2, kMsgPopCloseY + kMsgPopCloseH / 2, kYellow, 1);
 
-    const DisplayMessage& m = g_popup_msg;
+    const DisplayMessage& m = g_inspector->popup_msg;
     char meta[96];
     snprintf(meta, sizeof(meta), "CAPCODE %lu   |   %s %u bps / %s / FUNC %u",
              static_cast<unsigned long>(m.capcode),
              m.is_flex ? "FLEX" : "POCSAG", m.baud, message_type_label(m), m.function);
-    text(meta, kMsgPopX + 20, kMsgPopY + 54, TFT_WHITE, 1, middle_left);
+    text(meta, kMsgPopX + 20, kMsgPopY + 52, TFT_WHITE, 1, middle_left);
 
     uint16_t quality_color = kGreen;
     const char* quality = message_quality(m, &quality_color);
     char qline[96];
     snprintf(qline, sizeof(qline), "%s   |   fixed %u bits, bad %u words",
              quality, m.corrected_bits, m.uncorrectable_words);
-    text(qline, kMsgPopX + 20, kMsgPopY + 78, quality_color, 1, middle_left);
+    text(qline, kMsgPopX + 20, kMsgPopY + 76, quality_color, 1, middle_left);
 
     if (m.app.security == pager_app::SecurityClass::decrypt_authenticated) {
-      text("Authenticated plaintext", kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kGreen, 1, middle_right);
+      text("Authenticated plaintext", kMsgPopX + kMsgPopW - 20, kMsgPopY + 76, kGreen, 1, middle_right);
     } else if (m.app.security == pager_app::SecurityClass::decrypt_app_valid) {
-      text("App-validated (unauthenticated)", kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kCyan, 1, middle_right);
+      text("App-validated (unauthenticated)", kMsgPopX + kMsgPopW - 20, kMsgPopY + 76, kCyan, 1, middle_right);
     } else if (m.app.security == pager_app::SecurityClass::decrypt_candidate || m.decrypted) {
       text(m.decrypt_wildcard ? "Candidate plaintext (wildcard key)" : "Candidate plaintext (unauthenticated)",
-           kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kCyan, 1, middle_right);
+           kMsgPopX + kMsgPopW - 20, kMsgPopY + 76, kCyan, 1, middle_right);
     } else if (m.app.transport == pager_app::TransportEncoding::armor64_0x30_lsb) {
       char app_info[64];
       snprintf(app_info, sizeof(app_info), "ARMOR64-LSB %uB%s",
                static_cast<unsigned>(m.app.decoded_bytes),
                m.app.aligned16 ? " (16B)" : "");
-      text(app_info, kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kYellow, 1, middle_right);
+      text(app_info, kMsgPopX + kMsgPopW - 20, kMsgPopY + 76, kYellow, 1, middle_right);
     } else if (is_flex_binary_msg(m) && m.flex_binary_header.has_first()) {
       char app_info[96];
       const auto& h = m.flex_binary_header;
-      snprintf(app_info, sizeof(app_info), "HEX %ub N%u K:%s S:%s",
+      snprintf(app_info, sizeof(app_info), "BIN %ub N%u K:%s S:%s",
                static_cast<unsigned>(m.payload_bit_len), static_cast<unsigned>(h.number()),
                flex::integrity_name(h.fragment_checksum), flex::integrity_name(h.message_signature));
-      text(app_info, kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kCyan, 1, middle_right);
+      text(app_info, kMsgPopX + kMsgPopW - 20, kMsgPopY + 76, kCyan, 1, middle_right);
     } else if (m.app.security != pager_app::SecurityClass::plain_text) {
       text(pager_app::security_class_detail(m.app.security),
-           kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kMuted, 1, middle_right);
+           kMsgPopX + kMsgPopW - 20, kMsgPopY + 76, kMuted, 1, middle_right);
     }
 
-    ink.drawFastHLine(kMsgPopX + 16, kMsgPopY + 94, kMsgPopW - 32, kBorder);
-    ink.setFont(&fonts::DejaVu18);
-    char lines[7][kWrapLineCap];
-    const size_t line_count = m.text_length ? wrap_text(m.text, kMsgPopW - 40, 7, lines) : 0;
-    if (line_count == 0) {
-      text(m.type == MessageType::tone_only ? "TONE ONLY - no message body" : "(no message text)",
-           kMsgPopX + 20, kMsgPopY + 116, kMuted, 1, middle_left);
-    } else {
-      for (size_t i = 0; i < line_count; ++i)
-        text(lines[i], kMsgPopX + 20, kMsgPopY + 114 + static_cast<int>(i) * 23, TFT_WHITE, 1, middle_left);
+    char notice[80]{};
+    uint16_t notice_col = kMuted;
+    build_inspector_body(m, g_inspector->lcd_text, sizeof(g_inspector->lcd_text),
+                         notice, sizeof(notice), &notice_col);
+    if (notice[0]) {
+      text(notice, kMsgPopX + 20, kMsgPopY + 100, notice_col, 1, middle_left);
     }
+
+    draw_inspector_controls(kMsgPopTabX0, kMsgPopTabY, kMsgPopTabW, kMsgPopTabGap, kMsgPopTabH,
+                            kMsgPopPrevX, kMsgPopProfLblX, kMsgPopProfLblW,
+                            kMsgPopNextX, kMsgPopRstX, kMsgPopRstW,
+                            kMsgPopProfY, kMsgPopProfH);
+
+    ink.drawFastHLine(kMsgPopX + 16, kMsgPopY + 178, kMsgPopW - 32, kBorder);
+    ink.setFont(&fonts::DejaVu18);
+    char lines[8][kWrapLineCap];
+    const size_t line_count = g_inspector->lcd_text[0]
+                                  ? wrap_text(g_inspector->lcd_text, kMsgPopW - 40, 8, lines)
+                                  : 0;
+    for (size_t i = 0; i < line_count; ++i)
+      text(lines[i], kMsgPopX + 20, kMsgPopBodyY + static_cast<int>(i) * 23, TFT_WHITE, 1, middle_left);
   });
 }
 
@@ -1549,8 +1878,8 @@ size_t painted_page(const Snapshot& snapshot, uint32_t id) {
 // Touch on the Signal tab: a page row selects it, details/codewords open non-blocking popups, segments set baud/polarity.
 bool signal_touch(int32_t x, int32_t y, Action* action) {
   const Snapshot& snapshot = live_snapshot();
-  if (hit(x, y, kSgLX, kSgDetY, kSgLW, kSgDetH) && snapshot.message_count > 0) {
-    g_popup_msg = snapshot.messages[sig_selected(snapshot)];
+  if (hit(x, y, kSgLX, kSgDetY, kSgLW, kSgDetH) && snapshot.message_count > 0 && ensure_inspector()) {
+    g_inspector->popup_msg = snapshot.messages[sig_selected(snapshot)];
     g_popup = PopupMode::message_detail;
     draw_message_popup();
     *action = Action::none;
@@ -2165,12 +2494,29 @@ void draw_pages_detail() {
       text(pager_app::security_class_detail(m.app.security), 800, 328, kMuted, 1, middle_left);
     }
 
-    text("MESSAGE TEXT", 800, 356, kCyan, 1, middle_left);
-    ink.setFont(&fonts::DejaVu18);
-    char lines[9][kWrapLineCap];
-    const size_t line_count = m.text_length ? wrap_text(m.text, 440, 9, lines) : 0;
-    for (size_t i = 0; i < line_count; ++i)
-      text(lines[i], 800, 390 + static_cast<int>(i) * 24, TFT_WHITE, 1, middle_left);
+    draw_inspector_controls(kDetTabX0, kDetTabY, kDetTabW, kDetTabGap, kDetTabH,
+                            kDetPrevX, kDetProfLblX, kDetProfLblW,
+                            kDetNextX, kDetRstX, kDetRstW,
+                            kDetProfY, kDetProfH);
+
+    if (ensure_inspector()) {
+      char notice[80]{};
+      uint16_t notice_col = kMuted;
+      build_inspector_body(m, g_inspector->lcd_text, sizeof(g_inspector->lcd_text),
+                           notice, sizeof(notice), &notice_col);
+      if (notice[0]) {
+        text(notice, 800, 412, notice_col, 1, middle_left);
+      }
+      ink.setFont(&fonts::DejaVu18);
+      char lines[9][kWrapLineCap];
+      const size_t line_count = g_inspector->lcd_text[0]
+                                    ? wrap_text(g_inspector->lcd_text, 444, 9, lines)
+                                    : 0;
+      const int y0 = notice[0] ? 436 : 422;
+      const int max_lines = notice[0] ? 8 : 9;
+      for (size_t i = 0; i < line_count && i < static_cast<size_t>(max_lines); ++i)
+        text(lines[i], 800, y0 + static_cast<int>(i) * 24, TFT_WHITE, 1, middle_left);
+    }
   });
 }
 
@@ -2251,6 +2597,8 @@ CardKeys compute_card_keys() {
     for (size_t r = 0; r < kPagesRowsPerPage && start + r < total; ++r)
       k.first = mix(k.first, page_id(src[filtered[start + r]]));
     k.second = total ? mix(message_key(src[filtered[sel]]), page_id(src[filtered[sel]])) : 1u;
+    k.second = mix(mix(k.second, static_cast<uint32_t>(g_inspect_view)),
+                   static_cast<uint32_t>(g_inspect_profile));
     k.second = mix_text(k.second, snapshot.save_status);
   }
   return k;
@@ -3329,6 +3677,47 @@ Action handle_touch(int32_t x, int32_t y) {
     }
     return Action::none;
   }
+  if (g_popup == PopupMode::message_detail) {
+    if (y >= kTabsY && y < 720 && x >= 0 && x < 1280) {
+      g_popup = PopupMode::none;
+      g_view = static_cast<View>(std::clamp<int>((x * kTabCount) / 1280, 0, kTabCount - 1));
+      redraw();
+      return Action::none;
+    }
+    if (hit(x, y, kMsgPopX, kMsgPopY, kMsgPopW, kMsgPopH) &&
+        !hit(x, y, kMsgPopCloseX, kMsgPopCloseY, kMsgPopCloseW, kMsgPopCloseH)) {
+      bool handled = false;
+      for (int i = 0; i < static_cast<int>(InspectView::count); ++i) {
+        const int bx = kMsgPopTabX0 + i * (kMsgPopTabW + kMsgPopTabGap);
+        if (hit(x, y, bx, kMsgPopTabY, kMsgPopTabW, kMsgPopTabH)) {
+          g_inspect_view = static_cast<InspectView>(i);
+          handled = true;
+          break;
+        }
+      }
+      if (!handled && hit(x, y, kMsgPopPrevX, kMsgPopProfY, kMsgPopPrevW, kMsgPopProfH)) {
+        const int n = static_cast<int>(pager_app::InspectProfile::count);
+        g_inspect_profile = static_cast<pager_app::InspectProfile>((static_cast<int>(g_inspect_profile) + n - 1) % n);
+        handled = true;
+      } else if (!handled && (hit(x, y, kMsgPopNextX, kMsgPopProfY, kMsgPopNextW, kMsgPopProfH) ||
+                              hit(x, y, kMsgPopProfLblX, kMsgPopProfY, kMsgPopProfLblW, kMsgPopProfH))) {
+        const int n = static_cast<int>(pager_app::InspectProfile::count);
+        g_inspect_profile = static_cast<pager_app::InspectProfile>((static_cast<int>(g_inspect_profile) + 1) % n);
+        handled = true;
+      } else if (!handled && hit(x, y, kMsgPopRstX, kMsgPopProfY, kMsgPopRstW, kMsgPopProfH)) {
+        g_inspect_view = InspectView::text;
+        g_inspect_profile = pager_app::InspectProfile::auto_detect;
+        handled = true;
+      }
+      if (handled) {
+        draw_message_popup();
+        return Action::none;
+      }
+    }
+    g_popup = PopupMode::none;
+    redraw_content();
+    return Action::none;
+  }
   if (g_popup != PopupMode::none) {
     if (y >= kTabsY && y < 720 && x >= 0 && x < 1280) {
       g_popup = PopupMode::none;
@@ -3478,8 +3867,8 @@ Action handle_touch(int32_t x, int32_t y) {
   if (g_view == View::live &&
       hit(x, y, kHeroX, kHeroY, kHeroW, kHeroH)) {
     const Snapshot& snapshot = live_snapshot();
-    if (!snapshot.scanning && snapshot.message_count > 0) {
-      g_popup_msg = snapshot.messages[0];
+    if (!snapshot.scanning && snapshot.message_count > 0 && ensure_inspector()) {
+      g_inspector->popup_msg = snapshot.messages[0];
       g_popup = PopupMode::message_detail;
       draw_message_popup();
     }
@@ -3658,14 +4047,41 @@ Action handle_touch(int32_t x, int32_t y) {
       return Action::none;
     }
     if (hit(x, y, 776, kBodyY, 484, kContentH)) {
+      for (int i = 0; i < static_cast<int>(InspectView::count); ++i) {
+        const int bx = kDetTabX0 + i * (kDetTabW + kDetTabGap);
+        if (hit(x, y, bx, kDetTabY, kDetTabW, kDetTabH)) {
+          g_inspect_view = static_cast<InspectView>(i);
+          update_cards();
+          return Action::none;
+        }
+      }
+      if (hit(x, y, kDetPrevX, kDetProfY, kDetPrevW, kDetProfH)) {
+        const int n = static_cast<int>(pager_app::InspectProfile::count);
+        g_inspect_profile = static_cast<pager_app::InspectProfile>((static_cast<int>(g_inspect_profile) + n - 1) % n);
+        update_cards();
+        return Action::none;
+      }
+      if (hit(x, y, kDetNextX, kDetProfY, kDetNextW, kDetProfH) ||
+          hit(x, y, kDetProfLblX, kDetProfY, kDetProfLblW, kDetProfH)) {
+        const int n = static_cast<int>(pager_app::InspectProfile::count);
+        g_inspect_profile = static_cast<pager_app::InspectProfile>((static_cast<int>(g_inspect_profile) + 1) % n);
+        update_cards();
+        return Action::none;
+      }
+      if (hit(x, y, kDetRstX, kDetProfY, kDetRstW, kDetProfH)) {
+        g_inspect_view = InspectView::text;
+        g_inspect_profile = pager_app::InspectProfile::auto_detect;
+        update_cards();
+        return Action::none;
+      }
       size_t src_count = 0;
       uint32_t rev = 0;
       const DisplayMessage* src = pages_source(&src_count, &rev);
       size_t filtered[kPageHistoryCapacity]{};
       const size_t total = collect_filtered_pages(filtered, kPageHistoryCapacity);
-      if (total > 0) {
+      if (total > 0 && ensure_inspector()) {
         g_pages_selected = std::min(g_pages_selected, total - 1);
-        g_popup_msg = src[filtered[g_pages_selected]];
+        g_inspector->popup_msg = src[filtered[g_pages_selected]];
         g_popup = PopupMode::message_detail;
         draw_message_popup();
       }
@@ -3781,13 +4197,30 @@ void set_popup(uint8_t mode) {
   g_info_open = false;
   g_popup_channel_hz = 0;
   if (mode == 1) {
-    const Snapshot& snapshot = live_snapshot();
-    if (snapshot.message_count == 0) {
+    if (!ensure_inspector()) {
       g_popup = PopupMode::none;
+    } else if (g_view == View::pages) {
+      size_t src_count = 0;
+      uint32_t rev = 0;
+      const DisplayMessage* src = pages_source(&src_count, &rev);
+      size_t filtered[kPageHistoryCapacity]{};
+      const size_t total = collect_filtered_pages(filtered, kPageHistoryCapacity);
+      if (total == 0) {
+        g_popup = PopupMode::none;
+      } else {
+        g_pages_selected = std::min(g_pages_selected, total - 1);
+        g_inspector->popup_msg = src[filtered[g_pages_selected]];
+        g_popup = PopupMode::message_detail;
+      }
     } else {
-      const size_t idx = (g_view == View::signal) ? sig_selected(snapshot) : 0;
-      g_popup_msg = snapshot.messages[idx];
-      g_popup = PopupMode::message_detail;
+      const Snapshot& snapshot = live_snapshot();
+      if (snapshot.message_count == 0) {
+        g_popup = PopupMode::none;
+      } else {
+        const size_t idx = (g_view == View::signal) ? sig_selected(snapshot) : 0;
+        g_inspector->popup_msg = snapshot.messages[idx];
+        g_popup = PopupMode::message_detail;
+      }
     }
   } else if (mode == 2) {
     g_popup = PopupMode::activity_stats;
@@ -3845,6 +4278,34 @@ bool select_page(size_t index) {
     draw_receiver_row();
   }
   return true;
+}
+
+void set_inspect_view(InspectView v) {
+  if (static_cast<uint8_t>(v) >= static_cast<uint8_t>(InspectView::count)) return;
+  g_inspect_view = v;
+  if (!g_active) return;
+  if (g_popup == PopupMode::message_detail) draw_message_popup();
+  else if (g_view == View::pages) update_cards();
+}
+
+InspectView inspect_view() { return g_inspect_view; }
+
+void set_inspect_profile(pager_app::InspectProfile p) {
+  if (static_cast<uint8_t>(p) >= static_cast<uint8_t>(pager_app::InspectProfile::count)) return;
+  g_inspect_profile = p;
+  if (!g_active) return;
+  if (g_popup == PopupMode::message_detail) draw_message_popup();
+  else if (g_view == View::pages) update_cards();
+}
+
+pager_app::InspectProfile inspect_profile() { return g_inspect_profile; }
+
+void reset_inspector() {
+  g_inspect_view = InspectView::text;
+  g_inspect_profile = pager_app::InspectProfile::auto_detect;
+  if (!g_active) return;
+  if (g_popup == PopupMode::message_detail) draw_message_popup();
+  else if (g_view == View::pages) update_cards();
 }
 
 void set_channel_detail_popup(uint32_t freq_hz) {

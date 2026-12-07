@@ -359,9 +359,51 @@ void test_explicit_profiles() {
   CHECK(len == 0 && raw[0] == 0x5A);
 }
 
+void test_inspect_profiles_and_lcd_formatter() {
+  InspectProfile p = InspectProfile::auto_detect;
+  CHECK(parse_inspect_profile("shift-jis", &p) && p == InspectProfile::shift_jis_ascii);
+  CHECK(parse_inspect_profile("SJIS", &p) && p == InspectProfile::shift_jis_ascii);
+  CHECK(parse_inspect_profile("utf16be", &p) && p == InspectProfile::utf16be);
+  CHECK(parse_inspect_profile("b64", &p) && p == InspectProfile::base64_std);
+  CHECK(!parse_inspect_profile("NO_SUCH_PROFILE", &p));
+
+  uint8_t scratch[256]{};
+  char out[512]{};
+
+  // Shift-JIS over FLEX binary hex
+  const char* sjis_hex = "82A093FA967B5C";
+  auto r1 = apply_inspect_profile(InspectProfile::shift_jis_ascii, VectorType::flex_binary,
+                                  TransportEncoding::hex, sjis_hex, std::strlen(sjis_hex),
+                                  56u, out, sizeof(out), scratch, sizeof(scratch));
+  CHECK(r1.error == DecodeError::ok && r1.decoded_bytes == 7 && r1.text_len == 10);
+  CHECK(std::memcmp(out, "\xE3\x81\x82\xE6\x97\xA5\xE6\x9C\xAC\\", 10) == 0);
+
+  // Non-byte-aligned FLEX binary rejected for charset profiles
+  auto r_unaligned = apply_inspect_profile(InspectProfile::latin1, VectorType::flex_binary,
+                                           TransportEncoding::hex, "0A", 2,
+                                           5u, out, sizeof(out), scratch, sizeof(scratch));
+  CHECK(r_unaligned.error == DecodeError::invalid_padding && r_unaligned.non_byte_aligned);
+
+  // Base64 explicit profile on alphanumeric text
+  const char* b64 = "Zm9vYmFy";
+  auto r_b64 = apply_inspect_profile(InspectProfile::base64_std, VectorType::flex_alpha,
+                                     TransportEncoding::text_ascii7, b64, std::strlen(b64),
+                                     0u, out, sizeof(out), scratch, sizeof(scratch));
+  CHECK(r_b64.error == DecodeError::ok && r_b64.binary_output && r_b64.decoded_bytes == 6);
+  CHECK(std::strcmp(out, "66 6F 6F 62 61 72") == 0);
+
+  // Embedded NUL + Japanese UTF-8 honest LCD formatting
+  const char utf8_mix[] = {'A', '\0', '\xE3', '\x81', '\x82', 'B'};
+  bool unrenderable = false;
+  const size_t lcd_n = format_lcd_utf8(utf8_mix, sizeof(utf8_mix), out, sizeof(out), &unrenderable);
+  CHECK(unrenderable && lcd_n == std::strlen(out));
+  CHECK(std::strcmp(out, "A<00>U+3042B") == 0);
+}
+
 }  // namespace
 
 int main() {
+  test_inspect_profiles_and_lcd_formatter();
   test_explicit_profiles();
   test_readable_flex_alpha();
   test_all_64_alphabet_values_and_bounds();

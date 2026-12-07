@@ -59,14 +59,35 @@ The dashboard shows binary metadata and integrity on non-decrypted binary detail
 | FLEX-TD, InFLEXion, ReFLEX 25/50 | Related air interfaces, not evidence of same application payload | Out of scope for this transport extension |
 | Compression, file transfer, custom telemetry, cipher | No verified application framing or test vectors | Unknown, no automatic decompression or cipher claim |
 
-Explicit conversion APIs are `decode_text_profile()` and `unpack_base64_std()`; caller supplies the selected profile and bounded non-overlapping output buffer. Output is length-delimited and input is unchanged. These are host-tested core facilities, not yet end-user selectable firmware features. No automatic classifier change is made for these encodings.
+Explicit conversion APIs are `decode_text_profile()`, `unpack_base64_std()`, `apply_inspect_profile()`, and `format_lcd_utf8()`; caller supplies the selected profile and bounded non-overlapping output buffers (zero dynamic allocation). Output is length-delimited and input is unchanged. Original payloads (`raw_text` / `raw_text_length`) are preserved independently in PSRAM across decryption previews and user-selected profile switches, and are exposed in both the M5GFX PAGES Inspector (`TEXT | HEX | BITS | HDR | APP` + 14 decoding profiles + `RST`) and authenticated serial (`RTL_POCSAG_PAGE_VIEW`, `RTL_POCSAG_PAGE_PROFILE`, `RTL_POCSAG_PAGE_RESET`, `RTL_POCSAG_PAGE_INSPECT`). No automatic classifier change is made for these encodings.
+
+### Independent audit fixes (over `b03c576a`)
+
+- **G1.9 vs ARIB STD-43A bit 8/12 transparency (`flex_decoder_core.hpp`):** retained `status_bit()` (bit 8) and `reserved()` (bits 9..12) alongside explicit `arib_status_bit()` (bit 12) and `arib_reserved()` (bits 8..11); zero payload bits stripped on either bit.
+- **Stale `FragSlot` eviction (`flex_decoder_core.cpp`):** complete `frag=3, cont=0` arrivals for `(capcode, msg_n)` evict any stale open `FragSlot` (`vtype=5` and `vtype=6`).
+- **Per-fragment & OOO checksum isolation (`flex_decoder_core.hpp/.cpp`):** tracked `first_frag_checksum` and `ooo_checksum` separately on `FragSlot` so buffered OOO fragments do not prematurely poison `fragment_checksum`, and clean OOO retransmissions recover cleanly.
+- **Empty (`0`-data-word) binary payloads (`flex_decoder_core.cpp`):** `frag=3, cont=0` binary messages with `hdr1 + hdr2` and 0 data words are verified (`K`, `S=0xFF`) and emitted instead of silently dropped.
+- **FIW cycle-bounds & `FragSlot` aging (`flex_decoder_core.cpp`):** guarded `cycle_ >= 15u` and aged `frag_slots_` by FIW `elapsed` frame delta so missed frames expire stale fragments consistently.
 
 ## Verification
 
-Run the regression scripts in the repository root: `tools/test-flex-core.sh`, `tools/test-pager-app-layer.sh`, `tools/test-pocsag-crypto.sh`, `tools/test-pocsag-core.sh`, `tools/test-pocsag-dashboard-render.sh`, `tools/test-pocsag-verifier.sh`, `tools/test-pocsag-scan-list.sh`, `tools/test-pocsag-store.sh`. FLEX and application suites include ASan/UBSan. New CI triggers and reproducible JIS generation check cover the extension.
+Run the regression scripts in the repository root: `tools/test-flex-core.sh`, `tools/test-pager-app-layer.sh`, `tools/test-pocsag-crypto.sh`, `tools/test-pocsag-core.sh`, `tools/test-pocsag-dashboard-render.sh`, `tools/test-pocsag-verifier.sh`, `tools/test-pocsag-scan-list.sh`, `tools/test-pocsag-store.sh`, plus `tests/serial_pocsag_tests.cpp`, `tests/serial_command_routes_test.py`, and `tools/check_documentation_truth.py`. FLEX, application, and render suites include ASan/UBSan.
 
-New binary synthetic tests cover flags, raw corrected header words, exact payload, separate K/S outcomes, valid pairing, address and number interleaving, duplicate ambiguity, bad partner and FIW expiry. Profile tests cover exact known UTF-8, JIS, malformed sequences, Base64 RFC vectors, invalid padding, output capacity and input preservation.
+New synthetic tests cover G1.9/ARIB bit 8 & 12 flags, 0-bit binary messages, stale slot eviction, OOO corruption recovery, `H=1`/`H=0` non-pairing (`B != 1`) and group exclusion, `apply_inspect_profile` across all 14 profiles, `format_lcd_utf8` with embedded NUL and `U+XXXX` non-LCD glyphs, zero-flicker PAGES Inspector & popup controls, raw-payload preservation across decryption, and authenticated `RTL_POCSAG_PAGE_*` serial parity.
 
-Aggregate held-out capture replay on this branch: 189.268 s at 250 kS/s; 25 batches, 4,400 codewords, 14 uncorrectable codewords, 80 complete messages, zero bad-word/incomplete messages; 56 plain and 24 opaque armored messages, 18 unique valid armored messages. No binary vector in that capture: this is a legacy reception regression, not live binary verification. Host sizeof(FlexDecoder) 22,752 bytes, sizeof(Message) 752 bytes; sizeof(AppResult) 14 bytes. Prior historical benchmark was 22,168/728 bytes respectively; exact same-parent size comparison requires measurement. Replay decoder time 203.917 ms on this host, not a Tab5 CPU benchmark.
+Aggregate held-out capture regressions (host `process_cu8` with 250 kS/s -> 960 kS/s linear resample):
+- `flex-931862500-20261206-080147-189s.cu8` (189.268 s): 25 batches, 4,400 codewords, 17 uncorrectable codewords, 83 messages (56 plain, 22 opaque armored / 17 unique valid, 5 incomplete, 0 bad-word, 0 binary), host `decode_ms = 2600.342 ms`.
+- `flex-931862500-20261206-102553-87s.cu8` (87.032 s): 12 batches, 2,112 codewords, 84 uncorrectable codewords, 21 clean messages (8 plain, 13 opaque armored / 8 unique valid, 0 bad-word, 0 incomplete, 0 binary), host `decode_ms = 1144.110 ms`.
 
-No hardware test or firmware flash performed. Full normative ARIB cross-check, additional capture/mode evaluation, end-user profile selection and device runtime memory/CPU measurements remain open. PowerShell firmware script was blocked by execution policy; do not claim a new firmware artifact. Secret scanner was not found on PATH; do not push without the required scan.
+Host structure sizes:
+- Parent `c57d0314`: `sizeof(FlexDecoder) = 22,168` B, `sizeof(Message) = 728` B, `sizeof(AppResult) = 14` B.
+- ChatGPT `b03c576a`: `sizeof(FlexDecoder) = 22,752` B, `sizeof(Message) = 752` B, `sizeof(AppResult) = 14` B.
+- Hardened HEAD: `sizeof(FlexDecoder) = 22,816` B, `sizeof(Message) = 752` B, `sizeof(AppResult) = 14` B.
+
+ESP-IDF 5.5.4 Tab5 firmware build (`apps/orcsdr-tab5/tools/build-tab5-idf.ps1`):
+- `orcsdr_tab5.bin`: `0x62e640` bytes (`6,481,472` B) in `0x640000` (`6,553,600` B) partition, `0x119c0` bytes (`72,128` B, 1%) free.
+- `idf_size.py`: `DIRAM` `375,354` / `445,392` B (`84.27%`, `70,038` B free); `External RAM` `7,287,404` / `134,217,696` B (`5.43%`).
+- Linker map (`orcsdr_tab5.map`): `kJis0208` confirmed in flash `.rodata` (`pager_app_layer.cpp.obj`: `rodata=19,007 B`, `.data=0 B`, `.bss=0 B`, `text=8,076 B`); `pocsag_dashboard.cpp.obj` `bss=252 B, sbss=125 B, sdata=4 B` (inspector & message buffers in PSRAM).
+- `check_tab5_ft8_scratch.py` PASS (`0x486664d8`, 8192 B PSRAM); `check_miniz_symbols.py` PASS.
+
+Physical Tab5 hardware flash/acceptance (`COM39`) and conducted PlutoSDR RF acceptance for this branch remain gated on explicit owner flashing/TX authorization. Full normative ARIB STD-43 text cross-check remains open.

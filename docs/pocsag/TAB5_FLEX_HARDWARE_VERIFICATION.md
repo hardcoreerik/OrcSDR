@@ -46,3 +46,11 @@
   - `RTL_POCSAG_PAGE_FILTER` (`FLEX`, `OPAQ`, `ALL`) and `RTL_POCSAG_PAGE_SELECT 0` / `2` returned `_OK`.
 - **Visual Verification:** Live 1280×720 PNG captures (`tab5_png_screenshot.py --port COM39`) confirmed `BINARY` cyan type chips (no `RAW WORDS`), `HEX / BINARY`, `FLEX BINARY / HEX / 12B (96b)`, and `OPAQUE A64` rendering cleanly on both LIVE and PAGES tabs.
 
+---
+
+## 5. Pending Hardware Acceptance (`chatgpt/flex-application-protocols`)
+
+Not yet flashed or RF-tested on `COM39` (awaiting owner flashing/TX authorization):
+- Flash `apps/orcsdr-tab5/build-native-hosted3/orcsdr_tab5.bin` (`0x62e640` bytes) to **`COM39`** (`COM17` untouched, bias tee OFF).
+- Verify PAGES Inspector (`TEXT | HEX | BITS | HDR | APP`), profile switching (`SHIFT-JIS`, `UTF-16LE`, `BASE64`, `RST`), raw-payload preservation across decryption, `H=1`/`H=0` header/data pairing, and `RTL_POCSAG_PAGE_INSPECT` serial parity (full UTF-8 on serial; `U+XXXX` fallback on `DejaVu18` LCD).
+

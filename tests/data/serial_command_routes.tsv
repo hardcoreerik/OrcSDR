@@ -242,22 +242,26 @@ order	guard	match	auth	deny
 240	-	exact:"RTL_POCSAG_APPSTATS"	none	-
 241	-	prefix[23]:"RTL_POCSAG_PAGE_FILTER "	condition	-
 242	-	prefix[23]:"RTL_POCSAG_PAGE_SELECT "	condition	-
-243	-	prefix[26]:"RTL_POCSAG_CHANNEL_DETAIL "	condition	-
-244	-	exact:"RTL_PRESET_LIST"	none	-
-245	-	prefix[17]:"RTL_PRESET_TUNE "	condition	-
-246	-	exact:"RTL_RDS_CAPTURE_START"	none	-
-247	-	exact:"RTL_RDS_CAPTURE_STOP" | exact:"RTL_RDS_CAPTURE_SAVE"	none	-
-248	-	exact:"RTL_RDS_CAPTURE_STATUS"	none	-
-249	-	prefix[15]:"RTL_RDS_REPLAY "	none	-
-250	#if ORCSDR_DSP_AB	prefix[22]:"RTL_RDS_REPLAY_SAMPLE "	none	-
-251	-	exact:"RTL_RDS_STATUS"	none	-
-252	-	prefix[5]:"PAIR "	none	-
-253	-	prefix[5]:"AUTH "	inside	-
-254	-	exact:"PING"	condition	-
-255	-	prefix[14]:"PREPARE_FLASH "	condition	-
-256	-	prefix[9]:"SET_WIFI "	condition	-
-257	-	prefix[15]:"INSTALL_STATUS "	condition	-
-258	-	prefix[11]:"ROTATE_KEY "	condition	-
-259	-	exact:"TEST_PRESSURE"	condition	-
-260	-	exact:"PRESSURE_ACK"	condition	-
-261	-	prefix[4]:"ACK "	condition	-
+243	-	prefix[21]:"RTL_POCSAG_PAGE_VIEW "	condition	-
+244	-	prefix[24]:"RTL_POCSAG_PAGE_PROFILE "	condition	-
+245	-	exact:"RTL_POCSAG_PAGE_RESET"	condition	-
+246	-	prefix[24]:"RTL_POCSAG_PAGE_INSPECT "	condition	-
+247	-	prefix[26]:"RTL_POCSAG_CHANNEL_DETAIL "	condition	-
+248	-	exact:"RTL_PRESET_LIST"	none	-
+249	-	prefix[17]:"RTL_PRESET_TUNE "	condition	-
+250	-	exact:"RTL_RDS_CAPTURE_START"	none	-
+251	-	exact:"RTL_RDS_CAPTURE_STOP" | exact:"RTL_RDS_CAPTURE_SAVE"	none	-
+252	-	exact:"RTL_RDS_CAPTURE_STATUS"	none	-
+253	-	prefix[15]:"RTL_RDS_REPLAY "	none	-
+254	#if ORCSDR_DSP_AB	prefix[22]:"RTL_RDS_REPLAY_SAMPLE "	none	-
+255	-	exact:"RTL_RDS_STATUS"	none	-
+256	-	prefix[5]:"PAIR "	none	-
+257	-	prefix[5]:"AUTH "	inside	-
+258	-	exact:"PING"	condition	-
+259	-	prefix[14]:"PREPARE_FLASH "	condition	-
+260	-	prefix[9]:"SET_WIFI "	condition	-
+261	-	prefix[15]:"INSTALL_STATUS "	condition	-
+262	-	prefix[11]:"ROTATE_KEY "	condition	-
+263	-	exact:"TEST_PRESSURE"	condition	-
+264	-	exact:"PRESSURE_ACK"	condition	-
+265	-	prefix[4]:"ACK "	condition	-

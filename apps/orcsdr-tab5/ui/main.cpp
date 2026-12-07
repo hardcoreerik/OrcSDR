@@ -2726,6 +2726,8 @@ struct PocsagStoredMessage {
   uint16_t uncorrectable_words = 0;
   char text[orcsdr::pocsag::kMaxMessageChars]{};
   uint16_t text_length = 0;
+  char raw_text[orcsdr::pocsag::kMaxMessageChars]{};
+  uint16_t raw_text_length = 0;
 };
 PocsagStoredMessage* pocsag_messages = nullptr;
 orcsdr::pocsag::DisplayMessage* pocsag_page_history_buf = nullptr;
@@ -2982,6 +2984,8 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   slot.duplicate_frags = msg.duplicate_frags;
   slot.corrected_bits = msg.corrected_bits;
   slot.uncorrectable_words = msg.uncorrectable_words;
+  slot.raw_text_length = msg.text_length;
+  memcpy(slot.raw_text, msg.text, sizeof(slot.raw_text));
   if (was_decrypted) {
     slot.text_length = dec_len;
     memcpy(slot.text, pocsag_decrypt_scratch, dec_len + 1u);
@@ -3168,6 +3172,121 @@ void print_pocsag_messages() {
   heap_caps_free(copy);
 }
 
+bool print_pocsag_page_inspect(size_t index, const char* profile_name) {
+  if (!pocsag_messages) return false;
+  orcsdr::pager_app::InspectProfile profile = orcsdr::pocsag::inspect_profile();
+  if (profile_name && profile_name[0] &&
+      !orcsdr::pager_app::parse_inspect_profile(profile_name, &profile)) {
+    return false;
+  }
+  PocsagStoredMessage* item = static_cast<PocsagStoredMessage*>(
+      heap_caps_malloc(sizeof(PocsagStoredMessage), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!item) return false;
+  bool found = false;
+  bool paired = false;
+  portENTER_CRITICAL(&pocsag_messages_mux);
+  const size_t count = pocsag_message_count;
+  if (index < count) {
+    *item = pocsag_messages[(pocsag_message_write + kPocsagMessageCount - 1 - index) % kPocsagMessageCount];
+    found = true;
+    const uint32_t tok = item->flex_binary_header.association;
+    if (tok != 0 && item->flex_binary_header.has_second()) {
+      for (size_t i = 0; i < count; ++i) {
+        const PocsagStoredMessage& other =
+            pocsag_messages[(pocsag_message_write + kPocsagMessageCount - 1 - i) % kPocsagMessageCount];
+        if (other.used && other.capcode == item->capcode &&
+            other.flex_binary_header.association == tok &&
+            other.flex_binary_header.has_second() &&
+            other.flex_binary_header.header_message() != item->flex_binary_header.header_message()) {
+          paired = true;
+          break;
+        }
+      }
+    }
+  }
+  portEXIT_CRITICAL(&pocsag_messages_mux);
+  if (!found) {
+    heap_caps_free(item);
+    return false;
+  }
+
+  constexpr size_t kDecCap = orcsdr::pocsag::kMaxMessageChars * 4 + 1;
+  constexpr size_t kEscCap = orcsdr::pocsag::kMaxMessageChars * 4 + 1;
+  char* dec_buf = static_cast<char*>(heap_caps_malloc(kDecCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  char* esc_buf = static_cast<char*>(heap_caps_malloc(kEscCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  uint8_t* raw_bytes = static_cast<uint8_t*>(
+      heap_caps_malloc(orcsdr::pocsag::kMaxMessageChars, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!dec_buf || !esc_buf || !raw_bytes) {
+    if (dec_buf) heap_caps_free(dec_buf);
+    if (esc_buf) heap_caps_free(esc_buf);
+    if (raw_bytes) heap_caps_free(raw_bytes);
+    heap_caps_free(item);
+    return false;
+  }
+
+  const char* orig = item->raw_text_length > 0 ? item->raw_text : item->text;
+  const uint16_t orig_len = item->raw_text_length > 0 ? item->raw_text_length : item->text_length;
+  const char* type = item->type == orcsdr::pocsag::MessageType::alpha ? "alpha"
+                     : item->type == orcsdr::pocsag::MessageType::numeric ? "numeric"
+                     : item->type == orcsdr::pocsag::MessageType::tone_only ? "tone"
+                     : item->type == orcsdr::pocsag::MessageType::raw ? "raw" : "unknown";
+  Serial.printf(
+      "RTL_POCSAG_PAGE_INSPECT_META index=%u capcode=%lu freq_hz=%lu proto=%s baud=%u type=%s "
+      "vtype=\"%s\" bits=%u raw_len=%u decrypted=%u dec_status=%u app_fmt=%s app_sec=%s app_err=%s\n",
+      static_cast<unsigned>(index), static_cast<unsigned long>(item->capcode),
+      static_cast<unsigned long>(item->frequency_hz), item->is_flex ? "FLEX" : "POCSAG",
+      static_cast<unsigned>(item->baud), type, orcsdr::pager_app::vector_type_name(item->vector_type),
+      static_cast<unsigned>(item->payload_bit_len), static_cast<unsigned>(orig_len),
+      item->decrypted ? 1u : 0u, static_cast<unsigned>(item->decrypt_status),
+      orcsdr::pager_app::payload_format_name(item->app.format),
+      orcsdr::pager_app::security_class_badge(item->app.security, item->app.transport),
+      orcsdr::pager_app::decode_error_name(item->app.error));
+
+  const auto& h = item->flex_binary_header;
+  if (h.has_first()) {
+    Serial.printf(
+        "RTL_POCSAG_PAGE_INSPECT_HDR first=%08lX second=%08lX last=%08lX N=%u F_first=%u F_last=%u "
+        "C=%u R=%u M=%u D=%s H=%u B=%u bit8=%u bit12=%u r8_12=%u S=%02X K=%s S_chk=%s link=%lu paired=%u\n",
+        static_cast<unsigned long>(h.first), static_cast<unsigned long>(h.second),
+        static_cast<unsigned long>(h.last), static_cast<unsigned>(h.number()),
+        static_cast<unsigned>(h.first_fragment()), static_cast<unsigned>(h.last_fragment()),
+        h.continued() ? 1u : 0u, h.retrieval() ? 1u : 0u, h.maildrop() ? 1u : 0u,
+        h.right_to_left() ? "RTL" : "LTR", h.header_message() ? 1u : 0u,
+        h.has_second() ? static_cast<unsigned>(h.blocking()) : 0u,
+        h.status_bit() ? 1u : 0u, h.arib_status_bit() ? 1u : 0u,
+        static_cast<unsigned>(h.arib_reserved()), static_cast<unsigned>(h.signature()),
+        orcsdr::flex::integrity_name(h.fragment_checksum),
+        orcsdr::flex::integrity_name(h.message_signature),
+        static_cast<unsigned long>(h.association), paired ? 1u : 0u);
+  }
+
+  orcsdr::serial_pocsag::escape_text(orig, orig_len, esc_buf, kEscCap);
+  Serial.printf("RTL_POCSAG_PAGE_INSPECT_RAW raw=\"%s\"\n", esc_buf);
+
+  if (profile == orcsdr::pager_app::InspectProfile::auto_detect) {
+    orcsdr::serial_pocsag::escape_utf8_text(item->text, item->text_length, esc_buf, kEscCap);
+    Serial.printf("RTL_POCSAG_PAGE_INSPECT_DEC profile=%s err=OK bytes=%u binary=0 text=\"%s\"\n",
+                  orcsdr::pager_app::inspect_profile_name(profile),
+                  static_cast<unsigned>(item->text_length), esc_buf);
+  } else {
+    const auto res = orcsdr::pager_app::apply_inspect_profile(
+        profile, item->vector_type, item->app.transport, orig, orig_len, item->payload_bit_len,
+        dec_buf, kDecCap, raw_bytes, orcsdr::pocsag::kMaxMessageChars);
+    orcsdr::serial_pocsag::escape_utf8_text(dec_buf, res.text_len, esc_buf, kEscCap);
+    Serial.printf("RTL_POCSAG_PAGE_INSPECT_DEC profile=%s err=%s bytes=%u binary=%u text=\"%s\"\n",
+                  orcsdr::pager_app::inspect_profile_name(profile),
+                  orcsdr::pager_app::decode_error_name(res.error),
+                  static_cast<unsigned>(res.decoded_bytes),
+                  res.binary_output ? 1u : 0u, esc_buf);
+  }
+
+  heap_caps_free(raw_bytes);
+  heap_caps_free(esc_buf);
+  heap_caps_free(dec_buf);
+  heap_caps_free(item);
+  return true;
+}
+
 void save_pocsag_pages_to_sd() {
   if (!pocsag_messages) {
     strlcpy(pocsag_save_status_text, "No pages to save", sizeof(pocsag_save_status_text));
@@ -3256,7 +3375,7 @@ void save_pocsag_pages_to_sd() {
       const int n = snprintf(
           line, kLineCap, "%u,%lu,%lu,%s,%u,%u,%lu,%u,%s,%s,%u,%u,%u,%u,%s\n",
           static_cast<unsigned>(i), static_cast<unsigned long>(m.timestamp_ms),
-          static_cast<unsigned long>(pocsag_config_frequency_hz), proto,
+          static_cast<unsigned long>(m.frequency_hz ? m.frequency_hz : pocsag_config_frequency_hz), proto,
           static_cast<unsigned>(m.baud), m.inverted ? 1u : 0u,
           static_cast<unsigned long>(m.capcode), static_cast<unsigned>(m.function),
           type, quality, static_cast<unsigned>(m.corrected_bits),
@@ -3327,12 +3446,8 @@ void publish_pocsag_snapshot(uint32_t now) {
   const size_t total_stored = std::min(pocsag_message_count, kPocsagMessageCount);
   const size_t copy_limit = refresh_history ? total_stored
                                             : std::min(total_stored, orcsdr::pocsag::kRecentMessageCapacity * 2u);
-  for (size_t i = 0; i < copy_limit && i < total_stored; ++i) {
-    const size_t slot_index =
-        (pocsag_message_write + kPocsagMessageCount - 1 - i) % kPocsagMessageCount;
-    const PocsagStoredMessage& stored = pocsag_messages[slot_index];
-    if (!stored.used) continue;
-    orcsdr::pocsag::DisplayMessage dm{};
+  auto fill_display_message = [](const PocsagStoredMessage& stored,
+                                 orcsdr::pocsag::DisplayMessage& dm) {
     dm.timestamp_ms = stored.timestamp_ms;
     dm.frequency_hz = stored.frequency_hz;
     dm.capcode = stored.capcode;
@@ -3358,12 +3473,20 @@ void publish_pocsag_snapshot(uint32_t now) {
     dm.uncorrectable_words = stored.uncorrectable_words;
     memcpy(dm.text, stored.text, sizeof(dm.text));
     dm.text_length = stored.text_length;
+    memcpy(dm.raw_text, stored.raw_text, sizeof(dm.raw_text));
+    dm.raw_text_length = stored.raw_text_length;
+  };
+  for (size_t i = 0; i < copy_limit && i < total_stored; ++i) {
+    const size_t slot_index =
+        (pocsag_message_write + kPocsagMessageCount - 1 - i) % kPocsagMessageCount;
+    const PocsagStoredMessage& stored = pocsag_messages[slot_index];
+    if (!stored.used) continue;
     const bool muted = pocsag_identity_table->is_muted(stored.frequency_hz, stored.capcode);
     if (!muted && snapshot.message_count < orcsdr::pocsag::kRecentMessageCapacity) {
-      snapshot.messages[snapshot.message_count++] = dm;
+      fill_display_message(stored, snapshot.messages[snapshot.message_count++]);
     }
     if (refresh_history && history_count < kPocsagMessageCount) {
-      pocsag_page_history_buf[history_count++] = dm;
+      fill_display_message(stored, pocsag_page_history_buf[history_count++]);
     }
   }
   const size_t identity_count =
@@ -21130,6 +21253,16 @@ static constexpr orcsdr::serial_pocsag::Hooks kSerialPocsagHooks{
     print_pocsag_appstats,
     [](uint8_t f) { orcsdr::pocsag::set_page_filter(f); },
     [](size_t idx) -> bool { return orcsdr::pocsag::select_page(idx); },
+    [](uint8_t v) { orcsdr::pocsag::set_inspect_view(static_cast<orcsdr::pocsag::InspectView>(v)); },
+    [](const char* profile, const char** out_canonical) -> bool {
+      orcsdr::pager_app::InspectProfile p{};
+      if (!orcsdr::pager_app::parse_inspect_profile(profile, &p)) return false;
+      orcsdr::pocsag::set_inspect_profile(p);
+      if (out_canonical) *out_canonical = orcsdr::pager_app::inspect_profile_name(p);
+      return true;
+    },
+    []() { orcsdr::pocsag::reset_inspector(); },
+    [](size_t idx, const char* profile) -> bool { return print_pocsag_page_inspect(idx, profile); },
 };
 
 // The RTL_ACARS STATUS/SELFTEST/ARCHIVETEST, RTL_AIS STATUS/BENCH/TEST and RTL_DROPLOG commands live in

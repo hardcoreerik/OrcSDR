@@ -38,6 +38,40 @@ size_t escape_text(const char* text, size_t length, char* out, size_t capacity) 
   return n;
 }
 
+size_t escape_utf8_text(const char* text, size_t length, char* out, size_t capacity) {
+  if (capacity == 0) return 0;
+  size_t n = 0;
+  for (size_t i = 0; i < length;) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    if (c >= 0x80u) {
+      size_t seq = 0;
+      if ((c & 0xE0u) == 0xC0u && i + 1u < length &&
+          (static_cast<unsigned char>(text[i + 1u]) & 0xC0u) == 0x80u) seq = 2;
+      else if ((c & 0xF0u) == 0xE0u && i + 2u < length &&
+               (static_cast<unsigned char>(text[i + 1u]) & 0xC0u) == 0x80u &&
+               (static_cast<unsigned char>(text[i + 2u]) & 0xC0u) == 0x80u) seq = 3;
+      else if ((c & 0xF8u) == 0xF0u && i + 3u < length &&
+               (static_cast<unsigned char>(text[i + 1u]) & 0xC0u) == 0x80u &&
+               (static_cast<unsigned char>(text[i + 2u]) & 0xC0u) == 0x80u &&
+               (static_cast<unsigned char>(text[i + 3u]) & 0xC0u) == 0x80u) seq = 4;
+      if (seq > 0) {
+        if (n + seq >= capacity) break;
+        memcpy(out + n, text + i, seq);
+        n += seq;
+        i += seq;
+        continue;
+      }
+    }
+    const bool plain = c >= 32 && c < 127 && c != '"' && c != '\\' && c != '<';
+    if (n + (plain ? 1u : 4u) >= capacity) break;
+    if (plain) out[n++] = static_cast<char>(c);
+    else n += static_cast<size_t>(snprintf(out + n, capacity - n, "<%02x>", c));
+    ++i;
+  }
+  out[n] = 0;
+  return n;
+}
+
 bool handle_command(const char* command, bool authenticated, const Hooks& hooks) {
   if (strcmp(command, "RTL_POCSAG STATUS") == 0) {
     hooks.print_status();
@@ -459,6 +493,60 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
       say(hooks, "RTL_POCSAG_PAGE_SELECT_OK index=%lu\n", idx);
     } else {
       hooks.write_line("RTL_POCSAG_PAGE_SELECT_INVALID out_of_range");
+    }
+    return true;
+  }
+  if (strncmp(command, "RTL_POCSAG_PAGE_VIEW ", 21) == 0 && authenticated) {
+    const char* arg = command + 21;
+    uint8_t view = 0;
+    const char* canonical = nullptr;
+    if (strcasecmp(arg, "TEXT") == 0) { view = 0; canonical = "TEXT"; }
+    else if (strcasecmp(arg, "HEX") == 0) { view = 1; canonical = "HEX"; }
+    else if (strcasecmp(arg, "BITS") == 0) { view = 2; canonical = "BITS"; }
+    else if (strcasecmp(arg, "HEADER") == 0 || strcasecmp(arg, "HDR") == 0) { view = 3; canonical = "HEADER"; }
+    else if (strcasecmp(arg, "APP") == 0) { view = 4; canonical = "APP"; }
+    else {
+      hooks.write_line("RTL_POCSAG_PAGE_VIEW_INVALID use TEXT|HEX|BITS|HEADER|APP");
+      return true;
+    }
+    if (hooks.set_page_view) hooks.set_page_view(view);
+    say(hooks, "RTL_POCSAG_PAGE_VIEW_OK view=%s\n", canonical);
+    return true;
+  }
+  if (strncmp(command, "RTL_POCSAG_PAGE_PROFILE ", 24) == 0 && authenticated) {
+    const char* arg = command + 24;
+    while (*arg == ' ') ++arg;
+    const char* canonical = nullptr;
+    if (arg[0] && hooks.set_page_profile && hooks.set_page_profile(arg, &canonical)) {
+      say(hooks, "RTL_POCSAG_PAGE_PROFILE_OK profile=%s\n", canonical ? canonical : arg);
+    } else {
+      hooks.write_line(
+          "RTL_POCSAG_PAGE_PROFILE_INVALID use "
+          "AUTO|RAW|ASCII-7|LATIN-1|WIN-1252|UTF-16LE|UTF-16BE|UCS-2LE|UCS-2BE|JIS0201|JIS0208|SHIFT-JIS|BASE64|ARMOR64");
+    }
+    return true;
+  }
+  if (strcmp(command, "RTL_POCSAG_PAGE_RESET") == 0 && authenticated) {
+    if (hooks.reset_page_inspector) hooks.reset_page_inspector();
+    hooks.write_line("RTL_POCSAG_PAGE_RESET_OK view=TEXT profile=AUTO");
+    return true;
+  }
+  if (strncmp(command, "RTL_POCSAG_PAGE_INSPECT ", 24) == 0 && authenticated) {
+    const char* arg = command + 24;
+    char* end = nullptr;
+    const unsigned long idx = strtoul(arg, &end, 10);
+    if (end == arg || (*end != '\0' && *end != ' ')) {
+      hooks.write_line("RTL_POCSAG_PAGE_INSPECT_INVALID usage: RTL_POCSAG_PAGE_INSPECT <INDEX> [PROFILE]");
+      return true;
+    }
+    const char* profile = nullptr;
+    if (*end == ' ') {
+      profile = end + 1;
+      while (*profile == ' ') ++profile;
+      if (!profile[0]) profile = nullptr;
+    }
+    if (!hooks.inspect_page || !hooks.inspect_page(static_cast<size_t>(idx), profile)) {
+      hooks.write_line("RTL_POCSAG_PAGE_INSPECT_INVALID out_of_range_or_profile");
     }
     return true;
   }

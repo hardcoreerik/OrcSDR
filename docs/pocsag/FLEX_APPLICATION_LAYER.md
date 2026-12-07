@@ -113,3 +113,11 @@ Verified in `tests/flex_decoder_tests.cpp` (Test 9a–9e) and `tests/pager_app_l
 - Byte-for-byte equality across all `256` byte values (`0x00..0xFF`).
 - Exact recovery across `1..32` byte lengths and `21`-byte word-boundary tails (`0x00`, `0xFF`, `0x0F`, `0xF0`, `0x01`, `0xFE`).
 - Odd-nibble `B=4` (`84` bits), `B=1` (`17` bits), `B=7` (`28` bits), multi-fragment `B=8` / `B=1` / OOO (`3->1->0`), corrupted `K` and `S` detection, and end-to-end `vtype=6` -> `KeyRing::decrypt_transport(TransportEncoding::hex)`.
+
+---
+
+## 6. Integrated Inspector, Raw Preservation & Explicit Profiles (`chatgpt/flex-application-protocols`)
+
+- **Raw payload preservation:** `PocsagStoredMessage` and `DisplayMessage` retain `raw_text` / `raw_text_length` in PSRAM independently of decrypted previews or active decoding profiles.
+- **M5GFX Message Inspector:** integrated `TEXT | HEX | BITS | HDR | APP` views and 14 user-selectable decoding profiles (`AUTO`, `RAW`, `ASCII-7`, `LATIN-1`, `WIN-1252`, `UTF-16LE`, `UTF-16BE`, `UCS-2LE`, `UCS-2BE`, `JIS0201`, `JIS0208`, `SHIFT-JIS`, `BASE64`, `ARMOR64`) plus `RST` inside the PAGES detail pane and expanded popup, with honest `U+XXXX` fallback for non-`DejaVu18` glyphs.
+- **Authenticated serial parity:** `RTL_POCSAG_PAGE_VIEW`, `RTL_POCSAG_PAGE_PROFILE`, `RTL_POCSAG_PAGE_RESET`, and `RTL_POCSAG_PAGE_INSPECT` (with full UTF-8 serial output). See [FLEX_APPLICATION_PROTOCOLS.md](FLEX_APPLICATION_PROTOCOLS.md) for audit fixes, dual-capture aggregate regressions, and ESP-IDF 5.5.4 build measurements.

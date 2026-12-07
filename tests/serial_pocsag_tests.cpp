@@ -98,6 +98,20 @@ Hooks make_hooks() {
     g_log.push_back("C:page_select " + std::to_string(idx));
     return idx < 5u;
   };
+  hooks.set_page_view = [](uint8_t v) { g_log.push_back("C:page_view " + std::to_string(v)); };
+  hooks.set_page_profile = [](const char* prof, const char** canon) -> bool {
+    g_log.push_back(std::string("C:page_prof ") + (prof ? prof : ""));
+    if (prof && std::string(prof) == "SHIFT-JIS") {
+      if (canon) *canon = "SHIFT-JIS";
+      return true;
+    }
+    return false;
+  };
+  hooks.reset_page_inspector = []() { g_log.push_back("C:page_reset"); };
+  hooks.inspect_page = [](size_t idx, const char* prof) -> bool {
+    g_log.push_back("C:page_inspect " + std::to_string(idx) + " " + (prof ? prof : "-"));
+    return idx == 0;
+  };
   return hooks;
 }
 
@@ -323,6 +337,38 @@ int main() {
   EXPECT({"C:ch_detail 931862500", "W:RTL_POCSAG_CHANNEL_DETAIL_OK freq_hz=931862500\n"});
   CHECK(handle_command("RTL_POCSAG_CHANNEL_DETAIL CLOSE", true, hooks));
   EXPECT({"C:ch_detail 0", "L:RTL_POCSAG_CHANNEL_DETAIL_OK freq_hz=0"});
+
+  for (const char* line : {"RTL_POCSAG_PAGE_VIEW HEX", "RTL_POCSAG_PAGE_PROFILE SHIFT-JIS",
+                           "RTL_POCSAG_PAGE_RESET", "RTL_POCSAG_PAGE_INSPECT 0"}) {
+    CHECK(!handle_command(line, false, hooks));
+    CHECK(g_log.empty());
+  }
+  CHECK(handle_command("RTL_POCSAG_PAGE_VIEW HDR", true, hooks));
+  EXPECT({"C:page_view 3", "W:RTL_POCSAG_PAGE_VIEW_OK view=HEADER\n"});
+  CHECK(handle_command("RTL_POCSAG_PAGE_VIEW NOPE", true, hooks));
+  EXPECT({"L:RTL_POCSAG_PAGE_VIEW_INVALID use TEXT|HEX|BITS|HEADER|APP"});
+
+  CHECK(handle_command("RTL_POCSAG_PAGE_PROFILE SHIFT-JIS", true, hooks));
+  EXPECT({"C:page_prof SHIFT-JIS", "W:RTL_POCSAG_PAGE_PROFILE_OK profile=SHIFT-JIS\n"});
+  CHECK(handle_command("RTL_POCSAG_PAGE_PROFILE BAD", true, hooks));
+  EXPECT({"C:page_prof BAD",
+          "L:RTL_POCSAG_PAGE_PROFILE_INVALID use "
+          "AUTO|RAW|ASCII-7|LATIN-1|WIN-1252|UTF-16LE|UTF-16BE|UCS-2LE|UCS-2BE|JIS0201|JIS0208|SHIFT-JIS|BASE64|ARMOR64"});
+
+  CHECK(handle_command("RTL_POCSAG_PAGE_RESET", true, hooks));
+  EXPECT({"C:page_reset", "L:RTL_POCSAG_PAGE_RESET_OK view=TEXT profile=AUTO"});
+
+  CHECK(handle_command("RTL_POCSAG_PAGE_INSPECT 0 SHIFT-JIS", true, hooks));
+  EXPECT({"C:page_inspect 0 SHIFT-JIS"});
+  CHECK(handle_command("RTL_POCSAG_PAGE_INSPECT 99", true, hooks));
+  EXPECT({"C:page_inspect 99 -", "L:RTL_POCSAG_PAGE_INSPECT_INVALID out_of_range_or_profile"});
+
+  {
+    const char utf8_in[] = "A\xE3\x81\x82\"B\x01";
+    char esc[64]{};
+    escape_utf8_text(utf8_in, sizeof(utf8_in) - 1, esc, sizeof(esc));
+    CHECK(std::string(esc) == "A\xE3\x81\x82<22>B<01>");
+  }
 
   if (failures == 0) {
     std::printf("PASS: RTL_POCSAG STATUS, SCAN, SCAN_STOP, SET_BAUD, SET_POLARITY and TUNE replies, silent "

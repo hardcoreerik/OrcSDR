@@ -55,6 +55,10 @@ struct DisplayMessage {
   uint16_t uncorrectable_words = 0;
   char text[kMaxMessageChars] = {};
   uint16_t text_length = 0;
+  char raw_text[kMaxMessageChars] = {};
+  uint16_t raw_text_length = 0;
+  const char* original_text() const { return raw_text_length > 0 ? raw_text : text; }
+  uint16_t original_length() const { return raw_text_length > 0 ? raw_text_length : text_length; }
 };
 
 // Matches the IDS view's visible row count. Read-only for now -- alias/
@@ -159,6 +163,7 @@ struct ChannelRow {
 };
 
 enum class View : uint8_t { live, pages, channels, capcodes, signal, count };
+enum class InspectView : uint8_t { text = 0, hex, bits, header, app, count };
 
 enum class Action : uint8_t {
   none,
@@ -218,6 +223,11 @@ void set_channel_detail_popup(uint32_t freq_hz);
 uint32_t channel_detail_popup_hz();
 void set_page_filter(uint8_t filter);
 bool select_page(size_t index);
+void set_inspect_view(InspectView v);
+InspectView inspect_view();
+void set_inspect_profile(pager_app::InspectProfile p);
+pager_app::InspectProfile inspect_profile();
+void reset_inspector();
 bool info_open();
 uint8_t popup_mode();
 bool active();

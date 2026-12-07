@@ -157,6 +157,52 @@ AppResult classify_and_decode(VectorType vec,
                                 uint8_t* out_bytes = nullptr, size_t out_cap = 0,
                                 uint16_t payload_bit_len = 0);
 
+enum class InspectProfile : uint8_t {
+  auto_detect = 0,
+  raw,
+  ascii7,
+  latin1,
+  windows1252,
+  utf16le,
+  utf16be,
+  ucs2le,
+  ucs2be,
+  jis_x0201,
+  jis_x0208,
+  shift_jis_ascii,
+  base64_std,
+  armor64_lsb,
+  count
+};
+
+struct ProfileDecodeResult {
+  DecodeError error = DecodeError::ok;
+  size_t decoded_bytes = 0;
+  size_t text_len = 0;
+  bool binary_output = false;
+  bool non_byte_aligned = false;
+};
+
+const char* inspect_profile_name(InspectProfile profile);
+bool parse_inspect_profile(const char* name, InspectProfile* out);
+
+// Applies an explicit user-selected decoding profile without mutating raw_text.
+// Caller supplies bounded out_text and scratch_bytes buffers (no dynamic alloc).
+ProfileDecodeResult apply_inspect_profile(InspectProfile profile,
+                                          VectorType vec,
+                                          TransportEncoding detected_transport,
+                                          const char* raw_text, size_t raw_len,
+                                          uint16_t payload_bit_len,
+                                          char* out_text, size_t out_text_cap,
+                                          uint8_t* scratch_bytes, size_t scratch_cap);
+
+// Formats length-delimited UTF-8 for firmware fonts covering ASCII 0x20..0x7E:
+// control bytes (including embedded NUL) become <XX>, and codepoints > 0x7E
+// become U+XXXX (setting *out_unrenderable = true) rather than disappearing.
+size_t format_lcd_utf8(const char* utf8, size_t utf8_len,
+                       char* out, size_t out_cap,
+                       bool* out_unrenderable = nullptr);
+
 const char* vector_type_name(VectorType vec);
 const char* transport_name(TransportEncoding enc);
 const char* payload_format_name(PayloadFormat fmt);

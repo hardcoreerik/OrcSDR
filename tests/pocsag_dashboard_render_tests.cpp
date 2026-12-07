@@ -733,6 +733,74 @@ int main() {
     leave();
   }
 
+  // PAGES Inspector: raw-payload preservation across decryption, zero-flicker view/profile switching,
+  // and expanded popup controls.
+  {
+    Settings settings{};
+    settings.frequency_hz = 931862500;
+    enter(settings);
+
+    Snapshot s = make(70);
+    s.message_count = 1;
+    DisplayMessage& m = s.messages[0];
+    m.is_flex = true;
+    m.baud = 3200;
+    m.type = MessageType::raw;
+    m.vector_type = orcsdr::pager_app::VectorType::flex_binary;
+    m.decrypted = true;
+    m.payload_bit_len = 56;
+    std::snprintf(m.text, sizeof(m.text), "DECRYPTED PREVIEW");
+    m.text_length = static_cast<uint16_t>(std::strlen(m.text));
+    std::snprintf(m.raw_text, sizeof(m.raw_text), "82A093FA967B5C");
+    m.raw_text_length = static_cast<uint16_t>(std::strlen(m.raw_text));
+    m.flex_binary_header.first = 0x018000u;
+    m.flex_binary_header.second = 0x0AA080u;
+    m.flex_binary_header.last = 0x018000u;
+    m.flex_binary_header.fragment_checksum = orcsdr::flex::Integrity::passed;
+    m.flex_binary_header.message_signature = orcsdr::flex::Integrity::passed;
+    set_live_snapshot(s);
+
+    // Switch to PAGES tab (tab index 1)
+    CHECK(handle_touch((1 * 1280) / 5 + 100, 683) == Action::none);
+    CHECK(view() == static_cast<uint8_t>(View::pages));
+    CHECK(content_shows("DECRYPTED PREVIEW"));
+
+    // Switch inspector profile to SHIFT-JIS via public API: must use preserved raw_text, zero direct draws
+    host::reset();
+    set_inspect_profile(orcsdr::pager_app::InspectProfile::shift_jis_ascii);
+    CHECK(host::direct.empty() && host::full_clears == 0);
+    CHECK(content_shows("U+3042"));
+
+    // Switch inspector view to HEX and HDR via detail tab bar (y=350)
+    host::reset();
+    CHECK(handle_touch(790 + 92 + 10, 350) == Action::none);  // HEX tab
+    CHECK(host::direct.empty() && host::full_clears == 0);
+    CHECK(content_shows("82 A0 93 FA"));
+
+    host::reset();
+    CHECK(handle_touch(790 + 3 * 92 + 10, 350) == Action::none);  // HDR tab
+    CHECK(host::direct.empty() && host::full_clears == 0);
+    CHECK(content_shows("W1:018000"));
+
+    // Reset inspector and open expanded popup by tapping detail header (x=900, y=200)
+    reset_inspector();
+    host::reset();
+    CHECK(handle_touch(900, 200) == Action::none);
+    CHECK(content_shows("FULL MESSAGE DETAILS"));
+    CHECK(popup_mode() == 1);
+
+    // Tapping HEX tab inside popup (x=20+20+116+10, y=236+122) stays open
+    CHECK(handle_touch(20 + 20 + 116 + 10, 236 + 122) == Action::none);
+    CHECK(popup_mode() == 1);
+    CHECK(content_shows("82 A0 93 FA"));
+
+    // Tapping CLOSE button (x=840, y=250) closes popup
+    CHECK(handle_touch(840, 250) == Action::none);
+    CHECK(popup_mode() == 0);
+
+    leave();
+  }
+
   std::puts("pocsag dashboard render and Home VFO save tests passed");
   return 0;
 }
