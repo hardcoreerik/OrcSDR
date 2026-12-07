@@ -15,7 +15,7 @@ published a fix that waits for transfers to finish instead. The current task is 
 |---|---|
 | Worktree / branch | `F:\AI\OrcSDR-Temp\dv-driver-p0-baseline`, `antigravity/dv-driver-p0-baseline` |
 | Firmware on the COM17 Tab5 | driver `6208f01ec020507ede93fe5e68ba8bd24f11d6d0` (`fix/p0-retune-recovery-handoff`, full-UI OrcSDR `0C729E5A`) |
-| Pin | `idf_component.yml` and `dependencies.lock` are pinned to `6208f01ec020507ede93fe5e68ba8bd24f11d6d0`, matching the unit |
+| Pin | `idf_component.yml` and `dependencies.lock` are pinned to `6208f01ec020507ede93fe5e68ba8bd24f11d6d0`, matching the unit when written; the source pin has since moved to `v0.99` (see `CHANGELOG.md`), not yet flashed |
 | Status | `e2a8504` (`4x16384` 10k), `7760112` (`4x16384` 10k + geometry screens), and `6208f01` P0 full-UI receive + conducted PlutoSDR DMR/mix/terra tests all **PASS** |
 | Pluto | disconnected from COM17; COM17 Tab5 is now connected to the 144/440 MHz antenna (do NOT transmit on Pluto without re-confirming a cabled conducted path) |
 

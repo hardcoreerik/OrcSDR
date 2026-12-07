@@ -5,7 +5,8 @@ set(ORCSDR_EMBED_FILES
     "orcsdr_splash_1280x720.jpg"
     "sstv_testpattern_320x240.rgb"
     "../ui/web_console.html"
-    "../ui/web_audio.js")
+    "../ui/web_audio.js"
+    "orcsdr_us_fcc.ordb.z")
 set(ORCSDR_LDFRAGMENTS)
 if(C6_FIRMWARE_BIN)
     get_filename_component(C6_FIRMWARE_BIN "${C6_FIRMWARE_BIN}" ABSOLUTE)
@@ -299,10 +300,15 @@ idf_component_register(
         "../ui/vdl2_rs.cpp"
         "../ui/pocsag_dashboard.cpp"
         "../ui/pocsag_decoder_core.cpp"
+        "../ui/flex_decoder_core.cpp"
         "../ui/pocsag_scan_list.cpp"
         "../ui/pocsag_store.cpp"
         "../ui/radio_session.cpp"
         "../ui/radio_ui_service.cpp"
+        "../core/rf_database.cpp"
+        "../core/pocsag_verifier.cpp"
+        "../core/pager_app_layer.cpp"
+        "../core/rf_autopop.cpp"
         "../ui/rf_analysis.cpp"
         "../ui/rf_lab.cpp"
         "../ui/rf_visualizer.cpp"
@@ -352,7 +358,7 @@ idf_component_register(
         "../ui/dead_air_mic.cpp"
         "../ui/rf24_dashboard.cpp"
         "../ui/wifi_service.cpp"
-    INCLUDE_DIRS "." "../ui" "../dsp" "${CMAKE_CURRENT_BINARY_DIR}"
+    INCLUDE_DIRS "." "../ui" "../dsp" "../core" "${CMAKE_CURRENT_BINARY_DIR}"
         "../../../components/orcsdr_dmr/include" "../../../components/orcsdr_dmr/d1_protocol/include"
         "../../../components/orcsdr_dmr/d1_frontend/include" "../../../components/orcsdr_dmr/d1_integration/include"
         "../../../components/orcsdr_nxdn/include"
@@ -438,3 +444,26 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     ORCSDR_DSP_LAB=$<BOOL:${ORCSDR_DSP_LAB}>)
 target_compile_options(${COMPONENT_LIB} PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:-include;orcsdr_m5_time.hpp>")
+
+# C++ unwind tables cost about 245 KB of the app partition, and only the map code catches exceptions (bad_alloc).
+# Keep them for the map_* files and everything those call into; drop them everywhere else, where nothing could catch
+# anyway. A new file that uses try/catch fails to build until it is added here. The list comes from following the
+# symbol references of the map_* objects; extend it when map code starts calling into another file.
+set(ORCSDR_KEEP_EXCEPTIONS
+    adsb_dashboard airband_catalog airband_catalog_storage airband_dashboard airband_runtime airband_scanner
+    am_dashboard cb_dashboard cb_scanner clock_settings clock_sync_status dashboard_audio_control
+    dashboard_registry filter_standards fm_dashboard focus_nav freq_keypad ft8_conditions ft8_dashboard
+    ft8_hunter ft8_info_text ft8_map_source ft8_model ft8_tuning home_dashboard keyboard_input
+    lora_channel_control lora_dashboard memory_reclaim navigation_service nvs_store orcsdr_restart
+    orcsdr_storage p25_config p25_decoder_core pager_app_layer pocsag_dashboard receiver_location
+    receiver_tuning_controls rf24_dashboard rf_database rtl_tcp_header_tag screen_blit screen_controller
+    settings_app setup_ui sstv_archive sstv_audio_scope sstv_auto_detect sstv_dashboard sstv_modes
+    sstv_receiver sstv_status sstv_tune text_editor time_service waterfall_style wifi_service)
+get_target_property(_orcsdr_sources ${COMPONENT_LIB} SOURCES)
+foreach(_source IN LISTS _orcsdr_sources)
+    get_filename_component(_stem "${_source}" NAME_WE)
+    if(_source MATCHES "[.]cpp$" AND NOT _stem MATCHES "^map_" AND NOT _stem IN_LIST ORCSDR_KEEP_EXCEPTIONS)
+        set_property(SOURCE "${_source}" APPEND PROPERTY COMPILE_OPTIONS
+            -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables)
+    endif()
+endforeach()

@@ -32,6 +32,8 @@ jobs:
         run: bash tools/test-radio-scan.sh
       - name: P25 core tests
         run: bash tools/test-p25-core.sh
+      - name: RF database & autopop tests
+        run: bash tools/test-rf-database.sh
 
   build:
     needs: tests

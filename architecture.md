@@ -19,8 +19,8 @@ ESP32-P4. The onboard ESP32-C6 runs matching ESP-Hosted 3.0.6 firmware and uses
 historical and unsupported.
 
 The portable receiver boundary is the external `esp-rtl-sdr` component,
-driver branch `fix/p0-retune-recovery-handoff` (qualified P0 retune/drain recovery and low-latency acquisition on top of `v0.9.6` and `claude/live-rate-change`), pinned immutably at
-`6208f01ec020507ede93fe5e68ba8bd24f11d6d0` (v0.9.6 itself is `dabdda1aff6aa196f3c1523d791adf80d2c24ccc`) by
+release `v0.99` (component 0.99.0), pinned immutably at
+`f24844cf579fab1b74137edc80901f1c502cc478` by
 `apps/orcsdr-tab5/main/idf_component.yml` and
 `apps/orcsdr-tab5/dependencies.lock`. OrcSDR uses callback delivery and owns
 DSP, UI, storage, and product behavior above that driver. The old local USB
@@ -36,7 +36,7 @@ Wi-Fi pause/resume orchestration; catalog operations; serial and authenticated
 device commands; SD/IQ/audio transfers; LAN console command dispatch;
 documentation capture; screen transitions; and top-level touch routing.
 
-main.cpp measurement (Git-normalized): 1,025,206 bytes (~1001.2 KiB), 21,180 lines.
+main.cpp measurement (Git-normalized): 1,156,635 bytes (~1129.5 KiB), 23,635 lines.
 
 The measurement uses LF-normalized repository bytes so it is stable across
 Windows and Linux checkouts. The intended modular endpoint—roughly 500 lines of

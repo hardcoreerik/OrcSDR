@@ -10,10 +10,9 @@ dependencies:
   espressif/mdns:
     version: "1.13.1"
   esp_rtl_sdr:
-    # Branch fix/p0-retune-recovery-handoff (6208f01): qualified P0 retune/drain recovery
-    # and 5 ms DELIVERY_READ poll fix. See docs/DV_DRIVER_ACQUISITION_INTEGRATION.md.
+    # Release v0.99 (component 0.99.0). Experimental P1 executor stays off.
     git: https://github.com/hardcoreerik/esp-rtl-sdr.git
-    version: 6208f01ec020507ede93fe5e68ba8bd24f11d6d0
+    version: f24844cf579fab1b74137edc80901f1c502cc478
   orcmaps:
     git: https://github.com/hardcoreerik/OrcMaps.git
     # Development candidate: offscreen feature rejection; native timing pending.

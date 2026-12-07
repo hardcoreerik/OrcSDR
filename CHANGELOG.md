@@ -4,6 +4,23 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Pager and digital voice on one build, driver v0.99
+
+- The RF database, POCSAG verifier and FLEX application-protocol work are merged with the current digital voice work.
+- Wideband burst watch keeps every channel: the DC guard is rechecked after a block is split, and there is a block slot per channel.
+- A FLEX binary fragment first received with a bad checksum is no longer appended twice.
+- Page auto-log: a retry after a failed write never overwrites a replaced file; a setting that cannot be saved is reported.
+- Serial inspector commands no longer draw over another screen; long `PAGE_INSPECT` replies are no longer cut off.
+- A failed receiver stop is retried, so a transient USB error cannot leave driver v0.99 stuck.
+- Firmware size: C++ unwind tables are dropped from files the map code cannot reach.
+- The release size rule now asks for 128 KiB free in the app partition (was 256 KiB).
+
+### esp-rtl-sdr v0.99
+- Moved the Tab5 driver pin from `6208f01ec020507ede93fe5e68ba8bd24f11d6d0` to release [`v0.99`](https://github.com/hardcoreerik/esp-rtl-sdr/releases/tag/v0.99) `f24844cf579fab1b74137edc80901f1c502cc478` (17 commits ahead, none behind). No OrcSDR source change.
+- Driver changes that reach OrcSDR: bulk IQ restarts only after the control transfer has retired (or the stream faults); a stop that times out no longer leaves a paused stream; a failed bias-tee write keeps the OFF obligation and reset, device replacement and uninstall now require a confirmed OFF; better retry of temporary USB discovery conflicts.
+- Not used by the Tab5 app: the legacy pull-read fencing across live rate changes (OrcSDR uses callback delivery) and the experimental P1 retune executor (`CONFIG_ESP_RTL_SDR_P1`, off by default).
+- Build-verified with ESP-IDF 5.5.4 only; not yet flashed or hardware-verified. The Tab5 results below belong to `6208f01`.
+
 ### Digital voice persistent Last Heard (confirmed voice only)
 - `LAST HEARD` now records only confirmed decoded voice (`s.voice.speech_frames` advancing) instead of control-channel or data-only bursts, upgrading an initial `ID UNKNOWN` voice row in place if late-entry identity arrives on the same visit.
 - Capacity raised from 8 to 32 entries (`kHistory = 32`) and persisted to `/orcsdr/dv_last_heard.tsv` via the shared non-blocking SD writer (`apps/orcsdr-tab5/ui/dv_last_heard.hpp`, PSRAM buffer), reloaded automatically when Digital Voice opens. The selected-event card now also displays the channel frequency in MHz. Host-tested with ASan/UBSan (`dv_last_heard_tests`); Tab5 hardware verification pending.
@@ -62,6 +79,11 @@ This is the **project-level release and current-source index**. It links the aut
 - Added (off by default, serial `RTL_DV REUSE JUDGE`): the sweep judges every channel of the window from one spectrum per block and passes the quiet ones without visiting them. Host tested only (80 empty channels: 6 retunes, 74 passed); not yet run on a device.
 - Development probe `RTL_DV SETTLE ON|OFF|STATUS|DUMP` (off after every boot): records the tone, purity and power of the IQ that arrives in the first 1.2 s after each Digital Voice retune, to measure how long the fixed 600 ms discard really needs to be. It changes nothing the scanner does. Measured on the COM17 Tab5 over a cable (27 retunes): samples are on the new centre from the first block that arrives, 241 to 315 ms after the request, so about 340 ms of clean IQ per visit is discarded. It also confirmed that a running retune rounds the centre to 5 kHz, leaving half of the 12.5 kHz channels about 2.5 kHz off (not fixed).
 - Ten-station test scene (`tools/dv_pluto/scene.py`, `verify_scene.sh`): two stations each of DMR, NXDN (48 and 96), P25, System Fusion and D-STAR with made-up identities on 25 kHz channels, 444.8875-445.1125 MHz, all inside one 7 s buffer. `nxdn_gen.py` takes `--src`, `--dst` and `--ran` (defaults unchanged). Checked without RF on synthetic noise at 25 dB; not yet transmitted. Cabled into the COM17 Tab5, one run each: the AUTO range sweep and the YSF/D-STAR override each held on one station and stayed, so the repeating scene does not score a sweep. A DSDcc cross-check on the PC (no RF) read one DMR identity, both System Fusion callsign pairs and the NXDN96 identity; not NXDN48, D-STAR text or P25.
+### Pager review fixes (FLEX, auto-log, burst watch)
+- FLEX: a complete replacement that fails its checksum or signature no longer closes an open fragment assembly, and a retransmission that fails K no longer replaces or duplicates the clean copy.
+- Auto-log: the saved on/off and batch settings now load after reboot; one flush owner writes at most about 4 KiB per pass from the main loop, on every screen; rows leave the queue only after write, sync and close succeed, and a failed append is retried at the same offset; rows for a day whose file reached 8 MiB are dropped and counted.
+- Pages are stamped with the frequency the receiver was tuned to, including after `RTL_FREQ` in SINGLE mode.
+- Burst watch: an unchanged `RTL_POCSAG_BURST_RATE` keeps the current hold; blocks stay inside the detector's usable FFT bins; a channel moved off DC by the 12.5 kHz shift is now watched (the guard was 15 kHz, so it never was).
 
 ### Digital voice review fixes
 - A System Fusion or D-STAR stream reset no longer moves the voice queue's read position under a copy in progress; a System Fusion message the voice service still holds is dropped.

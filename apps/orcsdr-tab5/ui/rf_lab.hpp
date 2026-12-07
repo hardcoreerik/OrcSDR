@@ -39,6 +39,7 @@ struct Runtime {
   char driver_version[20]{};
   char device[48]{};
   char health[28]{};
+  char db_match[64]{};
 };
 
 enum class ActionKind : uint8_t {

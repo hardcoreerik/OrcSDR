@@ -1,3 +1,4 @@
+#include <string>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -55,9 +56,28 @@ void test_field_truncation_is_bounded_and_terminated() {
   CHECK(identity->alias[kAliasLen - 1] == '\0');
 }
 
+void test_retry_append_offset() {
+  // '|' stands in for a line break; the comparison is byte for byte either way.
+  const std::string head = "h|", rows = "row-one|row-two|";
+  const auto at = [&](const std::string& file, size_t failed_at) {
+    return orcsdr::pocsag_store::retry_append_offset(
+        file.size(), failed_at, head.data(), head.size(), rows.data(), rows.size(),
+        [&](size_t from, uint8_t* into, size_t n) { std::memcpy(into, file.data() + from, n); return true; });
+  };
+  CHECK(at("old|row-on", 4) == 4);   // our own partial write: overwrite it
+  CHECK(at("h|row", 0) == 0);        // partial first write, header included
+  const std::string replaced = "old|someone else's rows|";
+  CHECK(at(replaced, 4) == replaced.size());  // replaced file: append, never overwrite
+  CHECK(at("old|", 4) == 4);         // nothing was written
+  CHECK(at("ol", 4) == 2);           // shorter replacement
+  const std::string longer = "old|" + rows + "more|";
+  CHECK(at(longer, 4) == longer.size());
+}
+
 }  // namespace
 
 int main() {
+  test_retry_append_offset();
   test_self_check();
   test_reset_clears_table();
   test_mute_independent_of_watch();

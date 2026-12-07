@@ -129,7 +129,9 @@ bool start_stream() {
 
 void stop_stream() {
   g_stream_to_ring.store(false, std::memory_order_release);  // callback stops writing first
-  if (stream_running) (void)esp_rtl_sdr_stop(g_hooks.handle(), kStopTimeoutMs);
+  // A failed stop is retried once: driver v0.99 stays in FAULT until one succeeds.
+  if (stream_running && esp_rtl_sdr_stop(g_hooks.handle(), kStopTimeoutMs) != ESP_OK)
+    (void)esp_rtl_sdr_stop(g_hooks.handle(), kStopTimeoutMs);
   stream_running = false;
 }
 
