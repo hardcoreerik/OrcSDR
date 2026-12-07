@@ -85,9 +85,9 @@ Host structure sizes:
 - Hardened HEAD: `sizeof(FlexDecoder) = 22,816` B, `sizeof(Message) = 752` B, `sizeof(AppResult) = 14` B.
 
 ESP-IDF 5.5.4 Tab5 firmware build (`apps/orcsdr-tab5/tools/build-tab5-idf.ps1`):
-- `orcsdr_tab5.bin`: `0x62e640` bytes (`6,481,472` B) in `0x640000` (`6,553,600` B) partition, `0x119c0` bytes (`72,128` B, 1%) free.
+- `orcsdr_tab5.bin`: `0x62e840` bytes (`6,481,984` B) in `0x640000` (`6,553,600` B) partition, `0x117c0` bytes (`71,616` B, 1%) free (with in-place placement-new eliminating stack `Snapshot{}`/`FragSlot{}` temporaries; `publish_pocsag_snapshot` stack frame `112` B).
 - `idf_size.py`: `DIRAM` `375,354` / `445,392` B (`84.27%`, `70,038` B free); `External RAM` `7,287,404` / `134,217,696` B (`5.43%`).
 - Linker map (`orcsdr_tab5.map`): `kJis0208` confirmed in flash `.rodata` (`pager_app_layer.cpp.obj`: `rodata=19,007 B`, `.data=0 B`, `.bss=0 B`, `text=8,076 B`); `pocsag_dashboard.cpp.obj` `bss=252 B, sbss=125 B, sdata=4 B` (inspector & message buffers in PSRAM).
 - `check_tab5_ft8_scratch.py` PASS (`0x486664d8`, 8192 B PSRAM); `check_miniz_symbols.py` PASS.
 
-Physical Tab5 hardware flash/acceptance (`COM39`) and conducted PlutoSDR RF acceptance for this branch remain gated on explicit owner flashing/TX authorization. Full normative ARIB STD-43 text cross-check remains open.
+Physical Tab5 hardware acceptance (`COM39`) and conducted PlutoSDR synthetic RF verification (`ip:fishball.local`, 30 dB pad, `915.000 MHz`, bias tee OFF) passed for plain ALN, Base64 ALN, Shift-JIS binary (`B=8`), odd-nibble binary (`B=4`), and `H=1`/`H=0` paired binary (`B=1`), with live 1280×720 PNG screenshots and `RTL_POCSAG_PAGE_INSPECT` serial parity recorded in [TAB5_FLEX_HARDWARE_VERIFICATION.md](TAB5_FLEX_HARDWARE_VERIFICATION.md). Full normative ARIB STD-43 text cross-check remains open.

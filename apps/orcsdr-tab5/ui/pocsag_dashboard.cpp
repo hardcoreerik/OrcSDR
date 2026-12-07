@@ -4107,7 +4107,7 @@ void load_demo_snapshot(uint32_t frequency_hz) {
     *g_before_demo = snap;
     g_live_before_demo = g_live;
   }
-  snap = Snapshot{};
+  new (&snap) Snapshot();
   struct Demo { uint32_t capcode; uint8_t function; MessageType type; uint16_t baud; const char* text; uint16_t corrected;
                 uint16_t bad; bool incomplete; bool inferred; uint32_t age_s; };
   static const Demo kDemo[] = {

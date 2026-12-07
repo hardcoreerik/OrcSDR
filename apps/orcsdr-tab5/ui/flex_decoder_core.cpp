@@ -815,7 +815,7 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
           }
           if (target->active) emit_frag_slot(*target, true, stats, callback, context);
         }
-        *target = FragSlot{};
+        new (target) FragSlot();
         target->active = true;
         target->is_hex = false;
         target->is_secure = is_secure;
@@ -1164,7 +1164,7 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
           if (target->active) emit_frag_slot(*target, true, stats, callback, context);
         }
         if (target->active) emit_frag_slot(*target, true, stats, callback, context);
-        *target = FragSlot{};
+        new (target) FragSlot();
         target->header = msg.flex_binary_header;
         target->first_frag_checksum = msg.flex_binary_header.fragment_checksum;
         target->active = true;

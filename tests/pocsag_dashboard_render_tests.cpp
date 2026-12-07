@@ -759,6 +759,8 @@ int main() {
     m.flex_binary_header.fragment_checksum = orcsdr::flex::Integrity::passed;
     m.flex_binary_header.message_signature = orcsdr::flex::Integrity::passed;
     set_live_snapshot(s);
+    set_page_history(&m, 1, 70);
+    set_page_filter(0);
 
     // Switch to PAGES tab (tab index 1)
     CHECK(handle_touch((1 * 1280) / 5 + 100, 683) == Action::none);

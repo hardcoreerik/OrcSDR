@@ -3436,7 +3436,7 @@ void publish_pocsag_snapshot(uint32_t now) {
     save_pocsag_saved_channels();
   }
 
-  *pocsag_snapshot_scratch = orcsdr::pocsag::Snapshot{};
+  new (pocsag_snapshot_scratch) orcsdr::pocsag::Snapshot();
   auto& snapshot = *pocsag_snapshot_scratch;
   size_t history_count = 0;
   const bool refresh_history = (pocsag_page_history_buf != nullptr) && (revision != last_history_revision);

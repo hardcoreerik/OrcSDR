@@ -48,9 +48,16 @@
 
 ---
 
-## 5. Pending Hardware Acceptance (`chatgpt/flex-application-protocols`)
+## 5. Executed Hardware & Conducted RF Acceptance (`chatgpt/flex-application-protocols`, 2026-12-06)
 
-Not yet flashed or RF-tested on `COM39` (awaiting owner flashing/TX authorization):
-- Flash `apps/orcsdr-tab5/build-native-hosted3/orcsdr_tab5.bin` (`0x62e640` bytes) to **`COM39`** (`COM17` untouched, bias tee OFF).
-- Verify PAGES Inspector (`TEXT | HEX | BITS | HDR | APP`), profile switching (`SHIFT-JIS`, `UTF-16LE`, `BASE64`, `RST`), raw-payload preservation across decryption, `H=1`/`H=0` header/data pairing, and `RTL_POCSAG_PAGE_INSPECT` serial parity (full UTF-8 on serial; `U+XXXX` fallback on `DejaVu18` LCD).
+- **Stack-Overflow Fix Verified:** Initial `COM39` boot hit `Stack protection fault` in `publish_pocsag_snapshot()` (`main.cpp`) because adding `raw_text[512]` grew `orcsdr::pocsag::Snapshot` to ~16 KB and `*pocsag_snapshot_scratch = Snapshot{}` constructed a temporary on `main`'s 16.8 KB stack. Replaced with in-place placement-new (`new (pocsag_snapshot_scratch) Snapshot()`, and similarly in `load_demo_snapshot()` and `FragSlot`); verified `publish_pocsag_snapshot` stack frame reduced to `112` bytes in `orcsdr_tab5.elf`.
+- **Firmware:** `apps/orcsdr-tab5/build-native-hosted3/orcsdr_tab5.bin` (`0x62e840` / `6,481,984` bytes, `0x117c0` / `71,616` bytes free in `0x640000`) flashed to **`COM39`** (`COM17` untouched).
+- **RF Path:** Pluto SDR (`ip:fishball.local`, FISH Ball Rev.A, `LO = 914.900 MHz`, `+100 kHz` offset = `915.000 MHz` ISM, `55.0 dB` Pluto TX atten + `30 dB` physical inline pad, bias tee **OFF**, no antenna).
+- **Executed Synthetic Cases on `COM39` (`RTL_POCSAG MESSAGES`, `RTL_POCSAG_PAGE_INSPECT`, `bad_words=0`):**
+  - **Case 1 (`720001`, `vtype=5` ALN plain):** `text=ORC FLEX PROTO OK` -> **PASS**
+  - **Case 2 (`720002`, `vtype=5` ALN Base64):** `text=Zm9vYmFy`; `RTL_POCSAG_PAGE_INSPECT <idx> BASE64` -> `err=OK bytes=6 binary=1 text="66 6F 6F 62 61 72"` -> **PASS**
+  - **Case 3 (`720003`, `vtype=6` BIN `B=8` Shift-JIS, 56b):** `raw="82A093FA967B5C"`, `K=pass S_chk=pass`; `RTL_POCSAG_PAGE_INSPECT <idx> SHIFT-JIS` -> `err=OK bytes=7 text="あ日本<5c>"` (UTF-8 on serial, `U+3042U+65E5U+672C\` on `DejaVu18` LCD) -> **PASS**
+  - **Case 4 (`720004`, `vtype=6` BIN `B=4` odd-nibble, 84b):** `raw="21436587A9CBED1F3254F"`, `K=pass S_chk=pass`; `RTL_POCSAG_PAGE_INSPECT <idx> LATIN-1` -> `err=BAD_PAD` -> **PASS**
+  - **Case 5a/5b (`720005`, `vtype=6` `H=1` + `H=0 B=1` `N=12`):** `RTL_POCSAG_FLEX_HEADER` `link=1` on both frames; `RTL_POCSAG_PAGE_INSPECT <idx>` -> `paired=1 K=pass S_chk=pass raw="5041495245445F44415441"` -> **PASS**
+- **Serial & Visual Verification:** `RTL_POCSAG_APPSTATS` (`plain=3 hex=4 malformed=0 dec_auth=0`), zero crashes/reboots across `RTL_UI OPEN POCSAG` and view/profile switches, and live 1280×720 PNGs (`tab5_png_screenshot.py` / `snap_png` on `COM39`) confirmed `flex_inspector_sjis.png`, `flex_inspector_popup.png`, and `flex_inspector_hdr.png`.
 
