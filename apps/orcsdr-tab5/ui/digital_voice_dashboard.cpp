@@ -215,12 +215,12 @@ void last_heard(Paint& p,const Snapshot& s,Density mode,uint8_t offset,uint8_t s
   const auto a=mode==Density::discovery_first?layout::kBasicHero:layout::kAdvancedMain;
   const auto b=mode==Density::discovery_first?layout::kBasicFacts:layout::kAdvancedFacts;
   p.card(a);p.card(b);
-  p.title("LAST HEARD / VALIDATED EVENTS",a.x+18,a.y+32,a);
+  p.title("LAST HEARD (CONFIRMED VOICE)",a.x+18,a.y+32,a);
   p.label("CLOCK   PROTOCOL   SOURCE   DESTINATION",a.x+18,a.y+68,a);
   if (!s.last_heard_available) {
     p.text("HISTORY NOT INTEGRATED",a.x+18,a.y+146,kAmber,2,a);
   } else if(s.history_count==0) {
-    p.text("NO RECORDED EVENTS",a.x+18,a.y+146,kMuted,2,a);
+    p.text("NO CONFIRMED VOICE HEARD",a.x+18,a.y+146,kMuted,2,a);
   } else {
     const size_t size=std::min<size_t>(s.history_count,kHistory);
     for(size_t row=0;row<6&&row+offset<size;++row) {
@@ -245,7 +245,15 @@ void last_heard(Paint& p,const Snapshot& s,Density mode,uint8_t offset,uint8_t s
     p.label("SELECT AN OBSERVED EVENT",b.x+18,b.y+103,b);
   } else {
     const Heard& h=s.history[selected];
-    p.text(protocol_name(h.protocol),b.x+18,b.y+105,kWhite,2,b);
+    if(h.frequency_hz) {
+      char hdr[48];
+      std::snprintf(hdr,sizeof(hdr),"%s  %lu.%04lu MHz",protocol_name(h.protocol),
+                    static_cast<unsigned long>(h.frequency_hz/1000000u),
+                    static_cast<unsigned long>((h.frequency_hz%1000000u)/100u));
+      p.text(hdr,b.x+18,b.y+105,kWhite,2,b);
+    } else {
+      p.text(protocol_name(h.protocol),b.x+18,b.y+105,kWhite,2,b);
+    }
     p.fact("ORIGIN",origin_name(h.origin),b.x+18,b.y+153,b,kAmber);
     char v[36];
     if(h.evidence==Evidence::identity_valid && h.has_source) {
@@ -794,12 +802,12 @@ const InfoText& info_text(View v) {
     "RECORD VOICE saves clear calls. AUDIO, FILTER, TUNE and OPTIONS open popups.",
     "Volume is the speaker icon at the top. The (i) at the top closes this card.",nullptr,nullptr}};
   static const InfoText kHeard={"LAST HEARD",{
-    "Events the receiver verified, newest first. Tap a row to see its details.",
-    "CC is the DMR colour code and TS the time slot. TG is a talkgroup number.",
-    "Two numbers like 4106011>6011885 are the radio that sent and the radio or group it called.",
-    "ID UNKNOWN means the burst passed its checks but did not carry a radio ID.",
-    "That is normal on a control channel, which carries signalling and not calls.",
-    "PREV and NEXT page through older events.",nullptr,nullptr,nullptr,nullptr}};
+    "Persistent list of confirmed voice calls heard on the radio, newest first.",
+    "Saved to the SD card (/orcsdr/dv_last_heard.tsv) so it survives reboots.",
+    "Control channels and data-only bursts are excluded; only decoded voice enters.",
+    "CC is the DMR colour code and TS the time slot. Two numbers like 4106011>6011885",
+    "are the sending radio and the talkgroup or radio it called.",
+    "Tap a row to see its frequency and details. PREV and NEXT page older calls.",nullptr,nullptr,nullptr,nullptr}};
   static const InfoText kSystems={"SYSTEMS",{
     "Every system the receiver has found and verified, newest first, with how often it was heard.",
     "TG and UNITS count the talkgroups and radios seen on it. The time is the last time it was heard.",

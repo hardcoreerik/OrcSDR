@@ -16,6 +16,7 @@
 #include "dv_auto_rotation.hpp"
 #include "dv_bandplan.hpp"
 #include "dv_discovery_bridge.hpp"
+#include "dv_last_heard.hpp"
 #include "dv_radio.hpp"
 #include "dv_rf_quiet.hpp"
 #include "dv_spectrum.hpp"
@@ -171,9 +172,14 @@ struct State {
   uint16_t speech_files = 0;
   bool have_identity = false;        // the current-activity fields hold an identity-validated call (kept over later control bursts)
   uint32_t last_identity_ms = 0, identity_freq = 0;
+  bool visit_voice_confirmed = false;  // confirmed decoded speech heard on this visit
+  bool heard_dirty = false, heard_saving = false;
+  uint32_t heard_last_save_ms = 0, heard_saves = 0, heard_save_failures = 0;
 };
 constexpr uint32_t kIdentityStickyMs = 15000;
 void service_persistence(State& st, bool final_flush);
+char* g_heard_buf = nullptr;
+void service_last_heard(State& st, bool final_flush);
 void service_candidates(State& st, bool final_flush);
 char* g_persist = nullptr;           // SD write buffer: allocated once in PSRAM and never freed (the writer may still read it)
 State* g_state = nullptr;
@@ -641,11 +647,29 @@ NxdnChannel nxdn_channel(uint8_t rfct) {
   }
 }
 
-bool same_activity(const Heard& h, const dv_radio::Event& e) {
-  return h.protocol == e.protocol && h.frequency_hz == e.frequency_hz && h.source_id == e.source_id &&
-         h.destination_id == e.destination_id && h.has_source == e.has_source && h.ran == e.ran &&
-         (e.protocol != Protocol::ysf || !h.label[0] || std::strcmp(h.label, e.ysf_source) == 0) &&
-         (e.protocol != Protocol::dstar || !h.label[0] || std::strcmp(h.label, e.dstar_my) == 0);
+void record_confirmed_voice(State& st, bool allow_upgrade) {
+  Snapshot& s = st.snapshot;
+  const uint32_t hz = s.has_frequency && s.frequency_hz ? s.frequency_hz : st.scanner.status().frequency_hz;
+  if (hz == 0 || s.protocol == Protocol::unknown) return;
+  Heard h{};
+  h.protocol = s.protocol;
+  h.evidence = s.evidence != Evidence::none ? s.evidence : Evidence::integrity_valid;
+  h.origin = st.replaying ? Origin::real_iq_replay : Origin::live;
+  h.frequency_hz = hz;
+  h.source_id = s.source_id; h.destination_id = s.destination_id;
+  h.has_source = s.has_source; h.has_destination = s.has_destination;
+  std::snprintf(h.label, sizeof(h.label), "%s",
+                s.protocol == Protocol::ysf ? s.ysf_source : s.protocol == Protocol::dstar ? s.dstar_my : s.destination_label);
+  h.ran = s.ran; h.ran_valid = s.ran_valid;
+  h.colour_code = s.colour_code; h.colour_code_valid = s.colour_code_valid;
+  h.timeslot = s.timeslot; h.timeslot_valid = s.timeslot_valid;
+  h.group_call = s.group_call;
+  const uint32_t clock_utc = g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0;
+  if (clock_utc) { h.has_time = true; format_utc(clock_utc, h.time_utc, sizeof(h.time_utc)); }
+  if (dv_last_heard::upsert(s.history, s.history_count, kHistory, h, allow_upgrade)) {
+    ++s.revision;
+    if (!st.replaying) st.heard_dirty = true;
+  }
 }
 
 uint8_t entry_mask(const State& st) {
@@ -1080,24 +1104,8 @@ void note_event(State& st, const dv_radio::Event& e) {
   }
   st.have_call = true;
   st.call_epoch = e.epoch;
-  // Last Heard: bounded, newest first, one row per distinct activity.
-  size_t idx = kHistory;
-  for (size_t i = 0; i < s.history_count; ++i)
-    if (same_activity(s.history[i], e)) { idx = i; break; }
-  if (idx == kHistory) {
-    idx = s.history_count < kHistory ? s.history_count++ : kHistory - 1;
-  }
-  for (size_t i = idx; i > 0; --i) s.history[i] = s.history[i - 1];
-  Heard& h = s.history[0];
-  h = {};
-  h.protocol = e.protocol; h.evidence = e.evidence; h.origin = e.replay ? Origin::real_iq_replay : Origin::live; h.frequency_hz = e.frequency_hz;
-  h.source_id = e.source_id; h.destination_id = e.destination_id;
-  h.has_source = e.has_source; h.has_destination = e.has_destination;
-  std::snprintf(h.label, sizeof(h.label), "%s", e.protocol == Protocol::ysf ? e.ysf_source : e.protocol == Protocol::dstar ? e.dstar_my : s.destination_label);
-  h.ran = e.ran; h.ran_valid = e.ran_valid;
-  h.colour_code = e.colour_code; h.colour_code_valid = e.colour_code_valid;
-  h.timeslot = e.slot; h.timeslot_valid = e.slot_valid; h.group_call = e.group_call;
-  if (clock_utc) { h.has_time = true; format_utc(clock_utc, h.time_utc, sizeof(h.time_utc)); }
+  // Last Heard tracks confirmed voice only: if speech was already confirmed on this visit, upgrade its identity in place.
+  if (st.visit_voice_confirmed) record_confirmed_voice(st, true);
   fill_systems(st);
   ++s.revision;
 }
@@ -1116,6 +1124,7 @@ void clear_call(State& st) {
   s.live_role_flags = 0; s.live_has_sys = false; s.live_sys_model = 0; s.live_net_id = 0; s.live_site_id = 0;
   st.have_call = false;
   st.have_identity = false;
+  st.visit_voice_confirmed = false;
   st.visit_sync_logged = st.visit_counted = false;
   st.plot.symbol_valid = false;
   st.plot.symbol_count = 0;
@@ -1355,6 +1364,8 @@ void refresh(State& st) {
       size_t k = 0;
       while (k < st.voice_n && st.voice_hz[k] != hz) ++k;
       if (k == st.voice_n && st.voice_n < 4) st.voice_hz[st.voice_n++] = hz;
+      st.visit_voice_confirmed = true;
+      record_confirmed_voice(st, true);
     }
     st.voice_last_speech = sp;
   }
@@ -1693,7 +1704,7 @@ void run_capture(State& st) {
     st.cap.write_done(r == 1);
     st.cap_saving = false;
   }
-  if (st.db_saving || st.rec_saving) return;                                // the writer is shared: never two jobs at once
+  if (st.db_saving || st.rec_saving || st.heard_saving) return;             // the writer is shared: never two jobs at once
   if (st.cap_phase == 2 && st.cap.state() == dv_capture::State::done) {
     char path[96];
     const size_t n = st.cap.sidecar(st.cap_json, sizeof(st.cap_json));
@@ -2121,6 +2132,16 @@ void open() {
   }
   g_state->db_saved_revision = g_state->db.revision();
   g_state->db_saved_structure = g_state->db.structure_revision();
+  if (g_hooks.file_load) {
+    if (!g_heard_buf) g_heard_buf = static_cast<char*>(heap_caps_malloc(dv_last_heard::kMaxSerializedBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (g_heard_buf) {
+      const size_t n = g_hooks.file_load(dv_last_heard::kStoragePath, g_heard_buf, dv_last_heard::kMaxSerializedBytes);
+      if (n && n <= dv_last_heard::kMaxSerializedBytes) {
+        g_state->snapshot.history_count = static_cast<uint8_t>(
+            dv_last_heard::deserialize(g_heard_buf, n, g_state->snapshot.history, kHistory));
+      }
+    }
+  }
   fill_systems(*g_state);
   g_state->surface.set_plot(&g_state->plot);
   g_state->surface.set_keypad(&g_keypad_ops);
@@ -2152,6 +2173,7 @@ void close() {
   service_persistence(*g_state, true);        // flush what was learned; the buffer outlives this call
   g_state->scanner.stop();
   service_candidates(*g_state, true);          // hands the last ledger to the writer; the buffer is global and outlives the screen
+  service_last_heard(*g_state, true);          // flushes confirmed-voice Last Heard to SD; the buffer is global and outlives the screen
   g_state->survey.stop();
   dv_survey::install(nullptr);
   if (g_state->cap_phase) capture_end(*g_state);
@@ -2226,7 +2248,7 @@ void service_event_log(State& st, bool final_flush) {
     return;
   }
   if (!st.elog.active()) return;
-  if (st.db_saving || st.rec_saving || st.cand_saving) return;                  // the writer is shared: never two jobs at once
+  if (st.db_saving || st.rec_saving || st.cand_saving || st.heard_saving) return;   // the writer is shared: never two jobs at once
   const char* data = nullptr;
   size_t n = 0;
   char name[72];
@@ -2244,7 +2266,7 @@ void service_speech_save(State& st) {
     st.rec_saving = false;
     return;
   }
-  if (st.db_saving) return;
+  if (st.db_saving || st.heard_saving) return;
   const int16_t* pcm = nullptr;
   size_t n = 0;
   char name[72];
@@ -2285,7 +2307,7 @@ void service_candidates(State& st, bool final_flush) {
   }
   if (!st.cand_dirty || st.led_n == 0) return;
   if (!final_flush && now() - st.cand_last_ms < 30000u) return;
-  if (st.db_saving || st.rec_saving || st.cap_saving || st.cap_phase) return;          // the writer is shared: never two jobs at once
+  if (st.db_saving || st.rec_saving || st.cap_saving || st.cap_phase || st.heard_saving) return;   // the writer is shared: never two jobs at once
   if (!g_cand_buf) g_cand_buf = static_cast<char*>(heap_caps_malloc(kCandBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (!g_cand_buf) return;
   if (st.cand_session_utc == 0) st.cand_session_utc = g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0;
@@ -2293,6 +2315,25 @@ void service_candidates(State& st, bool final_flush) {
   std::snprintf(path, sizeof(path), "/orcsdr/dv_cand_%lu.csv", static_cast<unsigned long>(st.cand_session_utc ? st.cand_session_utc : 1u));
   const size_t n = candidates_csv(st, g_cand_buf, kCandBytes);
   if (g_hooks.file_save(path, nullptr, 0, g_cand_buf, n)) { st.cand_saving = true; st.cand_dirty = false; st.cand_last_ms = now(); }     // writer busy: tried again next tick
+}
+void service_last_heard(State& st, bool final_flush) {
+  if (!g_hooks.file_save || !g_hooks.file_save_result) return;
+  if (st.heard_saving) {
+    const int r = g_hooks.file_save_result();
+    if (r == 0) return;
+    st.heard_saving = false;
+    if (r == 1) ++st.heard_saves; else { ++st.heard_save_failures; st.heard_dirty = true; }
+    return;
+  }
+  if (!st.heard_dirty || st.snapshot.history_count == 0) return;
+  if (!final_flush && now() - st.heard_last_save_ms < 10000u) return;
+  if (st.db_saving || st.rec_saving || st.cap_saving || st.cap_phase || st.log_saving || st.cand_saving) return;
+  if (!g_heard_buf) g_heard_buf = static_cast<char*>(heap_caps_malloc(dv_last_heard::kMaxSerializedBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!g_heard_buf) return;
+  const size_t n = dv_last_heard::serialize(st.snapshot.history, st.snapshot.history_count, g_heard_buf, dv_last_heard::kMaxSerializedBytes);
+  if (n && g_hooks.file_save(dv_last_heard::kStoragePath, nullptr, 0, g_heard_buf, n)) {
+    st.heard_saving = true; st.heard_dirty = false; st.heard_last_save_ms = now();
+  }
 }
 }  // namespace
 
@@ -2318,7 +2359,7 @@ void tick() {
   };
   uint32_t t_lap = t_tick0;
   service_speech_save(*g_state); service_event_log(*g_state, false); lap(0, t_lap);
-  service_candidates(*g_state, false); lap(1, t_lap);
+  service_candidates(*g_state, false); service_last_heard(*g_state, false); lap(1, t_lap);
   service_persistence(*g_state, false); lap(2, t_lap);
   service_follow(*g_state);
   service_p25_trunk(*g_state);

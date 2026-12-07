@@ -4,6 +4,10 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Digital voice persistent Last Heard (confirmed voice only)
+- `LAST HEARD` now records only confirmed decoded voice (`s.voice.speech_frames` advancing) instead of control-channel or data-only bursts, upgrading an initial `ID UNKNOWN` voice row in place if late-entry identity arrives on the same visit.
+- Capacity raised from 8 to 32 entries (`kHistory = 32`) and persisted to `/orcsdr/dv_last_heard.tsv` via the shared non-blocking SD writer (`apps/orcsdr-tab5/ui/dv_last_heard.hpp`, PSRAM buffer), reloaded automatically when Digital Voice opens. The selected-event card now also displays the channel frequency in MHz. Host-tested with ASan/UBSan (`dv_last_heard_tests`); Tab5 hardware verification pending.
+
 ### Next-generation RTL-SDR acquisition driver
 - Pinned `esp-rtl-sdr` to qualified P0 `6208f01ec020507ede93fe5e68ba8bd24f11d6d0` (`fix/p0-retune-recovery-handoff`), fixing drain-error classification, sideband recovery deferral, and `DELIVERY_READ` 50->5 ms poll latency.
 - Full-UI Tab5 (`0C729E5A`, screen/LVGL ON, `COM17` Blog V4L) hardware-verified on `6208f01`: receive-only `4x4096` (`2,011` retunes, `284.3 ms/retune`, `request_to_iq` p50 `83.4 ms`) and `4x16384` (`2,012` retunes, `427.9 ms/retune`, p50 `204.3 ms`) with 0 gaps/losses/ring drops/USB errors; conducted PlutoSDR 40-call DMR (`seed=1`: `4096x4` heard `30/40`, caught `9/40`, `300 ms` visit, `0` crashes; `16384x4` `0` crashes vs `3/3` on `7760112`), 10-station `mix.npz` (DMR + YSF), and real DMR `terra_152p685_call_cc8.cu8`. High-rate screens (Home/FM/POCSAG/ADS-B) under `4x4096` and AUTO hold-on-sync dwell promotion remain open.

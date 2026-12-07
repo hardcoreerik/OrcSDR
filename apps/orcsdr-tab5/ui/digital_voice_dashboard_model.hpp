@@ -123,7 +123,7 @@ struct ScanStatus {
   uint32_t est_pass_seconds = 0;         // channels x (settle + dwell): an estimate, shown as such
   uint8_t saved_channels = 0, saved_capacity = 0;
 };
-constexpr size_t kHistory = 8;
+constexpr size_t kHistory = 32;
 struct Heard {
   Protocol protocol = Protocol::unknown;
   Evidence evidence = Evidence::none;
