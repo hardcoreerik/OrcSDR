@@ -132,6 +132,21 @@ DecodeError unpack_hex_bits(const char* in, size_t in_len, size_t bit_len,
                             uint8_t* out, size_t out_cap,
                             size_t* out_bytes, size_t* out_bits);
 
+// Explicit application profiles; never inferred from blocking length or
+// unmarked text. Charset conversion writes length-delimited UTF-8 (no NUL
+// terminator); input/output must not overlap. Errors leave output untouched.
+enum class CharacterEncoding : uint8_t {
+  ascii7, latin1, windows1252, utf16le, utf16be, ucs2le, ucs2be,
+  jis_x0201, jis_x0208, shift_jis_ascii
+};
+DecodeError decode_text_profile(CharacterEncoding encoding,
+                                const uint8_t* input, size_t input_len,
+                                char* output, size_t output_cap, size_t* output_len);
+// RFC 4648 standard alphabet and canonical padding, no whitespace.
+// Explicit profile only: never auto-classify ordinary pages as Base64.
+DecodeError unpack_base64_std(const char* input, size_t input_len,
+                              uint8_t* output, size_t output_cap, size_t* output_len);
+
 // Runs the registered application-layer decoders on a reconstructed message.
 // If out_bytes != nullptr and out_cap > 0, writes decoded binary bytes there
 // for armor64/hex payloads. Never mutates raw_text.

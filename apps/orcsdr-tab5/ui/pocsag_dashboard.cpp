@@ -1486,11 +1486,12 @@ void draw_message_popup() {
                static_cast<unsigned>(m.app.decoded_bytes),
                m.app.aligned16 ? " (16B)" : "");
       text(app_info, kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kYellow, 1, middle_right);
-    } else if (is_flex_binary_msg(m) && m.app.payload_bits > 0) {
-      char app_info[64];
-      snprintf(app_info, sizeof(app_info), "HEX %uB (%ub)",
-               static_cast<unsigned>(m.app.decoded_bytes),
-               static_cast<unsigned>(m.app.payload_bits));
+    } else if (is_flex_binary_msg(m) && m.flex_binary_header.has_first()) {
+      char app_info[96];
+      const auto& h = m.flex_binary_header;
+      snprintf(app_info, sizeof(app_info), "HEX %ub N%u K:%s S:%s",
+               static_cast<unsigned>(m.payload_bit_len), static_cast<unsigned>(h.number()),
+               flex::integrity_name(h.fragment_checksum), flex::integrity_name(h.message_signature));
       text(app_info, kMsgPopX + kMsgPopW - 20, kMsgPopY + 78, kCyan, 1, middle_right);
     } else if (m.app.security != pager_app::SecurityClass::plain_text) {
       text(pager_app::security_class_detail(m.app.security),
@@ -2151,13 +2152,14 @@ void draw_pages_detail() {
                static_cast<unsigned>(m.app.decoded_bytes),
                m.app.aligned16 ? " (16B)" : "");
       text(app_info, 800, 328, kYellow, 1, middle_left);
-    } else if (is_flex_binary_msg(m) && m.app.payload_bits > 0) {
-      char app_info[64];
-      snprintf(app_info, sizeof(app_info), "%s / %s / %uB (%ub)",
-               pager_app::vector_type_name(m.vector_type),
-               pager_app::transport_name(m.app.transport),
-               static_cast<unsigned>(m.app.decoded_bytes),
-               static_cast<unsigned>(m.app.payload_bits));
+    } else if (is_flex_binary_msg(m) && m.flex_binary_header.has_first()) {
+      char app_info[96];
+      const auto& h = m.flex_binary_header;
+      snprintf(app_info, sizeof(app_info), "BIN %ub N%u B%u %s K:%s S:%s",
+               static_cast<unsigned>(m.payload_bit_len), static_cast<unsigned>(h.number()),
+               h.has_second() ? static_cast<unsigned>(h.blocking()) : 0u,
+               h.has_second() ? (h.header_message() ? "HDR" : "DATA") : "?",
+               flex::integrity_name(h.fragment_checksum), flex::integrity_name(h.message_signature));
       text(app_info, 800, 328, kCyan, 1, middle_left);
     } else if (m.app.security != pager_app::SecurityClass::plain_text) {
       text(pager_app::security_class_detail(m.app.security), 800, 328, kMuted, 1, middle_left);

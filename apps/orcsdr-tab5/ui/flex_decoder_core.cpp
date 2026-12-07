@@ -406,6 +406,8 @@ void FlexDecoder::reset() {
   outer_env_ = 0.1f;
   for (auto& slot : frag_slots_) slot = FragSlot{};
   for (auto& grp : groups_) grp = GroupSlot{};
+  for (auto& link : header_links_) link = HeaderLink{};
+  last_link_frame_ = 0xFFFFu;
 }
 
 bool FlexDecoder::step_timing(float signed_sample, uint16_t sps, float* out_soft) {
@@ -1018,12 +1020,14 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
       const uint8_t cont = static_cast<uint8_t>((hdr >> 12) & 0x1u);
       const uint8_t frag = static_cast<uint8_t>((hdr >> 13) & 0x3u);
       const uint8_t msg_n = static_cast<uint8_t>((hdr >> 15) & 0x3Fu);
+      msg.flex_binary_header.first = hdr;
+      msg.flex_binary_header.last = hdr;
       uint16_t corr_bits = phase_word_errs_[phase][hdr_idx];
       uint16_t bad_words = 0;
 
       // Verify 12-bit K checksum across header (K bits 0..11 zeroed) + all body words.
       uint32_t k_sum = 0;
-      bool k_bch_ok = true;
+      bool k_bch_ok = (body_start + body_len <= 88);
       {
         const uint32_t dw = hdr & ~0xFFFu;
         k_sum += (dw & 0xFFu) + ((dw >> 8) & 0xFFu) + ((dw >> 16) & 0x1Fu);
@@ -1036,7 +1040,11 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
         const uint32_t dw = phases_[phase][wi];
         k_sum += (dw & 0xFFu) + ((dw >> 8) & 0xFFu) + ((dw >> 16) & 0x1Fu);
       }
-      if (k_bch_ok && (((~k_sum) & 0xFFFu) != (hdr & 0xFFFu))) {
+      if (k_bch_ok) {
+        const bool valid = ((~k_sum) & 0xFFFu) == (hdr & 0xFFFu);
+        msg.flex_binary_header.fragment_checksum = valid ? Integrity::passed : Integrity::failed;
+        if (!valid) ++bad_words;
+      } else if (body_start + body_len > 88) {
         ++bad_words;
       }
 
@@ -1047,6 +1055,7 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
       if (frag == 3u) {
         if (phase_word_valid_[phase][body_start]) {
           const uint32_t hdr2 = phases_[phase][body_start];
+          msg.flex_binary_header.second = hdr2;
           const uint8_t raw_b = static_cast<uint8_t>((hdr2 >> 4) & 0xFu);
           blocking = (raw_b == 0u) ? 16u : raw_b;
           rx_sig = static_cast<uint8_t>((hdr2 >> 13) & 0xFFu);
@@ -1096,7 +1105,9 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
 
       if (frag == 3u && cont == 0u) {
         if (bad_words == 0 && has_sig && !frag_trunc) {
-          if (flex_binary_signature(frag_data, frag_bits) != rx_sig) ++bad_words;
+          const bool valid = flex_binary_signature(frag_data, frag_bits) == rx_sig;
+          msg.flex_binary_header.message_signature = valid ? Integrity::passed : Integrity::failed;
+          if (!valid) ++bad_words;
         }
         size_t hi = 0;
         bool hex_trunc = false;
@@ -1120,7 +1131,11 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
             break;
           }
         }
-        if (target && frag_bits == target->frag3_bits &&
+        if (target && target->header.first == hdr &&
+            target->header.second == msg.flex_binary_header.second &&
+            target->header.fragment_checksum == Integrity::passed &&
+            msg.flex_binary_header.fragment_checksum == Integrity::passed &&
+            frag_bits == target->frag3_bits &&
             bits_equal(target->bin.data, target->bin.lost, 0, frag_data, frag_lost, 0, frag_bits)) {
           ++target->dup_count;
           target->age_frames = 0;
@@ -1138,7 +1153,9 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
           }
           if (target->active) emit_frag_slot(*target, true, stats, callback, context);
         }
+        if (target->active) emit_frag_slot(*target, true, stats, callback, context);
         *target = FragSlot{};
+        target->header = msg.flex_binary_header;
         target->active = true;
         target->is_hex = true;
         target->has_sig = has_sig;
@@ -1171,17 +1188,23 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
           }
         }
         if (target) {
-          if ((frag == target->last_frag && frag_bits == target->last_frag_bits &&
+          if ((hdr == target->header.last && frag == target->last_frag &&
+               msg.flex_binary_header.fragment_checksum == Integrity::passed &&
+               frag_bits == target->last_frag_bits &&
                target->last_frag_bit_off + frag_bits <= target->bin_bits &&
                bits_equal(target->bin.data, target->bin.lost, target->last_frag_bit_off,
                           frag_data, frag_lost, 0, frag_bits)) ||
-              (target->has_ooo && frag == target->ooo_frag && frag_bits == target->ooo_bits &&
+              (target->has_ooo && hdr == target->ooo_header &&
+               msg.flex_binary_header.fragment_checksum == Integrity::passed &&
+               frag == target->ooo_frag && frag_bits == target->ooo_bits &&
                bits_equal(target->ooo_bin.data, target->ooo_bin.lost, 0,
                           frag_data, frag_lost, 0, frag_bits))) {
             ++target->dup_count;
             target->age_frames = 0;
             continue;
           }
+          target->header.fragment_checksum = combine_integrity(
+              target->header.fragment_checksum, msg.flex_binary_header.fragment_checksum);
           auto append_bits = [&](const uint8_t* src_d, const uint8_t* src_l, size_t n) {
             for (size_t k = 0; k < n; ++k) {
               if (target->bin_bits < kMaxBinBits) {
@@ -1194,7 +1217,8 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
             }
           };
           auto apply_bin_frag = [&](uint8_t f, const uint8_t* src_d, const uint8_t* src_l, size_t n,
-                                    uint16_t f_corr, uint16_t f_bad, bool f_trunc) {
+                                    uint16_t f_corr, uint16_t f_bad, bool f_trunc, uint32_t f_header) {
+            target->header.last = f_header;
             const uint16_t prev_bits = target->bin_bits;
             append_bits(src_d, src_l, n);
             target->corr_bits = static_cast<uint16_t>(target->corr_bits + f_corr);
@@ -1209,18 +1233,19 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
 
           bool finalize = false;
           if (frag == target->expected_f) {
-            apply_bin_frag(frag, frag_data, frag_lost, frag_bits, corr_bits, bad_words, frag_trunc);
+            apply_bin_frag(frag, frag_data, frag_lost, frag_bits, corr_bits, bad_words, frag_trunc, hdr);
             if (cont == 0u) {
               finalize = true;
             } else if (target->has_ooo && target->ooo_frag == target->expected_f) {
               apply_bin_frag(target->ooo_frag, target->ooo_bin.data, target->ooo_bin.lost,
                              target->ooo_bits, target->ooo_corr_bits, target->ooo_bad_words,
-                             target->ooo_trunc);
+                             target->ooo_trunc, target->ooo_header);
               target->has_ooo = false;
               if (target->ooo_cont == 0u) finalize = true;
             }
           } else if (!target->has_ooo && frag == static_cast<uint8_t>((target->expected_f + 1u) % 3u)) {
             target->has_ooo = true;
+            target->ooo_header = hdr;
             target->ooo_frag = frag;
             target->ooo_cont = cont;
             target->ooo_bits = static_cast<uint16_t>(frag_bits);
@@ -1236,7 +1261,7 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
             target->age_frames = 0;
           } else {
             target->frag_gap = true;
-            apply_bin_frag(frag, frag_data, frag_lost, frag_bits, corr_bits, bad_words, frag_trunc);
+            apply_bin_frag(frag, frag_data, frag_lost, frag_bits, corr_bits, bad_words, frag_trunc, hdr);
             if (cont == 0u) finalize = true;
           }
           if (finalize) emit_frag_slot(*target, false, stats, callback, context);
@@ -1262,12 +1287,67 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
   }
 }
 
+// FLEX G1.9 PCD5013 section 8.7.8.4: H=1 precedes H=0 data with
+// the same message number. Require independently valid, complete messages.
+// Ambiguous duplicate headers poison that key until consumed or expired.
+void FlexDecoder::associate_binary(pocsag::Message& msg) {
+  auto& h = msg.flex_binary_header;
+  if (!h.has_first() || msg.vector_type != pager_app::VectorType::flex_binary) return;
+  // Group messages may fan out to different recipients on different frames.
+  if (msg.capcode >= kFlexGroupCapcodeMin && msg.capcode <= kFlexGroupCapcodeMax) return;
+  HeaderLink* match = nullptr;
+  HeaderLink* free = nullptr;
+  for (auto& link : header_links_) {
+    if (link.remaining && link.address == msg.capcode && link.number == h.number()) match = &link;
+    if (!link.remaining && !free) free = &link;
+  }
+  const bool valid = h.has_second() && !msg.incomplete && !msg.frag_gap && !msg.truncated &&
+      msg.uncorrectable_words == 0 && h.fragment_checksum == Integrity::passed &&
+      h.message_signature == Integrity::passed;
+  if (!valid) {
+    if (match) match->token = 0;
+    return;
+  }
+  if (h.header_message()) {
+    if (match) {
+      match->token = 0;
+      return;
+    }
+    if (!free) return;  // bounded capacity: do not evict a possible partner.
+    if (++next_link_ == 0) ++next_link_;
+    *free = HeaderLink{msg.capcode, next_link_, h.number(), kFragTimeoutFrames};
+    h.association = next_link_;
+  } else if (match) {
+    if (h.blocking() == 1) h.association = match->token;
+    *match = HeaderLink{};
+  }
+}
+
+void FlexDecoder::age_header_links() {
+  // FIW cycle 0..14 and frame 0..127: expire even across missed frames.
+  // Repeated FIW values age at least one frame; invalid cycles clear state.
+  const uint16_t now = static_cast<uint16_t>(cycle_ * 128u + frame_);
+  const uint16_t delta = (cycle_ >= 15 || last_link_frame_ == 0xFFFFu) ? 1920u :
+      static_cast<uint16_t>((now + 1920u - last_link_frame_) % 1920u);
+  const uint16_t elapsed = delta ? delta : 1u;
+  for (auto& link : header_links_) {
+    if (elapsed >= link.remaining) link = HeaderLink{};
+    else link.remaining = static_cast<uint8_t>(link.remaining - elapsed);
+  }
+  last_link_frame_ = cycle_ < 15 ? now : 0xFFFFu;
+}
+
 void FlexDecoder::dispatch_message(const pocsag::Message& msg_in, bool clear_group, pocsag::Stats* stats,
                                    pocsag::MessageCallback callback, void* context) {
   pocsag::Message msg = msg_in;
+  associate_binary(msg);
   msg.app = pager_app::classify_and_decode(
       msg.vector_type, msg.text, msg.text_length, msg.incomplete, msg.frag_gap,
       msg.truncated, nullptr, 0, msg.payload_bit_len);
+  if (msg.vector_type == pager_app::VectorType::flex_binary && msg.uncorrectable_words) {
+    msg.app.error = pager_app::DecodeError::malformed_payload;
+    msg.app.format = pager_app::PayloadFormat::malformed;
+  }
   msg.encrypted = (msg.app.security == pager_app::SecurityClass::secure_vector ||
                    msg.app.security == pager_app::SecurityClass::encrypted_documented);
   msg.decrypted = false;
@@ -1304,6 +1384,7 @@ void FlexDecoder::emit_frag_slot(FragSlot& slot, bool incomplete, pocsag::Stats*
   if (slot.has_ooo) {
     slot.frag_gap = true;
     if (slot.is_hex) {
+      slot.header.last = slot.ooo_header;
       for (uint16_t k = 0; k < slot.ooo_bits; ++k) {
         if (slot.bin_bits < kMaxBinBits) {
           const size_t dst_i = slot.bin_bits++;
@@ -1349,9 +1430,9 @@ void FlexDecoder::emit_frag_slot(FragSlot& slot, bool incomplete, pocsag::Stats*
   msg.corrected_bits = slot.corr_bits;
   if (is_hex) {
     if (!incomplete && !frag_gap && slot.bad_words == 0 && slot.has_sig && !slot.truncated) {
-      if (flex_binary_signature(slot.bin.data, slot.bin_bits) != slot.rx_sig) {
-        ++slot.bad_words;
-      }
+      const bool valid = flex_binary_signature(slot.bin.data, slot.bin_bits) == slot.rx_sig;
+      slot.header.message_signature = valid ? Integrity::passed : Integrity::failed;
+      if (!valid) ++slot.bad_words;
     }
     size_t len = 0;
     bool hex_trunc = false;
@@ -1361,6 +1442,7 @@ void FlexDecoder::emit_frag_slot(FragSlot& slot, bool incomplete, pocsag::Stats*
     msg.text_length = static_cast<uint16_t>(len);
     msg.payload_bit_len = slot.bin_bits;
     msg.binary_blocking = slot.hex_blocking;
+    msg.flex_binary_header = slot.header;
     msg.truncated = slot.truncated || hex_trunc;
     msg.uncorrectable_words = slot.bad_words;
   } else {
@@ -1374,6 +1456,7 @@ void FlexDecoder::emit_frag_slot(FragSlot& slot, bool incomplete, pocsag::Stats*
 }
 
 void FlexDecoder::decode_frame(pocsag::Stats* stats, pocsag::MessageCallback callback, void* context) {
+  age_header_links();
   for (uint8_t p = 0; p < num_phases_; ++p) {
     decode_phase(p, stats, callback, context);
   }

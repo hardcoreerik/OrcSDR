@@ -2718,6 +2718,8 @@ struct PocsagStoredMessage {
   bool decrypt_wildcard = false;
   orcsdr::pager_app::VectorType vector_type = orcsdr::pager_app::VectorType::unknown;
   orcsdr::pager_app::AppResult app{};
+  orcsdr::flex::BinaryHeader flex_binary_header{};
+  uint16_t payload_bit_len = 0;
   bool frag_gap = false;
   uint8_t duplicate_frags = 0;
   uint16_t corrected_bits = 0;
@@ -2884,7 +2886,7 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   const bool decrypt_transport_ok =
       (msg.app.transport == orcsdr::pager_app::TransportEncoding::armor64_0x30_lsb ||
        msg.app.transport == orcsdr::pager_app::TransportEncoding::hex);
-  const bool block_aligned = (msg.app.decoded_bytes >= 16u && (msg.app.decoded_bytes % 16u) == 0);
+  const bool block_aligned = msg.app.aligned16 && msg.app.decoded_bytes >= 16u;
   if (decrypt_transport_ok && block_aligned &&
       msg.app.error == orcsdr::pager_app::DecodeError::ok &&
       msg.uncorrectable_words == 0 && !msg.incomplete && !msg.frag_gap && !msg.truncated &&
@@ -2974,6 +2976,8 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   slot.decrypt_wildcard = dres.matched_wildcard;
   slot.vector_type = msg.vector_type;
   slot.app = final_app;
+  slot.flex_binary_header = msg.flex_binary_header;
+  slot.payload_bit_len = msg.payload_bit_len;
   slot.frag_gap = msg.frag_gap;
   slot.duplicate_frags = msg.duplicate_frags;
   slot.corrected_bits = msg.corrected_bits;
@@ -3149,6 +3153,16 @@ void print_pocsag_messages() {
                   static_cast<unsigned>(m.baud), m.inverted ? 1u : 0u, static_cast<unsigned>(m.corrected_bits),
                   static_cast<unsigned>(m.uncorrectable_words), m.truncated ? 1u : 0u, m.incomplete ? 1u : 0u,
                   m.format_inferred ? 1u : 0u, m.encrypted ? 1u : 0u, m.decrypted ? 1u : 0u, text);
+    const auto& h = m.flex_binary_header;
+    if (h.has_first()) {
+      Serial.printf("RTL_POCSAG_FLEX_HEADER index=%u first=%08lX second=%08lX last=%08lX bits=%u K=%s S=%s link=%lu\n",
+                    static_cast<unsigned>(i), static_cast<unsigned long>(h.first),
+                    static_cast<unsigned long>(h.second), static_cast<unsigned long>(h.last),
+                    static_cast<unsigned>(m.payload_bit_len),
+                    orcsdr::flex::integrity_name(h.fragment_checksum),
+                    orcsdr::flex::integrity_name(h.message_signature),
+                    static_cast<unsigned long>(h.association));
+    }
   }
   heap_caps_free(text);
   heap_caps_free(copy);
@@ -3336,6 +3350,8 @@ void publish_pocsag_snapshot(uint32_t now) {
     dm.decrypt_wildcard = stored.decrypt_wildcard;
     dm.vector_type = stored.vector_type;
     dm.app = stored.app;
+    dm.flex_binary_header = stored.flex_binary_header;
+    dm.payload_bit_len = stored.payload_bit_len;
     dm.frag_gap = stored.frag_gap;
     dm.duplicate_frags = stored.duplicate_frags;
     dm.corrected_bits = stored.corrected_bits;

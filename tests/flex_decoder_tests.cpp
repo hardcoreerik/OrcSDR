@@ -1284,7 +1284,7 @@ int main() {
     auto append_bin_frag = [&](std::vector<float>& samples, uint8_t frame_idx, uint32_t capcode,
                                bool long_addr, uint8_t msg_n, uint8_t frag, uint8_t cont,
                                const std::vector<uint8_t>& frag_bits, uint8_t blocking,
-                               uint8_t sig_val, bool corrupt_k = false) {
+                               uint8_t sig_val, bool corrupt_k = false, uint32_t flags = 0) {
       const bool initial = (frag == 3u);
       const std::vector<uint32_t> dwords = pack_bin_data_words(frag_bits, blocking, cont == 0u);
       uint32_t w[88]{};
@@ -1305,7 +1305,7 @@ int main() {
       const uint8_t total_mw = static_cast<uint8_t>(hdr_words + dwords.size());
       CHECK(msg_start + total_mw <= 88u);
       const uint32_t hdr1_u = ((cont & 1u) << 12) | ((frag & 3u) << 13) | ((msg_n & 0x3Fu) << 15);
-      const uint32_t hdr2 = ((blocking & 0xFu) << 4) | (static_cast<uint32_t>(sig_val) << 13);
+      const uint32_t hdr2 = ((blocking & 0xFu) << 4) | (static_cast<uint32_t>(sig_val) << 13) | flags;
 
       uint32_t k_sum = (hdr1_u & 0xFFu) + ((hdr1_u >> 8) & 0xFFu) + ((hdr1_u >> 16) & 0x1Fu);
       if (initial) k_sum += (hdr2 & 0xFFu) + ((hdr2 >> 8) & 0xFFu) + ((hdr2 >> 16) & 0x1Fu);
@@ -1356,6 +1356,69 @@ int main() {
       }
       for (int i = 0; i < 400; ++i) samples.push_back(0.0f);
     };
+
+    // Explicit raw header flags, including unknown/spare bits; no payload stripping.
+    {
+      const uint8_t original[] = {0x00, 0xAB, 0xFF};
+      const auto bits = bytes_to_lsb_bits(original, sizeof(original));
+      std::vector<float> samples;
+      append_bin_frag(samples, 0, 610000, false, 63, 3, 0, bits, 8, bin_sig(bits), false, 0x1B0Fu);
+      orcsdr::pocsag::Decoder dec;
+      Capture cap;
+      for (float sample : samples) dec.process_discriminator_sample(sample, on_msg, &cap);
+      CHECK(cap.msgs.size() == 1);
+      if (cap.msgs.size() == 1) {
+        const auto& m = cap.msgs[0];
+        const auto& h = m.flex_binary_header;
+        CHECK(h.has_first() && h.has_second());
+        CHECK(h.number() == 63 && h.first_fragment() == 3 && h.last_fragment() == 3);
+        CHECK(!h.continued() && h.retrieval() && h.maildrop() && h.right_to_left() && h.header_message());
+        CHECK(h.blocking() == 8 && h.status_bit() && h.reserved() == 13);
+        CHECK(h.signature() == bin_sig(bits));
+        CHECK(h.fragment_checksum == orcsdr::flex::Integrity::passed);
+        CHECK(h.message_signature == orcsdr::flex::Integrity::passed);
+        CHECK(m.payload_bit_len == 24 && std::strcmp(m.text, "00ABFF") == 0);
+      }
+    }
+
+    // Independent header/data messages, interleaving, duplicate ambiguity,
+    // stale FIW frame gap, mismatched address and number, corrupted partner.
+    {
+      const uint8_t a[] = {0x41, 0x42};
+      const auto bits = bytes_to_lsb_bits(a, sizeof(a));
+      const auto sig = bin_sig(bits);
+      std::vector<float> samples;
+      auto add = [&](uint8_t frame, uint32_t addr, uint8_t num, bool header, bool bad = false) {
+        append_bin_frag(samples, frame, addr, false, num, 3, 0, bits,
+                        header ? 8u : 1u, sig, bad, header ? 8u : 0u);
+      };
+      add(0, 610100, 63, true);
+      add(1, 610101, 63, true);
+      add(2, 610100, 0, false);
+      add(3, 610100, 63, false);
+      add(4, 610101, 63, false);
+      add(5, 610100, 0, true);
+      add(6, 610100, 0, true);
+      add(7, 610100, 0, false);
+      add(8, 610100, 1, true);
+      add(9, 610100, 1, false, true);
+      add(10, 610100, 1, false);
+      add(11, 610100, 2, true);
+      add(40, 610100, 2, false);
+      orcsdr::pocsag::Decoder dec;
+      Capture cap;
+      for (float sample : samples) dec.process_discriminator_sample(sample, on_msg, &cap);
+      CHECK(cap.msgs.size() == 13);
+      if (cap.msgs.size() == 13) {
+        auto link = [&](size_t i) { return cap.msgs[i].flex_binary_header.association; };
+        CHECK(link(0) != 0 && link(1) != 0 && link(0) != link(1));
+        CHECK(link(2) == 0 && link(3) == link(0) && link(4) == link(1));
+        CHECK(link(5) != 0 && link(6) == 0 && link(7) == 0);
+        CHECK(link(8) != 0 && link(9) == 0 && link(10) == 0);
+        CHECK(link(11) != 0 && link(12) == 0);
+        for (const auto& m : cap.msgs) CHECK(m.payload_bit_len == 16 && std::strcmp(m.text, "4142") == 0);
+      }
+    }
 
     // 9a. All 256 byte values (0x00..0xFF) across two 128-byte vtype=6 B=8 messages
     for (int half = 0; half < 2; ++half) {
@@ -1512,6 +1575,11 @@ int main() {
         CHECK(!m.frag_gap && !m.incomplete && m.uncorrectable_words == 0);
         CHECK(m.payload_bit_len == 88u);
         CHECK(std::strcmp(m.text, "1023456789ABCDEFFEDCBA") == 0);
+        CHECK(m.flex_binary_header.number() == 7);
+        CHECK(m.flex_binary_header.first_fragment() == 3 && m.flex_binary_header.last_fragment() == 0);
+        CHECK(!m.flex_binary_header.continued());
+        CHECK(m.flex_binary_header.fragment_checksum == orcsdr::flex::Integrity::passed);
+        CHECK(m.flex_binary_header.message_signature == orcsdr::flex::Integrity::passed);
       }
 
       // B=1, 4 bytes = 32 bits split at 21 + 11 bits (crossing byte boundary!)
@@ -1558,7 +1626,11 @@ int main() {
       Capture cap_badsig;
       for (float s : samples) dec_badsig.process_discriminator_sample(s, on_msg, &cap_badsig);
       CHECK(cap_badsig.msgs.size() == 1);
-      if (cap_badsig.msgs.size() == 1) CHECK(cap_badsig.msgs[0].uncorrectable_words > 0);
+      if (cap_badsig.msgs.size() == 1) {
+        CHECK(cap_badsig.msgs[0].uncorrectable_words > 0);
+        CHECK(cap_badsig.msgs[0].flex_binary_header.message_signature == orcsdr::flex::Integrity::failed);
+        CHECK(cap_badsig.msgs[0].flex_binary_header.fragment_checksum == orcsdr::flex::Integrity::passed);
+      }
 
       // Corrupted K checksum -> bad_words > 0
       samples.clear();
@@ -1567,7 +1639,11 @@ int main() {
       Capture cap_badk;
       for (float s : samples) dec_badk.process_discriminator_sample(s, on_msg, &cap_badk);
       CHECK(cap_badk.msgs.size() == 1);
-      if (cap_badk.msgs.size() == 1) CHECK(cap_badk.msgs[0].uncorrectable_words > 0);
+      if (cap_badk.msgs.size() == 1) {
+        CHECK(cap_badk.msgs[0].uncorrectable_words > 0);
+        CHECK(cap_badk.msgs[0].flex_binary_header.fragment_checksum == orcsdr::flex::Integrity::failed);
+        CHECK(cap_badk.msgs[0].flex_binary_header.message_signature == orcsdr::flex::Integrity::not_checked);
+      }
     }
 
     // 9e. End-to-end FLEX vtype=6 -> KeyRing::decrypt_transport(TransportEncoding::hex)

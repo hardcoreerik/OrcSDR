@@ -492,6 +492,8 @@ DecodeError unpack_hex_bits(const char* in, size_t in_len, size_t bit_len,
   return DecodeError::ok;
 }
 
+#include "pager_explicit_profiles.inc"
+
 AppResult classify_and_decode(VectorType vec,
                                 const char* raw_text, size_t raw_len,
                                 bool incomplete, bool frag_gap,

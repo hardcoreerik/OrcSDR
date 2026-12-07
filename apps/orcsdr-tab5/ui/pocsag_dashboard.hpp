@@ -47,6 +47,8 @@ struct DisplayMessage {
   bool decrypt_wildcard = false;
   pager_app::VectorType vector_type = pager_app::VectorType::unknown;
   pager_app::AppResult app{};
+  orcsdr::flex::BinaryHeader flex_binary_header{};
+  uint16_t payload_bit_len = 0;
   bool frag_gap = false;
   uint8_t duplicate_frags = 0;
   uint16_t corrected_bits = 0;

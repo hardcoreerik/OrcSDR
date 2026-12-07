@@ -302,9 +302,67 @@ void test_unpack_hex_bits_and_flex_binary() {
   CHECK(r_16.aligned16 && r_16.decoded_bytes == 16 && r_16.payload_bits == 128);
 }
 
+void test_explicit_profiles() {
+  using E = CharacterEncoding;
+  char text[64]{};
+  size_t len = 0;
+  auto check = [&](E enc, const uint8_t* bytes, size_t n, const char* expected, size_t expected_len) {
+    CHECK(decode_text_profile(enc, bytes, n, text, sizeof(text), &len) == DecodeError::ok);
+    CHECK(len == expected_len && std::memcmp(text, expected, expected_len) == 0);
+  };
+  const uint8_t latin[] = {0x41, 0xE9, 0};
+  check(E::latin1, latin, sizeof(latin), "A\xC3\xA9\0", 4);
+  const uint8_t cp1252[] = {0x80, 0x93, 0x94};
+  check(E::windows1252, cp1252, sizeof(cp1252), "\xE2\x82\xAC\xE2\x80\x9C\xE2\x80\x9D", 9);
+  const uint8_t le[] = {0x42,0,0x3D,0xD8,0x00,0xDE};
+  const uint8_t be[] = {0,0x42,0xD8,0x3D,0xDE,0};
+  check(E::utf16le, le, sizeof(le), "B\xF0\x9F\x98\x80", 5);
+  check(E::utf16be, be, sizeof(be), "B\xF0\x9F\x98\x80", 5);
+  const uint8_t ucs[] = {0x30,0x42};
+  check(E::ucs2be, ucs, sizeof(ucs), "\xE3\x81\x82", 3);
+  const uint8_t jis1[] = {0x5C,0x7E,0xA1};
+  check(E::jis_x0201, jis1, sizeof(jis1), "\xC2\xA5\xE2\x80\xBE\xEF\xBD\xA1", 8);
+  const uint8_t sjis[] = {0x82,0xA0,0x93,0xFA,0x96,0x7B,0x5C};
+  check(E::shift_jis_ascii, sjis, sizeof(sjis), "\xE3\x81\x82\xE6\x97\xA5\xE6\x9C\xAC\\", 10);
+  const uint8_t jis2[] = {0x24,0x22,0x46,0x7C,0x4B,0x5C};
+  check(E::jis_x0208, jis2, sizeof(jis2), "\xE3\x81\x82\xE6\x97\xA5\xE6\x9C\xAC", 9);
+
+  const uint8_t bad_sjis[] = {0x41,0x82,0x7F};
+  const uint8_t bad_jis[] = {0x7E,0x7E};
+  const uint8_t bad_cp[] = {0x81};
+  std::memset(text, 0x5A, sizeof(text));
+  CHECK(decode_text_profile(E::shift_jis_ascii, bad_sjis, sizeof(bad_sjis), text, sizeof(text), &len) == DecodeError::invalid_char);
+  CHECK(len == 0 && text[0] == 'Z');
+  CHECK(decode_text_profile(E::jis_x0208, bad_jis, sizeof(bad_jis), text, sizeof(text), &len) == DecodeError::invalid_char);
+  CHECK(decode_text_profile(E::windows1252, bad_cp, sizeof(bad_cp), text, sizeof(text), &len) == DecodeError::invalid_char);
+  CHECK(decode_text_profile(E::ucs2le, le, sizeof(le), text, sizeof(text), &len) == DecodeError::invalid_char);
+  CHECK(decode_text_profile(E::utf16be, be, 5, text, sizeof(text), &len) == DecodeError::invalid_char);
+  CHECK(decode_text_profile(E::utf16be, be, sizeof(be), text, 4, &len) == DecodeError::length_overflow);
+  CHECK(decode_text_profile(E::ascii7, latin, sizeof(latin), text, sizeof(text), &len) == DecodeError::invalid_char);
+  CHECK(text[0] == 'Z');
+
+  uint8_t raw[16]{};
+  const char* encoded[] = {"Zg==","Zm8=","Zm9v","Zm9vYg==","Zm9vYmE=","Zm9vYmFy"};
+  for (size_t i = 0; i < 6; ++i) {
+    CHECK(unpack_base64_std(encoded[i], std::strlen(encoded[i]), raw, sizeof(raw), &len) == DecodeError::ok);
+    CHECK(len == i + 1 && std::memcmp(raw, "foobar", len) == 0);
+  }
+  CHECK(unpack_base64_std("AKv/", 4, raw, sizeof(raw), &len) == DecodeError::ok);
+  CHECK(len == 3 && raw[0] == 0 && raw[1] == 0xAB && raw[2] == 0xFF);
+  raw[0] = 0x5A;
+  CHECK(unpack_base64_std("Zh==", 4, raw, sizeof(raw), &len) == DecodeError::invalid_padding);
+  CHECK(unpack_base64_std("Zm9=", 4, raw, sizeof(raw), &len) == DecodeError::invalid_padding);
+  CHECK(unpack_base64_std("Zg=", 3, raw, sizeof(raw), &len) == DecodeError::invalid_padding);
+  CHECK(unpack_base64_std("Z=g=", 4, raw, sizeof(raw), &len) == DecodeError::invalid_char);
+  CHECK(unpack_base64_std("====", 4, raw, sizeof(raw), &len) == DecodeError::invalid_char);
+  CHECK(unpack_base64_std("Zm9v", 4, raw, 2, &len) == DecodeError::length_overflow);
+  CHECK(len == 0 && raw[0] == 0x5A);
+}
+
 }  // namespace
 
 int main() {
+  test_explicit_profiles();
   test_readable_flex_alpha();
   test_all_64_alphabet_values_and_bounds();
   test_lsb_vs_msb_discrimination();

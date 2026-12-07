@@ -11,6 +11,44 @@ using MessageCallback = void (*)(const Message&, void*);
 
 namespace orcsdr::flex {
 
+// Raw corrected 21-bit words: absent is distinct from an all-zero word.
+enum class Integrity : uint8_t { not_checked, passed, failed };
+struct BinaryHeader {
+  static constexpr uint32_t absent = 0xFFFFFFFFu;
+  uint32_t first = absent;
+  uint32_t second = absent;
+  uint32_t last = absent;
+  // Nonzero only for a pending header candidate or its validated data partner.
+  // Local decoder-lifetime token, not a network identifier.
+  uint32_t association = 0;
+  Integrity fragment_checksum = Integrity::not_checked;
+  Integrity message_signature = Integrity::not_checked;
+  bool has_first() const { return first != absent; }
+  bool has_second() const { return second != absent; }
+  uint8_t number() const { return (first >> 15) & 63u; }
+  uint8_t first_fragment() const { return (first >> 13) & 3u; }
+  uint8_t last_fragment() const { return (last >> 13) & 3u; }
+  bool continued() const { return (last >> 12) & 1u; }
+  uint16_t first_checksum() const { return first & 4095u; }
+  bool retrieval() const { return second & 1u; }
+  bool maildrop() const { return second & 2u; }
+  bool right_to_left() const { return second & 4u; }
+  bool header_message() const { return second & 8u; }
+  uint8_t blocking() const { return ((second >> 4) & 15u) ? ((second >> 4) & 15u) : 16u; }
+  // Bit 8 is spare in FLEX G1.9; ARIB-derived decoders call it I.
+  bool status_bit() const { return second & 256u; }
+  uint8_t reserved() const { return (second >> 9) & 15u; }
+  uint8_t signature() const { return (second >> 13) & 255u; }
+};
+inline const char* integrity_name(Integrity status) {
+  return status == Integrity::passed ? "pass" : status == Integrity::failed ? "fail" : "unchecked";
+}
+inline Integrity combine_integrity(Integrity a, Integrity b) {
+  if (a == Integrity::failed || b == Integrity::failed) return Integrity::failed;
+  if (a == Integrity::not_checked || b == Integrity::not_checked) return Integrity::not_checked;
+  return Integrity::passed;
+}
+
 // Clean-room Motorola FLEX (1600/3200/6400 bps, 2-FSK & 4-FSK) decoder
 // consuming the shared 38,400 Hz narrow FM discriminator stream.
 class FlexDecoder {
@@ -48,6 +86,8 @@ class FlexDecoder {
   static constexpr uint32_t kFlexGroupCapcodeMax = 2029583u;  // 0x1F780F - 0x8000
 
   struct FragSlot {
+    BinaryHeader header{};
+    uint32_t ooo_header = BinaryHeader::absent;
     bool active = false;
     bool is_hex = false;
     bool is_secure = false;
@@ -100,6 +140,15 @@ class FlexDecoder {
       } ooo_bin;
     };
   };
+
+  struct HeaderLink {
+    uint32_t address = 0;
+    uint32_t token = 0;
+    uint8_t number = 0;
+    uint8_t remaining = 0;
+  };
+  void associate_binary(pocsag::Message& msg);
+  void age_header_links();
 
   struct GroupSlot {
     uint32_t members[kFlexGroupMaxMembers]{};
@@ -168,6 +217,9 @@ class FlexDecoder {
   float sync2_env_sum_ = 0.0f;
   FragSlot frag_slots_[kMaxFragSlots]{};
   GroupSlot groups_[kFlexGroupSlots]{};
+  HeaderLink header_links_[kMaxFragSlots]{};
+  uint32_t next_link_ = 0;
+  uint16_t last_link_frame_ = 0xFFFFu;
 };
 
 }  // namespace orcsdr::flex
