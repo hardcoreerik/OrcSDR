@@ -751,7 +751,7 @@ void test_auto_range_sweep_decodes(bool nxdn96) {
     const auto rs = dv_radio::status();
     in.verified_ms = rs.verified_ms; in.identity_ms = rs.identity_ms; in.candidate = rs.candidate;
     in.rf_quiet = judge.judge(scan.status(), rs, false, true);
-    in.rotation_pending = rotation.cycle_pending(rs.visit_listen_ms, 300);
+    in.rotation_pending = rotation.cycle_pending(rs.visit_listen_ms, 300, rs.candidate_mask);
     const dv::ScanStep step = scan.service(g_now, in);
     if (step.tune) {
       CHECK(dv_radio::tune_channel(step.tune_hz));
@@ -760,7 +760,7 @@ void test_auto_range_sweep_decodes(bool nxdn96) {
       rotation.restart();
       dv_radio::set_protocol_mask(rotation.mask());
     }
-    if (scan.status().state == dv::ScanState::sampling && rotation.advance(rs.visit_listen_ms, 300)) {
+    if (scan.status().state == dv::ScanState::sampling && rotation.advance(rs.visit_listen_ms, 300, rs.candidate_mask)) {
       dv_radio::set_protocol_mask(rotation.mask());
       dv_radio::request_decoder_reset();
     }
@@ -770,6 +770,66 @@ void test_auto_range_sweep_decodes(bool nxdn96) {
   std::printf("auto range sweep over an NXDN%s signal: events=%u holds=%u passes=%u\n", nxdn96 ? "96" : "48", events, scan.status().holds, scan.status().passes);
   dv_radio::stop();
   CHECK(events > 0 && scan.status().holds > 0);
+}
+
+void test_auto_rotation_bounded_sync_extension() {
+  // 1. Without tentative sync, phase 0 rotates at window_ms (300 ms) with zero extensions.
+  {
+    dv::AutoRotation r;
+    r.restart();
+    CHECK(r.mask() == (dv_radio::kMaskDmr | dv_radio::kMaskP25));
+    CHECK(!r.advance(0, 300, 0));     // first tick after restart is unread
+    CHECK(!r.advance(299, 300, 0));
+    CHECK(r.advance(300, 300, 0));
+    CHECK(r.mask() == dv_radio::kMaskNxdn96);
+    CHECK(r.extensions() == 0);
+  }
+  // 2. With tentative DMR sync, phase 0 stays active up to 300 + kSyncExtendMs (900 ms), then rotates cleanly;
+  //    subsequent NXDN96 and NXDN48 turns do not inherit DMR's extension.
+  {
+    dv::AutoRotation r;
+    r.restart();
+    const uint8_t dmr_cand = dv_radio::kMaskDmr;
+    CHECK(!r.advance(0, 300, dmr_cand));
+    CHECK(!r.advance(300, 300, dmr_cand));
+    CHECK(r.extensions() == 1);
+    CHECK(r.mask() == (dv_radio::kMaskDmr | dv_radio::kMaskP25));
+    CHECK(r.cycle_pending(600, 300, dmr_cand));
+    CHECK(!r.advance(899, 300, dmr_cand));
+    CHECK(r.advance(900, 300, dmr_cand));
+    CHECK(r.extensions() == 1);
+    CHECK(r.mask() == dv_radio::kMaskNxdn96);
+    // NXDN96 has no candidate bit set, so it takes its normal 300 ms turn (900 -> 1200 ms).
+    CHECK(!r.advance(1199, 300, dmr_cand));
+    CHECK(r.advance(1200, 300, dmr_cand));
+    CHECK(r.mask() == dv_radio::kMaskNxdn48);
+    CHECK(!r.advance(1499, 300, dmr_cand));
+    CHECK(r.advance(1500, 300, dmr_cand));
+    CHECK(!r.cycle_pending(1500, 300, dmr_cand));
+    CHECK(r.extensions() == 1);
+  }
+  // 3. Production dv_radio sets candidate_mask=kMaskDmr on DMR IQ and clears it on retune to a quiet channel.
+  {
+    g_threaded = false; install_hooks(); g_lost = 0; g_now = 10000;
+    CHECK(dv_radio::start());
+    CHECK(dv_radio::tune_channel(450000000u));
+    dv_radio::set_protocol_mask(dv_radio::kMaskDmr | dv_radio::kMaskP25);
+    const auto dmr_iq = to_cu8_240k(dv_test_dmr_iq48());
+    g_now += 700;
+    feed(dmr_iq);
+    const auto rs_dmr = dv_radio::status();
+    CHECK(rs_dmr.candidate && (rs_dmr.candidate_mask & dv_radio::kMaskDmr) != 0);
+    // Retune to a silent channel: candidate and candidate_mask must clear immediately and stay clear on noise.
+    CHECK(dv_radio::tune_channel(450012500u));
+    const auto rs_after_tune = dv_radio::status();
+    CHECK(!rs_after_tune.candidate && rs_after_tune.candidate_mask == 0);
+    g_now += 700;
+    std::vector<uint8_t> quiet(16384 * 8, 128u);
+    feed(quiet);
+    const auto rs_noise = dv_radio::status();
+    CHECK(!rs_noise.candidate && rs_noise.candidate_mask == 0 && rs_noise.verified_ms == 0);
+    dv_radio::stop();
+  }
 }
 }  // namespace
 
@@ -789,6 +849,7 @@ int main() {
   test_no_receiver_and_restart();
   test_quiet_skip_needs_this_channels_iq();
   test_auto_rotation_counts_processed_time();
+  test_auto_rotation_bounded_sync_extension();
   test_auto_range_sweep_decodes(true);
   test_auto_range_sweep_decodes(false);
   std::puts("PASS digital voice live chain (synthetic IQ)");
