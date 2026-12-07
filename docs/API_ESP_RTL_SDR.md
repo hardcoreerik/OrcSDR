@@ -2,8 +2,8 @@
 
 The public driver API is maintained in
 [`hardcoreerik/esp-rtl-sdr`](https://github.com/hardcoreerik/esp-rtl-sdr).
-Current OrcSDR uses the driver branch `fix/p0-retune-recovery-handoff` (qualified P0 retune/drain recovery and low-latency acquisition on top of **`v0.9.6`** `dabdda1aff6aa196f3c1523d791adf80d2c24ccc` and `claude/live-rate-change`) at immutable
-commit `6208f01ec020507ede93fe5e68ba8bd24f11d6d0`. The same SHA is recorded in
+Current OrcSDR uses driver release **`v0.99`** (component 0.99.0) at immutable
+commit `f24844cf579fab1b74137edc80901f1c502cc478`. The same SHA is recorded in
 `apps/orcsdr-tab5/main/idf_component.yml` and
 `apps/orcsdr-tab5/dependencies.lock`.
 
