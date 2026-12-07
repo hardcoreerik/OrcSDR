@@ -1746,7 +1746,8 @@ void run_scanner(State& st) {
     if (st.disc_phase == 2 && st.last_disc_hz != 0) note_disc_leave(st, st.last_disc_hz, st.visit_had_dv);
     const bool sweep = st.window_reuse && !st.disc_running && !st.cap_phase && cur_ss.kind == dv::PlanKind::range;
     const bool ok = dv_radio::tune_channel(step.tune_hz, sweep ? cur_ss.range_step_hz : 0u);
-    st.scanner.retune_result(ok, now(), ok && dv_radio::last_tune_reused());
+    const auto acq = dv_radio::acq_status();
+    st.scanner.retune_result(ok, now(), ok && dv_radio::last_tune_reused() && (!acq.metadata || acq.landed));
     if (ok) {
       clear_call(st);                // new channel visit: nothing from the previous channel carries over
       st.visit_had_dv = false;

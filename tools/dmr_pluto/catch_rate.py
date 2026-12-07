@@ -155,7 +155,10 @@ def main():
                 break
         if preset is None:
             raise RuntimeError("could not read the scan plan to restore")
-        command(tab, "RTL_DV SCAN STOP", 2); command(tab, f"RTL_DV RANGE {a.range}")
+        command(tab, "RTL_DV SCAN STOP", 2)
+        range_reply = command(tab, f"RTL_DV RANGE {a.range}")
+        if not any(l.startswith("RTL_DV_RANGE_OK") for l in range_reply):
+            raise RuntimeError(f"the Tab5 rejected RTL_DV RANGE {a.range}: {range_reply}")
         want = f"RTL_DV_REUSE enabled={0 if a.reuse == 'off' else 1} judge={1 if a.reuse == 'judge' else 0}"
         if not any(l.startswith(want) for l in command(tab, f"RTL_DV REUSE {a.reuse.upper()}")) and a.reuse != "off":
             raise RuntimeError(f"the Tab5 did not accept RTL_DV REUSE {a.reuse.upper()} (older firmware?)")
@@ -180,14 +183,17 @@ def main():
         with open(a.out, "a") as log:
             for i, n in enumerate(plan):
                 iq, secs = calls[n]
-                free = poller.after(time.monotonic())
-                limit = time.monotonic() + 60
-                while "hold" in free["phase"].lower():
-                    if time.monotonic() > limit:
-                        raise RuntimeError("the scan has been holding for 60 s with nothing on the air")
+                while True:
                     free = poller.after(time.monotonic())
-                time.sleep(rng.uniform(0.0, 7.0))
-                before = poller.after(time.monotonic())
+                    limit = time.monotonic() + 60
+                    while "hold" in free["phase"].lower():
+                        if time.monotonic() > limit:
+                            raise RuntimeError("the scan has been holding for 60 s with nothing on the air")
+                        free = poller.after(time.monotonic())
+                    time.sleep(rng.uniform(0.0, 7.0))
+                    before = poller.after(time.monotonic())
+                    if "hold" not in before["phase"].lower():
+                        break
                 on = time.monotonic()
                 radio.transmit(iq, a.atten_db)
                 result = radio.hold(secs + 0.2)
@@ -219,11 +225,18 @@ def main():
         if poller is not None:
             poller.stop.set(); poller.join(5)
         try:
-            print([l for l in command(tab, "RTL_DV REUSE OFF") if l.startswith("RTL_DV_REUSE")])   # moves= is this run's count
-            command(tab, "RTL_DV SCAN STOP")
-            if preset is not None:
-                command(tab, f"RTL_DV PRESET {preset}")
-            print([l for l in command(tab, "RTL_SPLASH_GATE ON") if "SPLASH" in l])
+            for step_name, fn in [
+                ("RTL_DV REUSE OFF", lambda: print([l for l in command(tab, "RTL_DV REUSE OFF") if l.startswith("RTL_DV_REUSE")])),
+                ("RTL_DV SCAN STOP", lambda: command(tab, "RTL_DV SCAN STOP")),
+                ("RTL_DV PRESET", (lambda: command(tab, f"RTL_DV PRESET {preset}")) if preset is not None else None),
+                ("RTL_SPLASH_GATE ON", lambda: print([l for l in command(tab, "RTL_SPLASH_GATE ON") if "SPLASH" in l])),
+            ]:
+                if fn is None:
+                    continue
+                try:
+                    fn()
+                except Exception as e:
+                    print(f"WARNING: cleanup step {step_name} failed: {e}", flush=True)
         finally:
             tab.close()
         print(json.dumps(summarise(rows), indent=1))

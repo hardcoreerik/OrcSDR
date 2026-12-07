@@ -142,7 +142,7 @@ int main() {
   const Result off = sweep(false, 0), on = sweep(true, 0);
   const Result off6 = sweep(false, 6360), on6 = sweep(true, 6360);
   // A continuous call is held either way, and reuse must not lose holds.
-  const bool ok = off.skipped == 0 && on.skipped == 0 && off6.skipped == 0 && on6.skipped == 0 && off.holds >= 1 && on.holds >= 1 && on.tunes < off.tunes && on6.caught * 10 >= off6.caught * 9;
+  const bool ok = off.skipped == 0 && on.skipped == 0 && off6.skipped == 0 && on6.skipped == 0 && off.holds >= 1 && on.holds >= 1 && on.tunes < off.tunes && off6.caught > 0 && on6.caught * 10 >= off6.caught * 9;
   std::printf(ok ? "ok\n" : "FAIL\n");
   return ok ? 0 : 1;
 }

@@ -57,17 +57,15 @@ is that host event, not a device failure.
 
 ## What to do next
 
-1. **Let the running test finish.** Result: `r16k4-attach.out` (`PASS` or `FAIL`). On PASS it stops the scan and turns
-   the splash gate on. If the launching session died and killed the script, the Tab5 keeps scanning; rejoin with
-   `ladder.py r16k4 10000 "<setting>" --attach` from the evidence folder.
-2. Flash `7760112` and repeat 10 / 100 / 2,000 / 10,000 on 4 x 16384:
-   from `apps/orcsdr-tab5/build-native-hosted3`:
-   `python -m esptool --chip esp32p4 -p COM17 -b 460800 --before default_reset --after hard_reset write_flash "@flash_args"`
-   (the build directory holds `7760112`; confirm with `managed_components/esp_rtl_sdr` containing `resume completion failed`).
-3. Then 4 x 8192, 4 x 4096, 4 x 2048, 2 x 4096 (only `bytes=` / `count=` change). Note: OrcSDR's retune window judge
-   wants blocks of at least 16384 bytes and has only 3 IQ ring slots, so watch `ring_drops` and the judge counters.
-4. Conducted call-capture comparison on the stable settings (earlier, inconclusive: 9 vs 15 caught of the same 38 calls).
-5. Record results in `docs/DV_DRIVER_ACQUISITION_INTEGRATION.md` and `CHANGELOG.md`; report the best stable setting.
+Completed on 2026-12-05 / 2026-12-06 (historical checklist):
+- `e2a8504` `4x16384` 10,000-retune soak: **PASS**.
+- `7760112` `4x16384` 10,000-retune soak and `4x8192` / `4x4096` / `4x2048` / `2x4096` 2,000-retune screens (receive-only): **PASS**.
+- `6208f01` (`fix/p0-retune-recovery-handoff`, full-UI OrcSDR `0C729E5A`) pinned in `idf_component.yml` / `dependencies.lock` and verified on `COM17` across receive-only `4x4096` / `4x16384`, conducted 40-call DMR (`seed=1`), 10-station `mix.npz`, and real DMR `terra_152p685_call_cc8.cu8`: **PASS**.
+
+Active follow-ups on `6208f01`:
+1. High-rate dashboard screens (Home/FM/POCSAG/ADS-B) under `4x4096`.
+2. Unplug/reconnect recovery verification on `6208f01`.
+3. OrcSDR AUTO scanner hold-on-sync dwell promotion (`11–21` calls per `40` heard with `dmr_ev > 0` without holding) and hardware qualification of `REUSE ON` / `REUSE JUDGE`.
 
 Driver messages to investigate if seen: `bulk stream fault:`, `bulk pause deferred:`, `bulk recovery flush failed:`,
 `bulk recovery clear failed:`, `bulk resume submit`, `resume completion failed`, `bulk startup completion failed`.
@@ -117,5 +115,4 @@ A logged recovery counts as success only if acquisition actually resumes.
 
 ## Not established
 
-Stability of `e2a8504` to 10,000 retunes (running), anything about `7760112` or smaller transfers on hardware, reception
-equivalence, unplug/reconnect recovery, other dashboards (P25, rtl_tcp, FT8, SD recording) with the new driver.
+High-rate dashboards (Home/FM/POCSAG/ADS-B/FT8/rtl_tcp/SD recording) under `4x4096`, unplug/reconnect recovery on `6208f01`, and `REUSE ON` / `REUSE JUDGE` hardware catch-rate equivalence on `6208f01`.

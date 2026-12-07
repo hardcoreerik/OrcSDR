@@ -672,6 +672,8 @@ void worker_main(void*) {
   uint32_t seen_gen = 0;                      // start() zeroes it: a reset asked for before this task first ran still counts
   uint32_t last_stats = 0;
   bool work_pending_publish = false;
+  uint32_t worker_listen_tune = 0;
+  uint32_t worker_listen_rem = 0;             // 48 kHz decimated samples not yet counted as a whole millisecond
   while (g_worker_run.load(std::memory_order_acquire)) {
     const uint32_t gen = g_reset_gen.load(std::memory_order_acquire);
     if (gen != seen_gen) {
@@ -707,7 +709,22 @@ void worker_main(void*) {
     g_worker_busy_us.fetch_add(micros32() - t0, std::memory_order_relaxed);
     work_pending_publish = true;
     // A reset requested while this chunk decoded makes it stale: do not advance past the reset position.
-    if (g_reset_gen.load(std::memory_order_acquire) == seen_gen) g_ring_r.store(r + avail, std::memory_order_release);
+    if (g_reset_gen.load(std::memory_order_acquire) == seen_gen) {
+      g_ring_r.store(r + avail, std::memory_order_release);
+      // Count completed worker decoding (48 kHz decimated samples) toward visit_listen_ms.
+      const uint32_t tune = g_stream_tune.load(std::memory_order_acquire);
+      uint32_t ms = g_listen_ms.load(std::memory_order_relaxed);
+      if (worker_listen_tune != tune || g_listen_tune.load(std::memory_order_relaxed) != tune) {
+        ms = 0;
+        worker_listen_rem = 0;
+        worker_listen_tune = tune;
+      }
+      worker_listen_rem += avail;
+      constexpr uint32_t kDecimPerMs = (kStreamRate / dv::Channelizer::kDecimation) / 1000u;
+      g_listen_ms.store(ms + worker_listen_rem / kDecimPerMs, std::memory_order_relaxed);
+      worker_listen_rem %= kDecimPerMs;
+      g_listen_tune.store(tune, std::memory_order_release);
+    }
     const uint32_t t = now();
     if (t - last_stats >= kStatsPeriodMs ||
         (g_state->dmr_sym_total != g_state->dmr_sym_published && g_state->dmr_sym_count >= 16u && t - last_stats >= 50u)) {
@@ -1105,7 +1122,7 @@ void offer_internal(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, bool
       pairs_taken += pairs;
     }
   }
-  {   // how much IQ of this visit has been taken in: what the AUTO rotation measures its windows in
+  if (!worker) {   // inline path: worker_main tracks completed decoding when the worker is active
     const uint32_t tune = g_stream_tune.load(std::memory_order_relaxed);
     uint32_t ms = g_listen_ms.load(std::memory_order_relaxed);
     if (g_listen_tune.load(std::memory_order_relaxed) != tune) { ms = 0; g_listen_pairs = 0; }

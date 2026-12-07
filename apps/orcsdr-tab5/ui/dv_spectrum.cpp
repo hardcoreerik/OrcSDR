@@ -21,6 +21,7 @@ std::atomic<bool> g_on{false};
 std::atomic<uint32_t> g_epoch{0}, g_channel{0};
 std::atomic<uint32_t> g_drops{0};
 uint32_t g_cfg_channel = 0;                  // DSP task only: the channel the analyser is configured for
+int32_t g_cfg_offset = 0;                    // DSP task only: the channel offset the analyser is configured for
 
 int16_t tenths(float db) {
   const float v = std::isfinite(db) ? db * 10.0f : static_cast<float>(kFloorTenths);
@@ -115,9 +116,11 @@ void stop() { set_active(false); }
 
 void tap(const uint8_t* cu8, size_t bytes, uint32_t epoch, uint32_t channel_hz) {
   if (!g_on.load(std::memory_order_relaxed) || !cu8 || bytes < 512) return;
-  if (channel_hz != g_cfg_channel) {          // a retune: point the analyser at the new centre (once per retune, never per block)
+  const int32_t off = dv_radio::channel_offset_hz();
+  if (channel_hz != g_cfg_channel || off != g_cfg_offset) {   // a retune or window-offset change: point the analyser at the new centre
     configure(channel_hz);
     g_cfg_channel = channel_hz;
+    g_cfg_offset = off;
   }
   g_epoch.store(epoch, std::memory_order_relaxed);
   g_channel.store(channel_hz, std::memory_order_relaxed);

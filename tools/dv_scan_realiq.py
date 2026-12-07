@@ -38,6 +38,8 @@ def analyse(path, max_blocks=120):
     first = -(reach // STEP) * STEP
     offs = np.array([o for o in range(first, reach + 1, STEP) if abs(o) >= 30000])
     blocks = min(max_blocks, len(iq) // n_in)
+    if blocks == 0:
+        raise ValueError(f"{path}: capture too short ({len(iq)} samples < {n_in} required for one block)")
     stride = (len(iq) // n_in) // blocks
     level = np.zeros((blocks, len(offs)))
     margin = np.full((blocks, len(offs)), np.nan)
