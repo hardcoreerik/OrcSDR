@@ -1756,7 +1756,7 @@ void run_scanner(State& st) {
   // through the dwell, restarting the decoder set at each switch so no decoder bridges a window it did not see.
   const uint32_t rot_ms = (st.disc_running && st.disc_mode == 2u) ? 400u : 300u;
   const auto rotating = [&st]() { return st.scanner.active() && !st.mask_override && !st.rot_pinned && entry_mask(st) == 0; };
-  in.rotation_pending = rotating() && st.rotation.cycle_pending(rs.visit_listen_ms, rot_ms);
+  in.rotation_pending = rotating() && st.rotation.cycle_pending(rs.visit_listen_ms, rot_ms, rs.candidate_mask);
   dv::ScanStep step = st.scanner.service(now(), in);
   if (st.window_judge && !st.disc_running && !st.cap_phase) {   // pass quiet channels; a bounded number per tick
     for (int n = 0; n < 32 && step.tune && dv_radio::channel_quiet(step.tune_hz) && st.scanner.skip_quiet(now()); ++n)
@@ -1778,7 +1778,7 @@ void run_scanner(State& st) {
       dv_radio::set_protocol_mask(st.mask_override ? st.mask_override : entry ? entry : st.rotation.mask());
     }
   }
-  if (rotating() && st.scanner.status().state == dv::ScanState::sampling && st.rotation.advance(rs.visit_listen_ms, rot_ms)) {
+  if (rotating() && st.scanner.status().state == dv::ScanState::sampling && st.rotation.advance(rs.visit_listen_ms, rot_ms, rs.candidate_mask)) {
     dv_radio::set_protocol_mask(st.rotation.mask());
     dv_radio::request_decoder_reset();
   }
