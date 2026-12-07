@@ -4,6 +4,17 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Pager and digital voice on one build, driver v0.99
+
+- The RF database, POCSAG verifier and FLEX application-protocol work are merged with the current digital voice work.
+- Wideband burst watch keeps every channel: the DC guard is rechecked after a block is split, and there is a block slot per channel.
+- A FLEX binary fragment first received with a bad checksum is no longer appended twice.
+- Page auto-log: a retry after a failed write never overwrites a replaced file; a setting that cannot be saved is reported.
+- Serial inspector commands no longer draw over another screen; long `PAGE_INSPECT` replies are no longer cut off.
+- A failed receiver stop is retried, so a transient USB error cannot leave driver v0.99 stuck.
+- Firmware size: C++ unwind tables are dropped from files the map code cannot reach.
+- The release size rule now asks for 128 KiB free in the app partition (was 256 KiB).
+
 ### esp-rtl-sdr v0.99
 - Moved the Tab5 driver pin from `6208f01ec020507ede93fe5e68ba8bd24f11d6d0` to release [`v0.99`](https://github.com/hardcoreerik/esp-rtl-sdr/releases/tag/v0.99) `f24844cf579fab1b74137edc80901f1c502cc478` (17 commits ahead, none behind). No OrcSDR source change.
 - Driver changes that reach OrcSDR: bulk IQ restarts only after the control transfer has retired (or the stream faults); a stop that times out no longer leaves a paused stream; a failed bias-tee write keeps the OFF obligation and reset, device replacement and uninstall now require a confirmed OFF; better retry of temporary USB discovery conflicts.

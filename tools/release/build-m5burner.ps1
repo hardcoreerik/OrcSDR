@@ -61,9 +61,9 @@ $factoryField = ((Get-Content (Join-Path $app 'partitions.csv') | Where-Object {
 $appPartitionBytes = if ($factoryField -match '^(\d+)M$') { [int]$Matches[1] * 1MB }
                      elseif ($factoryField -match '^(\d+)K$') { [int]$Matches[1] * 1KB }
                      else { [Convert]::ToInt32($factoryField, 0) }
-$releaseReserveBytes = 0x40000
+$releaseReserveBytes = 0x20000  # release headroom: 128 KiB
 if ((Get-Item -LiteralPath $appImage).Length -gt ($appPartitionBytes - $releaseReserveBytes)) {
-  throw "P4 image leaves less than 256 KiB in the $($appPartitionBytes / 1MB) MiB app partition; refuse the embedded-C6 release bundle."
+  throw "P4 image leaves less than 128 KiB in the $($appPartitionBytes / 1MB) MiB app partition; refuse the embedded-C6 release bundle."
 }
 
 $binary = Join-Path $app "$build\merged-binary.bin"

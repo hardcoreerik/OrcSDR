@@ -15,6 +15,7 @@
 #include "freq_keypad.hpp"
 #include "pocsag_dashboard.hpp"
 #include "pocsag_home_vfo.hpp"
+#include "screen_controller.hpp"
 #include "text_editor.hpp"
 
 namespace orcsdr::text_editor {
@@ -117,6 +118,9 @@ bool in_strip(const host::Call& c) { return !c.text && c.x >= 452 && c.x + c.w <
 }
 
 int main() {
+  namespace screens = orcsdr::screens;
+  screens::begin_transition(screens::Id::pocsag, 0);
+  screens::finish_transition();
   Settings settings;
   settings.frequency_hz = 152007500;
   settings.min_frequency_hz = 24000000;
@@ -855,6 +859,18 @@ int main() {
     CHECK(handle_touch(900, 200) == Action::none);
     CHECK(content_shows("FULL MESSAGE DETAILS"));
     CHECK(popup_mode() == 1);
+
+    // While Settings owns the display, the serial setters keep their state and draw nothing.
+    screens::begin_transition(screens::Id::settings, 1, true);
+    screens::finish_transition();
+    host::reset();
+    set_inspect_view(InspectView::hex);
+    set_inspect_profile(orcsdr::pager_app::InspectProfile::shift_jis_ascii);
+    reset_inspector();
+    CHECK(host::direct.empty() && host::pictures.empty() && host::full_clears == 0);
+    CHECK(popup_mode() == 1);
+    screens::begin_transition(screens::Id::pocsag, 2);
+    screens::finish_transition();
 
     // Tapping HEX tab inside popup (x=20+20+116+10, y=236+122) stays open
     CHECK(handle_touch(20 + 20 + 116 + 10, 236 + 122) == Action::none);

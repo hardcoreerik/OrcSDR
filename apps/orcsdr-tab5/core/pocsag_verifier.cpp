@@ -781,25 +781,26 @@ size_t build_wideband_blocks(const uint32_t* channels_hz, size_t count,
       ++end;
     }
     uint32_t center_hz = 0;
-    for (;; --end) {
-      const uint32_t max_hz = channels_hz[idx[end - 1]];
-      center_hz = min_hz + (max_hz - min_hz) / 2u;
-      // Shift the center if a channel sits on DC.
-      for (size_t k = start; k < end; ++k) {
-        const uint32_t f = channels_hz[idx[k]];
-        const uint32_t d = f > center_hz ? (f - center_hz) : (center_hz - f);
-        if (d < kWidebandDcGuardHz) {
-          center_hz += 12500u;
-          break;
+    // A center is good only if EVERY member is clear of DC and inside the usable bins. Try the middle, then nearby
+    // 12.5 kHz steps; if none works, give the highest member to the next block. One member always succeeds.
+    for (bool found = false;; --end) {
+      const uint32_t mid_hz = min_hz + (channels_hz[idx[end - 1]] - min_hz) / 2u;
+      for (const int32_t step : {0, 1, -1, 2, -2, 3, -3, 4, -4}) {
+        center_hz = static_cast<uint32_t>(static_cast<int64_t>(mid_hz) + step * 12500);
+        found = true;
+        for (size_t k = start; k < end && found; ++k) {
+          const uint32_t f = channels_hz[idx[k]];
+          const uint32_t d = f > center_hz ? (f - center_hz) : (center_hz - f);
+          found = d >= kWidebandDcGuardHz && d <= span_cap / 2u;
         }
+        if (found) break;
       }
-      // The shift moves the lowest member outward: split rather than lose it past the usable bins.
-      if (end == start + 1 || center_hz - min_hz <= span_cap / 2u) break;
+      if (found) break;
     }
     WidebandBlock& b = blocks_out[nb++];
     b = {};
     b.center_hz = center_hz;
-    for (size_t k = start; k < end; ++k) b.member_indices[b.member_count++] = idx[k];
+    for (size_t k = start; k < end; ++k) b.member_indices[b.member_count++] = static_cast<uint8_t>(idx[k]);
     start = end;
   }
   return nb;

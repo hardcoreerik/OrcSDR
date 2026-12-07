@@ -1,6 +1,7 @@
 #include "pocsag_dashboard.hpp"
 #include "pocsag_canvas.hpp"
 #include "pocsag_signal_anim.hpp"
+#include "screen_controller.hpp"
 #include "freq_keypad.hpp"
 #include "text_editor.hpp"
 
@@ -4331,6 +4332,9 @@ void set_page_filter(uint8_t filter) {
   }
 }
 
+// Serial commands reach the setters while Settings or another screen is up: keep the state, paint later.
+static bool owns_display() { return g_active && orcsdr::screens::owns(orcsdr::screens::Id::pocsag); }
+
 bool select_page(size_t index) {
   size_t src_count = 0;
   uint32_t rev = 0;
@@ -4341,7 +4345,7 @@ bool select_page(size_t index) {
   g_pages_selected = index;
   g_pages_page = index / kPagesRowsPerPage;
   g_pages_pinned_id = page_select_key(src[filtered[index]]);
-  if (g_active && g_view == View::pages) {
+  if (owns_display() && g_view == View::pages) {
     update_cards();
     draw_receiver_row();
   }
@@ -4351,7 +4355,7 @@ bool select_page(size_t index) {
 void set_inspect_view(InspectView v) {
   if (static_cast<uint8_t>(v) >= static_cast<uint8_t>(InspectView::count)) return;
   g_inspect_view = v;
-  if (!g_active) return;
+  if (!owns_display()) return;
   if (g_popup == PopupMode::message_detail) draw_message_popup();
   else if (g_view == View::pages) update_cards();
 }
@@ -4361,7 +4365,7 @@ InspectView inspect_view() { return g_inspect_view; }
 void set_inspect_profile(pager_app::InspectProfile p) {
   if (static_cast<uint8_t>(p) >= static_cast<uint8_t>(pager_app::InspectProfile::count)) return;
   g_inspect_profile = p;
-  if (!g_active) return;
+  if (!owns_display()) return;
   if (g_popup == PopupMode::message_detail) draw_message_popup();
   else if (g_view == View::pages) update_cards();
 }
@@ -4371,7 +4375,7 @@ pager_app::InspectProfile inspect_profile() { return g_inspect_profile; }
 void reset_inspector() {
   g_inspect_view = InspectView::text;
   g_inspect_profile = pager_app::InspectProfile::auto_detect;
-  if (!g_active) return;
+  if (!owns_display()) return;
   if (g_popup == PopupMode::message_detail) draw_message_popup();
   else if (g_view == View::pages) update_cards();
 }
@@ -4381,12 +4385,12 @@ void set_channel_detail_popup(uint32_t freq_hz) {
   if (freq_hz == 0 || find_channel_row_index(freq_hz) < 0) {
     g_popup = PopupMode::none;
     g_popup_channel_hz = 0;
-    if (g_active) redraw_content();
+    if (owns_display()) redraw_content();
     return;
   }
   g_popup_channel_hz = g_channel_store->rows[find_channel_row_index(freq_hz)].freq_hz;
   g_popup = PopupMode::channel_detail;
-  if (g_active) {
+  if (owns_display()) {
     draw_channel_detail_popup();
     g_chan_keys = compute_chan_keys(live_snapshot());
   }

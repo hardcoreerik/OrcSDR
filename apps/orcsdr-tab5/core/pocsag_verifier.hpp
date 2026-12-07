@@ -168,7 +168,7 @@ void merge_saved_channels(ChannelState* dst, size_t dst_count, const ChannelStat
 // Pure-math Wideband 960 kHz Burst Watch helpers.
 struct WidebandBlock {
   uint32_t center_hz = 0;
-  size_t member_indices[64]{};
+  uint8_t member_indices[64]{};  // channel list indices; the builder takes at most 256 channels
   size_t member_count = 0;
 };
 

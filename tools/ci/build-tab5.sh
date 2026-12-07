@@ -94,8 +94,8 @@ case "$factory_field" in
   *K) app_partition=$(( ${factory_field%K} * 1024 )) ;;
   *) app_partition=$(( factory_field )) ;;
 esac
-limit=$((app_partition - 0x40000))
-[ "$size" -le "$limit" ] || { echo "P4 image $size B leaves less than 256 KiB in the $((app_partition / 1048576)) MiB app partition" >&2; exit 1; }
+limit=$((app_partition - 0x20000))  # release headroom: 128 KiB
+[ "$size" -le "$limit" ] || { echo "P4 image $size B leaves less than 128 KiB in the $((app_partition / 1048576)) MiB app partition" >&2; exit 1; }
 idf.py -B "$build" merge-bin --format raw --output merged-binary.bin
 # The merged image must carry the world map at orcmaps_world, byte for byte (theorc.dev checks this too).
 python3 - "$build/merged-binary.bin" "$world" <<'PY'

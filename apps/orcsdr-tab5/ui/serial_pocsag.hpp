@@ -59,8 +59,8 @@ struct Hooks {
   void (*reset_page_inspector)() = nullptr;
   bool (*inspect_page)(size_t index, const char* profile) = nullptr;
   void (*print_autolog_status)() = nullptr;
-  void (*set_autolog_enabled)(bool enabled) = nullptr;
-  void (*set_autolog_batch)(uint8_t batch) = nullptr;
+  bool (*set_autolog_enabled)(bool enabled) = nullptr;  // false: applied, but not saved past a reboot
+  bool (*set_autolog_batch)(uint8_t batch) = nullptr;   // same
   bool (*flush_autolog)() = nullptr;
   void (*print_burst_rate_status)() = nullptr;
   void (*set_burst_rate)(uint32_t rate_sps) = nullptr;

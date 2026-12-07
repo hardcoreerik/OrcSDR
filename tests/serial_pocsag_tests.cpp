@@ -113,8 +113,8 @@ Hooks make_hooks() {
     return idx == 0;
   };
   hooks.print_autolog_status = []() { g_log.push_back("C:autolog_status"); };
-  hooks.set_autolog_enabled = [](bool en) { g_log.push_back(std::string("C:autolog_en ") + (en ? "1" : "0")); };
-  hooks.set_autolog_batch = [](uint8_t b) { g_log.push_back("C:autolog_batch " + std::to_string(b)); };
+  hooks.set_autolog_enabled = [](bool en) { g_log.push_back(std::string("C:autolog_en ") + (en ? "1" : "0")); return true; };
+  hooks.set_autolog_batch = [](uint8_t b) { g_log.push_back("C:autolog_batch " + std::to_string(b)); return b != 26; };
   hooks.flush_autolog = []() -> bool {
     g_log.push_back("C:autolog_flush");
     return true;
@@ -390,11 +390,13 @@ int main() {
   CHECK(handle_command("RTL_POCSAG_AUTOLOG STATUS", true, hooks));
   EXPECT({"C:autolog_status"});
   CHECK(handle_command("RTL_POCSAG_AUTOLOG ON", true, hooks));
-  EXPECT({"C:autolog_en 1", "L:RTL_POCSAG_AUTOLOG_OK enabled=1"});
+  EXPECT({"C:autolog_en 1", "W:RTL_POCSAG_AUTOLOG_OK enabled=1\n"});
   CHECK(handle_command("RTL_POCSAG_AUTOLOG OFF", true, hooks));
-  EXPECT({"C:autolog_en 0", "L:RTL_POCSAG_AUTOLOG_OK enabled=0"});
+  EXPECT({"C:autolog_en 0", "W:RTL_POCSAG_AUTOLOG_OK enabled=0\n"});
   CHECK(handle_command("RTL_POCSAG_AUTOLOG BATCH 25", true, hooks));
   EXPECT({"C:autolog_batch 25", "W:RTL_POCSAG_AUTOLOG_OK batch=25\n"});
+  CHECK(handle_command("RTL_POCSAG_AUTOLOG BATCH 26", true, hooks));
+  EXPECT({"C:autolog_batch 26", "W:RTL_POCSAG_AUTOLOG_OK batch=26 saved=0 until_reboot\n"});
   CHECK(handle_command("RTL_POCSAG_AUTOLOG BATCH 0", true, hooks));
   EXPECT({"L:RTL_POCSAG_AUTOLOG_INVALID usage: RTL_POCSAG_AUTOLOG STATUS|ON|OFF|FLUSH|BATCH <1..64>"});
   CHECK(handle_command("RTL_POCSAG_AUTOLOG BATCH 65", true, hooks));

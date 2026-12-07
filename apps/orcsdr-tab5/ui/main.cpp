@@ -1479,7 +1479,8 @@ EXT_RAM_BSS_ATTR static orcsdr::pocsag::WatchlistChip pocsag_ui_wl_chips[orcsdr:
 EXT_RAM_BSS_ATTR static orcsdr::pocsag::IdentitySummary pocsag_ui_capcodes[orcsdr::pocsag::kCapcodeListCapacity];
 EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::ChannelState pocsag_saved_channels[128];
 static size_t pocsag_saved_channel_count = 0;
-EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::WidebandBlock pocsag_wb_blocks[16];
+// One slot per channel: widely spaced lists can need a block each, and a short array would silently drop channels.
+EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::WidebandBlock pocsag_wb_blocks[kPocsagDiscoveryMaxChannels];
 EXT_RAM_BSS_ATTR static uint32_t pocsag_wb_channels_hz[kPocsagDiscoveryMaxChannels];
 static size_t pocsag_wb_channel_count = 0;
 static size_t pocsag_wb_block_count = 0;
@@ -2767,6 +2768,15 @@ EXT_RAM_BSS_ATTR uint32_t pocsag_autolog_retry_pos;
 char pocsag_autolog_last_path[64] = "";
 
 // Called from load_state() once NVS is open; before that every get returns its fallback.
+// Touch and serial share this. Returns false when the choice applies now but could not be saved past a reboot.
+bool set_pocsag_autolog_enabled(bool enabled) {
+  pocsag_autolog_enabled = enabled;
+  pocsag_ui_force_publish.store(true, std::memory_order_release);
+  const bool saved = preferences.putBool("pocsag_autolog", enabled);
+  if (!saved) Serial.println("RTL_POCSAG_AUTOLOG_SAVE_ERROR until_reboot");
+  return saved;
+}
+
 void pocsag_autolog_load_settings() {
   pocsag_autolog_enabled = preferences.getBool("pocsag_autolog", true);
   const uint8_t b = preferences.getUChar("pocsag_al_batch", 10u);
@@ -3326,24 +3336,29 @@ bool print_pocsag_page_inspect(size_t index, const char* profile_name) {
   }
 
   orcsdr::serial_pocsag::escape_text(orig, orig_len, esc_buf, kEscCap);
-  Serial.printf("RTL_POCSAG_PAGE_INSPECT_RAW raw=\"%s\"\n", esc_buf);
+  // The escaped payload can be longer than printf's 2047 bytes, so it is written on its own.
+  Serial.print("RTL_POCSAG_PAGE_INSPECT_RAW raw=\"");
+  Serial.print(esc_buf);
+  Serial.print("\"\n");
 
   if (profile == orcsdr::pager_app::InspectProfile::auto_detect) {
     orcsdr::serial_pocsag::escape_utf8_text(item->text, item->text_length, esc_buf, kEscCap);
-    Serial.printf("RTL_POCSAG_PAGE_INSPECT_DEC profile=%s err=OK bytes=%u binary=0 text=\"%s\"\n",
+    Serial.printf("RTL_POCSAG_PAGE_INSPECT_DEC profile=%s err=OK bytes=%u binary=0 text=\"",
                   orcsdr::pager_app::inspect_profile_name(profile),
-                  static_cast<unsigned>(item->text_length), esc_buf);
+                  static_cast<unsigned>(item->text_length));
   } else {
     const auto res = orcsdr::pager_app::apply_inspect_profile(
         profile, item->vector_type, item->app.transport, orig, orig_len, item->payload_bit_len,
         dec_buf, kDecCap, raw_bytes, orcsdr::pocsag::kMaxMessageChars);
     orcsdr::serial_pocsag::escape_utf8_text(dec_buf, res.text_len, esc_buf, kEscCap);
-    Serial.printf("RTL_POCSAG_PAGE_INSPECT_DEC profile=%s err=%s bytes=%u binary=%u text=\"%s\"\n",
+    Serial.printf("RTL_POCSAG_PAGE_INSPECT_DEC profile=%s err=%s bytes=%u binary=%u text=\"",
                   orcsdr::pager_app::inspect_profile_name(profile),
                   orcsdr::pager_app::decode_error_name(res.error),
                   static_cast<unsigned>(res.decoded_bytes),
-                  res.binary_output ? 1u : 0u, esc_buf);
+                  res.binary_output ? 1u : 0u);
   }
+  Serial.print(esc_buf);
+  Serial.print("\"\n");
 
   heap_caps_free(raw_bytes);
   heap_caps_free(esc_buf);
@@ -3486,15 +3501,17 @@ __attribute__((noinline)) bool pocsag_autolog_write_chunk(bool force) {
   bool ok = static_cast<bool>(out);
   bool day_full = false;
   if (ok) {
+    static constexpr const char kHeader[] =
+        "utc_iso,uptime_ms,freq_hz,protocol,baud,inverted,capcode,function,vector_type,type,"
+        "transport,security,format,quality,corrected_bits,bad_words,truncated,incomplete,decrypted,text\n";
     size_t offset = out.size();
     if (pocsag_autolog_retry_pos != 0) {
-      offset = std::min<size_t>(offset, pocsag_autolog_retry_pos - 1u);
+      offset = orcsdr::pocsag_store::retry_append_offset(
+          offset, pocsag_autolog_retry_pos - 1u, kHeader, sizeof(kHeader) - 1u, chunk, len,
+          [&](size_t at, uint8_t* into, size_t n) { return out.seek(at) && out.read(into, n) == n; });
     }
     day_full = offset >= kPocsagAutoLogMaxFileBytes;
     if (!day_full) {
-      static constexpr const char kHeader[] =
-          "utc_iso,uptime_ms,freq_hz,protocol,baud,inverted,capcode,function,vector_type,type,"
-          "transport,security,format,quality,corrected_bits,bad_words,truncated,incomplete,decrypted,text\n";
       ok = out.seek(offset) && (offset != 0 || out.print(kHeader) == sizeof(kHeader) - 1u) &&
            out.write(reinterpret_cast<const uint8_t*>(chunk), len) == len && out.sync();
     }
@@ -10213,8 +10230,15 @@ __attribute__((noinline)) static void rtl_session_stop(bool remote) {
   Serial.println("RTL_STOP_REQUESTED");
   rtl_auto_fm_active.store(false, std::memory_order_release);
   flush_audio_play_batch(true);
-  const esp_err_t stop_err =
+  esp_err_t stop_err =
       remote ? (orcsdr::rtl_tcp_source::stop(), ESP_OK) : esp_rtl_sdr_stop(g_rtl, 2000);
+  // Driver v0.99 stays in FAULT with the interface claimed if a bias-tee OFF write fails during stop, and refuses to
+  // start again until a stop succeeds. Stopping again reruns its cleanup.
+  for (int retry = 0; !remote && stop_err != ESP_OK && retry < 2; ++retry) {
+    Serial.printf("RTL_STOP_RETRY %s\n", esp_rtl_sdr_err_to_name(stop_err));
+    vTaskDelay(pdMS_TO_TICKS(100));
+    stop_err = esp_rtl_sdr_stop(g_rtl, 2000);
+  }
   g_rtl_active_source.store(static_cast<uint8_t>(orcsdr::source::Active::none),
                             std::memory_order_release);
   g_rtl_remote_narrow.store(false, std::memory_order_release);
@@ -18963,9 +18987,7 @@ void handle_sdr_touch(int32_t x, int32_t y) {
     } else if (action == orcsdr::pocsag::Action::save_pages_requested) {
       save_pocsag_pages_to_sd();
     } else if (action == orcsdr::pocsag::Action::autolog_toggled) {
-      pocsag_autolog_enabled = !pocsag_autolog_enabled;
-      preferences.putBool("pocsag_autolog", pocsag_autolog_enabled);
-      pocsag_ui_force_publish.store(true, std::memory_order_release);
+      (void)set_pocsag_autolog_enabled(!pocsag_autolog_enabled);
       Serial.printf("RTL_POCSAG_AUTOLOG_OK enabled=%u\n", pocsag_autolog_enabled ? 1u : 0u);
     } else if (action == orcsdr::pocsag::Action::clear_pages_requested) {
       if (pocsag_messages) {
@@ -21593,14 +21615,11 @@ static constexpr orcsdr::serial_pocsag::Hooks kSerialPocsagHooks{
     []() { orcsdr::pocsag::reset_inspector(); },
     [](size_t idx, const char* profile) -> bool { return print_pocsag_page_inspect(idx, profile); },
     print_pocsag_autolog_status,
-    [](bool enabled) {
-      pocsag_autolog_enabled = enabled;
-      preferences.putBool("pocsag_autolog", enabled);
-    },
-    [](uint8_t batch) {
+    set_pocsag_autolog_enabled,
+    [](uint8_t batch) -> bool {
       const uint8_t clamped = (batch >= 1u && batch <= static_cast<uint8_t>(kPocsagAutoLogQueueCap)) ? batch : 10u;
       pocsag_autolog_batch_size = clamped;
-      preferences.putUChar("pocsag_al_batch", clamped);
+      return preferences.putUChar("pocsag_al_batch", clamped);
     },
     []() -> bool { return flush_pocsag_autolog_to_sd(true); },
     print_pocsag_burst_rate_status,

@@ -11,6 +11,28 @@
 // write pattern as the existing P25 profile store.
 namespace orcsdr::pocsag_store {
 
+// Where an auto-log append goes after a failed write at `failed_at`. Rewinds only if the file still ends with the start of
+// what is about to be written (the partial copy of that write); a replaced or edited file is appended to instead.
+// `read_at(offset, buffer, size)` returns false when the bytes cannot be read.
+template <class ReadAt>
+size_t retry_append_offset(size_t file_size, size_t failed_at, const char* header, size_t header_len, const char* rows,
+                           size_t rows_len, ReadAt read_at) {
+  if (failed_at >= file_size) return file_size;
+  const size_t head = failed_at == 0 ? header_len : 0;
+  const size_t tail = file_size - failed_at;
+  if (tail > head + rows_len) return file_size;
+  uint8_t piece[128];
+  for (size_t done = 0; done < tail;) {
+    const size_t n = tail - done < sizeof(piece) ? tail - done : sizeof(piece);
+    if (!read_at(failed_at + done, piece, n)) return file_size;
+    for (size_t i = 0; i < n; ++i, ++done) {
+      const char want = done < head ? header[done] : rows[done - head];
+      if (static_cast<char>(piece[i]) != want) return file_size;
+    }
+  }
+  return failed_at;
+}
+
 constexpr size_t kMaxIdentities = 64;
 constexpr size_t kAliasLen = 20;
 constexpr size_t kGroupLen = 12;

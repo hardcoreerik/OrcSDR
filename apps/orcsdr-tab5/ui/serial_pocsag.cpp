@@ -579,14 +579,10 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
       if (hooks.print_autolog_status) hooks.print_autolog_status();
       return true;
     }
-    if (strcasecmp(arg, "ON") == 0) {
-      if (hooks.set_autolog_enabled) hooks.set_autolog_enabled(true);
-      hooks.write_line("RTL_POCSAG_AUTOLOG_OK enabled=1");
-      return true;
-    }
-    if (strcasecmp(arg, "OFF") == 0) {
-      if (hooks.set_autolog_enabled) hooks.set_autolog_enabled(false);
-      hooks.write_line("RTL_POCSAG_AUTOLOG_OK enabled=0");
+    if (strcasecmp(arg, "ON") == 0 || strcasecmp(arg, "OFF") == 0) {
+      const bool enable = strcasecmp(arg, "ON") == 0;
+      const bool saved = !hooks.set_autolog_enabled || hooks.set_autolog_enabled(enable);
+      say(hooks, "RTL_POCSAG_AUTOLOG_OK enabled=%u%s\n", enable ? 1u : 0u, saved ? "" : " saved=0 until_reboot");
       return true;
     }
     if (strcasecmp(arg, "FLUSH") == 0) {
@@ -601,8 +597,8 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
         hooks.write_line("RTL_POCSAG_AUTOLOG_INVALID usage: RTL_POCSAG_AUTOLOG STATUS|ON|OFF|FLUSH|BATCH <1..64>");
         return true;
       }
-      if (hooks.set_autolog_batch) hooks.set_autolog_batch(static_cast<uint8_t>(b));
-      say(hooks, "RTL_POCSAG_AUTOLOG_OK batch=%lu\n", b);
+      const bool saved = !hooks.set_autolog_batch || hooks.set_autolog_batch(static_cast<uint8_t>(b));
+      say(hooks, "RTL_POCSAG_AUTOLOG_OK batch=%lu%s\n", b, saved ? "" : " saved=0 until_reboot");
       return true;
     }
     hooks.write_line("RTL_POCSAG_AUTOLOG_INVALID usage: RTL_POCSAG_AUTOLOG STATUS|ON|OFF|FLUSH|BATCH <1..64>");

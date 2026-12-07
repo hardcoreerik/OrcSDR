@@ -1217,7 +1217,8 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
           // A retransmission that fails K is dropped, whatever its payload says.
           const bool k_ok = msg.flex_binary_header.fragment_checksum == Integrity::passed;
           if ((!k_ok && (frag == target->last_frag || (target->has_ooo && frag == target->ooo_frag))) ||
-              (hdr == target->header.last && frag == target->last_frag &&
+              // K (bits 0..11) is left out: a clean copy of a fragment first received with a bad K is the same fragment.
+              (((hdr ^ target->header.last) & ~0xFFFu) == 0u && frag == target->last_frag &&
                frag_bits == target->last_frag_bits &&
                target->last_frag_bit_off + frag_bits <= target->bin_bits &&
                bits_equal(target->bin.data, target->bin.lost, target->last_frag_bit_off,

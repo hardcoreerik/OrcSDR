@@ -516,6 +516,34 @@ int main(int argc, char** argv) {
     }
   }
 
+  // 23. The DC guard still holds after a block is split, and a widely spaced list keeps every channel.
+  {
+    const uint32_t shrunk[] = {929012500u, 929490000u, 929962500u, 930912500u};
+    WidebandBlock blocks[4]{};
+    const size_t nb = build_wideband_blocks(shrunk, 4, blocks, 4, wideband_span_cap_hz(2304000u));
+    size_t members = 0;
+    for (size_t k = 0; k < nb; ++k) {
+      for (size_t m = 0; m < blocks[k].member_count; ++m, ++members) {
+        const uint32_t f = shrunk[blocks[k].member_indices[m]];
+        const uint32_t d = f > blocks[k].center_hz ? f - blocks[k].center_hz : blocks[k].center_hz - f;
+        CHECK(d >= kWidebandDcGuardHz && d <= wideband_span_cap_hz(2304000u) / 2u);
+      }
+    }
+    CHECK(members == 4);
+
+    uint32_t wide[48];
+    for (uint32_t i = 0; i < 16; ++i) {
+      wide[i * 3] = 150000000u + 4000000u * i;
+      wide[i * 3 + 1] = wide[i * 3] + 950000u;
+      wide[i * 3 + 2] = wide[i * 3] + 1900000u;
+    }
+    static WidebandBlock many[256];
+    const size_t wide_nb = build_wideband_blocks(wide, 48, many, 256, wideband_span_cap_hz(2304000u));
+    members = 0;
+    for (size_t k = 0; k < wide_nb; ++k) members += many[k].member_count;
+    CHECK(members == 48);
+  }
+
   std::printf("POCSAG_VERIFIER_TESTS PASS\n");
   return 0;
 }

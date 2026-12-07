@@ -1821,6 +1821,23 @@ int main() {
         }
       }
 
+      // A clean copy of a fragment first received with a bad K is not appended a second time.
+      {
+        samples.clear();
+        append_bin_frag(samples, 5, 610608, false, 9, 3, 1, of0, 8, bin_sig(ooo_all));
+        append_bin_frag(samples, 6, 610608, false, 9, 0, 1, of1, 8, 0, true);
+        append_bin_frag(samples, 7, 610608, false, 9, 0, 1, of1, 8, 0, false);
+        append_bin_frag(samples, 8, 610608, false, 9, 1, 0, of2, 8, 0, false);
+        orcsdr::pocsag::Decoder dec_late;
+        Capture cap_late;
+        for (float s : samples) dec_late.process_discriminator_sample(s, on_msg, &cap_late);
+        CHECK(cap_late.msgs.size() == 1);
+        if (cap_late.msgs.size() == 1) {
+          CHECK(!cap_late.msgs[0].frag_gap && cap_late.msgs[0].duplicate_frags == 1);
+          CHECK(std::strcmp(cap_late.msgs[0].text, "102030405060") == 0);
+        }
+      }
+
       // A complete replacement that fails K leaves the open assembly alone.
       {
         samples.clear();
