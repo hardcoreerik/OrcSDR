@@ -54,7 +54,7 @@ bool Scanner::start(uint32_t now_ms) noexcept {
   }
   if (active()) return false;
   index_ = 0;
-  passes_ = visited_ = holds_ = refusals_ = control_releases_ = quick_skips_ = demote_skips_ = 0;
+  passes_ = visited_ = holds_ = refusals_ = control_releases_ = quick_skips_ = demote_skips_ = window_skips_ = 0;
   manual_hold_ = false;
   fail_ = FailReason::none;
   state_since_ms_ = now_ms;
@@ -87,8 +87,15 @@ void Scanner::toggle_manual_hold() noexcept {
   manual_hold_ = !manual_hold_;
 }
 
-void Scanner::next_channel(uint32_t now_ms) noexcept {
-  ++visited_;
+bool Scanner::skip_quiet(uint32_t now_ms) noexcept {
+  if (state_ != ScanState::tuning || !tune_issued_ || manual_hold_ || kind_ != PlanKind::range || count_ < 2) return false;
+  ++window_skips_;
+  next_channel(now_ms, false);
+  return true;
+}
+
+void Scanner::next_channel(uint32_t now_ms, bool listened) noexcept {
+  if (listened) ++visited_;
   if (++index_ >= count_) {
     index_ = 0;
     ++passes_;
@@ -117,11 +124,12 @@ void Scanner::skip(uint32_t now_ms) noexcept {
   next_channel(now_ms);
 }
 
-void Scanner::retune_result(bool accepted, uint32_t now_ms) noexcept {
+void Scanner::retune_result(bool accepted, uint32_t now_ms, bool in_window) noexcept {
   if (state_ != ScanState::tuning || !tune_issued_) return;
   if (accepted) {
     refusals_ = 0;
-    state_ = ScanState::settling;
+    state_ = in_window ? ScanState::sampling : ScanState::settling;
+    extended_ = false;
     state_since_ms_ = now_ms;
     tune_ms_ = now_ms;
     return;
@@ -159,7 +167,8 @@ ScanStep Scanner::service(uint32_t now_ms, const ScanInputs& in) noexcept {
       }
       break;
     case ScanState::settling:
-      if (static_cast<int32_t>(now_ms - state_since_ms_) >= static_cast<int32_t>(config_.settle_ms)) {
+      if (in.landing_known ? in.landed || static_cast<int32_t>(now_ms - state_since_ms_) >= static_cast<int32_t>(kLandingLimitMs)
+                           : static_cast<int32_t>(now_ms - state_since_ms_) >= static_cast<int32_t>(config_.settle_ms)) {
         state_ = ScanState::sampling;
         state_since_ms_ = now_ms;
         extended_ = false;
@@ -181,7 +190,9 @@ ScanStep Scanner::service(uint32_t now_ms, const ScanInputs& in) noexcept {
         }
         if (extended_) limit = config_.dwell_ms * 2;
         // Wide scans: a channel with no sync-level sign of life is left early (never while a candidate is pending or the user holds).
-        if ((kind_ == PlanKind::range || config_.quick_lists) && config_.quick_ms && !in.candidate && !extended_ && limit > config_.quick_ms) limit = config_.quick_ms;
+        // Not while an AUTO channel's decoder sets are still taking their first turns: then the full dwell is the limit.
+        if ((kind_ == PlanKind::range || config_.quick_lists) && config_.quick_ms && !in.candidate && !extended_ && !in.rotation_pending &&
+            limit > config_.quick_ms) limit = config_.quick_ms;
         // Fast RF-gated skip: dead-quiet channels (no RF energy above local floor) leave early (100 ms list, 120 ms range).
         if ((kind_ == PlanKind::range || config_.quick_lists) && in.rf_quiet && !in.candidate && !extended_) {
           const uint32_t quiet_lim = (kind_ == PlanKind::list) ? 100u : 120u;
@@ -235,6 +246,7 @@ ScanStatus Scanner::status() const noexcept {
   }
   s.control_releases = control_releases_;
   s.quick_skips = quick_skips_;
+  s.window_skips = window_skips_;
   s.passes = passes_;
   s.visited = visited_;
   s.holds = holds_;

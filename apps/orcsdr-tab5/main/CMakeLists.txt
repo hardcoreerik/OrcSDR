@@ -207,6 +207,7 @@ idf_component_register(
         "../ui/dv_survey.cpp"
         "../ui/dv_capture.cpp"
         "../ui/dv_radio.cpp"
+        "../ui/rtl_acq_link.cpp"
         "../ui/dv_p25.cpp"
         "../ui/dv_dstar.cpp"
         "../ui/dv_ysf.cpp"

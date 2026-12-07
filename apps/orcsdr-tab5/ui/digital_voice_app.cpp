@@ -13,9 +13,11 @@
 #include <new>
 
 #include "digital_voice_dashboard_surface.hpp"
+#include "dv_auto_rotation.hpp"
 #include "dv_bandplan.hpp"
 #include "dv_discovery_bridge.hpp"
 #include "dv_radio.hpp"
+#include "dv_rf_quiet.hpp"
 #include "dv_spectrum.hpp"
 #include "p25_decoder_core.hpp"
 #include "dv_names.hpp"
@@ -28,6 +30,10 @@
 #include "dv_capture.hpp"
 #include "dv_event_log.hpp"
 #include "dv_voice_service.hpp"
+#include "dv_settle_probe.hpp"
+#include "dv_window_judge.hpp"
+#include "dv_window_probe.hpp"
+#include "dv_window_reuse.hpp"
 #include "screen_controller.hpp"
 
 namespace orcsdr::digital_voice_app {
@@ -61,9 +67,7 @@ struct State {
   uint16_t non_dv_n = 0;
   bool visit_had_dv = false;
   uint32_t last_disc_hz = 0;
-  uint32_t mon_noise_milli = 18;           // rolling RF noise floor for fast RF-gated MONITOR / group-FOLLOW (~300 ms/quiet ch)
-  uint32_t scan_noise_milli = 14;          // conservative band-aware RF noise floor for fast quiet-channel skip in DISCOVER/SCAN
-  uint32_t scan_noise_hz = 0;
+  dv::RfQuiet rf_quiet;                    // noise floors for the fast RF-gated skip (dv_rf_quiet.hpp)
   uint32_t follow_group_hz[16]{};
   uint8_t follow_group_mask[16]{};
   uint8_t follow_group_n = 0;
@@ -138,8 +142,9 @@ struct State {
   bool visit_sync_logged = false, visit_counted = false;
   uint32_t base_dmr = 0, base_n48 = 0, base_n96 = 0;      // decoder counters when the current channel visit began
   uint8_t mask_override = 0;                   // RTL_DV MASK: forces one mask on every channel
-  uint8_t auto_phase = 0;
-  uint32_t auto_switch_ms = 0;
+  bool window_reuse = false;                   // RTL_DV REUSE: range sweeps select captured channels without a retune
+  bool window_judge = false;                   // RTL_DV REUSE JUDGE: and pass channels the window's spectrum shows quiet
+  dv::AutoRotation rotation;                   // which decoder set an AUTO channel is on
   dv_p25_follow::Follower p25f;                // P25 trunk following (control channel -> grant's voice channel -> back)
   bool rot_pinned = false;                     // true while on a P25 control channel: the decoder rotation stays on P25 so sync is not reset every 300 ms
   char p25_system[40] = {};                    // name of the active P25 system profile
@@ -413,6 +418,9 @@ void install_radio_hooks() {
   h.device_ready = g_hooks.receiver_ready;
   h.tune = g_hooks.tune;
   h.release = g_hooks.release;
+  h.block_info = g_hooks.block_info;
+  h.guard_configured = g_hooks.guard_configured;
+  h.applied_center = g_hooks.applied_center;
   h.now_ms = g_hooks.now_ms;
   h.micros = g_hooks.micros;
   h.lost_samples = g_hooks.lost_samples;
@@ -551,7 +559,7 @@ void apply_plan_option(State& st) {
   st.scanner.set_settle_ms(is_mon ? 200u : is_range ? 250u : 250u);         // fast ~200-250 ms settle (R828D retune ~30 ms + USB flush)
   st.scanner.set_dwell_ms(1500u);
   st.scanner.set_quick_lists(is_mon);                                       // MONITOR: fast RF-gated skip (~300 ms quiet, 600 ms carrier)
-  st.scanner.set_quick_ms(is_range ? 950u : 600u);                          // range: full 3-protocol rotation on occupied channels (3x300 ms); quiet skips in 120 ms
+  st.scanner.set_quick_ms(is_range ? 950u : 600u);                          // an AUTO channel stays past this until each decoder set had its window; a quiet one leaves sooner
   st.scanner.set_hold_ms(is_mon ? kMonitorHoldMs : kDefaultHoldMs);
   st.scanner.set_control_hold_max_ms(is_mon ? 2500u : kDefaultControlHoldMs);
   st.scanner.set_demote(is_mon ? 1 : 0, 5);                                 // MONITOR: control-only channels visited every 5th round
@@ -1567,7 +1575,7 @@ bool start_batch(State& st) {
   st.scanner.set_settle_ms(250u);                                           // fast 250 ms settle (4+ USB blocks at 240 kS/s)
   st.scanner.set_quick_lists(true);                                         // survey-confirmed channels: quiet/ended bursts exit in 100 ms; analog exits after quick_ms
   st.scanner.set_dwell_ms(deep ? 2600u : 1500u);
-  st.scanner.set_quick_ms(st.mask_override ? 600u : (deep ? 2450u : 950u)); // FAST: 1 full 3-proto cycle (3x300 ms); DEEP: 2 full cycles (2450 ms)
+  st.scanner.set_quick_ms(st.mask_override ? 600u : (deep ? 2450u : 950u)); // FAST: 1 full 3-proto cycle of processed IQ (quick waits for it); DEEP: longer
   st.scanner.set_control_hold_max_ms(deep ? 2500u : 2000u);                 // DISCOVER reads Net/Site + MBCs and moves on instead of stalling 20 s on silent CTRL
   if (!n || !st.scanner.set_plan(plan, n)) return false;
   install_radio_hooks();
@@ -1716,59 +1724,42 @@ void run_scanner(State& st) {
   in.candidate = rs.candidate;
   in.identity_ms = rs.identity_ms;
   in.voice_ms = rs.voice_ms;
+  in.landing_known = rs.metadata;
+  in.landed = rs.landed;
   in.control_only_ready = (st.disc_phase == 2) && (st.live_role_flags == dv::kRoleControl) &&
                           st.live_has_sys && st.live_ctrl_since_ms != 0u &&
                           (now() - st.live_ctrl_since_ms >= 1500u);
   const bool fast_mon = (!st.disc_running && (st.plan_option == monitor_option(st) || (st.follow_on && st.follow_group_n > 1u)));
   const auto cur_ss = st.scanner.status();
-  if (fast_mon && cur_ss.state == dv::ScanState::sampling && rs.level_milli > 0u) {
-    if (!rs.candidate && rs.verified_ms == 0u && rs.level_milli < 60u) {
-      st.mon_noise_milli = (st.mon_noise_milli * 15u + rs.level_milli) / 16u;
-      if (st.mon_noise_milli < 8u) st.mon_noise_milli = 8u;
-    }
-    in.rf_quiet = (rs.level_milli <= st.mon_noise_milli + 6u);
-  } else if (!fast_mon && st.disc_phase == 0 && cur_ss.kind == dv::PlanKind::range &&
-             cur_ss.state == dv::ScanState::sampling && rs.level_milli > 0u) {
-    // Plain range sweep only (98% empty channels): never apply rf_quiet in wideband DISCOVER Phase 2,
-    // where every channel was already FFT-confirmed occupied and needs the full 3-protocol rotation!
-    const uint32_t hz = cur_ss.frequency_hz;
-    const uint32_t d_hz = (hz > st.scan_noise_hz) ? (hz - st.scan_noise_hz) : (st.scan_noise_hz - hz);
-    if (st.scan_noise_hz == 0u || d_hz > 10000000u) {
-      st.scan_noise_milli = 12u;
-      st.scan_noise_hz = hz;
-    }
-    if (!rs.candidate && rs.verified_ms == 0u && rs.level_milli < 35u) {
-      st.scan_noise_milli = (st.scan_noise_milli * 15u + rs.level_milli) / 16u;
-      if (st.scan_noise_milli < 6u) st.scan_noise_milli = 6u;
-      st.scan_noise_hz = hz;
-    }
-    in.rf_quiet = (rs.level_milli <= st.scan_noise_milli + 3u);
+  in.rf_quiet = st.rf_quiet.judge(cur_ss, rs, fast_mon, st.disc_phase == 0);
+  // An "auto" entry cannot run every decoder at once (NXDN48 alone needs more than one core on the Tab5): it rotates them
+  // through the dwell, restarting the decoder set at each switch so no decoder bridges a window it did not see.
+  const uint32_t rot_ms = (st.disc_running && st.disc_mode == 2u) ? 400u : 300u;
+  const auto rotating = [&st]() { return st.scanner.active() && !st.mask_override && !st.rot_pinned && entry_mask(st) == 0; };
+  in.rotation_pending = rotating() && st.rotation.cycle_pending(rs.visit_listen_ms, rot_ms);
+  dv::ScanStep step = st.scanner.service(now(), in);
+  if (st.window_judge && !st.disc_running && !st.cap_phase) {   // pass quiet channels; a bounded number per tick
+    for (int n = 0; n < 32 && step.tune && dv_radio::channel_quiet(step.tune_hz) && st.scanner.skip_quiet(now()); ++n)
+      step = st.scanner.service(now(), in);
   }
-  const dv::ScanStep step = st.scanner.service(now(), in);
   if (step.tune) {
     if (st.disc_phase == 2 && st.last_disc_hz != 0) note_disc_leave(st, st.last_disc_hz, st.visit_had_dv);
-    const bool ok = dv_radio::tune_channel(step.tune_hz);
-    st.scanner.retune_result(ok, now());
+    const bool sweep = st.window_reuse && !st.disc_running && !st.cap_phase && cur_ss.kind == dv::PlanKind::range;
+    const bool ok = dv_radio::tune_channel(step.tune_hz, sweep ? cur_ss.range_step_hz : 0u);
+    const auto acq = dv_radio::acq_status();
+    st.scanner.retune_result(ok, now(), ok && dv_radio::last_tune_reused() && (!acq.metadata || acq.landed));
     if (ok) {
       clear_call(st);                // new channel visit: nothing from the previous channel carries over
       st.visit_had_dv = false;
       st.last_disc_hz = (st.disc_phase == 2) ? step.tune_hz : 0;
       const uint8_t entry = entry_mask(st);
-      st.auto_phase = 0;
-      st.auto_switch_ms = now();
+      st.rotation.restart();
       st.p25f.stop(); st.rot_pinned = false;     // a new channel visit: any P25 control-channel state belongs to the old channel
-      dv_radio::set_protocol_mask(st.mask_override ? st.mask_override : entry ? entry : static_cast<uint8_t>(dv_radio::kMaskDmr | dv_radio::kMaskP25));
+      dv_radio::set_protocol_mask(st.mask_override ? st.mask_override : entry ? entry : st.rotation.mask());
     }
   }
-  // An "auto" entry cannot run every decoder at once (NXDN48 alone needs more than one core on the Tab5): it rotates them
-  // through the dwell, restarting the decoder set at each switch so no decoder bridges a window it did not see.
-  const uint32_t rot_ms = (st.disc_running && st.disc_mode == 2u) ? 400u : 300u;
-  if (st.scanner.active() && !st.mask_override && !st.rot_pinned && entry_mask(st) == 0 &&
-      st.scanner.status().state == dv::ScanState::sampling && now() - st.auto_switch_ms >= rot_ms) {
-    static constexpr uint8_t kRotation[3] = {dv_radio::kMaskDmr | dv_radio::kMaskP25, dv_radio::kMaskNxdn96, dv_radio::kMaskNxdn48};   // P25 costs about 8 percent of a core: it rides along with the DMR window
-    st.auto_phase = static_cast<uint8_t>((st.auto_phase + 1) % 3);
-    st.auto_switch_ms = now();
-    dv_radio::set_protocol_mask(kRotation[st.auto_phase]);
+  if (rotating() && st.scanner.status().state == dv::ScanState::sampling && st.rotation.advance(rs.visit_listen_ms, rot_ms)) {
+    dv_radio::set_protocol_mask(st.rotation.mask());
     dv_radio::request_decoder_reset();
   }
   if (!st.scanner.active() && dv_radio::running() && st.scanner.status().state != dv::ScanState::idle) {
@@ -2582,6 +2573,19 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
 #if defined(ESP_PLATFORM)
   if (std::strncmp(arg, "PROBE ", 6) == 0) { if (probe_command(arg + 6, write_line)) return true; }
 #endif
+  if (std::strncmp(arg, "ACQ", 3) == 0 && (arg[3] == ' ' || arg[3] == ' ')) {   // driver acquisition path: RTL_DV ACQ ...
+    if (g_hooks.acq_command) g_hooks.acq_command(arg + 3, write_line);
+    else write_line("RTL_DV_ACQ_ERROR not available");
+    return true;
+  }
+  if (std::strncmp(arg, "REUSE", 5) == 0) {                // sweep inside the captured window: RTL_DV REUSE ON|OFF|JUDGE|STATUS
+    dv_reuse::command(arg + 5, st.window_reuse, st.window_judge,
+                      {dv_radio::window_moves(), st.scanner.status().window_skips, dv_judge::blocks(), dv_judge::us_avg(), dv_judge::us_max()}, write_line);
+    if (st.window_judge != dv_judge::on() && !dv_judge::set(st.window_judge)) { st.window_judge = false; write_line("RTL_DV_REUSE_ERROR no memory"); }
+    return true;
+  }
+  if (std::strncmp(arg, "WINDOW", 6) == 0) { dv_window_probe::command(arg + 6, write_line); return true; }   // dev measurement
+  if (std::strncmp(arg, "SETTLE", 6) == 0) { dv_settle_probe::command(arg + 6, write_line); return true; }   // dev measurement
   if (std::strncmp(arg, "LOG", 3) == 0) {                  // data log: RTL_DV LOG ON | OFF | STATUS
     const char* q = arg + 3;
     while (*q == ' ') ++q;

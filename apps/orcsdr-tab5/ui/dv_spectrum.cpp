@@ -21,6 +21,7 @@ std::atomic<bool> g_on{false};
 std::atomic<uint32_t> g_epoch{0}, g_channel{0};
 std::atomic<uint32_t> g_drops{0};
 uint32_t g_cfg_channel = 0;                  // DSP task only: the channel the analyser is configured for
+int32_t g_cfg_offset = 0;                    // DSP task only: the channel offset the analyser is configured for
 
 int16_t tenths(float db) {
   const float v = std::isfinite(db) ? db * 10.0f : static_cast<float>(kFloorTenths);
@@ -73,7 +74,7 @@ void observer(const rf_analysis::Snapshot& s, const uint8_t*, size_t) {
 
 void configure(uint32_t channel_hz) {
   rf_analysis::Config c{};
-  c.center_hz = channel_hz > static_cast<uint32_t>(dv_radio::kChannelOffsetHz) ? channel_hz - dv_radio::kChannelOffsetHz : channel_hz;
+  c.center_hz = static_cast<uint32_t>(static_cast<int64_t>(channel_hz) - dv_radio::channel_offset_hz());
   c.span_hz = dv_radio::kStreamRate;
   c.sample_rate_sps = dv_radio::kStreamRate;
   c.fft_size = 512;                    // 512 points: 2.1 ms of IQ, RBW about 700 Hz, half the work of 1024 on a core the decoder front end shares
@@ -115,9 +116,11 @@ void stop() { set_active(false); }
 
 void tap(const uint8_t* cu8, size_t bytes, uint32_t epoch, uint32_t channel_hz) {
   if (!g_on.load(std::memory_order_relaxed) || !cu8 || bytes < 512) return;
-  if (channel_hz != g_cfg_channel) {          // a retune: point the analyser at the new centre (once per retune, never per block)
+  const int32_t off = dv_radio::channel_offset_hz();
+  if (channel_hz != g_cfg_channel || off != g_cfg_offset) {   // a retune or window-offset change: point the analyser at the new centre
     configure(channel_hz);
     g_cfg_channel = channel_hz;
+    g_cfg_offset = off;
   }
   g_epoch.store(epoch, std::memory_order_relaxed);
   g_channel.store(channel_hz, std::memory_order_relaxed);

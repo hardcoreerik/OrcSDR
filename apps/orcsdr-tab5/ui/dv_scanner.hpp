@@ -41,8 +41,15 @@ struct ScanConfig {
   uint8_t demote_every = 3;
 };
 
+// Longest wait for a usable block after a retune when the radio reports landing; then the channel is listened to anyway
+// (nothing arrives, so it ends as an empty visit).
+constexpr uint32_t kLandingLimitMs = 1500;
+
 struct ScanInputs {
   bool receiver_ready = false;
+  // With acquisition metadata the radio knows when the retune has arrived, so the fixed settle time is not used.
+  bool landing_known = false;
+  bool landed = false;
   // Monotonic time of the newest VERIFIED event (integrity-valid or better) on the current channel, 0 = none since tune.
   uint32_t verified_ms = 0;
   // A sync-level candidate was seen on the current channel (lower confidence; extends the dwell once, never holds).
@@ -56,6 +63,9 @@ struct ScanInputs {
   bool control_only_ready = false;
   // True when the receiver reports no RF carrier above the noise floor on a fast MONITOR / group-FOLLOW check.
   bool rf_quiet = false;
+  // True while an AUTO channel's decoder sets have not each had a whole window of processed IQ on this visit: the quick
+  // exit waits (never past dwell_ms; a dead-quiet channel still leaves at once).
+  bool rotation_pending = false;
 };
 
 struct ScanStep {
@@ -72,6 +82,7 @@ struct ScanStatus {
   uint8_t segments = 0;
   uint32_t control_releases = 0;    // holds released because only control traffic was seen
   uint32_t quick_skips = 0;         // channels left early for showing no activity
+  uint32_t window_skips = 0;        // channels passed as quiet on the window's spectrum, not listened to by themselves
   uint32_t frequency_hz = 0;
   uint32_t passes = 0;              // completed trips through the plan
   uint32_t visited = 0;             // channels examined since start
@@ -127,7 +138,13 @@ class Scanner {
   void set_control_hold_max_ms(uint32_t ms) noexcept { config_.control_hold_max_ms = ms < 1000 ? 1000 : ms > 60000 ? 60000 : ms; }
   uint32_t control_hold_max_ms() const noexcept { return config_.control_hold_max_ms; }
   void skip(uint32_t now_ms) noexcept;      // go to the next channel now (any active state)
-  void retune_result(bool accepted, uint32_t now_ms) noexcept;   // the answer to the last ScanStep::tune
+  // The answer to the last ScanStep::tune. in_window: the receiver did not retune (the channel was already captured), so
+  // there is nothing to settle and listening starts at once.
+  void retune_result(bool accepted, uint32_t now_ms, bool in_window = false) noexcept;
+  // Instead of retune_result(), for the channel just asked for: the receiver's spectrum shows it quiet, so pass it without
+  // listening on it by itself. Range plans only, never under a manual hold; false = not taken, tune it as asked. Passed
+  // channels are counted in window_skips, not in visited.
+  bool skip_quiet(uint32_t now_ms) noexcept;
   void stream_discontinuity(uint32_t now_ms) noexcept;           // IQ gap or reset: listen again on this channel
 
   ScanStep service(uint32_t now_ms, const ScanInputs& in) noexcept;
@@ -136,7 +153,7 @@ class Scanner {
   static bool self_check() noexcept;
 
  private:
-  void next_channel(uint32_t now_ms) noexcept;
+  void next_channel(uint32_t now_ms, bool listened = true) noexcept;
   void begin_tune() noexcept { state_ = ScanState::tuning; tune_issued_ = false; }
 
   ScanConfig config_;
@@ -145,7 +162,7 @@ class Scanner {
   PlanKind kind_ = PlanKind::list;
   Segment segs_[kMaxSegments]{};
   size_t nseg_ = 0;
-  uint32_t hold_begin_ms_ = 0, control_releases_ = 0, quick_skips_ = 0, demote_skips_ = 0;
+  uint32_t hold_begin_ms_ = 0, control_releases_ = 0, quick_skips_ = 0, demote_skips_ = 0, window_skips_ = 0;
   uint8_t ctrl_streak_[kMaxScanChannels]{};
   uint8_t demote_wait_[kMaxScanChannels]{};
   ScanState state_ = ScanState::idle;

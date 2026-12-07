@@ -49,6 +49,7 @@
 #define ORC_LORA_TEST_BUILD 0
 #endif
 
+#include "hot_retune_lo.hpp"
 #include "orcsdr_splash.hpp"
 #include "orcsdr_restart.hpp"
 #include "orcsdr_storage.hpp"
@@ -69,6 +70,7 @@
 #include "ais_app.hpp"
 #include "digital_voice_app.hpp"
 #include "dv_radio.hpp"
+#include "rtl_acq_link.hpp"
 #include "dv_voice_service.hpp"
 #include "demod_audio_gate.hpp"
 #include "ais_radio.hpp"
@@ -8233,6 +8235,7 @@ static void rtl_tcp_sink_submit(uint8_t *slot, size_t bytes) {
   const uint8_t slot_index = static_cast<uint8_t>(index);
   const size_t n = bytes <= sizeof(rtl_iq_processing) ? bytes : sizeof(rtl_iq_processing);
   rtl_capture_bytes += n;
+  orcsdr::rtl_acq::stamp_none(slot_index);
   rtl_iq_received_samples.fetch_add(n / 2, std::memory_order_relaxed);
   const uint32_t active_rate = rtl_active_sample_rate_sps.load(std::memory_order_relaxed);
   const uint32_t decoder_rate = rtl_stream_default_rate_sps.load(std::memory_order_relaxed);
@@ -8380,8 +8383,9 @@ static void on_rtl_driver_event(esp_rtl_sdr_event_t event, const void *payload, 
                         rtl_requested_frequency_hz.load(std::memory_order_acquire)));
       break;
     }
-    case ESP_RTL_SDR_EVT_IQ_BLOCK: {
-      const auto *iq = static_cast<const esp_rtl_sdr_iq_block_t *>(payload);
+    case ESP_RTL_SDR_EVT_IQ_BLOCK:
+    case ESP_RTL_SDR_EVT_IQ_BLOCK_EX: {
+      const auto *iq = orcsdr::rtl_acq::block(event, payload);   // exactly one of the two events per block
       if (iq == nullptr || iq->data == nullptr || iq->bytes == 0) break;
       // A connected rtl_tcp client owns the dongle: its IQ goes to the network, not the DSP.
       if (orcsdr::rtl_tcp_server::offer_iq(iq->data, iq->bytes)) break;
@@ -8404,6 +8408,7 @@ static void on_rtl_driver_event(esp_rtl_sdr_event_t event, const void *payload, 
         break;
       }
       std::memcpy(rtl_ring_slots[slot], iq->data, n);
+      orcsdr::rtl_acq::stamp(slot);
       const uint32_t active_rate = rtl_active_sample_rate_sps.load(std::memory_order_relaxed);
       const uint32_t decoder_rate = rtl_stream_default_rate_sps.load(std::memory_order_relaxed);
       const RtlIqBlock block{
@@ -8459,6 +8464,7 @@ static void rtl_dsp_task(void *) {
     if (uxQueueMessagesWaiting(rtl_filled_q) == 0) last_idle_ms = millis();
     if (xQueueReceive(rtl_filled_q, &block, portMAX_DELAY) != pdTRUE) continue;
     const uint32_t queue_depth = uxQueueMessagesWaiting(rtl_filled_q);
+    orcsdr::rtl_acq::select(block.slot);
     rtl_dsp_apply_reset_requests();
 #if ORCSDR_DSP_AB
     dsp_ab_on_block(block);
@@ -9022,7 +9028,7 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
         rtl_fm_force_lo_apply.load(std::memory_order_acquire);
     if (desired_lo != 0 && (remote || g_rtl != nullptr) &&
         (force_lo || desired_lo != last_lo_applied_hz) &&
-        (now_retune - last_lo_apply_ms) >= kRtlHotRetuneMinIntervalMs) {
+        (now_retune - last_lo_apply_ms) >= orcsdr::rtl_acq::min_interval_ms()) {
       const uint32_t next =
           g_stream_band == RtlBand::fm
               ? desired_lo
@@ -9031,6 +9037,7 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
           desired_lo, 0, std::memory_order_acq_rel);
       rtl_fm_force_lo_apply.store(false, std::memory_order_release);
       // rtl_tcp has no acknowledgement: OK here means the command was queued.
+      if (!remote) orcsdr::rtl_acq::note_apply(next);
       esp_err_t te = remote ? (orcsdr::rtl_tcp_source::retune(next) ? ESP_OK : ESP_ERR_NO_MEM)
                             : esp_rtl_sdr_retune_hz(g_rtl, next);
       last_lo_apply_ms = now_retune;
@@ -9357,6 +9364,7 @@ void initialize_rtl_sdr_host() {
     set_rtl_sdr_status("RTL-SDR: config invalid");
     return;
   }
+  orcsdr::rtl_acq::before_install(cfg);
   err = esp_rtl_sdr_install(&cfg, &g_rtl);
   if (err != ESP_OK) {
     Serial.printf("RTL_INSTALL %s\n", esp_rtl_sdr_err_to_name(err));
@@ -9365,6 +9373,7 @@ void initialize_rtl_sdr_host() {
                            : "RTL-SDR: install failed");
     return;
   }
+  orcsdr::rtl_acq::after_install(g_rtl);
   Serial.printf("RTL_INSTALL ok v%s caps=0x%08x delivery=callback xfer=%ux%u usb_core=%u\n",
                 esp_rtl_sdr_get_version_string(),
                 static_cast<unsigned>(esp_rtl_sdr_get_capabilities()),
@@ -13352,8 +13361,15 @@ void open_digital_voice_dashboard() {
   app.audio_exclusive = [](bool on) {
     if (!g_demod_audio_gate.set(on, [] { delay(1); })) Serial.println("RTL_AUDIO_GATE writer_still_inside=1");
   };
-  const orcsdr::acars_receiver::Hooks shared = acars_receiver_hooks();   // the one receiver owner's tune / release rules
-  app.tune = shared.tune;
+  app.tune = [](uint32_t center_hz, uint32_t rate) {        // the one receiver owner's tune / release rules
+    orcsdr::rtl_acq::note_request();
+    return acars_receiver_hooks().tune(center_hz, rate);
+  };
+  app.block_info = orcsdr::rtl_acq::current;
+  app.guard_configured = orcsdr::rtl_acq::guard_configured;
+  app.applied_center = orcsdr::rtl_acq::applied_center;
+  app.acq_command = orcsdr::rtl_acq::command;
+  const orcsdr::acars_receiver::Hooks shared = acars_receiver_hooks();
   app.release = shared.release;
   app.utc_epoch = shared.utc_epoch;
   app.micros = [] { return static_cast<uint32_t>(esp_timer_get_time()); };
@@ -15304,7 +15320,7 @@ bool request_hot_retune_for(orcsdr::radio::Token token, uint32_t frequency_hz,
   if (frequency_hz == 0) return false;
   if (!validate_rtl_tune_frequency(frequency_hz, user_request)) return false;
   const uint32_t ui_quant_hz =
-      rtl_ui_band == RtlBand::airband
+      rtl_ui_band == RtlBand::airband || (g_rx_app_tuning && rtl_ui_band == RtlBand::browse)
           ? 1u
           : (rtl_ui_band == RtlBand::am || rtl_ui_band == RtlBand::shortwave) ? 100u
                                                                                : 1000u;
@@ -15330,8 +15346,7 @@ bool request_hot_retune_for(orcsdr::radio::Token token, uint32_t frequency_hz,
                                    ? ui_hz
                              : rtl_ui_band == RtlBand::fm
                                    ? rtl_fm_command_lo_hz(ui_hz)
-                                   : (frequency_hz / kRtlHotRetuneQuantHz) *
-                                         kRtlHotRetuneQuantHz;
+                                   : orcsdr::radio::hot_retune_lo_hz(frequency_hz, kRtlHotRetuneQuantHz, g_rx_app_tuning);
   rtl_ui_frequency_hz = ui_hz;
   rtl_requested_frequency_hz.store(ui_hz, std::memory_order_release);
   if (lo_hz != 0) {

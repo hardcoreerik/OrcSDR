@@ -29,6 +29,16 @@ void Channelizer::reset() noexcept {
   decim_ = 0;
   power_sum_ = 0;
   power_n_ = 0;
+  rot_re_ = 1.0f;
+  rot_im_ = 0.0f;
+  rot_count_ = 0;
+}
+
+void Channelizer::set_offset(int32_t offset_hz) noexcept {
+  offset_hz_ = offset_hz;
+  const double w = -2.0 * M_PI * static_cast<double>(offset_hz) / kInputRate;
+  step_re_ = static_cast<float>(std::cos(w));
+  step_im_ = static_cast<float>(std::sin(w));
 }
 
 size_t Channelizer::process_cu8(const uint8_t* cu8, size_t pairs, Iq48* out, size_t capacity) noexcept {
@@ -38,14 +48,28 @@ size_t Channelizer::process_cu8(const uint8_t* cu8, size_t pairs, Iq48* out, siz
   for (size_t n = 0; n < pairs; ++n) {
     const float i = (static_cast<float>(cu8[2 * n]) - 127.5f) * kScale;
     const float q = (static_cast<float>(cu8[2 * n + 1]) - 127.5f) * kScale;
-    float re, im;   // multiply by exp(-j*pi*phase/2): moves +60 kHz down to DC
-    switch (phase_) {
-      case 0: re = i; im = q; break;
-      case 1: re = q; im = -i; break;
-      case 2: re = -i; im = -q; break;
-      default: re = -q; im = i; break;
+    float re, im;
+    if (offset_hz_ == kChannelOffsetHz) {   // multiply by exp(-j*pi*phase/2): moves +60 kHz down to DC, exactly
+      switch (phase_) {
+        case 0: re = i; im = q; break;
+        case 1: re = q; im = -i; break;
+        case 2: re = -i; im = -q; break;
+        default: re = -q; im = i; break;
+      }
+      phase_ = static_cast<uint8_t>((phase_ + 1) & 3);
+    } else {
+      re = i * rot_re_ - q * rot_im_;
+      im = i * rot_im_ + q * rot_re_;
+      const float next = rot_re_ * step_re_ - rot_im_ * step_im_;
+      rot_im_ = rot_re_ * step_im_ + rot_im_ * step_re_;
+      rot_re_ = next;
+      if (++rot_count_ == 512) {            // rounding slowly changes the phasor's length
+        rot_count_ = 0;
+        const float fix = 1.5f - 0.5f * (rot_re_ * rot_re_ + rot_im_ * rot_im_);
+        rot_re_ *= fix;
+        rot_im_ *= fix;
+      }
     }
-    phase_ = static_cast<uint8_t>((phase_ + 1) & 3);
     hist_re_[pos_] = re;
     hist_im_[pos_] = im;
     pos_ = pos_ + 1 == kTaps ? 0 : pos_ + 1;

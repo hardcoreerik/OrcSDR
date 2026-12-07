@@ -9,8 +9,10 @@
 #include <thread>
 #include <vector>
 
+#include "dv_auto_rotation.hpp"
 #include "dv_channelizer.hpp"
 #include "dv_radio.hpp"
+#include "dv_rf_quiet.hpp"
 #include "dv_scanner.hpp"
 
 std::vector<float> dv_test_dmr_iq48();
@@ -495,6 +497,280 @@ void test_discover_quick_ms_and_control_ready() {
     CHECK(fm.status().index == 1 && fm.status().quick_skips == 1);
   }
 }
+// The app's scan loop with the real radio, scanner and quiet judgement: a 34 ms IQ block (16 KB at 240 kS/s) from the
+// tuned channel, the loop serviced every 10 ms. Quiet channels carry a few LSB of noise; `loud_hz` carries a strong one.
+struct SweepRun {
+  uint32_t visits = 0, unheard = 0, longest_ms = 0, shortest_ms = 0xffffffffu, total_ms = 0, passes = 0;
+  uint32_t loud_visits = 0, loud_shortest_ms = 0xffffffffu, quiet_level = 0;
+};
+SweepRun run_sweep(dv::Scanner& scan, bool monitor, uint32_t run_ms, uint32_t loud_hz) {
+  install_hooks(); g_ready = true; g_accept = true; g_lost = 0; g_now = 100000;
+  CHECK(dv_radio::start());
+  std::mt19937 rng(7);
+  std::vector<uint8_t> quiet(16384), loud(16384);
+  for (auto& v : quiet) v = static_cast<uint8_t>(125 + rng() % 6);
+  for (size_t n = 0; n < loud.size() / 2; ++n) {   // a tone at the channel offset
+    const double ph = 2 * M_PI * 61000.0 * static_cast<double>(n) / 240000.0;
+    loud[2 * n] = static_cast<uint8_t>(std::lround(127.5 + 60 * std::cos(ph)));
+    loud[2 * n + 1] = static_cast<uint8_t>(std::lround(127.5 + 60 * std::sin(ph)));
+  }
+  dv::RfQuiet judge;
+  SweepRun r;
+  dv::ScanInputs in;
+  in.receiver_ready = true;
+  CHECK(scan.start(g_now));
+  uint32_t tuned_at = 0, blocks_at_tune = 0, hz = 0;
+  const uint32_t from = g_now;
+  while (g_now - from < run_ms) {
+    ++g_now;
+    if (g_now % 34 == 0 && hz != 0) {
+      dv_radio::offer_iq((hz == loud_hz ? loud : quiet).data(), quiet.size(), 240000);
+      const auto s = dv_radio::status();
+      if (hz != loud_hz && s.blocks > blocks_at_tune) r.quiet_level = s.level_milli;
+    }
+    if (g_now % 10 != 0) continue;
+    const auto rs = dv_radio::status();
+    in.verified_ms = rs.verified_ms; in.identity_ms = rs.identity_ms; in.candidate = rs.candidate;
+    in.rf_quiet = judge.judge(scan.status(), rs, monitor, true);
+    const dv::ScanStep step = scan.service(g_now, in);
+    if (!step.tune) continue;
+    if (hz != 0) {
+      const uint32_t ms = g_now - tuned_at;
+      ++r.visits; r.total_ms += ms;
+      if (rs.blocks == blocks_at_tune) ++r.unheard;
+      if (ms > r.longest_ms && (monitor || r.visits > dv::RfQuiet::kSweepWarmupVisits)) r.longest_ms = ms;   // a new sweep listens while it learns
+      if (ms < r.shortest_ms) r.shortest_ms = ms;
+      if (hz == loud_hz) { ++r.loud_visits; if (ms < r.loud_shortest_ms) r.loud_shortest_ms = ms; }
+    }
+    const bool ok = dv_radio::tune_channel(step.tune_hz);
+    scan.retune_result(ok, g_now);
+    CHECK(ok);
+    hz = step.tune_hz; tuned_at = g_now; blocks_at_tune = dv_radio::status().blocks;
+  }
+  r.passes = scan.status().passes;
+  drain();
+  dv_radio::stop();
+  return r;
+}
+
+// A quiet channel may only be judged quiet from its own IQ: the radio discards every block for 600 ms after a tune, longer
+// than the scanner's 250 ms (range) or 200 ms (MONITOR) settle, so the level on hand then belongs to an earlier channel.
+void test_quiet_skip_needs_this_channels_iq() {
+  constexpr uint32_t kBase = 915000000u, kStep = 25000u, kChannels = 8;
+  for (const bool monitor : {false, true}) {
+    for (const uint32_t loud_hz : {0u, kBase + 3 * kStep}) {
+      dv::Scanner s;
+      if (monitor) {
+        uint32_t plan[kChannels];
+        for (uint32_t i = 0; i < kChannels; ++i) plan[i] = kBase + i * kStep;
+        CHECK(s.set_plan(plan, kChannels));
+        s.set_settle_ms(200); s.set_quick_lists(true); s.set_quick_ms(600);   // as apply_plan_option() sets MONITOR
+      } else {
+        CHECK(s.set_range(kBase, kStep, kChannels));
+        s.set_settle_ms(250); s.set_quick_ms(950);                            // as apply_plan_option() sets a range
+      }
+      s.set_dwell_ms(1500);
+      const SweepRun r = run_sweep(s, monitor, 30000, loud_hz);
+      std::printf("quiet skip (%s%s): level=%u visits=%u unheard=%u passes=%u per_channel_ms avg=%u min=%u max=%u loud_min=%u\n",
+                  monitor ? "monitor" : "range", loud_hz ? ", one carrier" : ", all quiet", r.quiet_level, r.visits, r.unheard,
+                  r.passes, r.visits ? r.total_ms / r.visits : 0, r.shortest_ms, r.longest_ms, r.loud_visits ? r.loud_shortest_ms : 0);
+      CHECK(r.visits >= kChannels);
+      CHECK(r.unheard == 0);                       // no channel is left before one of its blocks was processed
+      CHECK(r.quiet_level > 0 && r.passes >= 3);
+      // Still a fast skip: once the radio has settled (600 ms) the first block decides (34 ms) at the next service (10 ms).
+      CHECK(r.total_ms / r.visits < 750);
+      if (loud_hz) CHECK(r.loud_visits >= 3 && r.loud_shortest_ms >= (monitor ? 800u : 1200u));   // a carrier gets its listening time
+      else CHECK(r.longest_ms < 750);
+    }
+  }
+}
+
+// ---- AUTO channels: what each decoder set is actually given, with the app's scan loop (real radio, scanner, quiet judgement
+// and rotation). Two block sizes: 16 KB every 34 ms, and the 32 KB (68 ms) USB transfer the Tab5 configures. A block counts
+// for the decoder mask in force when the radio processed it.
+struct VisitFeed { uint32_t ms = 0, dmr_us = 0, n96_us = 0, n48_us = 0; };
+struct AutoRun {
+  std::vector<VisitFeed> carrier, quiet;   // finished visits
+  VisitFeed open;                          // the visit still running at the end (a single-channel FOLLOW never leaves)
+  VisitFeed first[3];                      // single channel: the first whole window of each decoder set, in rotation order
+};
+AutoRun run_auto(dv::Scanner& scan, uint32_t window_ms, uint32_t run_ms, uint32_t carrier_hz, size_t block_bytes, bool deliver = true) {
+  const uint32_t block_us = static_cast<uint32_t>(block_bytes / 2 * 1000000ull / 240000u), block_ms = block_us / 1000u;
+  install_hooks(); g_ready = true; g_accept = true; g_lost = 0; g_now = 200000;
+  CHECK(dv_radio::start());
+  std::mt19937 rng(7);
+  std::vector<uint8_t> quiet(block_bytes), loud(block_bytes);
+  for (auto& v : quiet) v = static_cast<uint8_t>(125 + rng() % 6);
+  for (size_t n = 0; n < loud.size() / 2; ++n) {
+    const double ph = 2 * M_PI * 61000.0 * static_cast<double>(n) / 240000.0;
+    loud[2 * n] = static_cast<uint8_t>(std::lround(127.5 + 60 * std::cos(ph)));
+    loud[2 * n + 1] = static_cast<uint8_t>(std::lround(127.5 + 60 * std::sin(ph)));
+  }
+  dv::RfQuiet judge;
+  dv::AutoRotation rotation;
+  AutoRun r;
+  VisitFeed v;
+  dv::ScanInputs in;
+  in.receiver_ready = true;
+  CHECK(scan.start(g_now));
+  uint32_t tuned_at = 0, hz = 0, window = 0;
+  const uint32_t from = g_now;
+  while (g_now - from < run_ms) {
+    ++g_now;
+    if (deliver && g_now % block_ms == 0 && hz != 0) {
+      const uint32_t before = dv_radio::status().blocks;
+      const uint8_t mask = dv_radio::status().mask;
+      dv_radio::offer_iq((hz == carrier_hz ? loud : quiet).data(), quiet.size(), 240000);
+      if (dv_radio::status().blocks != before) {
+        uint32_t VisitFeed::*slot = mask & dv_radio::kMaskNxdn96 ? &VisitFeed::n96_us : mask & dv_radio::kMaskNxdn48 ? &VisitFeed::n48_us : &VisitFeed::dmr_us;
+        v.*slot += block_us;
+        if (window < 3) r.first[window].*slot += block_us;
+      }
+    }
+    if (g_now % 10 != 0) continue;
+    const auto rs = dv_radio::status();
+    in.verified_ms = rs.verified_ms; in.identity_ms = rs.identity_ms; in.candidate = rs.candidate;
+    in.rf_quiet = judge.judge(scan.status(), rs, false, true);
+    in.rotation_pending = rotation.cycle_pending(rs.visit_listen_ms, window_ms);
+    const dv::ScanStep step = scan.service(g_now, in);
+    if (step.tune) {
+      if (hz != 0) { v.ms = g_now - tuned_at; (hz == carrier_hz ? r.carrier : r.quiet).push_back(v); }
+      v = VisitFeed{};
+      CHECK(dv_radio::tune_channel(step.tune_hz));
+      scan.retune_result(true, g_now);
+      hz = step.tune_hz; tuned_at = g_now;
+      rotation.restart();
+      dv_radio::set_protocol_mask(rotation.mask());
+    }
+    if (scan.status().state == dv::ScanState::sampling && rotation.advance(rs.visit_listen_ms, window_ms)) {
+      ++window;
+      dv_radio::set_protocol_mask(rotation.mask());
+      dv_radio::request_decoder_reset();
+    }
+  }
+  v.ms = g_now - tuned_at;
+  r.open = v;
+  drain();
+  dv_radio::stop();
+  return r;
+}
+
+void print_visit(const char* what, const VisitFeed& v) {
+  std::printf("  %s: visit=%u ms, processed DMR+P25=%u NXDN96=%u NXDN48=%u ms\n", what, v.ms, v.dmr_us / 1000, v.n96_us / 1000, v.n48_us / 1000);
+}
+
+// Every AUTO visit to a channel with a signal that nothing verifies must give each decoder set a whole window of processed IQ.
+// The radio discards blocks for 600 ms after a tune; a rotation timed from the tune spends its first two windows in that.
+void test_auto_rotation_counts_processed_time() {
+  constexpr uint32_t kBase = 450000000u, kStep = 12500u, kChannels = 4, kCarrier = kBase + 2 * kStep;
+  struct Case { const char* name; bool range, quick_lists; uint32_t settle, quick, dwell, window; };
+  const Case cases[] = {
+      {"range sweep", true, false, 250, 950, 1500, 300},
+      {"saved list, auto entries", false, false, 250, 600, 1500, 300},
+      {"DISCOVER FAST batch", false, true, 250, 950, 1500, 300},
+      {"DISCOVER DEEP batch", false, true, 250, 2450, 2600, 400},
+      {"short quick list (MONITOR timing)", false, true, 200, 600, 1500, 300},
+  };
+  bool ok = true;
+  for (const size_t block : {size_t{16384}, size_t{32768}}) for (const Case& c : cases) {
+    dv::Scanner s;
+    if (c.range) {
+      CHECK(s.set_range(kBase, kStep, kChannels));
+    } else {
+      uint32_t plan[kChannels];
+      for (uint32_t i = 0; i < kChannels; ++i) plan[i] = kBase + i * kStep;
+      CHECK(s.set_plan(plan, kChannels));
+    }
+    s.set_settle_ms(c.settle); s.set_quick_lists(c.quick_lists); s.set_quick_ms(c.quick); s.set_dwell_ms(c.dwell);
+    const AutoRun r = run_auto(s, c.window, 40000, kCarrier, block);
+    CHECK(r.carrier.size() >= 3 && r.quiet.size() >= 9);
+    std::printf("auto rotation (%s, %u KB blocks):\n", c.name, static_cast<unsigned>(block / 1024));
+    print_visit("carrier", r.carrier[1]);
+    print_visit("quiet  ", r.quiet[1]);
+    const uint32_t need = c.window * 1000;
+    for (const VisitFeed& v : r.carrier) ok = ok && v.dmr_us >= need && v.n96_us >= need && v.n48_us >= need;
+    for (const VisitFeed& v : r.carrier) CHECK(v.ms <= c.settle + c.dwell + 20);   // never longer than the full dwell
+    // The quiet skip is not slowed (only plain sweeps judge it here). A new sweep first listens to kSweepWarmupVisits
+    // channels in full while it learns its floor; one of those is the carrier, so the others are the first quiet visits.
+    if (c.range) for (size_t i = dv::RfQuiet::kSweepWarmupVisits - 1; i < r.quiet.size(); ++i) CHECK(r.quiet[i].ms < 750);
+  }
+  for (const size_t block : {size_t{16384}, size_t{32768}}) {   // a typed frequency under FOLLOW: one channel, no retune; the very first turn of each decoder set must be whole
+    dv::Scanner s;
+    const uint32_t plan[1] = {kCarrier};
+    CHECK(s.set_plan(plan, 1));
+    s.set_settle_ms(700); s.set_quick_lists(false); s.set_dwell_ms(1500);
+    const AutoRun r = run_auto(s, 300, 6000, kCarrier, block);
+    std::printf("auto rotation (single-channel FOLLOW, %u KB blocks), first turn of each: DMR+P25=%u NXDN96=%u NXDN48=%u ms\n",
+                static_cast<unsigned>(block / 1024), r.first[0].dmr_us / 1000, r.first[1].n96_us / 1000, r.first[2].n48_us / 1000);
+    ok = ok && r.first[0].dmr_us >= 300000 && r.first[1].n96_us >= 300000 && r.first[2].n48_us >= 300000;
+  }
+  {   // no IQ at all: the scan still moves on, at the full dwell at the latest
+    dv::Scanner s;
+    CHECK(s.set_range(kBase, kStep, kChannels));
+    s.set_settle_ms(250); s.set_quick_ms(950); s.set_dwell_ms(1500);
+    const AutoRun r = run_auto(s, 300, 20000, 0, 16384, false);
+    CHECK(r.quiet.size() >= 8);
+    for (const VisitFeed& v : r.quiet) CHECK(v.ms <= 1770);
+  }
+  CHECK(ok);   // each decoder set got a whole window of processed IQ
+}
+
+// The same, judged by the decoder: an NXDN96 signal on one channel of a range sweep must be decoded and hold the scan.
+void test_auto_range_sweep_decodes(bool nxdn96) {
+  constexpr uint32_t kBase = 453750000u, kStep = 12500u, kSignal = kBase + 2 * kStep;
+  const auto signal = to_cu8_240k(dv_test_nxdn_iq48(nxdn96, 0));
+  constexpr size_t kBlock = 32768;   // the Tab5's USB transfer
+  std::vector<uint8_t> quiet(kBlock);
+  std::mt19937 rng(7);
+  for (auto& v : quiet) v = static_cast<uint8_t>(125 + rng() % 6);
+  install_hooks(); g_ready = true; g_accept = true; g_lost = 0; g_now = 300000;
+  CHECK(dv_radio::start());
+  dv::Scanner scan;
+  CHECK(scan.set_range(kBase, kStep, 4));
+  scan.set_settle_ms(250); scan.set_quick_ms(950); scan.set_dwell_ms(1500);
+  dv::RfQuiet judge;
+  dv::AutoRotation rotation;
+  dv::ScanInputs in;
+  in.receiver_ready = true;
+  CHECK(scan.start(g_now));
+  uint32_t hz = 0, events = 0;
+  size_t at = 0;
+  const uint32_t from = g_now;
+  while (g_now - from < 20000) {
+    ++g_now;
+    if (g_now % 68 == 0 && hz != 0) {
+      if (hz == kSignal) {   // a continuous transmission: the stream goes on whatever the receiver does
+        if (at + kBlock > signal.size()) at = 0;
+        dv_radio::offer_iq(signal.data() + at, kBlock, 240000);
+        at += kBlock;
+      } else {
+        dv_radio::offer_iq(quiet.data(), quiet.size(), 240000);
+      }
+    }
+    if (g_now % 10 != 0) continue;
+    const auto rs = dv_radio::status();
+    in.verified_ms = rs.verified_ms; in.identity_ms = rs.identity_ms; in.candidate = rs.candidate;
+    in.rf_quiet = judge.judge(scan.status(), rs, false, true);
+    in.rotation_pending = rotation.cycle_pending(rs.visit_listen_ms, 300);
+    const dv::ScanStep step = scan.service(g_now, in);
+    if (step.tune) {
+      CHECK(dv_radio::tune_channel(step.tune_hz));
+      scan.retune_result(true, g_now);
+      hz = step.tune_hz;
+      rotation.restart();
+      dv_radio::set_protocol_mask(rotation.mask());
+    }
+    if (scan.status().state == dv::ScanState::sampling && rotation.advance(rs.visit_listen_ms, 300)) {
+      dv_radio::set_protocol_mask(rotation.mask());
+      dv_radio::request_decoder_reset();
+    }
+    for (const auto& e : drain())
+      if (e.protocol == (nxdn96 ? digital_voice_ui::Protocol::nxdn96 : digital_voice_ui::Protocol::nxdn48) && e.frequency_hz == kSignal) ++events;
+  }
+  std::printf("auto range sweep over an NXDN%s signal: events=%u holds=%u passes=%u\n", nxdn96 ? "96" : "48", events, scan.status().holds, scan.status().passes);
+  dv_radio::stop();
+  CHECK(events > 0 && scan.status().holds > 0);
+}
 }  // namespace
 
 int main() {
@@ -511,6 +787,10 @@ int main() {
   test_nxdn_end_to_end(true);
   test_noise_no_false_identity();
   test_no_receiver_and_restart();
+  test_quiet_skip_needs_this_channels_iq();
+  test_auto_rotation_counts_processed_time();
+  test_auto_range_sweep_decodes(true);
+  test_auto_range_sweep_decodes(false);
   std::puts("PASS digital voice live chain (synthetic IQ)");
   return 0;
 }

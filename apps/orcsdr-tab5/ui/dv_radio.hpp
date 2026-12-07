@@ -13,6 +13,7 @@
 // the epoch; no decoder ever bridges samples across it. Blocks at another rate are counted and refused, never resampled.
 // Memory: all decoder state lives in PSRAM (the Tab5 internal boot pool is nearly full). Receive only.
 #include <cstddef>
+#include "dv_acq_gate.hpp"
 #include <cstdint>
 
 #include "digital_voice_dashboard_model.hpp"
@@ -50,6 +51,11 @@ struct Hooks {
   // Optional read-only tap on the raw 240 kS/s CU8 block, called on the DSP task after the continuity checks and before channelizing. It must be
   // non-blocking and allocation-free (the spectrum analyser copies the block and returns). epoch and channel_hz say which stream the block belongs to.
   void (*raw_iq_tap)(const uint8_t* cu8, size_t bytes, uint32_t epoch, uint32_t channel_hz) = nullptr;
+  // Optional acquisition metadata of the block now being offered (dv_acq_gate.hpp). Where it is given, it alone decides which
+  // blocks follow a retune; without it the pause and fixed-wait rule of dv_settle.hpp applies.
+  bool (*block_info)(dv_acq::BlockInfo* out) = nullptr;
+  bool (*guard_configured)() = nullptr;
+  uint32_t (*applied_center)(uint32_t requested_hz) = nullptr;         // the centre as the receiver reports it
 };
 // ESP-IDF only (dv_radio_task.cpp): fills the three worker hooks with a PSRAM-stack FreeRTOS task pinned to core 0.
 void fill_platform_hooks(Hooks& hooks);
@@ -96,7 +102,9 @@ struct Status {
   uint32_t dmr_acquisitions = 0, dmr_identities = 0, dmr_events = 0;
   uint32_t nxdn48_frames = 0, nxdn48_sacch_valid = 0, nxdn96_frames = 0, nxdn96_sacch_valid = 0;
   uint32_t max_block_us = 0, avg_block_us = 0;
-  uint32_t level_milli = 0;          // relative channel level x1000; NOT calibrated
+  uint32_t level_milli = 0;          // relative channel level x1000; NOT calibrated. Newest processed block, so after a tune it is an earlier channel's until visit_level_micro is set
+  uint32_t visit_level_micro = 0;    // the same level x1000000, only once a block received since the last tune has been processed; 0 until then
+  uint32_t visit_listen_ms = 0;      // IQ time of the blocks processed since the last tune; the 600 ms discard window and gaps do not count
   uint64_t samples_in = 0;
   uint32_t state_bytes = 0, alloc_failed_bytes = 0;
   uint32_t ring_pending = 0;         // 48 kS/s samples waiting for the worker
@@ -110,7 +118,16 @@ struct Status {
   bool candidate = false;            // sync-level activity seen since the last tune
   uint32_t voice_ms = 0;             // newest unverified voice (D-STAR joined without its header) since the last tune, 0 = none
   uint8_t mask = 0;
+  bool metadata = false;             // this stream's blocks carry acquisition metadata
+  bool landed = false;               // a usable block of the latest retune has arrived (only with metadata)
 };
+
+struct AcqStatus {
+  bool metadata = false, landed = false;
+  uint32_t expected_hz = 0, land_ms_last = 0, land_ms_avg = 0;
+  dv_acq::Counts counts;
+};
+AcqStatus acq_status();
 
 // Real DMR demodulator / FEC diagnostics published by the decode side for the LIVE monitor.
 // Fields remain invalid (false) until produced by a locked DMR stream or verified burst.
@@ -196,7 +213,13 @@ bool running();
 void set_protocol_mask(uint8_t mask);  // which decoders run (CPU budget); measured on the Tab5: DMR 0.26, NXDN96 0.85, NXDN48 1.29 of one core
 void request_decoder_reset();          // UI task: drop queued samples and restart every decoder (used when the mask changes)
 // UI task: tune the receiver so `channel_hz` lands 60 kHz above the stream centre. True when the owner accepted.
-bool tune_channel(uint32_t channel_hz);
+// window_step_hz 0: the hardware is tuned 60 kHz below the channel. Non-zero (a rising sweep's raster): a channel already
+// inside the captured window is selected without a retune, and a new window starts with the channel near its lower edge.
+bool tune_channel(uint32_t channel_hz, uint32_t window_step_hz = 0);
+bool last_tune_reused();                 // the last accepted tune_channel() moved only the channelizer
+int32_t channel_offset_hz();             // the current channel's offset above the tuned centre
+uint32_t window_moves();                 // channel changes made without a retune since start
+bool channel_quiet(uint32_t channel_hz); // the window's spectrum shows this sweep channel quiet (dv_window_judge.hpp, off unless set)
 // Replay: feed a recorded 240 kS/s CU8 file (channel 60 kHz above the capture centre) through the same chain WITHOUT touching
 // the receiver. Events are marked replay. Live blocks from the DSP task are ignored while a replay runs.
 bool begin_replay(uint32_t channel_hz);

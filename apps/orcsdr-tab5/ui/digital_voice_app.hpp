@@ -5,6 +5,7 @@
 // main.cpp forwards: open(), close(), tick(), draw(), touch(), active(), handle_command() and, from the DSP task,
 // dv_radio::offer_iq().
 #include <cstddef>
+#include "dv_acq_gate.hpp"
 #include <cstdint>
 
 namespace orcsdr::digital_voice_app {
@@ -35,6 +36,11 @@ struct Hooks {
   // Receiver-owner access (the same tune / release rules ACARS and AIS use; no second owner).
   bool (*tune)(uint32_t center_hz, uint32_t sample_rate) = nullptr;
   void (*release)() = nullptr;
+  // Acquisition metadata of the receive driver (see dv_radio::Hooks) and its serial settings, RTL_DV ACQ.
+  bool (*block_info)(dv_acq::BlockInfo* out) = nullptr;
+  bool (*guard_configured)() = nullptr;
+  uint32_t (*applied_center)(uint32_t requested_hz) = nullptr;
+  bool (*acq_command)(const char* arg, void (*write_line)(const char*)) = nullptr;
   uint32_t (*micros)() = nullptr;
   uint64_t (*lost_samples)() = nullptr;
   // Scan plan persistence: a comma-separated list of Hz. load returns false when nothing is stored.

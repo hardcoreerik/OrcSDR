@@ -11,7 +11,7 @@ Current source includes the Stage-1 optimized production DSP path (formerly the 
 `ORCSDR_DSP_LAB=1`, and are not WFM audio integrations. The dated
 [DSP closeout](docs/validation/dsp-stage1-stage2-closeout-2026-09-27.md) records their evidence.
 
-The Tab5 firmware pins `esp_rtl_sdr` at `8fdcd4de2e22b5f2faac104761e228b5963e6096`: the published driver release **`v0.9.6`** (commit `dabdda1aff6aa196f3c1523d791adf80d2c24ccc`) plus the live sample-rate change and bias kept across stop/start (driver branch `claude/live-rate-change`, not yet released). It contains the PC-measured V4L/V4/V3c gain, AGC, bias and
+The Tab5 firmware pins `esp_rtl_sdr` at `6208f01ec020507ede93fe5e68ba8bd24f11d6d0` (driver branch `fix/p0-retune-recovery-handoff`, built on `v0.9.6` `dabdda1aff6aa196f3c1523d791adf80d2c24ccc`, `claude/live-rate-change`, and the low-latency acquisition / retune drain recovery fixes). It contains the PC-measured V4L/V4/V3c gain, AGC, bias and
 tuner-bandwidth controls, the V4L HF upconverter route, an optional direct HF route that OrcSDR uses on CB
 for the V4L and V4, and the live tuner-bandwidth fixes documented in
 [`docs/testing/v3c-tuner-bandwidth-transition-2026-09-28.md`](docs/testing/v3c-tuner-bandwidth-transition-2026-09-28.md).
@@ -50,7 +50,7 @@ and the [2026-11-04 documentation audit](docs/DOCUMENTATION_STATUS_AUDIT_2026-11
 | ESP-IDF | 5.5.4 |
 | ESP-Hosted host/C6 | 3.0.6 / 3.0.6 over Tab5 SDIO at the qualified 10 MHz clock |
 | M5Unified / M5GFX | 0.2.20 / 0.2.27 |
-| `esp-rtl-sdr` | `v0.9.6` plus live sample-rate change and bias kept across stop/start (branch `claude/live-rate-change`, not yet released), immutable pin `8fdcd4de2e22b5f2faac104761e228b5963e6096` in the manifest and lock file (v0.9.6 itself is `dabdda1aff6aa196f3c1523d791adf80d2c24ccc`) |
+| `esp-rtl-sdr` | `fix/p0-retune-recovery-handoff` (qualified P0 retune/drain recovery + low-latency acquisition on top of `v0.9.6` and live sample-rate change), immutable pin `6208f01ec020507ede93fe5e68ba8bd24f11d6d0` in the manifest and lock file (v0.9.6 itself is `dabdda1aff6aa196f3c1523d791adf80d2c24ccc`) |
 | USB implementation | Current `esp-rtl-sdr` path; the legacy USB source is compiled out but remains in source. |
 | Radio policy | Receive-only. Transmission is Not Implemented. |
 

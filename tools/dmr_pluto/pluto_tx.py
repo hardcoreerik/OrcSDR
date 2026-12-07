@@ -9,11 +9,14 @@ operator states, on the command line, exactly what is between TX1 and the receiv
   --once                          stream the call exactly once instead of repeating a buffer. It has not played a long call on the board
                                   yet: for a call over 16 MiB (about 1.7 s; a longer repeating buffer is refused) use --chip-fir or a
                                   shorter call.
+  a mixed file from inject.py     holds a finished 600 kS/s buffer (recorded background plus calls); it needs --chip-fir, and the level
+                                  limit is checked against its peak.
   --chip-fir                      run the board at 600 kS/s through the AD9361's own FIR, so a repeating buffer holds about 6.9 s.
                                   Offset defaults to 100 kHz and the gap to 0.5 s. The rate and filter are put back afterwards.
 
-Frequency: the carrier must lie inside the ISM window OrcAnomaly enforces (902.2-927.8 MHz), so even stray leakage stays in an unlicensed band
-at very low level. LO feedthrough lands 150 kHz below the carrier, the image 300 kHz below it.
+Frequency: any carrier the board can tune. These tests are always cabled (owner, 2026-12-04), so no band window is imposed; the wiring
+statement, the attenuation floor, the level check at the receiver and silence on exit remain. LO feedthrough lands --offset-hz below the
+carrier, the image twice that.
 """
 import argparse, hashlib, json, math, sys, time
 from pathlib import Path
@@ -24,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chip_fir, stream_tx
 
 FS = 2_400_000
-BAND = (902.2e6, 927.8e6)
+TUNE_RANGE = (70e6, 6000e6)      # what the board tunes; not a band plan
 MIN_ATTEN_DB = 20.0
 PA_DBM = 19.0            # this board's onboard PA, about +19 dBm at 0 dB attenuation (memory: feedback_pluto_tx_safety)
 BACKOFF_DB = 6.0         # waveform at half DAC full scale
@@ -42,6 +45,14 @@ def build_buffer(baseband48, offset_hz, gap_s=1.0, level=0.5, fs=FS):
     iq[0::2] = np.round(x.real * level * 32767); iq[1::2] = np.round(x.imag * level * 32767)   # TX full scale is +-32767
     return iq
 
+def prebuilt_buffer(d, label, a, fs):
+    """A finished buffer from inject.py: (int16 IQ, peak as a fraction of full scale)."""
+    if not a.chip_fir or label.get('fs') != fs: sys.exit('refused: a mixed buffer is made for 600 kS/s; use --chip-fir')
+    if a.gap_s is not None: sys.exit('refused: --gap-s does not apply to a mixed buffer')
+    iq = d['iq']
+    if iq.dtype != np.int16 or iq.ndim != 1 or not len(iq) or len(iq) % 16: sys.exit('refused: the mixed buffer is not int16 IQ in a multiple of 8 samples')
+    return iq, max(int(np.abs(iq.astype(np.int32)).max()), 1) / 32767
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('call'); ap.add_argument('--channel-hz', type=float, default=915.0e6)
@@ -56,26 +67,29 @@ def main():
     a = ap.parse_args()
     if a.chip_fir and a.once: sys.exit('refused: use --chip-fir or --once, not both')
     fs = chip_fir.RATE if a.chip_fir else FS
+    d = np.load(a.call, allow_pickle=False)
+    label = json.loads(str(d['label']))
+    prebuilt = 'iq' in d.files
+    if prebuilt: iq, peak = prebuilt_buffer(d, label, a, fs)
     if a.offset_hz is None: a.offset_hz = chip_fir.DEFAULT_OFFSET_HZ if a.chip_fir else 150e3
     if a.gap_s is None: a.gap_s = chip_fir.DEFAULT_GAP_S if a.chip_fir else 1.0
     if a.chip_fir and abs(a.offset_hz) > 120e3: sys.exit('refused: with --chip-fir the offset must be within 120 kHz')
     if not 0.0 <= a.gap_s <= 5.0: sys.exit('refused: --gap-s must be 0..5')
-    d = np.load(a.call, allow_pickle=False)
-    label = json.loads(str(d['label']))
     lo = a.channel_hz - a.offset_hz
-    if not (BAND[0] <= lo <= BAND[1] and BAND[0] <= a.channel_hz <= BAND[1]):
-        sys.exit(f'refused: carrier {a.channel_hz/1e6:.4f} MHz / LO {lo/1e6:.4f} MHz outside {BAND[0]/1e6}-{BAND[1]/1e6} MHz')
+    if not (TUNE_RANGE[0] <= lo <= TUNE_RANGE[1] and TUNE_RANGE[0] <= a.channel_hz <= TUNE_RANGE[1]):
+        sys.exit(f'refused: carrier {a.channel_hz/1e6:.4f} MHz / LO {lo/1e6:.4f} MHz outside the tuning range {TUNE_RANGE[0]/1e6:.0f}-{TUNE_RANGE[1]/1e6:.0f} MHz')
     if a.atten_db < MIN_ATTEN_DB: sys.exit(f'refused: attenuation {a.atten_db} dB below the {MIN_ATTEN_DB} dB floor')
     if a.seconds > MAX_SECONDS or a.seconds <= 0: sys.exit(f'refused: --seconds must be 0..{MAX_SECONDS}')
-    iq = build_buffer(d['baseband'], a.offset_hz, 0.0 if a.once else a.gap_s, fs=fs)
+    if not prebuilt: iq = build_buffer(d['baseband'], a.offset_hz, 0.0 if a.once else a.gap_s, fs=fs)
     sha = hashlib.sha256(iq.tobytes()).hexdigest()
     pad = a.physical_pad_db if a.physical_pad_db is not None else 0.0
-    level = PA_DBM - a.atten_db - BACKOFF_DB - pad
+    level = PA_DBM - a.atten_db - pad + (20 * math.log10(peak) if prebuilt else -BACKOFF_DB)     # a mix is judged by its peak
     cycle_s = len(iq) / 2 / fs
+    content = (dict(mixed_calls=[dict(c, level_at_receiver_dbm_estimate=round(PA_DBM - a.atten_db - pad + 20 * math.log10(c['amplitude']), 1)) for c in label['calls']])
+               if prebuilt else dict(src=label['src'], dst=label['dst'], cc=label['cc'], slot=label['slot'], frames_per_call=len(label['frames_sent'])))
     plan = dict(tx_sample_rate=fs, offset_khz=a.offset_hz / 1e3, call_seconds=label['seconds'], cycle_seconds=round(cycle_s, 3), calls_in_run=int(a.seconds // cycle_s),
                 channel_mhz=a.channel_hz / 1e6, lo_mhz=lo / 1e6, atten_db=a.atten_db, physical_pad_db=a.physical_pad_db,
-                expected_level_at_receiver_dbm_estimate=round(level, 1), buffer_bytes=len(iq) * 2, buffer_sha256=sha,
-                src=label['src'], dst=label['dst'], cc=label['cc'], slot=label['slot'], frames_per_call=len(label['frames_sent']))
+                expected_level_at_receiver_dbm_estimate=round(level, 1), buffer_bytes=len(iq) * 2, buffer_sha256=sha, **content)
     if a.once:
         plan.update(mode='once', cycle_seconds=None, calls_in_run=1)
     print(json.dumps(plan, indent=1))
@@ -90,7 +104,7 @@ def main():
         sys.exit(f'refused: expected {level:.1f} dBm at the receiver is above -20 dBm; add attenuation (RTL-SDR input must stay far below +2.5 dBm)')
     sys.path.insert(0, r'F:\Ai\OrcAnomaly')
     from siggen.radio import Pluto, TransmitRefused           # OrcAnomaly's safety layer: band, floor, readback, silence on exit
-    radio = Pluto(a.uri, FS, BAND, MIN_ATTEN_DB, tx_buffer_bytes=stream_tx.BLOCK_SAMPLES * 4 if a.once else len(iq) * 2)
+    radio = Pluto(a.uri, FS, TUNE_RANGE, MIN_ATTEN_DB, tx_buffer_bytes=stream_tx.BLOCK_SAMPLES * 4 if a.once else len(iq) * 2)
     t0 = time.time()
     sdr = None
     try:
