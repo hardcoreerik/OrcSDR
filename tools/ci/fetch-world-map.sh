@@ -20,7 +20,11 @@ check() { [ -f "$out" ] && [ "$(stat -c %s "$out")" = "$size" ] && echo "$sha  $
 if check; then echo "world map cached ($sha)"; exit 0; fi
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 url="https://github.com/$repo/releases/download/$tag/$asset"
-curl -fsSL --retry 3 -o "$tmp/$asset" "$url"
+# Forks do not carry the upstream release; the SHA-256 pin makes the upstream copy equally trustworthy.
+if ! curl -fsSL --retry 3 -o "$tmp/$asset" "$url" && [ "$repo" != hardcoreerik/OrcSDR ]; then
+  url="https://github.com/hardcoreerik/OrcSDR/releases/download/$tag/$asset"
+  curl -fsSL --retry 3 -o "$tmp/$asset" "$url"
+fi
 python3 -c "import sys,zipfile; open(sys.argv[3],'wb').write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))" "$tmp/$asset" "$member" "$out"
 check || { echo "world map from $url does not match SHA-256 $sha" >&2; rm -f "$out"; exit 1; }
 [ "$(head -c 8 "$out" | od -An -c | tr -d ' ')" = 'PMTiles003' ] || { echo "world map lacks a PMTiles v3 header" >&2; exit 1; }
