@@ -112,6 +112,13 @@ Hooks make_hooks() {
     g_log.push_back("C:page_inspect " + std::to_string(idx) + " " + (prof ? prof : "-"));
     return idx == 0;
   };
+  hooks.print_autolog_status = []() { g_log.push_back("C:autolog_status"); };
+  hooks.set_autolog_enabled = [](bool en) { g_log.push_back(std::string("C:autolog_en ") + (en ? "1" : "0")); };
+  hooks.set_autolog_batch = [](uint8_t b) { g_log.push_back("C:autolog_batch " + std::to_string(b)); };
+  hooks.flush_autolog = []() -> bool {
+    g_log.push_back("C:autolog_flush");
+    return true;
+  };
   return hooks;
 }
 
@@ -369,6 +376,29 @@ int main() {
     escape_utf8_text(utf8_in, sizeof(utf8_in) - 1, esc, sizeof(esc));
     CHECK(std::string(esc) == "A\xE3\x81\x82<22>B<01>");
   }
+
+  for (const char* line : {"RTL_POCSAG_AUTOLOG", "RTL_POCSAG_AUTOLOG STATUS", "RTL_POCSAG_AUTOLOG ON",
+                           "RTL_POCSAG_AUTOLOG OFF", "RTL_POCSAG_AUTOLOG FLUSH", "RTL_POCSAG_AUTOLOG BATCH 10"}) {
+    CHECK(!handle_command(line, false, hooks));
+    CHECK(g_log.empty());
+    g_log.clear();
+  }
+  CHECK(handle_command("RTL_POCSAG_AUTOLOG", true, hooks));
+  EXPECT({"C:autolog_status"});
+  CHECK(handle_command("RTL_POCSAG_AUTOLOG STATUS", true, hooks));
+  EXPECT({"C:autolog_status"});
+  CHECK(handle_command("RTL_POCSAG_AUTOLOG ON", true, hooks));
+  EXPECT({"C:autolog_en 1", "L:RTL_POCSAG_AUTOLOG_OK enabled=1"});
+  CHECK(handle_command("RTL_POCSAG_AUTOLOG OFF", true, hooks));
+  EXPECT({"C:autolog_en 0", "L:RTL_POCSAG_AUTOLOG_OK enabled=0"});
+  CHECK(handle_command("RTL_POCSAG_AUTOLOG BATCH 25", true, hooks));
+  EXPECT({"C:autolog_batch 25", "W:RTL_POCSAG_AUTOLOG_OK batch=25\n"});
+  CHECK(handle_command("RTL_POCSAG_AUTOLOG BATCH 0", true, hooks));
+  EXPECT({"L:RTL_POCSAG_AUTOLOG_INVALID usage: RTL_POCSAG_AUTOLOG STATUS|ON|OFF|FLUSH|BATCH <1..64>"});
+  CHECK(handle_command("RTL_POCSAG_AUTOLOG BATCH 65", true, hooks));
+  EXPECT({"L:RTL_POCSAG_AUTOLOG_INVALID usage: RTL_POCSAG_AUTOLOG STATUS|ON|OFF|FLUSH|BATCH <1..64>"});
+  CHECK(handle_command("RTL_POCSAG_AUTOLOG FLUSH", true, hooks));
+  EXPECT({"C:autolog_flush"});
 
   if (failures == 0) {
     std::printf("PASS: RTL_POCSAG STATUS, SCAN, SCAN_STOP, SET_BAUD, SET_POLARITY and TUNE replies, silent "

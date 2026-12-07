@@ -58,6 +58,10 @@ struct Hooks {
   bool (*set_page_profile)(const char* profile, const char** out_canonical) = nullptr;
   void (*reset_page_inspector)() = nullptr;
   bool (*inspect_page)(size_t index, const char* profile) = nullptr;
+  void (*print_autolog_status)() = nullptr;
+  void (*set_autolog_enabled)(bool enabled) = nullptr;
+  void (*set_autolog_batch)(uint8_t batch) = nullptr;
+  bool (*flush_autolog)() = nullptr;
 };
 
 // Page text as it appears between the quotes of an RTL_POCSAG_MESSAGE line: anything that is not printable ASCII, and

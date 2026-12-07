@@ -400,6 +400,49 @@ void test_inspect_profiles_and_lcd_formatter() {
   CHECK(std::strcmp(out, "A<00>U+3042B") == 0);
 }
 
+void test_base64_auto_classification() {
+  uint8_t buf[512]{};
+
+  // High-entropy 68-char RFC 4648 Base64 (51 raw bytes) -> OPAQUE B64
+  const char* b64_opaque = "0H9qu9jzfs0/dG7DVOtfa4oFMcsTtP3E6FCT9HFhfLIi/8vR9xQ2mK1pZ7wN4cT8bY+A";
+  const auto r_op = classify_and_decode(VectorType::flex_alpha, b64_opaque, std::strlen(b64_opaque),
+                                        false, false, false, buf, sizeof(buf));
+  CHECK(r_op.transport == TransportEncoding::base64_std);
+  CHECK(r_op.security == SecurityClass::opaque_app_data);
+  CHECK(r_op.decoded_bytes == 51u && !r_op.aligned16);
+  CHECK(std::strcmp(security_class_badge(r_op.security, r_op.transport), "OPAQUE B64") == 0);
+
+  // 24-char Base64 (18 bytes) with '+' and '/' -> OPAQUE B64
+  const char* b64_24 = "qJluSvZ6Rw0Pa2s7qQMC94+t";
+  const auto r_24 = classify_and_decode(VectorType::flex_alpha, b64_24, std::strlen(b64_24),
+                                        false, false, false, buf, sizeof(buf));
+  CHECK(r_24.transport == TransportEncoding::base64_std);
+  CHECK(r_24.security == SecurityClass::opaque_app_data);
+  CHECK(r_24.decoded_bytes == 18u);
+
+  // 24-char Base64 encoding printable ASCII ("HELLO BASE64 PAYLOAD!!") -> APP DATA
+  const char* b64_txt = "SEVMTE8gQkFTRTY0IFBBWUxPQUQhIQ==";
+  const auto r_txt = classify_and_decode(VectorType::flex_alpha, b64_txt, std::strlen(b64_txt),
+                                         false, false, false, buf, sizeof(buf));
+  CHECK(r_txt.transport == TransportEncoding::base64_std);
+  CHECK(r_txt.security == SecurityClass::encoded_app_data);
+  CHECK(r_txt.format == PayloadFormat::encoded_text);
+
+  // False-positive guard: camelCase / alphanumeric identifiers without mixed U+L+D/symbols stay plain_text
+  for (const char* plain : {
+           "From: epicevs@providence.org Subject: Logistics Break Time Over",
+           "TEST PAGE #231159",
+           "ALARMSVR_NOTIFICATION_ID_01",
+           "PatientMonitorAlertSystem",
+           "AaBbCcDdEeFfGgHhIiJjKkLl",
+       }) {
+    const auto rp = classify_and_decode(VectorType::flex_alpha, plain, std::strlen(plain),
+                                        false, false, false, buf, sizeof(buf));
+    CHECK(rp.transport == TransportEncoding::text_ascii7);
+    CHECK(rp.security == SecurityClass::plain_text);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -412,6 +455,7 @@ int main() {
   test_malformed_and_unknown();
   test_keyring_ecb_and_nist_kat();
   test_unpack_hex_bits_and_flex_binary();
+  test_base64_auto_classification();
   if (g_failures != 0) {
     std::fprintf(stderr, "PAGER_APP_LAYER_TESTS FAILED (%d failures)\n", g_failures);
     return 1;

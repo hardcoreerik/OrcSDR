@@ -2736,6 +2736,37 @@ orcsdr::pocsag_keys::KeyRing* pocsag_key_ring = nullptr;
 char* pocsag_decrypt_scratch = nullptr;
 uint8_t* pocsag_decrypt_raw_scratch = nullptr;
 bool pocsag_keys_loaded = false;
+constexpr size_t kPocsagAutoLogQueueCap = 64u;
+constexpr uint32_t kPocsagAutoLogMaxAgeMs = 120000u;
+constexpr uint32_t kPocsagAutoLogRetryMs = 15000u;
+constexpr uint32_t kPocsagAutoLogMinDmaBlock = 4096u;
+constexpr uint32_t kPocsagAutoLogMaxFileBytes = 8u * 1024u * 1024u;
+struct PocsagAutoLogEntry {
+  time_t utc_epoch = 0;
+  PocsagStoredMessage msg{};
+};
+PocsagAutoLogEntry* pocsag_autolog_queue = nullptr;
+size_t pocsag_autolog_read = 0;
+size_t pocsag_autolog_write = 0;
+size_t pocsag_autolog_queued = 0;
+bool pocsag_autolog_settings_loaded = false;
+bool pocsag_autolog_enabled = true;
+uint8_t pocsag_autolog_batch_size = 10u;
+uint32_t pocsag_autolog_written = 0;
+uint32_t pocsag_autolog_dropped = 0;
+uint32_t pocsag_autolog_errors = 0;
+uint32_t pocsag_autolog_oldest_ms = 0;
+uint32_t pocsag_autolog_last_try_ms = 0;
+char pocsag_autolog_last_path[64] = "";
+
+void pocsag_autolog_load_settings() {
+  if (pocsag_autolog_settings_loaded) return;
+  pocsag_autolog_settings_loaded = true;
+  pocsag_autolog_enabled = preferences.getBool("pocsag_autolog", true);
+  const uint8_t b = preferences.getUChar("pocsag_al_batch", 10u);
+  pocsag_autolog_batch_size = (b >= 1u && b <= static_cast<uint8_t>(kPocsagAutoLogQueueCap)) ? b : 10u;
+}
+
 struct PocsagAppStats {
   std::atomic<uint32_t> plain{0};
   std::atomic<uint32_t> cand_a64{0};
@@ -2806,9 +2837,19 @@ void allocate_pocsag_state() {
     pocsag_decrypt_raw_scratch = static_cast<uint8_t*>(
         heap_caps_malloc(orcsdr::pocsag::kMaxMessageChars, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   }
+  if (!pocsag_autolog_queue) {
+    void* memory = heap_caps_malloc(sizeof(PocsagAutoLogEntry) * kPocsagAutoLogQueueCap,
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (memory) {
+      pocsag_autolog_queue = static_cast<PocsagAutoLogEntry*>(memory);
+      for (size_t i = 0; i < kPocsagAutoLogQueueCap; ++i)
+        new (&pocsag_autolog_queue[i]) PocsagAutoLogEntry();
+    }
+  }
+  pocsag_autolog_load_settings();
   if (!pocsag_decoder_instance || !pocsag_identity_table || !pocsag_messages ||
       !pocsag_page_history_buf || !pocsag_snapshot_scratch || !pocsag_key_ring ||
-      !pocsag_decrypt_scratch || !pocsag_decrypt_raw_scratch)
+      !pocsag_decrypt_scratch || !pocsag_decrypt_raw_scratch || !pocsag_autolog_queue)
     Serial.println("RTL_POCSAG_PSRAM_ALLOC_FAIL");
 }
 
@@ -2995,6 +3036,18 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   }
   pocsag_message_write = (pocsag_message_write + 1) % kPocsagMessageCount;
   if (pocsag_message_count < kPocsagMessageCount) ++pocsag_message_count;
+  if (pocsag_autolog_enabled && pocsag_autolog_queue) {
+    if (pocsag_autolog_queued < kPocsagAutoLogQueueCap) {
+      if (pocsag_autolog_queued == 0) pocsag_autolog_oldest_ms = slot.timestamp_ms;
+      PocsagAutoLogEntry& qent = pocsag_autolog_queue[pocsag_autolog_write];
+      qent.utc_epoch = time(nullptr);
+      qent.msg = slot;
+      pocsag_autolog_write = (pocsag_autolog_write + 1u) % kPocsagAutoLogQueueCap;
+      ++pocsag_autolog_queued;
+    } else {
+      ++pocsag_autolog_dropped;
+    }
+  }
   portEXIT_CRITICAL(&pocsag_messages_mux);
   const size_t ch_idx = ensure_pocsag_channel_entry(current_hz, pocsag_wb_holding && pocsag_wb_hold_is_unlisted);
   if (ch_idx < pocsag_discovery_channel_count) {
@@ -3287,7 +3340,207 @@ bool print_pocsag_page_inspect(size_t index, const char* profile_name) {
   return true;
 }
 
+__attribute__((noinline)) bool flush_pocsag_autolog_to_sd(bool force) {
+  pocsag_autolog_load_settings();
+  size_t queued = 0;
+  uint32_t oldest_ms = 0;
+  portENTER_CRITICAL(&pocsag_messages_mux);
+  queued = pocsag_autolog_queued;
+  oldest_ms = pocsag_autolog_oldest_ms;
+  portEXIT_CRITICAL(&pocsag_messages_mux);
+  if (queued == 0) return true;
+
+  const uint32_t now = millis();
+  if (!force) {
+    if (!pocsag_autolog_enabled) return false;
+    const bool batch_ready = queued >= static_cast<size_t>(pocsag_autolog_batch_size);
+    const bool age_ready = (now - oldest_ms) >= kPocsagAutoLogMaxAgeMs;
+    if (!batch_ready && !age_ready) return false;
+    if ((now - pocsag_autolog_last_try_ms) < kPocsagAutoLogRetryMs) return false;
+  }
+  pocsag_autolog_last_try_ms = now;
+  if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) < kPocsagAutoLogMinDmaBlock) {
+    return false;
+  }
+  if (!ensure_tab5_sd() || !orcsdr::storage::mounted()) {
+    ++pocsag_autolog_errors;
+    return false;
+  }
+
+  auto* copy = static_cast<PocsagAutoLogEntry*>(
+      heap_caps_malloc(sizeof(PocsagAutoLogEntry) * queued, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  constexpr size_t kQuotedCap = orcsdr::pocsag::kMaxMessageChars * 2u + 4u;
+  constexpr size_t kLineCap = kQuotedCap + 256u;
+  char* quoted = static_cast<char*>(heap_caps_malloc(kQuotedCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  char* line = static_cast<char*>(heap_caps_malloc(kLineCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!copy || !quoted || !line) {
+    if (copy) heap_caps_free(copy);
+    if (quoted) heap_caps_free(quoted);
+    if (line) heap_caps_free(line);
+    ++pocsag_autolog_errors;
+    return false;
+  }
+
+  size_t copy_count = 0;
+  portENTER_CRITICAL(&pocsag_messages_mux);
+  copy_count = std::min(queued, pocsag_autolog_queued);
+  for (size_t i = 0; i < copy_count; ++i) {
+    copy[i] = pocsag_autolog_queue[(pocsag_autolog_read + i) % kPocsagAutoLogQueueCap];
+  }
+  portEXIT_CRITICAL(&pocsag_messages_mux);
+  if (copy_count == 0) {
+    heap_caps_free(copy);
+    heap_caps_free(quoted);
+    heap_caps_free(line);
+    return true;
+  }
+
+  auto& fs = orcsdr::storage::filesystem();
+  (void)fs.mkdir("/orcsdr");
+  (void)fs.mkdir("/orcsdr/pocsag");
+
+  char path[64]{};
+  const time_t first_epoch = copy[0].utc_epoch;
+  if (first_epoch > 1700000000) {
+    struct tm tm_utc{};
+    gmtime_r(&first_epoch, &tm_utc);
+    snprintf(path, sizeof(path), "/orcsdr/pocsag/autolog_%04d%02d%02d.csv",
+             tm_utc.tm_year + 1900, tm_utc.tm_mon + 1, tm_utc.tm_mday);
+  } else {
+    strlcpy(path, "/orcsdr/pocsag/autolog_boot.csv", sizeof(path));
+  }
+
+  const bool existed = fs.exists(path);
+  File out = fs.open(path, existed ? FILE_APPEND : FILE_WRITE);
+  bool ok = static_cast<bool>(out);
+  if (ok && existed && out.size() >= kPocsagAutoLogMaxFileBytes) {
+    out.close();
+    out = File();
+    ok = false;
+    ++pocsag_autolog_errors;
+  }
+  if (ok && !existed) {
+    static constexpr const char kHeader[] =
+        "utc_iso,uptime_ms,freq_hz,protocol,baud,inverted,capcode,function,vector_type,type,"
+        "transport,security,format,quality,corrected_bits,bad_words,truncated,incomplete,decrypted,text\n";
+    if (out.write(reinterpret_cast<const uint8_t*>(kHeader), sizeof(kHeader) - 1u) != sizeof(kHeader) - 1u) {
+      ok = false;
+    }
+  }
+  if (ok) {
+    for (size_t i = 0; i < copy_count; ++i) {
+      const time_t row_epoch = copy[i].utc_epoch;
+      const PocsagStoredMessage& m = copy[i].msg;
+      char utc_iso[40] = "";
+      if (row_epoch > 1700000000) {
+        struct tm tm_row{};
+        gmtime_r(&row_epoch, &tm_row);
+        snprintf(utc_iso, sizeof(utc_iso), "%04u-%02u-%02uT%02u:%02u:%02uZ",
+                 static_cast<unsigned>((tm_row.tm_year + 1900) % 10000),
+                 static_cast<unsigned>((tm_row.tm_mon + 1) % 100),
+                 static_cast<unsigned>(tm_row.tm_mday % 100),
+                 static_cast<unsigned>(tm_row.tm_hour % 100),
+                 static_cast<unsigned>(tm_row.tm_min % 100),
+                 static_cast<unsigned>(tm_row.tm_sec % 100));
+      }
+      const char* proto = m.is_flex ? "FLEX" : "POCSAG";
+      const char* type = m.type == orcsdr::pocsag::MessageType::alpha ? "alpha"
+                         : m.type == orcsdr::pocsag::MessageType::numeric ? "numeric"
+                         : m.type == orcsdr::pocsag::MessageType::tone_only ? "tone"
+                         : m.type == orcsdr::pocsag::MessageType::raw ? "raw" : "unknown";
+      const char* quality = m.uncorrectable_words ? "UNCORRECTABLE"
+                            : m.incomplete ? "INCOMPLETE"
+                            : m.decrypted ? "DECRYPTED"
+                            : m.encrypted ? "ENCRYPTED"
+                            : m.corrected_bits ? "FEC" : "CLEAN";
+      size_t qp = 0;
+      quoted[qp++] = '"';
+      const size_t tlen = std::min<size_t>(m.text_length, sizeof(m.text) - 1u);
+      for (size_t j = 0; j < tlen && qp + 3u < kQuotedCap; ++j) {
+        char c = m.text[j];
+        if (c == '\r' || c == '\n') c = ' ';
+        if (c == '"') quoted[qp++] = '"';
+        quoted[qp++] = c;
+      }
+      quoted[qp++] = '"';
+      quoted[qp] = '\0';
+
+      const int n = snprintf(
+          line, kLineCap,
+          "%s,%lu,%lu,%s,%u,%u,%lu,%u,%s,%s,%s,%s,%s,%s,%u,%u,%u,%u,%u,%s\n",
+          utc_iso, static_cast<unsigned long>(m.timestamp_ms),
+          static_cast<unsigned long>(m.frequency_hz ? m.frequency_hz : pocsag_config_frequency_hz),
+          proto, static_cast<unsigned>(m.baud), m.inverted ? 1u : 0u,
+          static_cast<unsigned long>(m.capcode), static_cast<unsigned>(m.function),
+          orcsdr::pager_app::vector_type_name(m.vector_type), type,
+          orcsdr::pager_app::transport_name(m.app.transport),
+          orcsdr::pager_app::security_class_badge(m.app.security, m.app.transport),
+          orcsdr::pager_app::payload_format_name(m.app.format), quality,
+          static_cast<unsigned>(m.corrected_bits),
+          static_cast<unsigned>(m.uncorrectable_words), m.truncated ? 1u : 0u,
+          m.incomplete ? 1u : 0u, m.decrypted ? 1u : 0u, quoted);
+      if (n <= 0 || out.write(reinterpret_cast<const uint8_t*>(line), static_cast<size_t>(n)) != static_cast<size_t>(n)) {
+        ok = false;
+        break;
+      }
+    }
+  }
+  if (out) {
+    out.flush();
+    out.close();
+  }
+  heap_caps_free(copy);
+  heap_caps_free(quoted);
+  heap_caps_free(line);
+
+  size_t remaining = 0;
+  if (ok) {
+    portENTER_CRITICAL(&pocsag_messages_mux);
+    const size_t adv = std::min(copy_count, pocsag_autolog_queued);
+    pocsag_autolog_read = (pocsag_autolog_read + adv) % kPocsagAutoLogQueueCap;
+    pocsag_autolog_queued -= adv;
+    remaining = pocsag_autolog_queued;
+    if (remaining > 0) {
+      pocsag_autolog_oldest_ms = pocsag_autolog_queue[pocsag_autolog_read].msg.timestamp_ms;
+    }
+    portEXIT_CRITICAL(&pocsag_messages_mux);
+    pocsag_autolog_written += static_cast<uint32_t>(copy_count);
+    strlcpy(pocsag_autolog_last_path, path, sizeof(pocsag_autolog_last_path));
+  } else {
+    ++pocsag_autolog_errors;
+    portENTER_CRITICAL(&pocsag_messages_mux);
+    remaining = pocsag_autolog_queued;
+    portEXIT_CRITICAL(&pocsag_messages_mux);
+  }
+  Serial.printf("RTL_POCSAG_AUTOLOG_FLUSH written=%u queued=%u total=%lu dropped=%lu errors=%lu path=\"%s\" ok=%d\n",
+                ok ? static_cast<unsigned>(copy_count) : 0u,
+                static_cast<unsigned>(remaining),
+                static_cast<unsigned long>(pocsag_autolog_written),
+                static_cast<unsigned long>(pocsag_autolog_dropped),
+                static_cast<unsigned long>(pocsag_autolog_errors),
+                path, ok ? 1 : 0);
+  return ok;
+}
+
+void print_pocsag_autolog_status() {
+  pocsag_autolog_load_settings();
+  size_t queued = 0;
+  portENTER_CRITICAL(&pocsag_messages_mux);
+  queued = pocsag_autolog_queued;
+  portEXIT_CRITICAL(&pocsag_messages_mux);
+  Serial.printf("RTL_POCSAG_AUTOLOG_STATUS enabled=%u batch=%u queued=%u cap=%u written=%lu dropped=%lu errors=%lu path=\"%s\"\n",
+                pocsag_autolog_enabled ? 1u : 0u,
+                static_cast<unsigned>(pocsag_autolog_batch_size),
+                static_cast<unsigned>(queued),
+                static_cast<unsigned>(kPocsagAutoLogQueueCap),
+                static_cast<unsigned long>(pocsag_autolog_written),
+                static_cast<unsigned long>(pocsag_autolog_dropped),
+                static_cast<unsigned long>(pocsag_autolog_errors),
+                pocsag_autolog_last_path);
+}
+
 void save_pocsag_pages_to_sd() {
+  (void)flush_pocsag_autolog_to_sd(true);
   if (!pocsag_messages) {
     strlcpy(pocsag_save_status_text, "No pages to save", sizeof(pocsag_save_status_text));
     pocsag_save_status_until_ms = millis() + 4000u;
@@ -3435,6 +3688,7 @@ void publish_pocsag_snapshot(uint32_t now) {
   if (pocsag_channels_autosave_pending.exchange(false, std::memory_order_acq_rel)) {
     save_pocsag_saved_channels();
   }
+  (void)flush_pocsag_autolog_to_sd(false);
 
   new (pocsag_snapshot_scratch) orcsdr::pocsag::Snapshot();
   auto& snapshot = *pocsag_snapshot_scratch;
@@ -21263,6 +21517,19 @@ static constexpr orcsdr::serial_pocsag::Hooks kSerialPocsagHooks{
     },
     []() { orcsdr::pocsag::reset_inspector(); },
     [](size_t idx, const char* profile) -> bool { return print_pocsag_page_inspect(idx, profile); },
+    print_pocsag_autolog_status,
+    [](bool enabled) {
+      pocsag_autolog_load_settings();
+      pocsag_autolog_enabled = enabled;
+      preferences.putBool("pocsag_autolog", enabled);
+    },
+    [](uint8_t batch) {
+      pocsag_autolog_load_settings();
+      const uint8_t clamped = (batch >= 1u && batch <= static_cast<uint8_t>(kPocsagAutoLogQueueCap)) ? batch : 10u;
+      pocsag_autolog_batch_size = clamped;
+      preferences.putUChar("pocsag_al_batch", clamped);
+    },
+    []() -> bool { return flush_pocsag_autolog_to_sd(true); },
 };
 
 // The RTL_ACARS STATUS/SELFTEST/ARCHIVETEST, RTL_AIS STATUS/BENCH/TEST and RTL_DROPLOG commands live in

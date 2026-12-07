@@ -121,3 +121,15 @@ Verified in `tests/flex_decoder_tests.cpp` (Test 9a–9e) and `tests/pager_app_l
 - **Raw payload preservation:** `PocsagStoredMessage` and `DisplayMessage` retain `raw_text` / `raw_text_length` in PSRAM independently of decrypted previews or active decoding profiles.
 - **M5GFX Message Inspector:** integrated `TEXT | HEX | BITS | HDR | APP` views and 14 user-selectable decoding profiles (`AUTO`, `RAW`, `ASCII-7`, `LATIN-1`, `WIN-1252`, `UTF-16LE`, `UTF-16BE`, `UCS-2LE`, `UCS-2BE`, `JIS0201`, `JIS0208`, `SHIFT-JIS`, `BASE64`, `ARMOR64`) plus `RST` inside the PAGES detail pane and expanded popup, with honest `U+XXXX` fallback for non-`DejaVu18` glyphs.
 - **Authenticated serial parity:** `RTL_POCSAG_PAGE_VIEW`, `RTL_POCSAG_PAGE_PROFILE`, `RTL_POCSAG_PAGE_RESET`, and `RTL_POCSAG_PAGE_INSPECT` (with full UTF-8 serial output). See [FLEX_APPLICATION_PROTOCOLS.md](FLEX_APPLICATION_PROTOCOLS.md) for audit fixes, dual-capture aggregate regressions, and ESP-IDF 5.5.4 build measurements.
+
+### Dual-Capture 7-Test Structural Forensics & Published Vector Verification
+- **Dual-capture aggregate forensics (`189s` + `87s` = `276s`, `104` FLEX messages, `40` `0x30..0x6F` armored, `35` clean, `25` unique clean payloads, `3,184` unpacked bytes, `199` 16-byte blocks, `159` distinct):**
+  1. `40/40` standard `vtype=5` (`ALN`), `0` maildrop/retrieval flags, `0` non-armor messages with `>= 40`-char `0x30..0x6F` runs.
+  2. `64/64` exact symbols `0x30..0x6F`, `35/35` exact 16-byte multiples (`64..224 B`), `18/18` zero trailing pad bits under LSB-first vs `4/18` MSB-first.
+  3. 32 alternative bit-pack variants (`MSB/LSB x rev6 x shift 0..7`) max printable ASCII `0.3963`, 256-key single-byte XOR max `0.404` (random expectation `0.3789`), `0` compression magics.
+  4. Distinct Block 0 byte diversity `12.81/13` per offset `0..15` (random `12.70/13`); distinct last-block diversity `24.31/25` (random `23.87/25`) — zero unencrypted header or trailer bytes.
+  5. Equal runs `>= 4` bytes: `37` strictly 16-byte-aligned (`start % 16 == 0 && len % 16 == 0`), `0` non-16-byte-aligned.
+  6. `0` independent 8-byte and `0` independent 4-byte sub-block matches across `159` distinct blocks.
+  7. 128-bit Hamming distance `63.99 +- 5.71` bits (random `64.00 +- 5.66`), entropy `7.9242 bits/byte`, `4` message pairs resyncing at Block 3 after differing Blocks `0..2`.
+- **Published standard vector verification (`tests/pocsag_crypto_tests.cpp`):** verified `KeyRing::decrypt_transport()` against German Federal **TR-BOS Anhang E (Januar 2026, pp. 50–51)** AES-256 keystream/counter blocks and **NIST SP 800-38A (2001)** F.1.1 / F.1.5 / F.2.1 vectors.
+- **RFC 4648 Base64 auto-classification (`OPAQUE B64`):** `pager_app_layer.cpp` also registers `base64_std` after `armor64_0x30_lsb` so unspaced, mixed-case+digit RFC 4648 Base64 payloads decoding to non-printable binary (observed on `929.6125 MHz`) classify as `OPAQUE B64` (`SecurityClass::opaque_app_data`) rather than `TEXT` / `CLEAN DECODE`.

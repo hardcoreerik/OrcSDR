@@ -104,6 +104,49 @@ bool is_armor0x30_candidate(const char* s, size_t len, const ArmorStats& st) {
   return st.unique_symbols >= 12u;
 }
 
+bool is_base64_std_candidate(const char* s, size_t len) {
+  if (!s || len < 24u || (len % 4u) != 0u) return false;
+  uint16_t upper = 0, lower = 0, digit = 0, plus_slash = 0, eq_pad = 0;
+  uint64_t sym_mask = 0;
+  for (size_t i = 0; i < len; ++i) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c == '=') {
+      if (i + 2u < len) return false;
+      if (i + 2u == len && s[i + 1u] != '=') return false;
+      ++eq_pad;
+      continue;
+    }
+    int idx = -1;
+    if (c >= 'A' && c <= 'Z') {
+      ++upper;
+      idx = c - 'A';
+    } else if (c >= 'a' && c <= 'z') {
+      ++lower;
+      idx = 26 + (c - 'a');
+    } else if (c >= '0' && c <= '9') {
+      ++digit;
+      idx = 52 + (c - '0');
+    } else if (c == '+') {
+      ++plus_slash;
+      idx = 62;
+    } else if (c == '/') {
+      ++plus_slash;
+      idx = 63;
+    } else {
+      return false;
+    }
+    sym_mask |= (1ULL << idx);
+  }
+  uint8_t uniq = 0;
+  uint64_t m = sym_mask;
+  while (m) {
+    m &= (m - 1ULL);
+    ++uniq;
+  }
+  if (upper < 2u || lower < 2u || digit < 1u) return false;
+  return plus_slash >= 1u || eq_pad >= 1u || (len >= 40u && uniq >= 20u);
+}
+
 struct DecodeContext {
   VectorType vec;
   const char* text;
@@ -298,6 +341,53 @@ AppResult decode_armor64_0x30(const DecodeContext& ctx) {
   return decode_armor_common(ctx, false);
 }
 
+bool probe_base64_std(const DecodeContext& ctx) {
+  if (ctx.vec != VectorType::flex_alpha && ctx.vec != VectorType::pocsag_alpha &&
+      ctx.vec != VectorType::unknown) {
+    return false;
+  }
+  return is_base64_std_candidate(ctx.text, ctx.len);
+}
+
+AppResult decode_base64_std(const DecodeContext& ctx) {
+  AppResult r{};
+  r.transport = TransportEncoding::base64_std;
+  r.protocol = AppProtocol::unknown_opaque;
+
+  if (ctx.incomplete || ctx.frag_gap || ctx.truncated) {
+    r.format = PayloadFormat::malformed;
+    r.security = SecurityClass::candidate_encoded_data;
+    r.error = ctx.incomplete ? DecodeError::incomplete_fragments
+                             : (ctx.frag_gap ? DecodeError::fragment_gap : DecodeError::truncated_payload);
+    return r;
+  }
+
+  uint8_t scratch[512]{};
+  uint8_t* dst = (ctx.out_bytes && ctx.out_cap > 0) ? ctx.out_bytes : scratch;
+  const size_t cap = (ctx.out_bytes && ctx.out_cap > 0) ? ctx.out_cap : sizeof(scratch);
+  size_t out_len = 0;
+  const DecodeError err = unpack_base64_std(ctx.text, ctx.len, dst, cap, &out_len);
+  r.error = err;
+  if (err == DecodeError::ok && out_len > 0) {
+    r.padding_valid = true;
+    r.decoded_bytes = static_cast<uint16_t>(out_len);
+    r.payload_bits = static_cast<uint16_t>(out_len * 8u);
+    r.aligned16 = (out_len >= 16u && (out_len % 16u) == 0u);
+    if (is_printable_plain_text(reinterpret_cast<const char*>(dst), out_len)) {
+      r.format = PayloadFormat::encoded_text;
+      r.security = SecurityClass::encoded_app_data;
+    } else {
+      r.format = r.aligned16 ? PayloadFormat::binary_block16 : PayloadFormat::binary_unaligned;
+      r.security = SecurityClass::opaque_app_data;
+    }
+  } else {
+    r.padding_valid = false;
+    r.format = PayloadFormat::malformed;
+    r.security = SecurityClass::candidate_encoded_data;
+  }
+  return r;
+}
+
 bool probe_plain_text(const DecodeContext& ctx) {
   return is_printable_plain_text(ctx.text, ctx.len);
 }
@@ -323,6 +413,7 @@ constexpr DecoderEntry kDecoderRegistry[] = {
     {"flex_binary", probe_flex_binary, decode_flex_binary},
     {"flex_secure", probe_flex_secure, decode_flex_secure},
     {"armor64_0x30_lsb", probe_armor64_0x30, decode_armor64_0x30},
+    {"base64_std", probe_base64_std, decode_base64_std},
     {"plain_text", probe_plain_text, decode_plain_text},
 };
 
@@ -857,10 +948,14 @@ const char* security_class_badge(SecurityClass sec, TransportEncoding enc) {
   switch (sec) {
     case SecurityClass::plain_text: return "TEXT";
     case SecurityClass::candidate_encoded_data:
-      return (enc == TransportEncoding::armor64_0x30_lsb) ? "CAND A64" : "CAND DATA";
+      if (enc == TransportEncoding::armor64_0x30_lsb) return "CAND A64";
+      if (enc == TransportEncoding::base64_std) return "CAND B64";
+      return "CAND DATA";
     case SecurityClass::encoded_app_data: return "APP DATA";
     case SecurityClass::opaque_app_data:
-      return (enc == TransportEncoding::armor64_0x30_lsb) ? "OPAQUE A64" : "OPAQUE";
+      if (enc == TransportEncoding::armor64_0x30_lsb) return "OPAQUE A64";
+      if (enc == TransportEncoding::base64_std) return "OPAQUE B64";
+      return "OPAQUE";
     case SecurityClass::secure_vector: return "SECURE VEC";
     case SecurityClass::encrypted_documented: return "ENCRYPTED";
     case SecurityClass::key_unavailable: return "NO KEY";
