@@ -4,6 +4,12 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Digital voice persistent Last Heard (confirmed voice only)
+- `LAST HEARD` now records only confirmed decoded voice (`s.voice.speech_frames` advancing) instead of control-channel or data-only bursts, upgrading an initial `ID UNKNOWN` voice row in place if late-entry identity arrives on the same visit.
+- Capacity raised from 8 to 32 entries (`kHistory = 32`) and persisted to `/orcsdr/dv_last_heard.tsv` via the shared non-blocking SD writer (`apps/orcsdr-tab5/ui/dv_last_heard.hpp`, PSRAM buffer), reloaded automatically when Digital Voice opens. The selected-event card now also displays the channel frequency in MHz. Host-tested with ASan/UBSan (`dv_last_heard_tests`); Tab5 hardware verification pending.
+- Auto-clear `RECEIVER ERROR` (`FailReason::receiver_removed`) back to `SCAN READY` as soon as the USB dongle reconnects (`receiver_ready()` returns `true`), verified in `Scanner::self_check()`.
+- Discover screen: replaced static band labels with direct tappable band toggles plus ALL / NONE quick-select buttons (locked while running) and bumped primary Discover/Newest Systems text to larger font sizes.
+
 ### Digital voice AUTO hold-on-sync dwell extension
 - `dv_radio::Status` now publishes a lock-free retune-tagged `candidate_mask` immediately when DMR (`on_dmr`) or NXDN (`on_nxdn_frame`) sees sync-level activity, instead of waiting for the 200 ms stats tick.
 - `dv::AutoRotation` extends the active decoder set's listening window by a bounded `600 ms` (`300 -> 900 ms`, ~2.5 DMR 360 ms superframes) when `candidate_mask & mask()` is non-zero, then rotates cleanly to NXDN96/NXDN48 if the tentative sync never confirms (zero slowdown on quiet/non-DV channels, zero starvation, zero false holds). Host-tested with ASan/UBSan (`dv_live_tests`, `dv_reuse_radio_tests`); Tab5 hardware qualification pending.

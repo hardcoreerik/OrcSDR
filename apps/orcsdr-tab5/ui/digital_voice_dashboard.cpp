@@ -215,12 +215,12 @@ void last_heard(Paint& p,const Snapshot& s,Density mode,uint8_t offset,uint8_t s
   const auto a=mode==Density::discovery_first?layout::kBasicHero:layout::kAdvancedMain;
   const auto b=mode==Density::discovery_first?layout::kBasicFacts:layout::kAdvancedFacts;
   p.card(a);p.card(b);
-  p.title("LAST HEARD / VALIDATED EVENTS",a.x+18,a.y+32,a);
+  p.title("LAST HEARD (CONFIRMED VOICE)",a.x+18,a.y+32,a);
   p.label("CLOCK   PROTOCOL   SOURCE   DESTINATION",a.x+18,a.y+68,a);
   if (!s.last_heard_available) {
     p.text("HISTORY NOT INTEGRATED",a.x+18,a.y+146,kAmber,2,a);
   } else if(s.history_count==0) {
-    p.text("NO RECORDED EVENTS",a.x+18,a.y+146,kMuted,2,a);
+    p.text("NO CONFIRMED VOICE HEARD",a.x+18,a.y+146,kMuted,2,a);
   } else {
     const size_t size=std::min<size_t>(s.history_count,kHistory);
     for(size_t row=0;row<6&&row+offset<size;++row) {
@@ -245,7 +245,15 @@ void last_heard(Paint& p,const Snapshot& s,Density mode,uint8_t offset,uint8_t s
     p.label("SELECT AN OBSERVED EVENT",b.x+18,b.y+103,b);
   } else {
     const Heard& h=s.history[selected];
-    p.text(protocol_name(h.protocol),b.x+18,b.y+105,kWhite,2,b);
+    if(h.frequency_hz) {
+      char hdr[48];
+      std::snprintf(hdr,sizeof(hdr),"%s  %lu.%04lu MHz",protocol_name(h.protocol),
+                    static_cast<unsigned long>(h.frequency_hz/1000000u),
+                    static_cast<unsigned long>((h.frequency_hz%1000000u)/100u));
+      p.text(hdr,b.x+18,b.y+105,kWhite,2,b);
+    } else {
+      p.text(protocol_name(h.protocol),b.x+18,b.y+105,kWhite,2,b);
+    }
     p.fact("ORIGIN",origin_name(h.origin),b.x+18,b.y+153,b,kAmber);
     char v[36];
     if(h.evidence==Evidence::identity_valid && h.has_source) {
@@ -462,25 +470,38 @@ void systems_update(Paint& p,const Snapshot& s,const UiState& u,uint32_t* rows,u
   const uint32_t fs=sys_facts_sig(s,u,n);
   if(fs!=facts) {widget(p,kSlotSysFacts,kPanel,[&]{systems_facts(p,s,u,b,n);});facts=fs;}
 }
-// ---- DISCOVER page (reached from SCAN): the bands that will be swept, progress, what was found, SAVE TO LIST ----
-struct DiscGeom {Rect a,b,prog,result,start,save,back;};
+// ---- DISCOVER page (reached from SCAN): direct band toggles, progress, newest systems, SAVE TO LIST ----
+struct DiscGeom {Rect a,b,all_btn,none_btn,prog,result,start,save,back;};
 DiscGeom disc_geom(Density d) {
   DiscGeom g{};
   g.a=d==Density::discovery_first?layout::kBasicHero:layout::kAdvancedMain;
   g.b=d==Density::discovery_first?layout::kBasicFacts:layout::kAdvancedFacts;
-  g.prog={g.a.x+14,g.a.y+222,g.a.w-28,146};
-  g.result={g.a.x+14,g.a.y+372,g.a.w-28,34};
-  g.start={g.a.x+24,g.a.y+419,230,44};
-  g.save={g.a.x+264,g.a.y+419,200,44};
-  g.back={g.a.x+474,g.a.y+419,120,44};
+  g.all_btn={g.a.x+g.a.w-204,g.a.y+10,90,34};
+  g.none_btn={g.a.x+g.a.w-106,g.a.y+10,92,34};
+  g.prog={g.a.x+14,g.a.y+208,g.a.w-28,156};
+  g.result={g.a.x+14,g.a.y+368,g.a.w-28,38};
+  g.start={g.a.x+14,g.a.y+414,240,50};
+  g.save={g.a.x+264,g.a.y+414,200,50};
+  g.back={g.a.x+474,g.a.y+414,122,50};
   return g;
+}
+Rect disc_band_btn(const DiscGeom& g,unsigned idx) {
+  const int gap=6;
+  const int bw=(g.a.w-28-gap*2)/3;
+  const int col=static_cast<int>(idx%3),row=static_cast<int>(idx/3);
+  return {g.a.x+14+col*(bw+gap),g.a.y+52+row*50,bw,44};
 }
 void disc_mhz(char (&out)[32],uint32_t hz) {
   std::snprintf(out,sizeof(out),"%lu.%06lu MHz",static_cast<unsigned long>(hz/1000000u),static_cast<unsigned long>(hz%1000000u));
 }
+void disc_mhz_short(char (&out)[32],uint32_t hz) {
+  std::snprintf(out,sizeof(out),"%lu.%04lu MHz",static_cast<unsigned long>(hz/1000000u),static_cast<unsigned long>((hz%1000000u)/100u));
+}
 bool disc_can_save(const Snapshot& s) {return !s.discover_running && s.discover_found>0 && s.can_save_channel;}
 Rect disc_mode_btn(const DiscGeom& g,unsigned idx) {
-  return {g.prog.x+6+static_cast<int>(idx)*242,g.prog.y+36,228,74};
+  const int gap=8;
+  const int bw=(g.prog.w-12-gap*2)/3;
+  return {g.prog.x+6+static_cast<int>(idx)*(bw+gap),g.prog.y+36,bw,74};
 }
 void disc_progress(Paint& p,const Snapshot& s,const UiState& u,const DiscGeom& g) {
   const Rect r=g.prog;
@@ -498,7 +519,7 @@ void disc_progress(Paint& p,const Snapshot& s,const UiState& u,const DiscGeom& g
     p.button(b0,disc_mode_btn(g,0),true,false);
     p.button(b1,disc_mode_btn(g,1),true,false);
     p.button(b2,disc_mode_btn(g,2),true,false);
-    p.label("FAST: wideband   DEEP: peak+avg 6.25k   FULL: every ch",r.x+6,r.y+128,r);
+    p.label("FAST: wideband   DEEP: peak+avg 6.25k   FULL: every ch",r.x+6,r.y+134,r);
     return;
   }
   const bool sv=run&&s.discover_phase==1;
@@ -509,13 +530,13 @@ void disc_progress(Paint& p,const Snapshot& s,const UiState& u,const DiscGeom& g
   else if(dec&&mtag[0]) std::snprintf(hdr,sizeof(hdr),"DECODING (%s)",mtag);
   else if(run&&mtag[0]) std::snprintf(hdr,sizeof(hdr),"DISCOVERING (%s)",mtag);
   else std::snprintf(hdr,sizeof(hdr),"%s",sv?"SURVEYING":dec?"DECODING":run?"DISCOVERING":"READY");
-  p.text(hdr,r.x+6,r.y+20,run?kCyan:kWhite,3,r);
+  p.text(hdr,r.x+6,r.y+18,run?kCyan:kWhite,3,r);
   char f[48];
   if(sv&&s.survey_center_hz){char m[32];disc_mhz(m,s.survey_center_hz);std::snprintf(f,sizeof(f),"NOW  %s",m);}
   else if(run&&s.scan.current_frequency_valid){char m[32];disc_mhz(m,s.scan.current_frequency_hz);std::snprintf(f,sizeof(f),"NOW  %s",m);}
   else std::snprintf(f,sizeof(f),run?"NOW  TUNING":"NOW  -");
-  p.text(f,r.x+6,r.y+58,kWhite,2,r);
-  const Rect bar{r.x+6,r.y+80,r.w-12,16};
+  p.text(f,r.x+6,r.y+54,kWhite,3,r);
+  const Rect bar{r.x+6,r.y+80,r.w-12,18};
   p.fillRect(bar.x,bar.y,bar.w,bar.h,kEdge);
   p.fillRect(bar.x+1,bar.y+1,bar.w-2,bar.h-2,kBg);
   const long num=sv?static_cast<long>(s.survey_done):(run&&s.scan.planned)?static_cast<long>(s.scan.channel_index):0;
@@ -530,20 +551,20 @@ void disc_progress(Paint& p,const Snapshot& s,const UiState& u,const DiscGeom& g
   else if(dec)std::snprintf(t,sizeof(t),"CH %u / %u OF THE OCCUPIED   PASS %u",static_cast<unsigned>(s.scan.channel_index),static_cast<unsigned>(s.scan.planned),static_cast<unsigned>(s.survey_passes));
   else if(run&&s.scan.planned)std::snprintf(t,sizeof(t),"CH %u / %u   PASS %u   PLAIN SWEEP",static_cast<unsigned>(s.scan.channel_index),static_cast<unsigned>(s.scan.planned),static_cast<unsigned>(s.scan.passes));
   else std::snprintf(t,sizeof(t),"%u CH IN THE PICKED BANDS",static_cast<unsigned>(s.band_channels));
-  p.label(t,r.x+6,r.y+112,r);
+  p.text(t,r.x+6,r.y+114,run?kWhite:kMuted,2,r);
   if(sv||dec)std::snprintf(t,sizeof(t),"SIG %u  FOUND %u (V:%u C:%u)  CAND %u  NGH %u",static_cast<unsigned>(s.survey_hot),static_cast<unsigned>(s.discover_found),
                            static_cast<unsigned>(s.discover_voice),static_cast<unsigned>(s.discover_ctrl),
                            static_cast<unsigned>(s.discover_candidates),static_cast<unsigned>(s.discover_neighbors));
   else std::snprintf(t,sizeof(t),"FOUND %u (V:%u C:%u)  CANDIDATES %u  NGH %u",static_cast<unsigned>(s.discover_found),
                      static_cast<unsigned>(s.discover_voice),static_cast<unsigned>(s.discover_ctrl),
                      static_cast<unsigned>(s.discover_candidates),static_cast<unsigned>(s.discover_neighbors));
-  p.text(t,r.x+6,r.y+134,s.discover_found?kGreen:kMuted,2,r);
+  p.text(t,r.x+6,r.y+140,s.discover_found?kGreen:kMuted,2,r);
 }
 void disc_result(Paint& p,const Snapshot& s,const DiscGeom& g) {
   const Rect r=g.result;
   p.fillRect(r.x,r.y,r.w,r.h,kPanel);
   char t[96];
-  if(s.band_mask==0)p.text("NO BANDS PICKED: CHOOSE THEM IN SETUP",r.x+6,r.y+r.h/2,kAmber,2,r);
+  if(s.band_mask==0)p.text("NO BANDS PICKED: TAP BANDS ABOVE",r.x+6,r.y+r.h/2,kAmber,2,r);
   else if(s.discover_saved||s.discover_skipped) {
     std::snprintf(t,sizeof(t),"SAVED %u TO LIST%s",static_cast<unsigned>(s.discover_saved),s.discover_skipped?"   LIST FULL: SOME SKIPPED":"");
     p.text(t,r.x+6,r.y+r.h/2,s.discover_skipped?kAmber:kGreen,2,r);
@@ -557,10 +578,11 @@ void disc_buttons(Paint& p,const Snapshot& s,const UiState& u,const DiscGeom& g)
   p.button("BACK",g.back,true);
 }
 void disc_row(Paint& p,const Snapshot& s,const DiscGeom& g,unsigned i) {
-  const Rect rr{g.b.x+10,g.b.y+54+static_cast<int>(i)*76,g.b.w-20,70};
-  p.fillRoundRect(rr.x,rr.y,rr.w,rr.h,5,kPanel);
+  const Rect rr{g.b.x+10,g.b.y+54+static_cast<int>(i)*102,g.b.w-20,96};
+  p.fillRoundRect(rr.x,rr.y,rr.w,rr.h,6,kPanel);
+  p.drawRoundRect(rr.x,rr.y,rr.w,rr.h,6,kEdge);
   if(!s.systems_available||i>=sys_count(s)) {
-    if(i==0)p.label("NO SYSTEMS YET",rr.x+10,rr.y+rr.h/2,rr);
+    if(i==0)p.text("NO SYSTEMS YET",rr.x+12,rr.y+rr.h/2,kMuted,3,rr);
     return;
   }
   const auto& sys=s.observed_systems[i];
@@ -568,14 +590,20 @@ void disc_row(Paint& p,const Snapshot& s,const DiscGeom& g,unsigned i) {
   char area[16];area_text(area,sys.protocol,sys.colour_code,sys.colour_code_valid,sys.ran,sys.ran_valid);
   char t[64];
   std::snprintf(t,sizeof(t),"%s  %s",protocol_name(sys.protocol),(area[0]&&verified)?area:"CC?");
-  p.text(t,rr.x+10,rr.y+18,verified?kGreen:kAmber,2,rr);
-  if(sys.has_frequency){char m[32];disc_mhz(m,sys.frequency_hz);std::snprintf(t,sizeof(t),"%s  HEARD %lu",m,static_cast<unsigned long>(sys.heard_count));}
-  else std::snprintf(t,sizeof(t),"FREQUENCY UNKNOWN");
-  p.label(t,rr.x+10,rr.y+46,rr);
+  p.text(t,rr.x+12,rr.y+22,verified?kGreen:kAmber,3,rr);
+  if(sys.has_frequency){
+    char m[32];disc_mhz_short(m,sys.frequency_hz);
+    p.text(m,rr.x+12,rr.y+56,kWhite,3,rr);
+    std::snprintf(t,sizeof(t),"HEARD %lu",static_cast<unsigned long>(sys.heard_count));
+    p.label(t,rr.x+12,rr.y+82,rr);
+  } else {
+    p.text("FREQUENCY UNKNOWN",rr.x+12,rr.y+56,kMuted,2,rr);
+  }
 }
 uint32_t disc_frame_sig(const Snapshot& s) {
   uint32_t h=2166136261u;
   h=fnv_val(h,s.band_mask);h=fnv_val(h,s.band_channels);h=fnv_val(h,s.band_minutes);
+  h=fnv_val(h,s.discover_running);
   return h;
 }
 uint32_t disc_progress_sig(const Snapshot& s,const UiState& u) {
@@ -598,16 +626,18 @@ uint32_t disc_button_sig(const Snapshot& s,const UiState& u) {
 }
 void discover(Paint& p,const Snapshot& s,const UiState& u) {
   const DiscGeom g=disc_geom(u.density);
+  const bool can_pick=!s.discover_running;
+  const uint16_t all_mask=static_cast<uint16_t>((1u<<dv::kBandPresetCount)-1u);
   widget(p,kSlotDiscFrame,kBg,[&]{
     p.card(g.a);p.card(g.b);
-    p.title("DISCOVER SYSTEMS",g.a.x+18,g.a.y+32,g.a);
-    p.label("BANDS (CHANGE THEM IN SETUP)",g.a.x+18,g.a.y+66,g.a);
+    p.text("DISCOVER SYSTEMS",g.a.x+18,g.a.y+27,kCyan,3,g.a);
+    p.button("ALL",g.all_btn,can_pick,(s.band_mask&all_mask)==all_mask);
+    p.button("NONE",g.none_btn,can_pick,s.band_mask==0);
     for(unsigned i=0;i<dv::kBandPresetCount;++i) {
-      const bool on=(s.band_mask>>i)&1U;
-      char t[40];std::snprintf(t,sizeof(t),"[%c] %s",on?'X':' ',dv::kBandPresets[i].label);
-      p.text(t,g.a.x+18+static_cast<int>(i%3)*260,g.a.y+98+static_cast<int>(i/3)*30,on?kGreen:kMuted,2,g.a);
+      const bool on=((s.band_mask>>i)&1U)!=0;
+      p.button(dv::kBandPresets[i].label,disc_band_btn(g,i),can_pick,on);
     }
-    p.title("NEWEST SYSTEMS",g.b.x+18,g.b.y+32,g.b);
+    p.text("NEWEST SYSTEMS",g.b.x+18,g.b.y+27,kCyan,3,g.b);
   });
   widget(p,kSlotDiscProgress,kPanel,[&]{disc_progress(p,s,u,g);});
   widget(p,kSlotDiscResult,kPanel,[&]{disc_result(p,s,g);});
@@ -794,12 +824,12 @@ const InfoText& info_text(View v) {
     "RECORD VOICE saves clear calls. AUDIO, FILTER, TUNE and OPTIONS open popups.",
     "Volume is the speaker icon at the top. The (i) at the top closes this card.",nullptr,nullptr}};
   static const InfoText kHeard={"LAST HEARD",{
-    "Events the receiver verified, newest first. Tap a row to see its details.",
-    "CC is the DMR colour code and TS the time slot. TG is a talkgroup number.",
-    "Two numbers like 4106011>6011885 are the radio that sent and the radio or group it called.",
-    "ID UNKNOWN means the burst passed its checks but did not carry a radio ID.",
-    "That is normal on a control channel, which carries signalling and not calls.",
-    "PREV and NEXT page through older events.",nullptr,nullptr,nullptr,nullptr}};
+    "Persistent list of confirmed voice calls heard on the radio, newest first.",
+    "Saved to the SD card (/orcsdr/dv_last_heard.tsv) so it survives reboots.",
+    "Control channels and data-only bursts are excluded; only decoded voice enters.",
+    "CC is the DMR colour code and TS the time slot. Two numbers like 4106011>6011885",
+    "are the sending radio and the talkgroup or radio it called.",
+    "Tap a row to see its frequency and details. PREV and NEXT page older calls.",nullptr,nullptr,nullptr,nullptr}};
   static const InfoText kSystems={"SYSTEMS",{
     "Every system the receiver has found and verified, newest first, with how often it was heard.",
     "TG and UNITS count the talkgroups and radios seen on it. The time is the last time it was heard.",
@@ -1182,6 +1212,12 @@ Action Dashboard::handle_touch(int32_t x,int32_t y,const Snapshot& s,
   }
   if(state.view==View::discover) {
     const DiscGeom g=disc_geom(state.density);
+    if(!s.discover_running) {
+      if(g.all_btn.contains(x,y)) return {ActionKind::toggle_band,kBandToggleAll};
+      if(g.none_btn.contains(x,y)) return {ActionKind::toggle_band,kBandToggleNone};
+      for(unsigned i=0;i<dv::kBandPresetCount;++i)
+        if(disc_band_btn(g,i).contains(x,y)) return {ActionKind::toggle_band,static_cast<uint8_t>(i)};
+    }
     if(!s.discover_running&&state.discover_pick_mode) {
       for(unsigned m=0;m<3;++m)
         if(disc_mode_btn(g,m).contains(x,y)&&s.discover_can_start)

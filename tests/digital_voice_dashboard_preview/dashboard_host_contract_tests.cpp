@@ -304,7 +304,7 @@ int main(){
     Dashboard id;lgfx::LovyanGFX idisp;UiState iu{};iu.density=Density::discovery_first;
     Snapshot is{};is.revision=1;is.receiver=Receiver::receiving;is.can_scan=true;is.systems_available=true;is.last_heard_available=true;
     const View views[]={View::explore,View::live,View::last_heard,View::systems,View::signal,View::setup,View::discover,View::follow};
-    const char* words[]={"The scanner steps through channels","what you are listening to right now","Events the receiver verified","Every system the receiver has found",
+    const char* words[]={"The scanner steps through channels","what you are listening to right now","Persistent list of confirmed voice calls","Every system the receiver has found",
                          "Health numbers for the receiver","Choose the bands to scan","Discovery looks for digital voice systems","FOLLOW stays on one channel"};
     for(size_t k=0;k<sizeof(views)/sizeof(views[0]);++k) {
       iu.view=views[k];iu.info_open=false;++is.revision;
@@ -518,8 +518,18 @@ int main(){
     assert(apply_ui_action(dui,open,ds) && dui.view==View::discover);
     ds.revision=141;
     host_stub::reset();assert(dashboard.present(display,ds,dui,true,false));
-    assert(host_stub::contains("DISCOVER SYSTEMS") && host_stub::contains("[X] 2M 144-148") && host_stub::contains("START DISCOVERY"));
+    assert(host_stub::contains("DISCOVER SYSTEMS") && host_stub::contains("2M 144-148") && host_stub::contains("ALL") && host_stub::contains("NONE") && host_stub::contains("START DISCOVERY"));
     assert(host_stub::contains("2240 CH"));
+    assert(!host_stub::out_of_bounds);
+    // Direct band selection on DISCOVER: individual band toggle, ALL, and NONE.
+    {
+      const Action b0=dashboard.handle_touch(hero.x+30,hero.y+70,ds,dui);
+      assert(b0.kind==ActionKind::toggle_band && b0.value==0);
+      const Action all=dashboard.handle_touch(hero.x+hero.w-160,hero.y+26,ds,dui);
+      assert(all.kind==ActionKind::toggle_band && all.value==kBandToggleAll);
+      const Action none=dashboard.handle_touch(hero.x+hero.w-60,hero.y+26,ds,dui);
+      assert(none.kind==ActionKind::toggle_band && none.value==kBandToggleNone);
+    }
     const Action pick=dashboard.handle_touch(hero.x+100,hero.y+440,ds,dui);
     assert(pick.kind==ActionKind::toggle_discover_picker&&pick.value==1);
     assert(apply_ui_action(dui,pick,ds)&&dui.discover_pick_mode);
@@ -533,6 +543,8 @@ int main(){
     ds.discover_running=true;ds.discover_mode=2;ds.discover_found=0;ds.revision=142;
     host_stub::reset();assert(dashboard.present(display,ds,dui,true,false));
     assert(host_stub::contains("STOP DISCOVERY") && host_stub::contains("DISCOVERING (DEEP)"));
+    assert(dashboard.handle_touch(hero.x+30,hero.y+70,ds,dui).kind==ActionKind::none);              // band toggles locked while running
+    assert(dashboard.handle_touch(hero.x+hero.w-160,hero.y+26,ds,dui).kind==ActionKind::none);
     assert(dashboard.handle_touch(hero.x+100,hero.y+440,ds,dui).kind==ActionKind::discover_stop);
     ds.discover_running=false;ds.discover_found=2;ds.revision=143;
     host_stub::reset();assert(dashboard.present(display,ds,dui,true,false));

@@ -123,7 +123,7 @@ struct ScanStatus {
   uint32_t est_pass_seconds = 0;         // channels x (settle + dwell): an estimate, shown as such
   uint8_t saved_channels = 0, saved_capacity = 0;
 };
-constexpr size_t kHistory = 8;
+constexpr size_t kHistory = 32;
 struct Heard {
   Protocol protocol = Protocol::unknown;
   Evidence evidence = Evidence::none;
@@ -243,6 +243,8 @@ enum class ActionKind : uint8_t { none, switch_view, selected_history, save_chan
                                   select_system, page_history, plan_prev, plan_next, set_listen, toggle_save_speech, toggle_band, toggle_save_iq, page_systems,
                                   open_discover, close_discover, discover_start, discover_stop, discover_save, monitor_filter,
                                   follow_system, follow_stop, toggle_log_data, toggle_info, toggle_p25_follow, toggle_p25_skip_encrypted, import_p25_channels, next_p25_system, import_p25_profile, delete_p25_profile, cycle_p25_dwell, cycle_p25_modulation, toggle_popup, toggle_discover_picker, toggle_plan, open_keypad, tune_frequency };
+inline constexpr uint8_t kBandToggleAll = 0xFE;
+inline constexpr uint8_t kBandToggleNone = 0xFF;
 // Why a control is unavailable, in words the screen can show. `none` = the control is usable.
 enum class Disabled : uint8_t { none, no_receiver, no_plan, not_scanning, no_signal_selected, not_verified, already_saved,
                                 list_full, no_storage, scan_running, single_plan, no_frequency };
