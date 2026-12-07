@@ -117,6 +117,8 @@ struct Snapshot {
   bool burst_watch = false;
   uint32_t burst_center_hz = 0;
   uint32_t burst_ddc_hz = 0;
+  uint32_t burst_rate_sps = 0;
+  bool autolog_enabled = true;
   uint32_t channels_revision = 0;
   uint32_t watchlist_revision = 0;
   uint32_t capcodes_revision = 0;
@@ -174,6 +176,7 @@ enum class Action : uint8_t {
   multipass_toggled,
   save_verified_requested,
   save_pages_requested,
+  autolog_toggled,
   clear_pages_requested,
   mode_single_requested,
   mode_watchlist_requested,

@@ -534,6 +534,15 @@ int main() {
     CHECK(content_shows("ALL PAGES (5)"));
     (void)handle_touch(400, 220);
     CHECK(content_shows("ALL PAGES (8)"));
+    // AUTO: ON/OFF toggle button at (374, 168, 118, 34)
+    CHECK(content_shows("AUTO: ON"));
+    CHECK(handle_touch(430, 185) == Action::autolog_toggled);
+    Snapshot auto_off = make(42);
+    auto_off.autolog_enabled = false;
+    set_live_snapshot(auto_off);
+    host::now_ms += 1100;
+    update();
+    CHECK(content_shows("AUTO: OFF"));
     // SAVE SD button at (500, 168, 124, 34)
     CHECK(handle_touch(550, 185) == Action::save_pages_requested);
     // 2-tap CLEAR button at (634, 168, 112, 34)
@@ -590,6 +599,62 @@ int main() {
     // Switching back to LIVE restores the receiver's live frequency
     CHECK(handle_touch(100, 683) == Action::none);
     CHECK(content_shows("152.0075 MHz"));
+    leave();
+  }
+
+  // Tapping a page row on PAGES pins that exact message even when 10 new pages arrive ahead of it.
+  {
+    Settings settings{};
+    settings.frequency_hz = 152007500;
+    enter(settings);
+    set_live_snapshot(make(50));
+    DisplayMessage hist[12]{};
+    hist[0].capcode = 8201;
+    hist[0].timestamp_ms = 1000;
+    hist[0].frequency_hz = 931862500u;
+    hist[0].is_flex = true;
+    hist[0].type = MessageType::alpha;
+    std::snprintf(hist[0].text, sizeof(hist[0].text), "PINNED PAGE ALPHA");
+    hist[0].text_length = 17;
+    hist[1].capcode = 8202;
+    hist[1].timestamp_ms = 900;
+    hist[1].frequency_hz = 929612500u;
+    hist[1].is_flex = true;
+    hist[1].type = MessageType::alpha;
+    std::snprintf(hist[1].text, sizeof(hist[1].text), "OTHER PAGE BETA");
+    hist[1].text_length = 15;
+    set_page_history(hist, 2, 1);
+
+    // Switch to PAGES tab and tap row 0 -> pins PINNED PAGE ALPHA
+    CHECK(handle_touch((1 * 1280) / 5 + 100, 683) == Action::none);
+    CHECK(handle_touch(200, 260) == Action::none);
+    CHECK(content_shows("PINNED PAGE ALPHA"));
+    CHECK(content_shows("931.8625 MHz"));
+
+    // Prepend 10 newer pages ahead of PINNED PAGE ALPHA (now at index 10 -> page 2 / 2)
+    DisplayMessage hist2[12]{};
+    for (int i = 0; i < 10; ++i) {
+      hist2[i].capcode = static_cast<uint32_t>(9000 + i);
+      hist2[i].timestamp_ms = static_cast<uint32_t>(2000 + (10 - i) * 10);
+      hist2[i].frequency_hz = 929612500u;
+      hist2[i].is_flex = true;
+      hist2[i].type = MessageType::alpha;
+      std::snprintf(hist2[i].text, sizeof(hist2[i].text), "NEW INCOMING %d", 9 - i);
+      hist2[i].text_length = static_cast<uint16_t>(std::strlen(hist2[i].text));
+    }
+    hist2[10] = hist[0];
+    hist2[11] = hist[1];
+    set_page_history(hist2, 12, 2);
+    host::now_ms += 1100;
+    update();
+    CHECK(content_shows("PINNED PAGE ALPHA"));
+    CHECK(content_shows("PAGE 2 / 2"));
+    CHECK(content_shows("931.8625 MHz"));
+
+    // < PREV unpins and returns to page 1 (newest message)
+    CHECK(handle_touch(100, 599) == Action::none);
+    CHECK(content_shows("PAGE 1 / 2"));
+    CHECK(content_shows("NEW INCOMING 9"));
     leave();
   }
 

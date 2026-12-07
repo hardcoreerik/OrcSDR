@@ -1789,6 +1789,30 @@ int main() {
         CHECK(cap_assoc.msgs[2].flex_binary_header.association == 0);
         CHECK(cap_assoc.msgs[3].flex_binary_header.association == 0);
       }
+
+      // Option 4: has_active_fragments() tracks open multi-fragment reassembly and clears on completion or reset()
+      {
+        orcsdr::pocsag::Decoder dec_frag_flag;
+        Capture cap_frag_flag;
+        CHECK(!dec_frag_flag.has_active_fragments());
+
+        samples.clear();
+        append_bin_frag(samples, 1, 610604, false, 4, 3, 1, p0_bits, 8, bin_sig(p0_bits));
+        for (float s : samples) dec_frag_flag.process_discriminator_sample(s, on_msg, &cap_frag_flag);
+        CHECK(dec_frag_flag.has_active_fragments());
+
+        samples.clear();
+        append_bin_frag(samples, 2, 610604, false, 4, 0, 0, fn_bits, 8, bin_sig(fn_bits));
+        for (float s : samples) dec_frag_flag.process_discriminator_sample(s, on_msg, &cap_frag_flag);
+        CHECK(!dec_frag_flag.has_active_fragments());
+
+        samples.clear();
+        append_bin_frag(samples, 3, 610605, false, 5, 3, 1, p0_bits, 8, bin_sig(p0_bits));
+        for (float s : samples) dec_frag_flag.process_discriminator_sample(s, on_msg, &cap_frag_flag);
+        CHECK(dec_frag_flag.has_active_fragments());
+        dec_frag_flag.reset();
+        CHECK(!dec_frag_flag.has_active_fragments());
+      }
     }
   }
 

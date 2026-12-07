@@ -408,6 +408,18 @@ void FlexDecoder::reset() {
   for (auto& grp : groups_) grp = GroupSlot{};
   for (auto& link : header_links_) link = HeaderLink{};
   last_link_frame_ = 0xFFFFu;
+  has_active_frag_.store(false, std::memory_order_release);
+}
+
+void FlexDecoder::refresh_active_frag_flag() {
+  bool any = false;
+  for (const auto& slot : frag_slots_) {
+    if (slot.active) {
+      any = true;
+      break;
+    }
+  }
+  has_active_frag_.store(any, std::memory_order_release);
 }
 
 bool FlexDecoder::step_timing(float signed_sample, uint16_t sps, float* out_soft) {
@@ -1516,6 +1528,7 @@ void FlexDecoder::decode_frame(pocsag::Stats* stats, pocsag::MessageCallback cal
   for (auto& grp : groups_) {
     if (grp.count > 0 && ++grp.age_frames >= 128) grp.count = 0;
   }
+  refresh_active_frag_flag();
 }
 
 void FlexDecoder::on_payload_symbol(float soft, pocsag::Stats* stats,

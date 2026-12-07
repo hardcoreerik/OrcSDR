@@ -612,6 +612,30 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
     if (hooks.print_autolog_status) hooks.print_autolog_status();
     return true;
   }
+  if (strncmp(command, "RTL_POCSAG_BURST_RATE ", 22) == 0 && authenticated) {
+    const char* arg = command + 22;
+    while (*arg == ' ') ++arg;
+    if (strcasecmp(arg, "STATUS") == 0) {
+      if (hooks.print_burst_rate_status) hooks.print_burst_rate_status();
+      return true;
+    }
+    if (strcasecmp(arg, "2304K") == 0 || strcmp(arg, "2304000") == 0) {
+      if (hooks.set_burst_rate) hooks.set_burst_rate(2304000u);
+      hooks.write_line("RTL_POCSAG_BURST_RATE_OK rate=2304000");
+      return true;
+    }
+    if (strcasecmp(arg, "3072K") == 0 || strcmp(arg, "3072000") == 0) {
+      if (hooks.set_burst_rate) hooks.set_burst_rate(3072000u);
+      hooks.write_line("RTL_POCSAG_BURST_RATE_OK rate=3072000");
+      return true;
+    }
+    hooks.write_line("RTL_POCSAG_BURST_RATE_INVALID usage: RTL_POCSAG_BURST_RATE STATUS|2304K|3072K");
+    return true;
+  }
+  if (strcmp(command, "RTL_POCSAG_BURST_RATE") == 0 && authenticated) {
+    if (hooks.print_burst_rate_status) hooks.print_burst_rate_status();
+    return true;
+  }
   return false;
 }
 

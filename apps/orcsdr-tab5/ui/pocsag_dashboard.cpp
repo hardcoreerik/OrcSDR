@@ -194,6 +194,7 @@ PageHistoryStore* g_page_history = nullptr;
 uint8_t g_pages_filter = 0;  // 0=ALL, 1=FLEX, 2=POCSAG, 3=ALPHA, 4=NUM
 size_t g_pages_page = 0;
 size_t g_pages_selected = 0;
+uint32_t g_pages_pinned_id = 0;
 
 bool ensure_page_history() {
   if (!g_page_history) {
@@ -441,7 +442,8 @@ void draw_receiver_row() {
       mode_col = kGreen;
       mode_fill = 0x0320;
     } else if (snapshot.burst_watch || snapshot.monitor_mode == 3) {
-      snprintf(mode_lbl, sizeof(mode_lbl), "BURST 2.3M");
+      snprintf(mode_lbl, sizeof(mode_lbl),
+               snapshot.burst_rate_sps >= 3000000u ? "BURST 3.1M" : "BURST 2.3M");
       mode_col = kYellow;
       mode_fill = 0x4200;
     } else if (snapshot.monitor_mode == 2 || (snapshot.scanning && snapshot.monitor_mode != 1)) {
@@ -2239,7 +2241,8 @@ void draw_ids() {
   draw_ids_detail();
 }
 
-constexpr int kPagesCapFilterX = 244, kPagesCapFilterY = 168, kPagesCapFilterW = 244, kPagesCapFilterH = 34;
+constexpr int kPagesCapFilterX = 206, kPagesCapFilterY = 168, kPagesCapFilterW = 160, kPagesCapFilterH = 34;
+constexpr int kPagesAutoLogX = 374, kPagesAutoLogY = 168, kPagesAutoLogW = 118, kPagesAutoLogH = 34;
 constexpr int kPagesRowsPerPage = 9;
 constexpr int kPagesRowY0 = 246;
 constexpr int kPagesRowPitch = 36;
@@ -2284,6 +2287,35 @@ size_t collect_filtered_pages(size_t* out_indices, size_t max_out) {
   return n;
 }
 
+uint32_t page_select_key(const DisplayMessage& m) {
+  uint32_t h = page_id(m);
+  h = mix(h, m.frequency_hz);
+  h = mix(h, m.text_length);
+  for (size_t i = 0; i < m.text_length && i < 16; ++i)
+    h = (h ^ static_cast<uint8_t>(m.text[i])) * 16777619u;
+  return h ? h : 1u;
+}
+
+void sync_pinned_page_selection(const DisplayMessage* src, const size_t* filtered, size_t total) {
+  if (total == 0) {
+    g_pages_selected = 0;
+    g_pages_page = 0;
+    g_pages_pinned_id = 0;
+    return;
+  }
+  if (g_pages_pinned_id != 0) {
+    for (size_t i = 0; i < total; ++i) {
+      if (page_select_key(src[filtered[i]]) == g_pages_pinned_id) {
+        g_pages_selected = i;
+        g_pages_page = i / kPagesRowsPerPage;
+        return;
+      }
+    }
+    g_pages_pinned_id = 0;
+  }
+  if (g_pages_selected >= total) g_pages_selected = total - 1;
+}
+
 uint32_t selected_page_frequency_hz() {
   if (g_view != View::pages) return 0;
   size_t src_count = 0;
@@ -2292,6 +2324,7 @@ uint32_t selected_page_frequency_hz() {
   size_t filtered[kPageHistoryCapacity]{};
   const size_t total = collect_filtered_pages(filtered, kPageHistoryCapacity);
   if (total == 0) return 0;
+  sync_pinned_page_selection(src, filtered, total);
   const size_t sel = std::min(g_pages_selected, total - 1);
   return src[filtered[sel]].frequency_hz;
 }
@@ -2332,9 +2365,9 @@ void draw_pages_list() {
   const DisplayMessage* src = pages_source(&src_count, &rev);
   size_t filtered[kPageHistoryCapacity]{};
   const size_t total = collect_filtered_pages(filtered, kPageHistoryCapacity);
+  sync_pinned_page_selection(src, filtered, total);
   const size_t page_count = std::max<size_t>(1, (total + kPagesRowsPerPage - 1) / kPagesRowsPerPage);
   if (g_pages_page >= page_count) g_pages_page = page_count - 1;
-  if (total > 0 && g_pages_selected >= total) g_pages_selected = total - 1;
 
   compose(20, kBodyY, 740, kContentH, kBg, [&] {
     card(20, kBodyY, 740, kContentH);
@@ -2349,6 +2382,15 @@ void draw_pages_list() {
       snprintf(cflbl, sizeof(cflbl), "ID %lu [X]", static_cast<unsigned long>(g_pages_capcode_filter));
       text(cflbl, kPagesCapFilterX + kPagesCapFilterW / 2, kPagesCapFilterY + kPagesCapFilterH / 2, kCyan, 1);
     }
+
+    const bool auto_on = live_snapshot().autolog_enabled;
+    ink.fillRoundRect(kPagesAutoLogX, kPagesAutoLogY, kPagesAutoLogW, kPagesAutoLogH, 6,
+                      auto_on ? 0x0320 : 0x1082);
+    ink.drawRoundRect(kPagesAutoLogX, kPagesAutoLogY, kPagesAutoLogW, kPagesAutoLogH, 6,
+                      auto_on ? kGreen : kBorder);
+    text(auto_on ? "AUTO: ON" : "AUTO: OFF",
+         kPagesAutoLogX + kPagesAutoLogW / 2, kPagesAutoLogY + kPagesAutoLogH / 2,
+         auto_on ? kGreen : kMuted, 1);
 
     const bool has_pages = (src_count > 0);
     ink.fillRoundRect(kPagesSaveX, kPagesSaveY, kPagesSaveW, kPagesSaveH, 6,
@@ -2431,7 +2473,7 @@ void draw_pages_detail() {
   const DisplayMessage* src = pages_source(&src_count, &rev);
   size_t filtered[kPageHistoryCapacity]{};
   const size_t total = collect_filtered_pages(filtered, kPageHistoryCapacity);
-  if (total > 0 && g_pages_selected >= total) g_pages_selected = total - 1;
+  sync_pinned_page_selection(src, filtered, total);
 
   compose(776, kBodyY, 484, kContentH, kBg, [&] {
     card(776, kBodyY, 484, kContentH);
@@ -2586,11 +2628,13 @@ CardKeys compute_card_keys() {
     const DisplayMessage* src = pages_source(&src_count, &rev);
     size_t filtered[kPageHistoryCapacity]{};
     const size_t total = collect_filtered_pages(filtered, kPageHistoryCapacity);
+    sync_pinned_page_selection(src, filtered, total);
     const size_t sel = total ? std::min(g_pages_selected, total - 1) : 0;
     const bool clear_confirm = src_count > 0 && g_clear_confirm_until_ms != 0 &&
                                static_cast<int32_t>(g_clear_confirm_until_ms - millis()) > 0;
     k.first = mix(mix(mix(2166136261u, static_cast<uint32_t>(total)),
-                      static_cast<uint32_t>(g_pages_filter) | (clear_confirm ? 0x100u : 0u)),
+                      static_cast<uint32_t>(g_pages_filter) | (clear_confirm ? 0x100u : 0u) |
+                          (snapshot.autolog_enabled ? 0x200u : 0u)),
                   static_cast<uint32_t>((g_pages_page << 12) | sel));
     k.first = mix(k.first, g_pages_capcode_filter);
     const size_t start = g_pages_page * kPagesRowsPerPage;
@@ -2841,6 +2885,7 @@ ChanKeys compute_chan_keys(const Snapshot& snapshot) {
                  (static_cast<uint32_t>(snapshot.dwell_preset) << 4));
   h = mix(h, snapshot.burst_center_hz);
   h = mix(h, snapshot.burst_ddc_hz);
+  h = mix(h, snapshot.burst_rate_sps);
   h = mix(h, snapshot.watchlist_count);
   h = mix_str(h, snapshot.scan_source, sizeof(snapshot.scan_source));
   h = mix_str(h, snapshot.save_status, sizeof(snapshot.save_status));
@@ -2891,12 +2936,15 @@ void draw_channels_bar(const Snapshot& snapshot) {
       snprintf(sub, sizeof(sub), "%s", snapshot.save_status);
       sub_col = (std::strncmp(snapshot.save_status, "Watchlist full", 14) == 0) ? kYellow : kGreen;
     } else if (snapshot.burst_watch && snapshot.burst_center_hz > 0) {
+      const char* burst_tag = (snapshot.burst_rate_sps >= 3000000u) ? "BURST 3.1M" : "BURST 2.3M";
       if (snapshot.burst_ddc_hz > 0) {
-        snprintf(sub, sizeof(sub), "BURST 2.3M @ %.3f -> DDC %.4f MHz",
+        snprintf(sub, sizeof(sub), "%s @ %.3f -> DDC %.4f MHz",
+                 burst_tag,
                  snapshot.burst_center_hz / 1000000.0,
                  snapshot.burst_ddc_hz / 1000000.0);
       } else {
-        snprintf(sub, sizeof(sub), "BURST 2.3M @ %.3f MHz (watching %u ch + blind)",
+        snprintf(sub, sizeof(sub), "%s @ %.3f MHz (watching %u ch + blind)",
+                 burst_tag,
                  snapshot.burst_center_hz / 1000000.0,
                  static_cast<unsigned>(total));
       }
@@ -2915,7 +2963,8 @@ void draw_channels_bar(const Snapshot& snapshot) {
 
     ink.fillRoundRect(kChanBurstBtnX, kSaveBtnY, kChanBurstBtnW, kSaveBtnH, 7, snapshot.burst_watch ? 0x4200 : 0x0928);
     ink.drawRoundRect(kChanBurstBtnX, kSaveBtnY, kChanBurstBtnW, kSaveBtnH, 7, snapshot.burst_watch ? kYellow : kCyan);
-    text("BURST 2.3M", kChanBurstBtnX + kChanBurstBtnW / 2, kSaveBtnY + kSaveBtnH / 2,
+    text(snapshot.burst_rate_sps >= 3000000u ? "BURST 3.1M" : "BURST 2.3M",
+         kChanBurstBtnX + kChanBurstBtnW / 2, kSaveBtnY + kSaveBtnH / 2,
          snapshot.burst_watch ? kYellow : TFT_WHITE, 1);
 
     ink.fillRoundRect(kChanDwellBtnX, kSaveBtnY, kChanDwellBtnW, kSaveBtnH, 7, 0x0928);
@@ -3409,6 +3458,7 @@ void enter(const Settings& settings_value) {
   g_clear_confirm_until_ms = 0;
   g_capcode_page = 0;
   g_pages_capcode_filter = 0;
+  g_pages_pinned_id = 0;
   g_channels_page = 0;
   g_chan_filter = ChannelFilter::all;
   g_chan_sort = ChannelSort::verified;
@@ -3976,10 +4026,13 @@ Action handle_touch(int32_t x, int32_t y) {
       g_pages_capcode_filter = 0;
       g_pages_page = 0;
       g_pages_selected = 0;
+      g_pages_pinned_id = 0;
       update_cards();
       draw_receiver_row();
       return Action::none;
     }
+    if (hit(x, y, kPagesAutoLogX, kPagesAutoLogY, kPagesAutoLogW, kPagesAutoLogH))
+      return Action::autolog_toggled;
     if (hit(x, y, kPagesSaveX, kPagesSaveY, kPagesSaveW, kPagesSaveH))
       return Action::save_pages_requested;
     if (hit(x, y, kPagesClearX, kPagesClearY, kPagesClearW, kPagesClearH)) {
@@ -3992,6 +4045,7 @@ Action handle_touch(int32_t x, int32_t y) {
         g_clear_confirm_until_ms = 0;
         g_pages_page = 0;
         g_pages_selected = 0;
+        g_pages_pinned_id = 0;
         update_cards();
         draw_receiver_row();
         return Action::clear_pages_requested;
@@ -4004,6 +4058,7 @@ Action handle_touch(int32_t x, int32_t y) {
       if (g_pages_page > 0) {
         --g_pages_page;
         g_pages_selected = g_pages_page * kPagesRowsPerPage;
+        g_pages_pinned_id = 0;
         update_cards();
         draw_receiver_row();
       }
@@ -4016,6 +4071,7 @@ Action handle_touch(int32_t x, int32_t y) {
       if (g_pages_page + 1 < page_count) {
         ++g_pages_page;
         g_pages_selected = g_pages_page * kPagesRowsPerPage;
+        g_pages_pinned_id = 0;
         update_cards();
         draw_receiver_row();
       }
@@ -4028,6 +4084,7 @@ Action handle_touch(int32_t x, int32_t y) {
           g_pages_filter = static_cast<uint8_t>(f);
           g_pages_page = 0;
           g_pages_selected = 0;
+          g_pages_pinned_id = 0;
           update_cards();
           draw_receiver_row();
         }
@@ -4035,12 +4092,16 @@ Action handle_touch(int32_t x, int32_t y) {
       }
     }
     if (x >= 30 && x < 750 && y >= kPagesRowY0 && y < kPagesRowY0 + kPagesRowsPerPage * kPagesRowPitch) {
+      size_t src_count = 0;
+      uint32_t rev = 0;
+      const DisplayMessage* src = pages_source(&src_count, &rev);
       size_t filtered[kPageHistoryCapacity]{};
       const size_t total = collect_filtered_pages(filtered, kPageHistoryCapacity);
       const size_t r = static_cast<size_t>((y - kPagesRowY0) / kPagesRowPitch);
       const size_t idx = g_pages_page * kPagesRowsPerPage + r;
       if (idx < total) {
         g_pages_selected = idx;
+        g_pages_pinned_id = page_select_key(src[filtered[idx]]);
         update_cards();
         draw_receiver_row();
       }
@@ -4080,6 +4141,7 @@ Action handle_touch(int32_t x, int32_t y) {
       size_t filtered[kPageHistoryCapacity]{};
       const size_t total = collect_filtered_pages(filtered, kPageHistoryCapacity);
       if (total > 0 && ensure_inspector()) {
+        sync_pinned_page_selection(src, filtered, total);
         g_pages_selected = std::min(g_pages_selected, total - 1);
         g_inspector->popup_msg = src[filtered[g_pages_selected]];
         g_popup = PopupMode::message_detail;
@@ -4208,6 +4270,7 @@ void set_popup(uint8_t mode) {
       if (total == 0) {
         g_popup = PopupMode::none;
       } else {
+        sync_pinned_page_selection(src, filtered, total);
         g_pages_selected = std::min(g_pages_selected, total - 1);
         g_inspector->popup_msg = src[filtered[g_pages_selected]];
         g_popup = PopupMode::message_detail;
@@ -4261,6 +4324,7 @@ void set_page_filter(uint8_t filter) {
   g_pages_filter = filter;
   g_pages_page = 0;
   g_pages_selected = 0;
+  g_pages_pinned_id = 0;
   if (g_active && g_view == View::pages) {
     update_cards();
     draw_receiver_row();
@@ -4268,11 +4332,15 @@ void set_page_filter(uint8_t filter) {
 }
 
 bool select_page(size_t index) {
+  size_t src_count = 0;
+  uint32_t rev = 0;
+  const DisplayMessage* src = pages_source(&src_count, &rev);
   size_t filtered[kPageHistoryCapacity]{};
   const size_t total = collect_filtered_pages(filtered, kPageHistoryCapacity);
   if (index >= total) return false;
   g_pages_selected = index;
   g_pages_page = index / kPagesRowsPerPage;
+  g_pages_pinned_id = page_select_key(src[filtered[index]]);
   if (g_active && g_view == View::pages) {
     update_cards();
     draw_receiver_row();

@@ -65,6 +65,7 @@ constexpr uint32_t kFastProbeDwellMs = 150;
 constexpr uint32_t kFastHoldInitialMs = 6000;
 constexpr uint32_t kFastHoldExtendMs = 3000;
 constexpr uint32_t kFastDiscoverHoldMaxMs = 15000;
+constexpr uint32_t kFastFragHoldMaxMs = 20000;
 
 struct Candidate {
   uint32_t freq_hz = 0;
@@ -216,7 +217,8 @@ class FastScanner {
              uint32_t probe_dwell_ms = kFastProbeDwellMs);
   void stop();
   StepAction tick(uint32_t now_ms, float in_channel_ratio, bool locked,
-                  uint32_t valid, uint32_t corrected, uint32_t messages);
+                  uint32_t valid, uint32_t corrected, uint32_t messages,
+                  bool frag_in_flight = false);
 
   bool active() const { return active_; }
   bool holding() const { return active_ && holding_; }
@@ -242,6 +244,7 @@ class FastScanner {
   uint32_t max_hold_until_ms_ = 0;
   uint32_t probe_dwell_ms_ = kFastProbeDwellMs;
   uint32_t last_activity_count_ = 0;
+  uint32_t frag_hold_until_ms_ = 0;
 };
 
 }  // namespace orcsdr::pocsag_verifier

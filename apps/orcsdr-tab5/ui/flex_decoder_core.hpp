@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -63,6 +64,7 @@ class FlexDecoder {
   void process_sample(float sample, pocsag::Stats* stats,
                       pocsag::MessageCallback callback, void* context);
   bool locked() const { return state_ != State::search_sync1; }
+  bool has_active_fragments() const { return has_active_frag_.load(std::memory_order_acquire); }
 
   // BCH(31,21) + even-parity helpers (32-bit FLEX word transmitted LSB-first).
   static uint32_t encode_codeword(uint32_t data21);
@@ -177,6 +179,7 @@ class FlexDecoder {
                         pocsag::MessageCallback callback, void* context);
   void emit_frag_slot(FragSlot& slot, bool incomplete, pocsag::Stats* stats,
                       pocsag::MessageCallback callback, void* context);
+  void refresh_active_frag_flag();
   void record_soft(pocsag::Stats* stats, float norm_sample, bool idle);
   void record_fec(pocsag::Stats* stats, uint8_t outcome);
 
@@ -226,6 +229,7 @@ class FlexDecoder {
   HeaderLink header_links_[kMaxFragSlots]{};
   uint32_t next_link_ = 0;
   uint16_t last_link_frame_ = 0xFFFFu;
+  std::atomic<bool> has_active_frag_{false};
 };
 
 }  // namespace orcsdr::flex

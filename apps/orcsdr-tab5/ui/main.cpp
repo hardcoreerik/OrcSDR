@@ -1453,6 +1453,12 @@ static std::atomic<bool> pocsag_stats_reset_pending{false};
 static std::atomic<uint8_t> pocsag_dwell_preset{0};
 static std::atomic<bool> pocsag_burst_watch_enabled{false};
 static std::atomic<uint32_t> pocsag_burst_center_hz{0};
+static std::atomic<uint32_t> pocsag_wb_target_rate_sps{orcsdr::pocsag::kWidebandSampleRateHz};
+static uint32_t pocsag_wb_frag_hold_until_ms = 0;
+
+static uint32_t pocsag_wb_span_cap_hz(uint32_t rate_sps) {
+  return rate_sps >= orcsdr::pocsag::kWidebandMaxSampleRateHz ? 2800000u : 1920000u;
+}
 static std::atomic<bool> pocsag_capcodes_dirty{false};
 static std::atomic<bool> pocsag_channels_autosave_pending{false};
 static bool pocsag_config_loaded = false;
@@ -3794,6 +3800,8 @@ void publish_pocsag_snapshot(uint32_t now) {
   snapshot.dwell_preset = pocsag_dwell_preset.load(std::memory_order_relaxed);
   snapshot.burst_watch = pocsag_burst_watch_enabled.load(std::memory_order_relaxed);
   snapshot.burst_center_hz = pocsag_burst_center_hz.load(std::memory_order_relaxed);
+  snapshot.burst_rate_sps = pocsag_wb_target_rate_sps.load(std::memory_order_relaxed);
+  snapshot.autolog_enabled = pocsag_autolog_enabled;
   snapshot.capcodes_revision = pocsag_capcodes_revision;
   snapshot.watchlist_count = static_cast<uint8_t>(pocsag_watchlist_count);
   snapshot.key_count = pocsag_key_ring
@@ -9712,7 +9720,7 @@ static void pocsag_wb_release_rate() {
 }
 
 static void pocsag_wb_acquire_rate(uint32_t center_hz) {
-  const uint32_t target_rate = orcsdr::pocsag::kWidebandSampleRateHz;
+  const uint32_t target_rate = pocsag_wb_target_rate_sps.load(std::memory_order_acquire);
   rtl_rate_override_sps.store(target_rate, std::memory_order_release);
   g_pocsag_wb_rate_owned.store(true, std::memory_order_release);
   if (rtl_active_sample_rate_sps.load(std::memory_order_acquire) != target_rate) {
@@ -9724,6 +9732,30 @@ static void pocsag_wb_acquire_rate(uint32_t center_hz) {
   const auto session = radio_session.snapshot();
   const orcsdr::radio::Token tok{session.owner, session.generation};
   (void)request_hot_retune_for(tok, center_hz);
+}
+
+static void set_pocsag_burst_rate(uint32_t rate_sps) {
+  pocsag_wb_target_rate_sps.store(rate_sps, std::memory_order_release);
+  if (pocsag_burst_watch_enabled.load(std::memory_order_acquire)) {
+    pocsag_wb_holding_atomic.store(false, std::memory_order_release);
+    pocsag_ddc_offset_hz.store(0, std::memory_order_release);
+    pocsag_wb_holding = false;
+    pocsag_wb_frag_hold_until_ms = 0;
+    pocsag_wb_block_count = 0;
+    pocsag_wb_candidate_hits = 0;
+  }
+  pocsag_ui_force_publish.store(true, std::memory_order_release);
+}
+
+static void print_pocsag_burst_rate_status() {
+  Serial.printf(
+      "RTL_POCSAG_BURST_RATE_STATUS target_rate=%lu active_rate=%lu blocks=%u center_hz=%lu iq_drops=%lu frag_active=%u\n",
+      static_cast<unsigned long>(pocsag_wb_target_rate_sps.load(std::memory_order_relaxed)),
+      static_cast<unsigned long>(rtl_active_sample_rate_sps.load(std::memory_order_relaxed)),
+      static_cast<unsigned>(pocsag_wb_block_count),
+      static_cast<unsigned long>(pocsag_burst_center_hz.load(std::memory_order_relaxed)),
+      static_cast<unsigned long>(rtl_iq_pipeline_drops.load(std::memory_order_relaxed)),
+      (pocsag_decoder_instance && pocsag_decoder_instance->has_active_fragments()) ? 1u : 0u);
 }
 
 // rtl_tcp server (rtl_tcp_server.cpp): primitives only; the ownership policy is in the module.
@@ -9955,10 +9987,11 @@ static void rtl_dsp_task(void *) {
     // high-rate queue like ADS-B) -- cheap enough per raw-IQ sample (no
     // transcendental math above its internal 38.4 kS/s decimated rate) to
     // run inline in this same DSP task.
+    const uint32_t wb_target_rate = pocsag_wb_target_rate_sps.load(std::memory_order_relaxed);
     if (block.band == RtlBand::pocsag && pocsag_decoder_instance &&
         (!block.custom_rate ||
          (g_pocsag_wb_rate_owned.load(std::memory_order_relaxed) &&
-          block.sample_rate_sps == orcsdr::pocsag::kWidebandSampleRateHz))) {
+          block.sample_rate_sps == wb_target_rate))) {
       if (pocsag_config_apply_pending.exchange(false, std::memory_order_acq_rel)) {
         const uint16_t baud_bps = pocsag_baud_bps.load(std::memory_order_relaxed);
         const uint8_t polarity_mode = pocsag_polarity_mode.load(std::memory_order_relaxed);
@@ -9974,7 +10007,7 @@ static void rtl_dsp_task(void *) {
       if (pocsag_stats_reset_pending.exchange(false, std::memory_order_acq_rel)) {
         pocsag_decoder_instance->reset();
       }
-      if (block.sample_rate_sps == orcsdr::pocsag::kWidebandSampleRateHz) {
+      if (block.sample_rate_sps == wb_target_rate) {
         if (pocsag_wb_holding_atomic.load(std::memory_order_acquire)) {
           pocsag_decoder_instance->process_cu8_ddc(
               block.data, block.bytes, block.sample_rate_sps,
@@ -12847,7 +12880,8 @@ void service_shared_scan(uint32_t now) {
     const auto act = pocsag_fast_scanner.tick(
         now, stats.in_channel_ratio,
         stats.lock == orcsdr::pocsag::LockState::locked,
-        stats.codewords_valid, stats.codewords_corrected, stats.messages_decoded);
+        stats.codewords_valid, stats.codewords_corrected, stats.messages_decoded,
+        pocsag_decoder_instance->has_active_fragments());
     if (act.record_sample) {
       size_t ch_idx = kPocsagDiscoveryMaxChannels;
       for (size_t i = 0; i < pocsag_discovery_channel_count; ++i) {
@@ -12924,6 +12958,7 @@ void service_shared_scan(uint32_t now) {
     static uint32_t last_wb_tick_ms = 0;
     if (now - last_wb_tick_ms >= 100u) {
       last_wb_tick_ms = now;
+      const uint32_t wb_rate = pocsag_wb_target_rate_sps.load(std::memory_order_acquire);
       if (pocsag_wb_block_count == 0) {
         pocsag_wb_channel_count = 0;
         for (size_t i = 0; i < pocsag_discovery_channel_count &&
@@ -12934,9 +12969,10 @@ void service_shared_scan(uint32_t now) {
         }
         pocsag_wb_block_count = orcsdr::pocsag_verifier::build_wideband_blocks(
             pocsag_wb_channels_hz, pocsag_wb_channel_count,
-            pocsag_wb_blocks, std::size(pocsag_wb_blocks), 1920000u);
+            pocsag_wb_blocks, std::size(pocsag_wb_blocks), pocsag_wb_span_cap_hz(wb_rate));
         pocsag_wb_block_idx = 0;
         pocsag_wb_holding = false;
+        pocsag_wb_frag_hold_until_ms = 0;
         pocsag_wb_holding_atomic.store(false, std::memory_order_release);
         pocsag_ddc_offset_hz.store(0, std::memory_order_release);
         pocsag_wb_candidate_hits = 0;
@@ -12962,8 +12998,19 @@ void service_shared_scan(uint32_t now) {
           if (static_cast<int32_t>(ext - pocsag_wb_hold_max_ms) > 0) ext = pocsag_wb_hold_max_ms;
           if (static_cast<int32_t>(ext - pocsag_wb_hold_until_ms) > 0) pocsag_wb_hold_until_ms = ext;
         }
-        if (static_cast<int32_t>(now - pocsag_wb_hold_until_ms) >= 0 ||
-            static_cast<int32_t>(now - pocsag_wb_hold_max_ms) >= 0) {
+        const bool frag_in_flight = pocsag_decoder_instance->has_active_fragments();
+        if (frag_in_flight) {
+          if (pocsag_wb_frag_hold_until_ms == 0) {
+            pocsag_wb_frag_hold_until_ms = now + orcsdr::pocsag_verifier::kFastFragHoldMaxMs;
+          }
+        } else {
+          pocsag_wb_frag_hold_until_ms = 0;
+        }
+        const bool frag_holding =
+            frag_in_flight && static_cast<int32_t>(now - pocsag_wb_frag_hold_until_ms) < 0;
+        if (!frag_holding &&
+            (static_cast<int32_t>(now - pocsag_wb_hold_until_ms) >= 0 ||
+             static_cast<int32_t>(now - pocsag_wb_hold_max_ms) >= 0)) {
           const bool got_traffic = (stats.codewords_valid >= 2 || stats.messages_decoded > 0);
           if (!pocsag_wb_hold_is_unlisted || got_traffic) {
             const size_t ch_idx = ensure_pocsag_channel_entry(pocsag_wb_hold_hz, pocsag_wb_hold_is_unlisted);
@@ -13001,12 +13048,12 @@ void service_shared_scan(uint32_t now) {
           pocsag_wb_holding_atomic.store(false, std::memory_order_release);
           pocsag_ddc_offset_hz.store(0, std::memory_order_release);
           pocsag_wb_holding = false;
+          pocsag_wb_frag_hold_until_ms = 0;
           pocsag_wb_hold_is_unlisted = false;
           pocsag_wb_candidate_hits = 0;
           pocsag_ui_force_publish.store(true, std::memory_order_release);
         }
-      } else if (rtl_active_sample_rate_sps.load(std::memory_order_acquire) ==
-                 orcsdr::pocsag::kWidebandSampleRateHz) {
+      } else if (rtl_active_sample_rate_sps.load(std::memory_order_acquire) == wb_rate) {
         size_t iq_bytes = 0;
         portENTER_CRITICAL(&rtl_spectrum_snap_mux);
         iq_bytes = std::min(rtl_spectrum_iq_snap_bytes, sizeof(pocsag_wb_iq_work));
@@ -13037,7 +13084,7 @@ void service_shared_scan(uint32_t now) {
             }
           }
           const auto hit = orcsdr::pocsag_verifier::detect_wideband_burst(
-              pocsag_wb_power, kRtlSpectrumBins, orcsdr::pocsag::kWidebandSampleRateHz,
+              pocsag_wb_power, kRtlSpectrumBins, wb_rate,
               pocsag_wb_blocks[pocsag_wb_block_idx],
               pocsag_wb_channels_hz, pocsag_wb_channel_count, 9.0f,
               true, excl, excl_n);
@@ -13049,6 +13096,7 @@ void service_shared_scan(uint32_t now) {
               const int32_t off_hz = static_cast<int32_t>(
                   static_cast<int64_t>(hit.freq_hz) - static_cast<int64_t>(center_hz));
               pocsag_wb_holding = true;
+              pocsag_wb_frag_hold_until_ms = 0;
               pocsag_wb_hold_hz = hit.freq_hz;
               pocsag_wb_hold_is_unlisted = hit.unlisted;
               if (hit.unlisted) pocsag_blind_hits.fetch_add(1, std::memory_order_relaxed);
@@ -18892,6 +18940,12 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       save_verified_pocsag_channels();
     } else if (action == orcsdr::pocsag::Action::save_pages_requested) {
       save_pocsag_pages_to_sd();
+    } else if (action == orcsdr::pocsag::Action::autolog_toggled) {
+      pocsag_autolog_load_settings();
+      pocsag_autolog_enabled = !pocsag_autolog_enabled;
+      preferences.putBool("pocsag_autolog", pocsag_autolog_enabled);
+      pocsag_ui_force_publish.store(true, std::memory_order_release);
+      Serial.printf("RTL_POCSAG_AUTOLOG_OK enabled=%u\n", pocsag_autolog_enabled ? 1u : 0u);
     } else if (action == orcsdr::pocsag::Action::clear_pages_requested) {
       if (pocsag_messages) {
         portENTER_CRITICAL(&pocsag_messages_mux);
@@ -21530,6 +21584,8 @@ static constexpr orcsdr::serial_pocsag::Hooks kSerialPocsagHooks{
       preferences.putUChar("pocsag_al_batch", clamped);
     },
     []() -> bool { return flush_pocsag_autolog_to_sd(true); },
+    print_pocsag_burst_rate_status,
+    set_pocsag_burst_rate,
 };
 
 // The RTL_ACARS STATUS/SELFTEST/ARCHIVETEST, RTL_AIS STATUS/BENCH/TEST and RTL_DROPLOG commands live in

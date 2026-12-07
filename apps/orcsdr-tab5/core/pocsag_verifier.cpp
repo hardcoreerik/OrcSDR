@@ -821,8 +821,9 @@ BurstHit detect_wideband_burst(const float* power_bins, size_t n_bins,
       block.member_count == 0 || !channels_hz) {
     return hit;
   }
-  // Estimate noise floor using the 25th-percentile bin power across the usable central 83% span.
-  const size_t span_lo = n_bins / 12;
+  // Estimate noise floor using the 25th-percentile bin power across the usable central span
+  // (83.3% below 2.88 MS/s, widening to 91.7% at 2.88-3.072 MS/s so outer 929/931 edges stay inside).
+  const size_t span_lo = (sample_rate_sps >= 2880000u) ? (n_bins / 24) : (n_bins / 12);
   const size_t span_hi = n_bins - span_lo;
   float sorted_pw[256]{};
   size_t sample_n = 0;
@@ -929,6 +930,7 @@ void FastScanner::start(const uint32_t* channels_hz, size_t count, bool continuo
   max_hold_until_ms_ = 0;
   probe_dwell_ms_ = probe_dwell_ms > 0 ? probe_dwell_ms : kFastProbeDwellMs;
   last_activity_count_ = 0;
+  frag_hold_until_ms_ = 0;
 }
 
 void FastScanner::stop() {
@@ -937,16 +939,19 @@ void FastScanner::stop() {
   count_ = 0;
   index_ = 0;
   pass_ = 0;
+  frag_hold_until_ms_ = 0;
 }
 
 FastScanner::StepAction FastScanner::tick(uint32_t now_ms, float in_channel_ratio, bool locked,
-                                          uint32_t valid, uint32_t corrected, uint32_t messages) {
+                                          uint32_t valid, uint32_t corrected, uint32_t messages,
+                                          bool frag_in_flight) {
   StepAction act{};
   if (!active_ || count_ == 0) return act;
 
   const uint32_t activity = valid + messages;
   const bool carrier_present =
-      (in_channel_ratio >= kCarrierRatioThreshold) || locked || valid > 0 || corrected > 0 || messages > 0;
+      (in_channel_ratio >= kCarrierRatioThreshold) || locked || valid > 0 || corrected > 0 ||
+      messages > 0 || frag_in_flight;
 
   if (!holding_) {
     const uint32_t elapsed = now_ms - dwell_start_ms_;
@@ -958,6 +963,7 @@ FastScanner::StepAction FastScanner::tick(uint32_t now_ms, float in_channel_rati
         hold_until_ms_ = max_hold_until_ms_;
       }
       last_activity_count_ = activity;
+      frag_hold_until_ms_ = frag_in_flight ? (now_ms + kFastFragHoldMaxMs) : 0u;
       return act;
     }
     if (elapsed < probe_dwell_ms_) {
@@ -973,6 +979,14 @@ FastScanner::StepAction FastScanner::tick(uint32_t now_ms, float in_channel_rati
       if (static_cast<int32_t>(extended - hold_until_ms_) > 0) {
         hold_until_ms_ = extended;
       }
+    }
+    if (frag_in_flight) {
+      if (frag_hold_until_ms_ == 0) frag_hold_until_ms_ = now_ms + kFastFragHoldMaxMs;
+      if (static_cast<int32_t>(now_ms - frag_hold_until_ms_) < 0) {
+        return act;
+      }
+    } else {
+      frag_hold_until_ms_ = 0;
     }
     const bool hold_expired = static_cast<int32_t>(now_ms - hold_until_ms_) >= 0;
     const bool max_expired =
@@ -993,6 +1007,7 @@ FastScanner::StepAction FastScanner::tick(uint32_t now_ms, float in_channel_rati
     hold_until_ms_ = 0;
     max_hold_until_ms_ = 0;
     last_activity_count_ = 0;
+    frag_hold_until_ms_ = 0;
     act.retune = true;
     act.retune_hz = channels_[index_];
     return act;
@@ -1008,6 +1023,7 @@ FastScanner::StepAction FastScanner::tick(uint32_t now_ms, float in_channel_rati
     hold_until_ms_ = 0;
     max_hold_until_ms_ = 0;
     last_activity_count_ = 0;
+    frag_hold_until_ms_ = 0;
     act.retune = true;
     act.retune_hz = channels_[0];
     return act;

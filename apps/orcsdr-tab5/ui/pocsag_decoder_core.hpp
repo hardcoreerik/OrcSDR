@@ -20,6 +20,8 @@ namespace orcsdr::pocsag {
 constexpr uint32_t kInputSampleRateHz = 960000;
 // Wideband burst watch rate: exact RTL2832U ratio (28.8 MHz / 12.5) and exact 12:1 decimation to 192 kS/s.
 constexpr uint32_t kWidebandSampleRateHz = 2304000;
+// Maximum wideband burst watch rate: exact RTL2832U ratio (28.8 MHz / 9.375) and exact 16:1 decimation to 192 kS/s.
+constexpr uint32_t kWidebandMaxSampleRateHz = 3072000;
 // Post-decimation discriminator rate. Chosen so all three standard POCSAG
 // baud rates land on an exact integer samples-per-symbol count:
 // 38400/512=75, 38400/1200=32, 38400/2400=16.
@@ -215,6 +217,7 @@ class Decoder {
                                   void* context);
 
   const Stats& stats() const { return stats_; }
+  bool has_active_fragments() const { return flex_.has_active_fragments(); }
   static bool self_check();
 
  private:

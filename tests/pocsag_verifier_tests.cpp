@@ -434,6 +434,54 @@ int main(int argc, char** argv) {
     CHECK(!bh2.detected);
   }
 
+  // 20. Option 4: FastScanner holds on frag_in_flight past initial/max hold and enforces kFastFragHoldMaxMs cap
+  {
+    FastScanner fs;
+    const uint32_t chs[2] = {931862500u, 929612500u};
+    fs.start(chs, 2, true, kFastDiscoverHoldMaxMs, 1000u, kFastProbeDwellMs);
+    auto a = fs.tick(1100u, 0.50f, true, 1, 0, 0, true);
+    CHECK(!a.retune && fs.holding());
+    // Past kFastDiscoverHoldMaxMs (15s), still holding while frag_in_flight=true and < kFastFragHoldMaxMs (20s)
+    a = fs.tick(18000u, 0.0f, false, 1, 0, 0, true);
+    CHECK(!a.retune && fs.holding());
+    // Once frag_in_flight clears after normal hold expired, retunes immediately
+    a = fs.tick(18100u, 0.0f, false, 1, 0, 0, false);
+    CHECK(a.retune && a.retune_hz == 929612500u);
+
+    // Stuck frag_in_flight=true must still release at kFastFragHoldMaxMs (20s)
+    fs.start(chs, 2, true, kFastDiscoverHoldMaxMs, 1000u, kFastProbeDwellMs);
+    a = fs.tick(1100u, 0.50f, true, 1, 0, 0, true);
+    CHECK(!a.retune && fs.holding());
+    a = fs.tick(20900u, 0.0f, false, 1, 0, 0, true);
+    CHECK(!a.retune);
+    a = fs.tick(21100u, 0.0f, false, 1, 0, 0, true);
+    CHECK(a.retune && a.retune_hz == 929612500u);
+  }
+
+  // 21. Option 3: 3.072 MS/s single-block packing of 929.1625..931.9375 MHz + edge-bin detection
+  {
+    const uint32_t wl8[8] = {
+        929937500u, 931862500u, 929612500u, 931837500u,
+        931887500u, 931912500u, 931937500u, 929162500u,
+    };
+    WidebandBlock blocks[4]{};
+    const size_t nb = build_wideband_blocks(wl8, 8, blocks, 4, 2800000u);
+    CHECK(nb == 1);
+    CHECK(blocks[0].member_count == 8);
+    CHECK(blocks[0].center_hz == 930550000u);
+
+    float power[2048]{};
+    const double hz_per_bin = 3072000.0 / 2048.0;
+    for (uint32_t edge_hz : {929162500u, 931937500u}) {
+      for (size_t i = 0; i < 2048; ++i) power[i] = 1.0f;
+      const int bin = 1024 + static_cast<int>((static_cast<int64_t>(edge_hz) - 930550000ll) / hz_per_bin);
+      CHECK(bin > 0 && bin < 2047);
+      power[bin] = 100.0f;
+      auto bh = detect_wideband_burst(power, 2048, 3072000u, blocks[0], wl8, 8, 9.0f, false);
+      CHECK(bh.detected && !bh.unlisted && bh.freq_hz == edge_hz);
+    }
+  }
+
   std::printf("POCSAG_VERIFIER_TESTS PASS\n");
   return 0;
 }

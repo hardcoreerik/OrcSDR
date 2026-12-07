@@ -119,6 +119,8 @@ Hooks make_hooks() {
     g_log.push_back("C:autolog_flush");
     return true;
   };
+  hooks.print_burst_rate_status = []() { g_log.push_back("C:burst_rate_status"); };
+  hooks.set_burst_rate = [](uint32_t r) { g_log.push_back("C:burst_rate " + std::to_string(r)); };
   return hooks;
 }
 
@@ -399,6 +401,23 @@ int main() {
   EXPECT({"L:RTL_POCSAG_AUTOLOG_INVALID usage: RTL_POCSAG_AUTOLOG STATUS|ON|OFF|FLUSH|BATCH <1..64>"});
   CHECK(handle_command("RTL_POCSAG_AUTOLOG FLUSH", true, hooks));
   EXPECT({"C:autolog_flush"});
+
+  for (const char* line : {"RTL_POCSAG_BURST_RATE", "RTL_POCSAG_BURST_RATE STATUS",
+                           "RTL_POCSAG_BURST_RATE 2304K", "RTL_POCSAG_BURST_RATE 3072K"}) {
+    CHECK(!handle_command(line, false, hooks));
+    CHECK(g_log.empty());
+    g_log.clear();
+  }
+  CHECK(handle_command("RTL_POCSAG_BURST_RATE", true, hooks));
+  EXPECT({"C:burst_rate_status"});
+  CHECK(handle_command("RTL_POCSAG_BURST_RATE STATUS", true, hooks));
+  EXPECT({"C:burst_rate_status"});
+  CHECK(handle_command("RTL_POCSAG_BURST_RATE 3072K", true, hooks));
+  EXPECT({"C:burst_rate 3072000", "L:RTL_POCSAG_BURST_RATE_OK rate=3072000"});
+  CHECK(handle_command("RTL_POCSAG_BURST_RATE 2304000", true, hooks));
+  EXPECT({"C:burst_rate 2304000", "L:RTL_POCSAG_BURST_RATE_OK rate=2304000"});
+  CHECK(handle_command("RTL_POCSAG_BURST_RATE 999K", true, hooks));
+  EXPECT({"L:RTL_POCSAG_BURST_RATE_INVALID usage: RTL_POCSAG_BURST_RATE STATUS|2304K|3072K"});
 
   if (failures == 0) {
     std::printf("PASS: RTL_POCSAG STATUS, SCAN, SCAN_STOP, SET_BAUD, SET_POLARITY and TUNE replies, silent "

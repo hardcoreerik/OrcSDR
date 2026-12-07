@@ -62,6 +62,8 @@ struct Hooks {
   void (*set_autolog_enabled)(bool enabled) = nullptr;
   void (*set_autolog_batch)(uint8_t batch) = nullptr;
   bool (*flush_autolog)() = nullptr;
+  void (*print_burst_rate_status)() = nullptr;
+  void (*set_burst_rate)(uint32_t rate_sps) = nullptr;
 };
 
 // Page text as it appears between the quotes of an RTL_POCSAG_MESSAGE line: anything that is not printable ASCII, and
