@@ -982,14 +982,17 @@ int main() {
   {
     auto append_alpha_frame = [&](std::vector<float>& samples, uint8_t vtype, uint32_t capcode,
                                   uint8_t msg_n, uint8_t frag, uint8_t cont,
-                                  const char* txt, uint8_t rx_sig_override, bool use_override) {
+                                  const char* txt, uint8_t rx_sig_override, bool use_override,
+                                  uint8_t fiw_frame = 1u) {
       const float amp = 0.6f;
       push_2fsk_word_bits(samples, 0xAAAAAAAAULL, 32, 24, amp, false);
       const uint64_t sync64 = (static_cast<uint64_t>(0x870Cu ^ 0xFFFFu) << 48) |
                               (0x59395555ULL << 16) | 0x870Cu;
       push_2fsk_word_bits(samples, sync64, 64, 24, amp, false);
       push_2fsk_word_bits(samples, 0xA6C6ULL, 16, 24, amp, false);
-      push_2fsk_lsb(samples, orcsdr::flex::FlexDecoder::encode_codeword(with_checksum((4u << 4) | (1u << 8))),
+      push_2fsk_lsb(samples,
+                    orcsdr::flex::FlexDecoder::encode_codeword(
+                        with_checksum((4u << 4) | (static_cast<uint32_t>(fiw_frame & 0x7Fu) << 8))),
                     32, 24, amp, false);
       for (uint16_t i = 0; i < 40; ++i) {
         const float sym = (i & 1u) ? amp : -amp;
@@ -1238,6 +1241,27 @@ int main() {
       if (ecap.msgs.size() == 1) {
         CHECK(ecap.msgs[0].capcode == 556000u);
         CHECK(ecap.msgs[0].incomplete);
+      }
+
+      // 8i. Multi-fragment alphanumeric message across a 40-frame FIW jump (frame 5 -> frame 45)
+      // must reassemble cleanly without premature timeout eviction.
+      std::vector<float> gap_samples;
+      const char* f0 = "PART_ONE_";
+      const char* f1 = "PART_TWO";
+      uint8_t sig_sum = 0;
+      for (const char* p = f0; *p; ++p) sig_sum = static_cast<uint8_t>(sig_sum + static_cast<uint8_t>(*p));
+      for (const char* p = f1; *p; ++p) sig_sum = static_cast<uint8_t>(sig_sum + static_cast<uint8_t>(*p));
+      sig_sum = static_cast<uint8_t>((~sig_sum) & 0x7Fu);
+      append_alpha_frame(gap_samples, 5, 610604u, 11, 3, 1, f0, sig_sum, true, 5u);
+      append_alpha_frame(gap_samples, 5, 610604u, 11, 0, 0, f1, 0, false, 45u);
+      orcsdr::pocsag::Decoder dec_gap;
+      Capture cap_gap;
+      for (float s : gap_samples) dec_gap.process_discriminator_sample(s, on_msg, &cap_gap);
+      CHECK(cap_gap.msgs.size() == 1);
+      if (cap_gap.msgs.size() == 1) {
+        CHECK(!cap_gap.msgs[0].incomplete);
+        CHECK(!cap_gap.msgs[0].frag_gap);
+        CHECK(std::strcmp(cap_gap.msgs[0].text, "PART_ONE_PART_TWO") == 0);
       }
     }
   }

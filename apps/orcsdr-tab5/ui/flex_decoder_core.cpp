@@ -1503,18 +1503,15 @@ void FlexDecoder::emit_frag_slot(FragSlot& slot, bool incomplete, pocsag::Stats*
 }
 
 void FlexDecoder::decode_frame(pocsag::Stats* stats, pocsag::MessageCallback callback, void* context) {
-  const uint16_t elapsed = age_header_links();
-  for (auto& slot : frag_slots_) {
-    if (!slot.active) continue;
-    const uint16_t aged = static_cast<uint16_t>(slot.age_frames) + elapsed;
-    if (aged >= kFragTimeoutFrames) {
-      emit_frag_slot(slot, true, stats, callback, context);
-    } else {
-      slot.age_frames = static_cast<uint8_t>(aged);
-    }
-  }
+  (void)age_header_links();
   for (uint8_t p = 0; p < num_phases_; ++p) {
     decode_phase(p, stats, callback, context);
+  }
+  for (auto& slot : frag_slots_) {
+    if (!slot.active) continue;
+    if (++slot.age_frames >= kFragTimeoutFrames) {
+      emit_frag_slot(slot, true, stats, callback, context);
+    }
   }
   for (auto& grp : groups_) {
     if (grp.count > 0 && ++grp.age_frames >= 128) grp.count = 0;
