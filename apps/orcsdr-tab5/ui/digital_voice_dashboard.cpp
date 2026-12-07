@@ -165,9 +165,10 @@ void voice_panel_body(Paint& p,const Snapshot& s,Density d) {
     p.button(i==0?"AUTO":i==1?"SLOT 1":i==2?"SLOT 2":"MUTE",listen_button(r,i),v.available,sel);
   }
   // 8-segment level meter under the buttons (coarse: one repaint per segment change at most)
-  const int bx=r.x+r.w-4*kListenBtnStep,by=r.y+62;
+  // Right-aligned and narrow: the two text lines on its left use the rest of the panel in either density.
+  const int bx=r.x+r.w-8*18,by=r.y+62;
   for(int i=0;i<8;++i)
-    p.fillRect(bx+i*24,by,20,26,i<v.level?(i<6?kGreen:kAmber):kEdge);
+    p.fillRect(bx+i*18,by,14,26,i<v.level?(i<6?kGreen:kAmber):kEdge);
 }
 // The voice panel has its own slot: the page's calls never shift when the panel's phase makes more or fewer calls.
 void voice_panel(Paint& p,const Snapshot& s,Density d) {
@@ -732,9 +733,9 @@ void follow_page(Paint& p,const Snapshot& s,const UiState&) {
 // The four P25 settings sit in the right column of the receive card, left of the band picker card (never over it).
 Rect p25_button(Rect a,Rect b,unsigned i) {return {a.x+408,a.y+52+static_cast<int>(i)*54,b.x-(a.x+408)-14,44};}
 Rect band_button(Rect b,unsigned i) {return {b.x+14+static_cast<int>(i%2)*206,b.y+60+static_cast<int>(i/2)*52,198,44};}
+// SETUP keeps one layout in both densities: its two button columns do not fit the narrower ANALYSIS cards.
 void setup(Paint& p,const Snapshot& s,Density mode) {
-  const auto a=mode==Density::discovery_first?layout::kBasicHero:layout::kAdvancedMain;
-  const auto b=mode==Density::discovery_first?layout::kBasicFacts:layout::kAdvancedFacts;
+  const auto a=layout::kBasicHero,b=layout::kBasicFacts;
   p.card(a);p.card(b);
   p.title("RECEIVE CONTROLS",a.x+18,a.y+32,a);
   p.fact("FREQUENCY","SCAN / TUNE",a.x+18,a.y+102,a);
@@ -1187,25 +1188,23 @@ Action Dashboard::handle_touch(int32_t x,int32_t y,const Snapshot& s,
     return {};
   }
   if(state.view==View::setup) {
-    const auto a=state.density==Density::discovery_first?layout::kBasicHero:layout::kAdvancedMain;
+    const auto a=layout::kBasicHero,b=layout::kBasicFacts;   // same rectangles setup() draws in
     if(Rect{a.x+18,a.y+376,370,44}.contains(x,y))return {ActionKind::toggle_density};
     if(s.can_scan&&Rect{a.x+18,a.y+322,370,44}.contains(x,y))return {ActionKind::monitor_filter};
     {
-      const auto pb=state.density==Density::discovery_first?layout::kBasicFacts:layout::kAdvancedFacts;
       if(Rect{a.x+18,a.y+208,370,44}.contains(x,y))return {ActionKind::cycle_p25_dwell};
       if(s.p25_system[0]&&Rect{a.x+18,a.y+262,246,44}.contains(x,y))return {ActionKind::next_p25_system};
       if(Rect{a.x+268,a.y+262,58,44}.contains(x,y))return {ActionKind::import_p25_profile};
       if(s.p25_system[0]&&Rect{a.x+330,a.y+262,58,44}.contains(x,y))return {ActionKind::delete_p25_profile};
-      if(p25_button(a,pb,0).contains(x,y))return {ActionKind::import_p25_channels};
-      if(p25_button(a,pb,1).contains(x,y))return {ActionKind::toggle_p25_follow};
-      if(p25_button(a,pb,2).contains(x,y))return {ActionKind::toggle_p25_skip_encrypted};
-      if(p25_button(a,pb,3).contains(x,y))return {ActionKind::cycle_p25_modulation};
+      if(p25_button(a,b,0).contains(x,y))return {ActionKind::import_p25_channels};
+      if(p25_button(a,b,1).contains(x,y))return {ActionKind::toggle_p25_follow};
+      if(p25_button(a,b,2).contains(x,y))return {ActionKind::toggle_p25_skip_encrypted};
+      if(p25_button(a,b,3).contains(x,y))return {ActionKind::cycle_p25_modulation};
     }
     if(s.can_save_speech&&Rect{a.x+408,a.y+268,376,44}.contains(x,y))return {ActionKind::toggle_log_data};
     if(s.can_save_speech&&Rect{a.x+408,a.y+322,376,44}.contains(x,y))return {ActionKind::toggle_save_speech};
     if(s.can_save_speech&&Rect{a.x+408,a.y+376,376,44}.contains(x,y))return {ActionKind::toggle_save_iq};
     {
-      const auto b=state.density==Density::discovery_first?layout::kBasicFacts:layout::kAdvancedFacts;
       for(unsigned i=0;i<dv::kBandPresetCount;++i)
         if(band_button(b,i).contains(x,y))return {ActionKind::toggle_band,static_cast<uint8_t>(i)};
     }

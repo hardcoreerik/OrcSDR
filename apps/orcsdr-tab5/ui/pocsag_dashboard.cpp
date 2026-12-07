@@ -1333,7 +1333,7 @@ void draw_sig_animated() {
   card(kSgMX, kBodyY, kSgMW, kSgTraceH);
   text("2-FSK SOFT DECISIONS", kSgMX + 20, kBodyY + 22, kCyan, 1, middle_left);
   card(kSgMX, kSgFecY, kSgMW, kSgFecH);
-  text("RECENT CODEWORDS (TAP)", kSgMX + 20, kSgFecY + 22, kCyan, 1, middle_left);
+  text("CODEWORDS (TAP)", kSgMX + 20, kSgFecY + 22, kCyan, 1, middle_left);
   text("PURPLE = NOISE", kSgMX + kSgMW - 20, kSgFecY + 22, kNoiseBar, 1, middle_right);
   card(kSgRX, kSgLatY, kSgRW, kSgLatH);
   text("SYMBOL LATTICE (2-FSK)", kSgRX + 20, kSgLatY + 22, kCyan, 1, middle_left);
@@ -2951,11 +2951,10 @@ void draw_channels_bar(const Snapshot& snapshot) {
       }
       sub_col = kYellow;
     } else {
-      snprintf(sub, sizeof(sub), "Watch %u/8 | Tap [*] star or tap row for details (p.%u/%u)",
-               static_cast<unsigned>(snapshot.watchlist_count),
-               static_cast<unsigned>(g_channels_page + 1), static_cast<unsigned>(pages));
+      snprintf(sub, sizeof(sub), "Watch %u/8 | Tap + to watch, row for details",
+               static_cast<unsigned>(snapshot.watchlist_count));
     }
-    text(sub, kChanX + 18, kChanBarY + 32, sub_col, 1, middle_left);
+    preview(sub, kChanX + 18, kChanBarY + 32, kChanScanBtnX - kChanX - 28, sub_col);   // stops short of SCAN ALL
 
     const bool scan_on = snapshot.scanning && !snapshot.burst_watch;
     ink.fillRoundRect(kChanScanBtnX, kSaveBtnY, kChanScanBtnW, kSaveBtnH, 7, scan_on ? 0x4000 : TFT_DARKCYAN);
@@ -3052,7 +3051,7 @@ void draw_channels_col_header() {
   compose(kChanX, kChanColHdrY, kChanW, kChanColHdrH, kBg, [&] {
     const int cy = kChanColHdrY + kChanColHdrH / 2;
     text("FREQ", kChanX + 56, cy, kMuted, 1, middle_left);
-    text("NAME / LICENSEE", kChanX + 240, cy, kMuted, 1, middle_left);
+    text("NAME / LICENSEE", kChanX + 256, cy, kMuted, 1, middle_left);
     text("STATUS", kChanX + 825, cy, kMuted, 1);
     text("ACTIVITY", kChanX + kChanW - 16, cy, kMuted, 1, middle_right);
   });
@@ -3104,7 +3103,7 @@ void draw_channels_row(const Snapshot& snapshot, int r, const size_t* visible, s
       const size_t dl = std::strlen(desc);
       if (dl + 4 < sizeof(desc)) std::strcat(desc, " [N]");
     }
-    preview(desc, kChanX + 240, cy, 480, (row.custom_label || row.callsign[0]) ? kCyan : TFT_LIGHTGREY);
+    preview(desc, kChanX + 256, cy, 464, (row.custom_label || row.callsign[0]) ? kCyan : TFT_LIGHTGREY);
 
     const uint8_t badge_val = effective_badge(row);
     const bool unscanned = (!row.hidden && badge_val == 0 && row.passes == 0 && row.valid == 0 && row.messages == 0);

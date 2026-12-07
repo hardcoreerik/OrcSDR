@@ -16,6 +16,29 @@ static bool all_inside(Rect r, Rect extra = {0, 0, 0, 0}) {
   }
   return true;
 }
+static bool meet(host_stub::R a, host_stub::R b) { return a.w > 0 && a.h > 0 && b.w > 0 && b.h > 0 && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; }
+// No two button outlines cover each other (the cards that hold them are far taller than any button).
+static bool buttons_apart() {
+  for (size_t i = 0; i < host_stub::calls.size(); ++i)
+    for (size_t j = i + 1; j < host_stub::calls.size(); ++j) {
+      const auto &p = host_stub::calls[i], &q = host_stub::calls[j];
+      if (p.kind != host_stub::Prim::round_line || q.kind != host_stub::Prim::round_line || p.h > 60 || q.h > 60) continue;
+      if (p.x == q.x && p.y == q.y && p.w == q.w) continue;
+      if (meet(host_stub::eff(p), host_stub::eff(q))) { std::printf("   overlap: (%d,%d,%d,%d) (%d,%d,%d,%d)\n", p.x, p.y, p.w, p.h, q.x, q.y, q.w, q.h); return false; }
+    }
+  return true;
+}
+// The level meter's segments (14x26 fills) never cover a line of text.
+static bool meter_apart() {
+  int segments = 0;
+  for (const auto& m : host_stub::calls) {
+    if (m.kind != host_stub::Prim::fill || m.h != 26) continue;
+    ++segments;
+    for (const auto& t : host_stub::calls)
+      if (t.kind == host_stub::Prim::text && meet(host_stub::eff(m), host_stub::eff(t))) { std::printf("   meter over '%s'\n", t.str.c_str()); return false; }
+  }
+  return segments == 8;
+}
 int main() {
   static lgfx::LovyanGFX display;
   Dashboard dash;
@@ -52,6 +75,9 @@ int main() {
     ++s.audio_revision;
     host_stub::reset(); CHECK(dash.present(display, s, ui, true, false));
     CHECK(host_stub::contains("SLOT 2") && host_stub::contains("4106011>1000") && host_stub::contains("GROUP"));
+    dash = Dashboard();   // a fresh page draws every segment and line, not only what changed
+    host_stub::reset(); CHECK(dash.present(display, s, ui, true, false));
+    CHECK(meter_apart());
     s.voice.phase = VoicePhase::protected_voice; s.voice.privacy_ts2 = 2; s.voice.active_slot = 0; ++s.audio_revision;
     host_stub::reset(); CHECK(dash.present(display, s, ui, true, false));
     CHECK(host_stub::contains("PROTECTED VOICE") && host_stub::contains("AUDIO WITHHELD") && !host_stub::contains("4106011"));
@@ -99,10 +125,12 @@ int main() {
       const auto a = dash.handle_touch(834 + 14 + static_cast<int>(i % 2) * 206 + 100, 158 + 60 + static_cast<int>(i / 2) * 52 + 20, q, ui);
       CHECK(a.kind == ActionKind::toggle_band && a.value == i);
     }
+    CHECK(buttons_apart());
     ui.density = Density::analysis_first; dash = Dashboard();
     q.revision = 2; host_stub::reset(); CHECK(dash.present(display, q, ui, true, false));
     CHECK(host_stub::contains("SCAN BANDS") && !host_stub::out_of_bounds);
-    CHECK(dash.handle_touch(642 + 14 + 100, 158 + 60 + 20, q, ui).kind == ActionKind::toggle_band);
+    CHECK(buttons_apart());   // ANALYSIS density uses the same SETUP rectangles: nothing may cover anything
+    CHECK(dash.handle_touch(834 + 14 + 100, 158 + 60 + 20, q, ui).kind == ActionKind::toggle_band);
   }
   std::printf("dashboard_voice_tests: %s\n", g_fail ? "FAILED" : "ok");
   return g_fail ? 1 : 0;
