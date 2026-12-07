@@ -1,0 +1,41 @@
+name: Satellite dashboard host tests
+on:
+  push:
+    branches:
+      - "feat/satellite-*"
+    paths:
+      - "apps/orcsdr-tab5/ui/satellite_*"
+      - "tests/satellite_*"
+      - ".github/workflows/satellite-host-tests.yml"
+  pull_request:
+    paths:
+      - "apps/orcsdr-tab5/ui/satellite_*"
+      - "tests/satellite_*"
+      - ".github/workflows/satellite-host-tests.yml"
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: SGP4 orbit engine against published vectors (sanitizers)
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror \
+            -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+            -Iapps/orcsdr-tab5/ui \
+            tests/satellite_orbit_tests.cpp \
+            apps/orcsdr-tab5/ui/satellite_orbit.cpp \
+            -o /tmp/satellite-orbit-tests
+          /tmp/satellite-orbit-tests
+      - name: Dashboard model, catalog, layout and touch map (sanitizers)
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror \
+            -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+            -Iapps/orcsdr-tab5/ui \
+            tests/satellite_dashboard_tests.cpp \
+            apps/orcsdr-tab5/ui/satellite_model.cpp apps/orcsdr-tab5/ui/satellite_ui.cpp \
+            apps/orcsdr-tab5/ui/satellite_catalog.cpp apps/orcsdr-tab5/ui/satellite_orbit.cpp \
+            -o /tmp/satellite-dashboard-tests
+          /tmp/satellite-dashboard-tests

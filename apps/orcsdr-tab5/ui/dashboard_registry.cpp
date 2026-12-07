@@ -20,7 +20,7 @@ constexpr Descriptor kEntries[] = {
     {Id::acars, "ACARS", "VHF aircraft datalink messages and message history", Category::aviation, true},
     {Id::airband, "AIRBAND", "AM aviation scanner and airport channels", Category::aviation, true},
     {Id::marine, "MARINE", "VHF marine receiver", Category::audio, true},
-    {Id::satellite, "SATELLITE", "Satellite receive workspace", Category::digital, true},
+    {Id::satellite, "SATELLITE", "Pass prediction, Doppler tracking, sky view", Category::digital, true},
     {Id::sstv, "SSTV", "Live slow-scan image receiver and picture gallery", Category::digital, true},
     {Id::dead_air, "DEAD AIR", "RF anomaly investigation and session evidence", Category::utility, true},
     {Id::digital_voice, "DIGITAL VOICE", "DMR and NXDN digital voice: scan, monitor, discover and follow", Category::digital, true},

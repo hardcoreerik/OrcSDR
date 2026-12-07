@@ -78,6 +78,7 @@ const char* name(Id id) {
     case Id::dead_air: return "dead_air";
     case Id::ais: return "ais";
     case Id::digital_voice: return "digital_voice";
+    case Id::satellite: return "satellite";
     default: return "none";
   }
 }
@@ -94,7 +95,7 @@ bool self_check() {
   uint32_t now = 20;
   for (const Id screen :
        {Id::home, Id::fm, Id::am, Id::shortwave, Id::cb, Id::airband, Id::p25, Id::adsb, Id::lora,
-        Id::wifi_analysis, Id::pocsag, Id::ft8, Id::sstv, Id::acars, Id::maps, Id::digital_voice}) {
+        Id::wifi_analysis, Id::pocsag, Id::ft8, Id::sstv, Id::acars, Id::maps, Id::digital_voice, Id::satellite}) {
     begin_transition(screen, now++, false);
     finish_transition();
     begin_transition(Id::settings, now++, true);

@@ -58,7 +58,7 @@ label Phase II voice complete before those gates pass.
 - **Shortwave:** real AM/USB/LSB listening is maintainer-confirmed. Remaining: calibrated HF sensitivity, band edges, direct-sampling behavior and repeatable build/antenna acceptance.
 - **Airband:** real arrival/departure aviation AM audio is confirmed, and a dated 119.600 MHz Tab5 reception record exists. Remaining: varied RF environments, squelch/audio characterization and scanner field-performance evidence.
 - **Marine:** decide whether a dedicated workflow is justified and collect appropriate RF evidence; shared listening is already available.
-- **Satellite:** define a specific decoder/receive target before building specialized UI; shared tuning already exists.
+- **Satellite:** the six-page dashboard (pass prediction, Doppler-tracked FM listening) is host-tested; next are a Tab5 build and on-air check, pass IQ recording, then APRS and Meteor LRPT decoders.
 - **CB:** complete scanner/operator field acceptance with appropriate RF source and antenna; native AM/USB/LSB and scan controls are implemented.
 
 Generic Browse routing is already implemented but does not confer any missing

@@ -79,7 +79,7 @@ and the [2026-11-04 documentation audit](docs/DOCUMENTATION_STATUS_AUDIT_2026-11
 | Shortwave | **Implemented / RF received (maintainer-confirmed)** | Shortwave Explorer supports AM, USB and LSB and the maintainer confirms real signals have been received and listened to. Band-plan AUTO, filters, clarifier, memories and logging are implemented; see [Shortwave changes](docs/shortwave/CHANGELOG.md). No blanket sensitivity or every-band/dongle calibration claim. |
 | Airband | **Implemented / Live RF voice received** | Dedicated aviation AM workspace with 25/8.33 kHz tuning and scanner is operational. The maintainer has listened to actual arrival/departure traffic; [2026-09-30 Airband evidence](docs/airband/README.md) documents Tab5 voice and comparison with LiveATC at 119.600 MHz. General squelch/antenna/scan performance varies by environment. |
 | Marine | **Implemented / Limited** | Shared NFM receiver routing exists; a dedicated marine decoder/dashboard and broad RF validation are not claimed. |
-| Satellite | **Implemented / Limited** | Shared tuning/receiver route near 137.5 MHz exists; no dedicated satellite decoder/dashboard is claimed. |
+| Satellite | **Implemented / Host-tested** | Six-page dashboard: SGP4 pass prediction, sky view, ground track, Doppler-tracked NFM listening, pass arming and a session log. The orbit engine and dashboard model pass host tests against published SGP4 vectors; Tab5 build, on-device behaviour and on-air reception are not yet validated. LRPT, APRS and telemetry decoding and pass recording are not implemented. See the [Satellite guide](docs/user-guide/dashboards/satellite.md). |
 | P25 Phase I | **RF-Verified / Hardware-Verified / Regression-Tested** | Documented control, clear voice, encrypted-call detection/muting, and follow behavior. System compatibility remains evidence-bounded. |
 | P25 Phase II | **Partially implemented / Under development** | Grant transport, burst sync, retention, DUID classification and hardware observation exist; complete payload decoding and AMBE+2 voice/audio are not implemented. Phase I acceptance does not imply Phase II voice support. |
 | ADS-B 1090 | **RF-Verified / Hardware-Verified / Regression-Tested** | Live CRC-valid traffic was independently track-compared and FAA-enriched. It is live-only and reception depends on antenna, location, and traffic. |
@@ -136,7 +136,7 @@ screen/touch behavior, release-package installation or long-duration soak.
   voice. These do not imply every signal, antenna, band or build was independently tested.
   Live Meshtastic packet/VDL2 decoding, SSTV mode support and ENV III operation are detailed
   in the [field acceptance record](docs/MAINTAINER_FIELD_ACCEPTANCE_2026-11-04.md).
-  Marine and Satellite currently use shared receiver routes. P25 Phase II voice/audio is not implemented.
+  Marine currently uses a shared receiver route; the Satellite dashboard is host-tested only. P25 Phase II voice/audio is not implemented.
 - Wi-Fi credentials and signing material are private and are not documentation
   or CI inputs.
 - In this release, `rtl_default_sample_rate()` selects 2.40 MS/s for WFM,

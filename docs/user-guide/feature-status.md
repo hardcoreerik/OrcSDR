@@ -11,7 +11,8 @@ This is a current-source feature guide, not a list of unfinished experiments. **
 | CB listening and scanning | **Available** | AM/USB/LSB and 40-channel scanning; broad on-air scanner acceptance remains open. |
 | Shortwave Explorer | **Available; live RF heard** | Maintainer confirms actual Shortwave reception/listening. AM/USB/LSB, band-plan AUTO, filters, clarifier, memories and log work; sensitivity/complete band-by-band qualification is separate. |
 | Airband | **Available; live aviation voice heard** | Real arrival/departure voice heard on the Tab5; earlier [119.600 MHz field record](https://github.com/hardcoreerik/OrcSDR/blob/main/docs/airband/README.md) also documents voice compared with LiveATC. Scanner and 25/8.33 kHz tuning are implemented. |
-| Marine / Satellite routes | **Limited** | General receiver routing is available; specialized decoders/dedicated workflows are not claimed. |
+| Marine route | **Limited** | General receiver routing is available; specialized decoders/dedicated workflows are not claimed. |
+| Satellite | **Host-tested** | Pass prediction, sky view, map and Doppler-tracked FM listening; Tab5 and on-air validation pending. LRPT/APRS/telemetry are not decoded. See [Satellite](dashboards/satellite.md). |
 | P25 Phase I | **RF-validated** | Control, follow, clear-voice and encrypted-call indication/muting are documented. Encrypted audio is not decoded. |
 | P25 Phase II | **In development** | Grant/sync/burst/DUID handling exists; complete payload/AMBE+2 voice is not implemented. |
 | ADS-B 1090 | **RF-validated** | Live CRC-valid aircraft traffic, track comparison and FAA enrichment; live only. |

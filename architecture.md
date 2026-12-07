@@ -50,13 +50,15 @@ screen permission to draw while radio/decoder work continues independently.
 `navigation_service` owns Home/Settings handoff mechanics; feature dashboards
 render snapshots rather than owning receiver state.
 
-ScreenController IDs: `none`, `home`, `fm`, `p25`, `adsb`, `lora`, `shortwave`, `radio`, `visualizer`, `rf_lab`, `wifi_analysis`, `pocsag`, `settings`, `am`, `documentation`, `cb`, `airband`, `ft8`, `sstv`, `acars`, `dead_air`, `maps`, `ais`, `digital_voice`.
+ScreenController IDs: `none`, `home`, `fm`, `p25`, `adsb`, `lora`, `shortwave`, `radio`, `visualizer`, `rf_lab`, `wifi_analysis`, `pocsag`, `settings`, `am`, `documentation`, `cb`, `airband`, `ft8`, `sstv`, `acars`, `dead_air`, `maps`, `ais`, `digital_voice`, `satellite`.
 
 Dashboard IDs: `home`, `fm`, `p25`, `adsb`, `shortwave`, `weather`, `cb`, `lora`, `airband`, `marine`, `satellite`, `utilities`, `settings`, `rf_lab`, `wifi_analysis`, `pocsag`, `am`, `ft8`, `sstv`, `acars`, `dead_air`, `ais`, `digital_voice`, `visualizer`.
 
 Dead Air is integrated into the normal Tab5 dashboard dispatcher, with six native M5GFX panels, real RF/audio observations, bounded events, environmental sensor readings and separate logging. The M5Stack Unit ENV III has working Tab5 temperature, humidity and pressure reads per maintainer acceptance. The opt-in VEIL-26 engine maps measured frequency/level to deterministic symbolic interpretations, distinguished from measurement; it does not identify paranormal causes. See docs/dead-air/CHANGELOG.md, docs/dead-air/VEIL26.md and docs/MAINTAINER_FIELD_ACCEPTANCE_2026-11-04.md. The initial DEVELOPMENT_HANDOFF.md is historical.
 
 The ACARS dashboard (`acars_*` modules) keeps presentation separate from the receiver and decoder: `acars_app` owns the lifecycle, `acars_dashboard_model` holds bounded data, and VHF analog ACARS and VDL2 D8PSK/AVLC receivers feed decoded aircraft traffic. VDL2 has live CRC-valid AVLC/ACARS acceptance; airline-specific application interpretation is partial (see `docs/acars/CHANGELOG.md`).
+
+The Satellite dashboard (`satellite_*` modules) follows the same split: `satellite_orbit` is an independent near-Earth SGP4 propagator with pass search and Doppler, `satellite_catalog` is the curated list of receivable satellites and their downlinks, `satellite_model` holds predictions, live geometry, Doppler retuning and the pass log, `satellite_ui` maps touches to actions, `satellite_dashboard` paints the six pages with M5GFX, and `satellite_app` owns the canvases, the element download and the receiver hand-off. Everything except the last two is plain C++ and is tested on the host (`tests/satellite_orbit_tests.cpp`, `tests/satellite_dashboard_tests.cpp`).
 
 The current screen modules include Home, FM, AM, P25, ADS-B, LoRa, POCSAG, RF
 Lab, RF Visualizer, Wi-Fi analysis, Settings, documentation capture, and the

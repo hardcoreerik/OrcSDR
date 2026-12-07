@@ -63,6 +63,7 @@
 #include "sstv_dial_state.hpp"
 #include "../../../orcdial/src/sstv_control.hpp"
 #include "acars_app.hpp"
+#include "satellite_app.hpp"
 #include "dead_air_app.hpp"
 #include "acars_archive_sd.hpp"
 #include "acars_receiver.hpp"
@@ -4416,7 +4417,7 @@ orcsdr::map_download_notice::TuneWarning rtl_dashboard_tune_warning() {
     case Id::home: case Id::fm: case Id::am: case Id::shortwave:
     case Id::airband: case Id::cb: case Id::adsb:
     case Id::pocsag: case Id::lora: case Id::radio: case Id::ft8:
-    case Id::sstv: case Id::acars: case Id::dead_air: case Id::ais: break;
+    case Id::sstv: case Id::acars: case Id::dead_air: case Id::ais: case Id::satellite: break;
     default: return {};
   }
   const uint32_t hz = rtl_rejected_e4000_hz &&
@@ -4612,6 +4613,8 @@ const char* shortwave_effective_mode_name() {
 static bool sstv_tune_spectrum_wanted() {
   return orcsdr::sstv_app::wants_spectrum() && orcsdr::screens::owns(orcsdr::screens::Id::sstv);
 }
+// The Satellite RECEIVE tab shows the same RF spectrum while it is listening.
+static bool satellite_spectrum_wanted() { return orcsdr::satellite_app::wants_spectrum(); }
 
 uint32_t rtl_clamp_filter_hz(RtlBand band, uint32_t bandwidth_hz) {
   if (band == RtlBand::lora) {
@@ -7790,6 +7793,7 @@ void refresh_active_screen() {
     case Id::ft8: draw_ft8_dashboard(false); break;
     case Id::sstv: draw_sstv_dashboard(false); break;
     case Id::acars: orcsdr::acars_app::draw(false); break;
+    case Id::satellite: orcsdr::satellite_app::draw(false); break;
     case Id::dead_air: orcsdr::dead_air_app::draw(false); break;
     case Id::ais: orcsdr::ais_app::draw(false); break;
     case Id::digital_voice: orcsdr::digital_voice_app::draw(false); break;
@@ -7864,6 +7868,7 @@ void close_visualizer() {
     case orcsdr::screens::Id::shortwave: orcsdr::shortwave::draw(); break;
     case orcsdr::screens::Id::sstv: draw_sstv_dashboard(true); break;
     case orcsdr::screens::Id::acars: orcsdr::acars_app::draw(true); break;
+    case orcsdr::screens::Id::satellite: orcsdr::satellite_app::draw(true); break;
     case orcsdr::screens::Id::dead_air: orcsdr::dead_air_app::draw(true); break;
     case orcsdr::screens::Id::ais: orcsdr::ais_app::draw(true); break;
     case orcsdr::screens::Id::digital_voice: orcsdr::digital_voice_app::draw(true); break;
@@ -8224,6 +8229,7 @@ void draw_sdr_screen(RtlBand band, uint32_t frequency_hz, uint8_t volume) {
   orcsdr::ft8::leave();
   orcsdr::sstv_app::close();
   orcsdr::acars_app::close();
+  orcsdr::satellite_app::close();
   orcsdr::ais_app::close();
   orcsdr::digital_voice_app::close();
   orcsdr::dead_air_app::close();
@@ -8404,7 +8410,7 @@ void draw_spectrum(const uint8_t* iq, size_t bytes) {
   // The open volume tray owns the pixels it covers: the live scope and waterfall hold still instead of painting over it.
   if (rtl_header_audio_control.expanded) return;
   const bool web_scope = orcsdr::web_console::spectrum_demanded() || sstv_tune_spectrum_wanted() ||
-                         orcsdr::dead_air_app::wants_spectrum();
+                         orcsdr::dead_air_app::wants_spectrum() || satellite_spectrum_wanted();
   if (!web_scope && !orcsdr::home::active() && rtl_ui_band == RtlBand::lora &&
       !orcsdr::lora::spectrum_active()) return;
   if (!web_scope && !orcsdr::home::active() && rtl_ui_band == RtlBand::airband &&
@@ -8584,6 +8590,13 @@ void draw_spectrum(const uint8_t* iq, size_t bytes) {
   if (sstv_tune_spectrum_wanted()) {
     orcsdr::sstv_app::feed_spectrum(rtl_spectrum_levels, kRtlSpectrumBins,
                                     rtl_active_sample_rate_sps.load(std::memory_order_relaxed));
+    rtl_spectrum_trace_last_ms = now;
+    rtl_spectrum_trace_valid = true;
+    return;
+  }
+  if (satellite_spectrum_wanted()) {
+    orcsdr::satellite_app::feed_spectrum(rtl_spectrum_levels, kRtlSpectrumBins,
+                                         rtl_active_sample_rate_sps.load(std::memory_order_relaxed));
     rtl_spectrum_trace_last_ms = now;
     rtl_spectrum_trace_valid = true;
     return;
@@ -13835,6 +13848,8 @@ void navigation_restore_screen(orcsdr::screens::Id restore) {
     orcsdr::sstv_app::draw(true);   // Settings opened from the SSTV header returns here, not to Home
   } else if (restore == orcsdr::screens::Id::acars) {
     orcsdr::acars_app::draw(true);
+  } else if (restore == orcsdr::screens::Id::satellite) {
+    orcsdr::satellite_app::draw(true);
   } else if (restore == orcsdr::screens::Id::dead_air) {
     orcsdr::dead_air_app::draw(true);
   } else if (restore == orcsdr::screens::Id::ais) {
@@ -14093,6 +14108,7 @@ void show_home(bool demo) {
   }
   orcsdr::sstv_app::close();
   orcsdr::acars_app::close();
+  orcsdr::satellite_app::close();
   orcsdr::ais_app::close();
   orcsdr::digital_voice_app::hide();   // Home keeps a running Digital Voice listening in the background
   const uint32_t dead_air_return_hz = orcsdr::dead_air_app::active() ? g_dead_air_return_hz : 0u;
@@ -15301,6 +15317,7 @@ void open_acars_dashboard() {
   orcsdr::sstv_app::close();
   orcsdr::ais_app::close();
   orcsdr::digital_voice_app::close();
+  orcsdr::satellite_app::close();
   orcsdr::acars_receiver::install(acars_receiver_hooks());
   orcsdr::acars_app::install(acars_app_hooks());
   orcsdr::acars_app::open();
@@ -15313,6 +15330,7 @@ void open_ais_dashboard() {
   orcsdr::ft8::leave();
   orcsdr::sstv_app::close();
   orcsdr::acars_app::close();
+  orcsdr::satellite_app::close();
   orcsdr::ais_radio::Hooks radio = {};
   const orcsdr::acars_receiver::Hooks shared = acars_receiver_hooks();   // same tune / release rules as ACARS
   radio.device_ready = shared.device_ready;
@@ -15352,6 +15370,7 @@ void open_digital_voice_dashboard() {
   orcsdr::ft8::leave();
   orcsdr::sstv_app::close();
   orcsdr::acars_app::close();
+  orcsdr::satellite_app::close();
   orcsdr::ais_app::close();
   leave_band_views(RtlBand::p25);   // Digital Voice is the P25 band's screen: no other band view stays behind it
   orcsdr::digital_voice_app::Hooks app = {};
@@ -15606,6 +15625,7 @@ void open_dead_air_dashboard() {
   orcsdr::ft8::leave();
   orcsdr::sstv_app::close();
   orcsdr::acars_app::close();
+  orcsdr::satellite_app::close();
   rtl_rate_override_sps.store(0, std::memory_order_release);
   // Keep the current tuning when a receiver is running; otherwise start on the general receive default.
   const uint32_t hz = rtl_ui_frequency_hz ? rtl_ui_frequency_hz : kRtlBrowseDefaultHz;
@@ -15626,6 +15646,79 @@ const orcsdr::sstv_diag::Hooks kSstvDiagHooks = {
     [](uint32_t hz) { return orcsdr::sstv_app::tune_to(hz); },
     [](const char* args, char* reply, size_t size) { return orcsdr::sstv_app::tune_command(args, reply, size); },
     [](char* out, size_t size) { orcsdr::sstv_app::tune_summary(out, size); }};
+// Satellite logic lives in satellite_app (model, orbit engine, renderer); these adapters hand it what only this file can
+// reach. It listens on the browse band in NFM at the stream's normal rate and retunes for Doppler through the same
+// hot-retune path as the band screens, so it never holds a rate override.
+orcsdr::satellite_app::Hooks satellite_app_hooks() {
+  orcsdr::satellite_app::Hooks app = {};
+  app.header_controls = [] {
+    orcsdr::audio_header::draw_brand("SATELLITE");
+    draw_global_header_controls();
+  };
+  app.overlay_open = [] { return rtl_header_audio_control.expanded || orcsdr::bias_confirm::active(); };
+  app.receiver_ready = [] { return rtl_device_ready(); };
+  app.tune = [](uint32_t hz) {
+    RxAppTuning own_tune;
+    if (!rtl_device_ready()) return false;
+    rtl_rate_override_sps.store(0, std::memory_order_release);
+    const bool running = rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running &&
+                         rtl_ui_band == RtlBand::browse;
+    return running ? request_hot_retune(hz) : queue_local_rtl_listen(RtlBand::browse, hz, false);
+  };
+  app.release = [] {};   // the stream stays on the browse band at its normal rate; nothing is owned
+  app.tuned_center = [] { return static_cast<uint32_t>(rtl_ui_frequency_hz); };
+  app.utc_now = [](uint32_t* epoch) {
+    const auto clock = orcsdr::time_service::now();
+    if (!clock.wallclock_valid) return false;
+    *epoch = static_cast<uint32_t>(clock.utc);
+    return true;
+  };
+  app.utc_offset_minutes = [] { return static_cast<int32_t>(orcsdr::time_service::utc_offset_minutes()); };
+  app.location = [](double* lat, double* lon) {
+    const auto place = orcsdr::receiver_location::snapshot();
+    if (!place.configured) return false;
+    *lat = place.latitude_e7 / 1e7;
+    *lon = place.longitude_e7 / 1e7;
+    return true;
+  };
+  app.sd_available = [] { return ensure_tab5_sd() && g_sd_fs != nullptr; };
+  app.read_file = [](const char* path, char* out, size_t capacity) -> size_t {
+    if (!ensure_tab5_sd() || g_sd_fs == nullptr || !g_sd_fs->exists(path)) return 0;
+    File file = g_sd_fs->open(path, FILE_READ);
+    if (!file) return 0;
+    const size_t n = file.read(out, capacity);
+    file.close();
+    return n;
+  };
+  app.write_file = [](const char* path, const char* data, size_t length) {
+    if (!ensure_tab5_sd() || g_sd_fs == nullptr) return false;
+    (void)g_sd_fs->mkdir("/orcsdr");
+    (void)g_sd_fs->mkdir("/orcsdr/satellite");
+    File file = g_sd_fs->open(path, FILE_WRITE, true);
+    if (!file) return false;
+    const bool ok = file.write(reinterpret_cast<const uint8_t*>(data), length) == length && file.sync();
+    file.close();
+    return ok;
+  };
+  app.wifi_connected = [] { return wifi_connected; };
+  app.now_ms = [] { return static_cast<uint32_t>(millis()); };
+  app.store.get_u8 = [](const char* key, uint8_t fallback) { return preferences.getUChar(key, fallback); };
+  app.store.put_u8 = [](const char* key, uint8_t value) { (void)preferences.putUChar(key, value); };
+  app.store.get_u32 = [](const char* key, uint32_t fallback) { return preferences.getUInt(key, fallback); };
+  app.store.put_u32 = [](const char* key, uint32_t value) { (void)preferences.putUInt(key, value); };
+  return app;
+}
+void open_satellite_dashboard() {
+  persist_dashboard_open(orcsdr::dashboards::Id::satellite);
+  orcsdr::home::leave();
+  orcsdr::ft8::leave();
+  orcsdr::sstv_app::close();
+  orcsdr::acars_app::close();
+  orcsdr::ais_app::close();
+  orcsdr::digital_voice_app::close();
+  orcsdr::satellite_app::install(satellite_app_hooks());
+  orcsdr::satellite_app::open();
+}
 void open_dashboard(orcsdr::dashboards::Id id) {
   using Id = orcsdr::dashboards::Id;
   if (id == Id::pocsag && orcsdr::screens::status().active == orcsdr::screens::Id::home &&
@@ -15671,6 +15764,7 @@ void open_dashboard(orcsdr::dashboards::Id id) {
   }
   if (id == Id::sstv) { open_sstv_dashboard(); return; }
   if (id == Id::acars) { open_acars_dashboard(); return; }
+  if (id == Id::satellite) { open_satellite_dashboard(); return; }
   if (id == Id::digital_voice) {
     orcsdr::rf24::leave();            // RF24 would otherwise intercept taps
     open_digital_voice_dashboard();
@@ -15683,6 +15777,7 @@ void open_dashboard(orcsdr::dashboards::Id id) {
   }
   orcsdr::sstv_app::close();
   orcsdr::acars_app::close();
+  orcsdr::satellite_app::close();
   rtl_rate_override_sps.store(0, std::memory_order_release);
   RtlBand band = RtlBand::browse;
   uint32_t frequency = rtl_ui_frequency_hz;
@@ -18366,6 +18461,7 @@ void poll_sdr_touch(bool from_stream) {
 
   if ((orcsdr::sstv::ui_active() && orcsdr::screens::owns(orcsdr::screens::Id::sstv)) ||
       (orcsdr::acars_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::acars)) ||
+      (orcsdr::satellite_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::satellite)) ||
       (orcsdr::ais_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::ais)) ||
       (orcsdr::digital_voice_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::digital_voice)) ||
       (orcsdr::dead_air_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::dead_air))) {
@@ -18721,7 +18817,8 @@ void handle_sdr_touch(int32_t x, int32_t y) {
     return;
   }
   if (orcsdr::audio_header::settings_hit(x, y)) {
-    open_global_settings(orcsdr::ft8::active() || orcsdr::acars_app::active() || orcsdr::ais_app::active() || orcsdr::digital_voice_app::active() || orcsdr::dead_air_app::active()
+    open_global_settings(orcsdr::satellite_app::active() ? orcsdr::settings::Section::location_adsb :
+                         orcsdr::ft8::active() || orcsdr::acars_app::active() || orcsdr::ais_app::active() || orcsdr::digital_voice_app::active() || orcsdr::dead_air_app::active()
                              ? orcsdr::settings::Section::system :
                          rtl_ui_band == RtlBand::adsb
                              ? orcsdr::settings::Section::location_adsb
@@ -18736,6 +18833,10 @@ void handle_sdr_touch(int32_t x, int32_t y) {
   }
   if (orcsdr::acars_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::acars)) {
     orcsdr::acars_app::touch(x, y);
+    return;
+  }
+  if (orcsdr::satellite_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::satellite)) {
+    orcsdr::satellite_app::touch(x, y);
     return;
   }
   if (orcsdr::ais_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::ais)) {
@@ -19800,6 +19901,15 @@ bool ui_doc_pause_reception() {
       } else {
         open_ais_dashboard();
       }
+    } else if (ui_doc.screen == orcsdr::screens::Id::satellite) {
+      // Satellite rides the browse band like ACARS: reopen or redraw it instead of the band fallback.
+      if (orcsdr::satellite_app::active()) {
+        orcsdr::screens::begin_transition(orcsdr::screens::Id::satellite, millis());
+        orcsdr::satellite_app::draw(true);
+        orcsdr::screens::finish_transition();
+      } else {
+        open_dashboard(orcsdr::dashboards::Id::satellite);
+      }
     } else if (ui_doc.screen == orcsdr::screens::Id::acars) {
       // ACARS rides the browse band, so the band-based fallback below would close it and show Home. The documentation
       // screen may have closed the app, so reopen it when it is no longer active; otherwise just redraw it as it was.
@@ -20138,6 +20248,7 @@ const char* ui_touch_route() {
   const bool pocsag_ui = rtl_ui_band == RtlBand::pocsag && orcsdr::pocsag::active();
   if (orcsdr::sstv::ui_active() && orcsdr::screens::owns(orcsdr::screens::Id::sstv)) return "sstv";
   if (orcsdr::acars_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::acars)) return "acars";
+  if (orcsdr::satellite_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::satellite)) return "satellite";
   if (orcsdr::ais_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::ais)) return "ais";
   if (orcsdr::digital_voice_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::digital_voice)) return "digital_voice";
   if (orcsdr::dead_air_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::dead_air)) return "dead_air";
@@ -23645,6 +23756,7 @@ void loop() {
   const bool rf_lab_ui = orcsdr::rf_lab::active();
   orcsdr::sstv_app::tick();
   orcsdr::acars_app::tick();
+  orcsdr::satellite_app::tick();
   orcsdr::ais_app::tick();
   orcsdr::digital_voice_app::tick();
   if (g_rtl != nullptr && orcsdr::ais_radio::running()) {   // a USB overrun removed IQ before the callback: AIS must not join frames across it
@@ -23686,7 +23798,7 @@ void loop() {
   orcsdr::realtime_log::drain([](const char* line) { Serial.print(line); });
   if (rtl_stream_spectrum_pending.exchange(false, std::memory_order_acq_rel) &&
       !orcsdr::visualizer::active() && !orcsdr::rf_lab::active() &&
-      (orcsdr::web_console::spectrum_demanded() || sstv_tune_spectrum_wanted() ||
+      (orcsdr::web_console::spectrum_demanded() || sstv_tune_spectrum_wanted() || satellite_spectrum_wanted() ||
        orcsdr::dead_air_app::wants_spectrum() || fm_ui || am_ui || shortwave_ui || cb_ui ||
        (rtl_ui_band == RtlBand::cb &&
         rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running) ||
@@ -23965,6 +24077,7 @@ void loop() {
       orcsdr::screens::status().active != orcsdr::screens::Id::ft8 &&
        orcsdr::screens::status().active != orcsdr::screens::Id::sstv &&
       orcsdr::screens::status().active != orcsdr::screens::Id::acars &&
+      orcsdr::screens::status().active != orcsdr::screens::Id::satellite &&
       orcsdr::screens::status().active != orcsdr::screens::Id::ais &&
       orcsdr::screens::status().active != orcsdr::screens::Id::digital_voice &&
       orcsdr::screens::status().active != orcsdr::screens::Id::maps &&
@@ -24047,6 +24160,8 @@ void loop() {
     poll_sdr_touch(false);
     draw_sstv_dashboard(false);
   } else if (orcsdr::acars_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::acars)) {
+    poll_sdr_touch(false);
+  } else if (orcsdr::satellite_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::satellite)) {
     poll_sdr_touch(false);
   } else if (orcsdr::ais_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::ais)) {
     poll_sdr_touch(false);
