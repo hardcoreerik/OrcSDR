@@ -7,6 +7,7 @@ This is the **project-level release and current-source index**. It links the aut
 ### Digital voice persistent Last Heard (confirmed voice only)
 - `LAST HEARD` now records only confirmed decoded voice (`s.voice.speech_frames` advancing) instead of control-channel or data-only bursts, upgrading an initial `ID UNKNOWN` voice row in place if late-entry identity arrives on the same visit.
 - Capacity raised from 8 to 32 entries (`kHistory = 32`) and persisted to `/orcsdr/dv_last_heard.tsv` via the shared non-blocking SD writer (`apps/orcsdr-tab5/ui/dv_last_heard.hpp`, PSRAM buffer), reloaded automatically when Digital Voice opens. The selected-event card now also displays the channel frequency in MHz. Host-tested with ASan/UBSan (`dv_last_heard_tests`); Tab5 hardware verification pending.
+- Auto-clear `RECEIVER ERROR` (`FailReason::receiver_removed`) back to `SCAN READY` as soon as the USB dongle reconnects (`receiver_ready()` returns `true`), verified in `Scanner::self_check()`.
 
 ### Next-generation RTL-SDR acquisition driver
 - Pinned `esp-rtl-sdr` to qualified P0 `6208f01ec020507ede93fe5e68ba8bd24f11d6d0` (`fix/p0-retune-recovery-handoff`), fixing drain-error classification, sideband recovery deferral, and `DELIVERY_READ` 50->5 ms poll latency.

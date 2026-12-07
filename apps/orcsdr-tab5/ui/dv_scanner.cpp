@@ -152,6 +152,11 @@ void Scanner::stream_discontinuity(uint32_t now_ms) noexcept {
 
 ScanStep Scanner::service(uint32_t now_ms, const ScanInputs& in) noexcept {
   ScanStep step;
+  if (state_ == ScanState::failed && fail_ == FailReason::receiver_removed && in.receiver_ready) {
+    state_ = ScanState::idle;
+    fail_ = FailReason::none;
+    return step;
+  }
   if (!active()) return step;
   if (!in.receiver_ready) {
     state_ = ScanState::failed;
@@ -290,6 +295,14 @@ bool Scanner::self_check() noexcept {
     if (!rs.tune || rs.tune_hz != 150000000u || r.status().kind != PlanKind::range || r.status().range_step_hz != 12500u) return false;
     r.stop();
     if (!r.set_plan(plan, 2) || r.plan_kind() != PlanKind::list) return false;     // a list replaces a range
+    // Replug recovery: receiver_removed clears automatically to idle once receiver_ready returns.
+    if (!r.start(100)) return false;
+    ri.receiver_ready = false;
+    r.service(110, ri);
+    if (r.status().state != ScanState::failed || r.status().fail != FailReason::receiver_removed) return false;
+    ri.receiver_ready = true;
+    r.service(120, ri);
+    if (r.status().state != ScanState::idle || r.status().fail != FailReason::none) return false;
   }
   return true;
 }
