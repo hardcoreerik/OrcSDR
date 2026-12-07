@@ -4,6 +4,10 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Digital voice AUTO hold-on-sync dwell extension
+- `dv_radio::Status` now publishes a lock-free retune-tagged `candidate_mask` immediately when DMR (`on_dmr`) or NXDN (`on_nxdn_frame`) sees sync-level activity, instead of waiting for the 200 ms stats tick.
+- `dv::AutoRotation` extends the active decoder set's listening window by a bounded `600 ms` (`300 -> 900 ms`, ~2.5 DMR 360 ms superframes) when `candidate_mask & mask()` is non-zero, then rotates cleanly to NXDN96/NXDN48 if the tentative sync never confirms (zero slowdown on quiet/non-DV channels, zero starvation, zero false holds). Host-tested with ASan/UBSan (`dv_live_tests`, `dv_reuse_radio_tests`); Tab5 hardware qualification pending.
+
 ### Next-generation RTL-SDR acquisition driver
 - Pinned `esp-rtl-sdr` to qualified P0 `6208f01ec020507ede93fe5e68ba8bd24f11d6d0` (`fix/p0-retune-recovery-handoff`), fixing drain-error classification, sideband recovery deferral, and `DELIVERY_READ` 50->5 ms poll latency.
 - Full-UI Tab5 (`0C729E5A`, screen/LVGL ON, `COM17` Blog V4L) hardware-verified on `6208f01`: receive-only `4x4096` (`2,011` retunes, `284.3 ms/retune`, `request_to_iq` p50 `83.4 ms`) and `4x16384` (`2,012` retunes, `427.9 ms/retune`, p50 `204.3 ms`) with 0 gaps/losses/ring drops/USB errors; conducted PlutoSDR 40-call DMR (`seed=1`: `4096x4` heard `30/40`, caught `9/40`, `300 ms` visit, `0` crashes; `16384x4` `0` crashes vs `3/3` on `7760112`), 10-station `mix.npz` (DMR + YSF), and real DMR `terra_152p685_call_cc8.cu8`. High-rate screens (Home/FM/POCSAG/ADS-B) under `4x4096` and AUTO hold-on-sync dwell promotion remain open.

@@ -100,7 +100,7 @@ Result sweep(bool reuse, uint32_t call_ms) {
     const auto rs = dv_radio::status();
     in.verified_ms = rs.verified_ms; in.identity_ms = rs.identity_ms; in.candidate = rs.candidate;
     in.rf_quiet = judge.judge(scan.status(), rs, false, true);
-    in.rotation_pending = rotation.cycle_pending(rs.visit_listen_ms, 300);
+    in.rotation_pending = rotation.cycle_pending(rs.visit_listen_ms, 300, rs.candidate_mask);
     const dv::ScanStatus before = scan.status();
     const dv::ScanStep step = scan.service(g_now, in);
     const dv::ScanStatus after = scan.status();
@@ -117,7 +117,7 @@ Result sweep(bool reuse, uint32_t call_ms) {
       if (step.tune_hz == kSignal) ++r.signal_visits;
       last_visit = step.tune_hz;
     }
-    if (scan.status().state == dv::ScanState::sampling && rotation.advance(rs.visit_listen_ms, 300)) {
+    if (scan.status().state == dv::ScanState::sampling && rotation.advance(rs.visit_listen_ms, 300, rs.candidate_mask)) {
       if (step.tune) { ++g_skipped_dmr; if (step.tune_hz == kSignal) ++g_skipped_dmr_signal; }
       dv_radio::set_protocol_mask(rotation.mask());
       dv_radio::request_decoder_reset();

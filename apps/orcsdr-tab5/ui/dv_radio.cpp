@@ -142,7 +142,7 @@ std::atomic<uint32_t> g_dec_tune{0}, g_dec_channel{0}, g_dec_epoch{0};
 // Activity times, tagged with the retune they were heard under (upper half): a time from an earlier one reads as none.
 std::atomic<uint64_t> g_verified_at{0}, g_identity_at{0};
 std::atomic<uint64_t> g_voice_at{0};   // newest voice that no verified event stands for (D-STAR late entry)
-std::atomic<uint32_t> g_candidate_tune{0};   // retune under which sync-level activity was seen, 0 = never
+std::atomic<uint64_t> g_candidate_at{0};       // upper 32: retune gen, lower 8: protocol mask bitmask (0 = none)
 std::atomic<uint32_t> g_dmr_acq{0}, g_dmr_id{0}, g_dmr_ev{0};
 std::atomic<uint32_t> g_n48_frames{0}, g_n48_valid{0}, g_n96_frames{0}, g_n96_valid{0};
 std::atomic<uint32_t> g_ring_head{0}, g_ring_tail{0};
@@ -179,7 +179,28 @@ uint32_t marked(const std::atomic<uint64_t>& at) {
   const uint64_t v = at.load(std::memory_order_acquire);
   return static_cast<uint32_t>(v >> 32) == g_tune_gen.load(std::memory_order_acquire) ? static_cast<uint32_t>(v) : 0u;
 }
-void mark_candidate() { g_candidate_tune.store(g_dec_tune.load(std::memory_order_relaxed), std::memory_order_relaxed); }
+uint8_t protocol_mask(ui::Protocol p) {
+  switch (p) {
+    case ui::Protocol::dmr: return kMaskDmr;
+    case ui::Protocol::nxdn48: return kMaskNxdn48;
+    case ui::Protocol::nxdn96: return kMaskNxdn96;
+    case ui::Protocol::p25_phase1:
+    case ui::Protocol::p25_phase2: return kMaskP25;
+    case ui::Protocol::ysf: return kMaskYsf;
+    case ui::Protocol::dstar: return kMaskDstar;
+    default: return 0u;
+  }
+}
+void mark_candidate(uint8_t proto_mask) {
+  const uint32_t tune = g_dec_tune.load(std::memory_order_relaxed);
+  if (tune == 0u || proto_mask == 0u) return;
+  uint64_t cur = g_candidate_at.load(std::memory_order_relaxed);
+  while (true) {
+    const uint8_t prev = (static_cast<uint32_t>(cur >> 32) == tune) ? static_cast<uint8_t>(cur & 0xffu) : 0u;
+    const uint64_t next = (static_cast<uint64_t>(tune) << 32) | static_cast<uint64_t>(prev | proto_mask);
+    if (cur == next || g_candidate_at.compare_exchange_weak(cur, next, std::memory_order_release, std::memory_order_relaxed)) break;
+  }
+}
 
 void* alloc_fast(size_t bytes, bool* internal) {
 #if defined(ESP_PLATFORM)
@@ -228,7 +249,7 @@ void push(const Event& base) {
     mark(g_identity_at, e.t_ms);
     g_iq.trigger(e.t_ms, e.frequency_hz, g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0u);
   }
-  mark_candidate();   // a verified event is more than a candidate
+  mark_candidate(protocol_mask(e.protocol));   // a verified event is more than a candidate
 }
 
 void on_dstar_event(const Event& e) { push(e); } // dv_dstar sink: radio header events
@@ -281,7 +302,7 @@ void on_qualified(const dmr::d1::QualifiedGroup& q, void*) noexcept {
   mark(g_verified_at, now());
   mark(g_identity_at, now());   // a qualified call is the strongest evidence there is
   g_iq.trigger(now(), g_dec_channel.load(std::memory_order_relaxed), g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0u);
-  mark_candidate();
+  mark_candidate(kMaskDmr);
   push_voice(m);
 }
 void on_voice_notice(const dmr::d1::Notice& n, void*) noexcept {
@@ -306,6 +327,7 @@ void on_dmr(const dmr1::Event& ev, void*) noexcept {
   const dmr::d1::Event& d = ev.decoded;
   g_state->dec->calls.on_data(d);
   g_dmr_ev.fetch_add(1, std::memory_order_relaxed);
+  if (decoding_current()) mark_candidate(kMaskDmr);
   if (d.bptc_valid && !d.integrity_valid) {
     g_dmr_crc_fail.fetch_add(1, std::memory_order_relaxed);
   }
@@ -358,6 +380,7 @@ void on_nxdn_event(const nxdn::Event& ev, void*) noexcept {
 void on_nxdn_frame(const nxdn::FrameObservation& obs, void*) noexcept {
   const bool wide = obs.mode == nxdn::Mode::nxdn96;
   (wide ? g_n96_frames : g_n48_frames).fetch_add(1, std::memory_order_relaxed);
+  if (decoding_current()) mark_candidate(wide ? kMaskNxdn96 : kMaskNxdn48);
 #if ORCSDR_NXDN_BENCH_VOICE
   auto& dec = *g_state->dec;
   if (g_mask.load() != (wide ? kMaskNxdn96 : kMaskNxdn48) ||
@@ -495,7 +518,11 @@ void publish_stats() {
   const uint32_t acq = static_cast<uint32_t>(s.acquisitions);
   const uint32_t n48 = g_n48_frames.load(std::memory_order_relaxed);
   const uint32_t n96 = g_n96_frames.load(std::memory_order_relaxed);
-  if (acq > g_baseline_acq || n48 > g_baseline_n48 || n96 > g_baseline_n96) mark_candidate();
+  if (decoding_current()) {
+    if (acq > g_baseline_acq) mark_candidate(kMaskDmr);
+    if (n48 > g_baseline_n48) mark_candidate(kMaskNxdn48);
+    if (n96 > g_baseline_n96) mark_candidate(kMaskNxdn96);
+  }
 
   {
     SignalDiag d{};
@@ -654,7 +681,7 @@ void decode_samples(const dv::Iq48* in, size_t n, uint8_t mask) {
     a = micros32();
     if (dv_dstar::process(in, n, now(), on_dstar_event)) {
       mark(g_voice_at, now());
-      mark_candidate();
+      mark_candidate(kMaskDstar);
     }
     g_smp_dstar.fetch_add(n, std::memory_order_relaxed);
     g_us_dstar.fetch_add(micros32() - a, std::memory_order_relaxed);
@@ -792,7 +819,7 @@ bool start() {
   g_tune_gen = g_stream_tune = g_stream_channel = g_stream_epoch = g_dec_tune = g_dec_channel = g_dec_epoch = 0;
   g_listen_tune = g_listen_ms = 0; g_listen_pairs = 0;
   g_stream_seq = 0;
-  g_verified_at = 0; g_identity_at = 0; g_voice_at = 0; g_candidate_tune = 0;
+  g_verified_at = 0; g_identity_at = 0; g_voice_at = 0; g_candidate_at = 0;
   g_offset_hz = kChannelOffsetHz;
   g_state->channelizer.set_offset(kChannelOffsetHz);
   reset_channelizer();
@@ -1222,7 +1249,14 @@ Status status() {
   s.verified_ms = marked(g_verified_at);
   s.identity_ms = marked(g_identity_at);
   s.voice_ms = marked(g_voice_at);
-  { const uint32_t tune = g_candidate_tune.load(); s.candidate = tune != 0 && tune == g_tune_gen.load(); }
+  {
+    const uint64_t c = g_candidate_at.load(std::memory_order_acquire);
+    const uint32_t tune = static_cast<uint32_t>(c >> 32);
+    if (tune != 0u && tune == g_tune_gen.load(std::memory_order_acquire)) {
+      s.candidate_mask = static_cast<uint8_t>(c & 0xffu);
+      s.candidate = s.candidate_mask != 0u;
+    }
+  }
   if (!s.running) s.link = g_alloc_failed && !g_state ? Link::no_memory : Link::stopped;
   else if (!g_hooks.device_ready || !g_hooks.device_ready()) s.link = Link::no_receiver;
   else if (s.channel_hz == 0 || (s.blocks == 0 && s.wrong_rate_blocks == 0)) s.link = Link::tuning;
