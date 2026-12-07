@@ -1,6 +1,6 @@
 // Host tests for the portable satellite orbit core.
-// Build: c++ -std=c++17 -O2 -I apps/orcsdr-tab5/ui tests/satellite_orbit_tests.cpp \
-//          apps/orcsdr-tab5/ui/satellite_orbit.cpp -o satellite_orbit_tests
+// Build (one line): c++ -std=c++17 -O2 -I apps/orcsdr-tab5/ui tests/satellite_orbit_tests.cpp
+//   apps/orcsdr-tab5/ui/satellite_orbit.cpp -o satellite_orbit_tests
 #include "satellite_orbit.hpp"
 
 #include <cmath>
