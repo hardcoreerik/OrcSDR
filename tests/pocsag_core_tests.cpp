@@ -519,6 +519,67 @@ void test_idle_samples_and_strip() {
   CHECK(strip.count == 1);
 }
 
+void test_wideband_ddc_2304k() {
+  using namespace orcsdr::pocsag;
+  std::vector<bool> bits;
+  auto word = [&](uint32_t w) { for (int b = 31; b >= 0; --b) bits.push_back((w >> b) & 1); };
+  for (int i = 0; i < 576; ++i) bits.push_back(i & 1);
+  word(kSyncWord);
+  word(encode_word((1234560u >> 3) << 2 | 3));
+  std::vector<bool> text_bits;
+  for (char c : "TEST") if (c) for (int i = 0; i < 7; ++i) text_bits.push_back((c >> i) & 1);
+  while (text_bits.size() % 20) text_bits.push_back(false);
+  for (size_t i = 0; i < text_bits.size(); i += 20) {
+    uint32_t payload = 0;
+    for (size_t j = 0; j < 20; ++j) payload = (payload << 1) | text_bits[i + j];
+    word(encode_word(0x100000u | payload));
+  }
+  for (int i = 3; i < 16; ++i) word(kIdleWord);
+  word(kSyncWord);
+
+  Decoder decoder;
+  struct Capture { unsigned count = 0; Message message{}; } capture;
+  std::array<uint8_t, 4096> iq{};
+  size_t used = 0;
+  double ph_sig = 0.0, ph_i1 = 0.0, ph_i2 = 0.0;
+  constexpr double kFs = static_cast<double>(kWidebandSampleRateHz);
+  constexpr int kSpb = 2304000 / 1200;  // 1920 samples/bit
+  const size_t total = bits.size() * kSpb;
+  for (size_t n = 0; n < total + 16384; ++n) {
+    const bool bit = n < total ? bits[n / kSpb] : false;
+    ph_sig += 6.283185307179586 * (475000.0 + (bit ? -4500.0 : 4500.0)) / kFs;
+    ph_i1  += 6.283185307179586 * (-300000.0) / kFs;
+    ph_i2  += 6.283185307179586 * (475000.0 + 192000.0) / kFs;
+    const double si = 24.0 * std::cos(ph_sig) + 40.0 * std::cos(ph_i1) + 32.0 * std::cos(ph_i2);
+    const double sq = 24.0 * std::sin(ph_sig) + 40.0 * std::sin(ph_i1) + 32.0 * std::sin(ph_i2);
+    iq[used++] = static_cast<uint8_t>(std::lround(127.5 + si));
+    iq[used++] = static_cast<uint8_t>(std::lround(127.5 + sq));
+    if (used == iq.size()) {
+      decoder.process_cu8_ddc(iq.data(), used, kWidebandSampleRateHz, 475000,
+                              [](const Message& m, void* c) {
+                                auto* cap = static_cast<Capture*>(c);
+                                ++cap->count;
+                                cap->message = m;
+                              }, &capture);
+      used = 0;
+    }
+  }
+  if (used > 0) {
+    decoder.process_cu8_ddc(iq.data(), used, kWidebandSampleRateHz, 475000,
+                            [](const Message& m, void* c) {
+                              auto* cap = static_cast<Capture*>(c);
+                              ++cap->count;
+                              cap->message = m;
+                            }, &capture);
+  }
+  CHECK(capture.count == 1);
+  CHECK(capture.message.capcode == 1234560u);
+  CHECK(std::strcmp(capture.message.text, "TEST") == 0);
+  CHECK(capture.message.uncorrectable_words == 0);
+  std::printf("wideband_ddc 2304k offset=+475k decoded=%u text=%s\n",
+              capture.count, capture.message.text);
+}
+
 int main() {
   test_self_check();
   test_bad_input_is_inert();
@@ -542,6 +603,7 @@ int main() {
   test_tone_on_dc(4500.0f);
   test_tone_on_dc(-4500.0f);
   test_idle_samples_and_strip();
+  test_wideband_ddc_2304k();
   test_golden_loss_handling();
   std::puts("pocsag_core_tests: all checks passed");
   return 0;

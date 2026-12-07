@@ -31,4 +31,49 @@ template<class Store> bool save(Store& store,Point point) {
   return read_record(store,&verified)&&verified.latitude==next.latitude&&
       verified.longitude==next.longitude&&verified.configured==next.configured;
 }
+
+// Companion area persistence (Country -> US State FIPS -> County FIPS)
+struct AreaRecord {
+  uint32_t version = 1;
+  char country[4]{'U','S','\0','\0'};
+  uint8_t state_fips = 0;
+  uint8_t autopop_done = 0;
+  uint16_t reserved = 0;
+  uint32_t county_fips = 0;
+  char area_label[40]{};
+};
+static_assert(sizeof(AreaRecord) == 56);
+constexpr const char* kAreaKey = "loc_area";
+
+inline bool valid_area(const AreaRecord& a) {
+  return a.version == 1 && a.state_fips <= 99 && a.county_fips <= 99999 && a.autopop_done <= 1;
+}
+
+template<class Store> bool load_area(Store& store, AreaRecord* out) {
+  if (!out) return false;
+  AreaRecord rec{};
+  if (store.getBytesLength(kAreaKey) != sizeof(AreaRecord) ||
+      store.getBytes(kAreaKey, &rec, sizeof(AreaRecord)) != sizeof(AreaRecord) ||
+      !valid_area(rec)) {
+    return false;
+  }
+  rec.country[3] = '\0';
+  rec.area_label[sizeof(rec.area_label) - 1] = '\0';
+  *out = rec;
+  return true;
+}
+
+template<class Store> bool save_area(Store& store, const AreaRecord& in) {
+  AreaRecord next = in;
+  next.version = 1;
+  next.country[3] = '\0';
+  next.area_label[sizeof(next.area_label) - 1] = '\0';
+  if (!valid_area(next)) return false;
+  if (!store.putBytes(kAreaKey, &next, sizeof(next))) return false;
+  AreaRecord verified{};
+  return load_area(store, &verified) &&
+         verified.state_fips == next.state_fips &&
+         verified.county_fips == next.county_fips &&
+         verified.autopop_done == next.autopop_done;
+}
 } // namespace orcsdr::location_store

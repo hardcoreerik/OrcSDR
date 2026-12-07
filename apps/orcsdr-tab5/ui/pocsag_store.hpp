@@ -11,12 +11,13 @@
 // write pattern as the existing P25 profile store.
 namespace orcsdr::pocsag_store {
 
-constexpr size_t kMaxIdentities = 32;
+constexpr size_t kMaxIdentities = 64;
 constexpr size_t kAliasLen = 20;
 constexpr size_t kGroupLen = 12;
 constexpr size_t kNotesLen = 32;
 
 struct Identity {
+  uint32_t frequency_hz = 0;
   uint32_t capcode = 0;
   char alias[kAliasLen] = {};
   char group[kGroupLen] = {};
@@ -38,8 +39,10 @@ class Table {
   // evicted), and always bumps hit_count/last_seen. Returns the identity's
   // index, or -1 only if the table is full of watched records.
   int record_hit(uint32_t capcode, uint64_t now_ms);
+  int record_hit_freq(uint32_t freq_hz, uint32_t capcode, uint64_t now_ms);
 
   int find(uint32_t capcode) const;
+  int find_freq(uint32_t freq_hz, uint32_t capcode) const;
   size_t count() const { return count_; }
   const Identity* at(size_t index) const;
 
@@ -48,6 +51,15 @@ class Table {
   bool set_watched(uint32_t capcode, bool watched);
   bool set_muted(uint32_t capcode, bool muted);
   bool set_notes(uint32_t capcode, const char* notes);
+
+  bool set_alias_freq(uint32_t freq_hz, uint32_t capcode, const char* alias);
+  bool set_group_freq(uint32_t freq_hz, uint32_t capcode, const char* group);
+  bool set_watched_freq(uint32_t freq_hz, uint32_t capcode, bool watched);
+  bool set_muted_freq(uint32_t freq_hz, uint32_t capcode, bool muted);
+  bool is_muted(uint32_t freq_hz, uint32_t capcode) const;
+
+  size_t format_csv(char* out, size_t out_cap) const;
+  size_t load_csv(const char* text, size_t len);
 
   // Direct restore from a persisted record (SD load), bypassing the
   // hit-tracking semantics of record_hit. Returns false if the table is

@@ -60,6 +60,7 @@ struct Snapshot {
   bool edges_hint = false;   // the OrcDial is adjusting the filter: show the edge lines for a few seconds
   bool mode_selectable = false;
   char band[20]{};
+  char db_match[64]{};
   char clock[12]{};
   char date[20]{};
 };

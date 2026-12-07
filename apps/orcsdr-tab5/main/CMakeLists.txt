@@ -5,7 +5,8 @@ set(ORCSDR_EMBED_FILES
     "orcsdr_splash_1280x720.jpg"
     "sstv_testpattern_320x240.rgb"
     "../ui/web_console.html"
-    "../ui/web_audio.js")
+    "../ui/web_audio.js"
+    "orcsdr_us_fcc.ordb.z")
 set(ORCSDR_LDFRAGMENTS)
 if(C6_FIRMWARE_BIN)
     get_filename_component(C6_FIRMWARE_BIN "${C6_FIRMWARE_BIN}" ABSOLUTE)
@@ -299,10 +300,15 @@ idf_component_register(
         "../ui/vdl2_rs.cpp"
         "../ui/pocsag_dashboard.cpp"
         "../ui/pocsag_decoder_core.cpp"
+        "../ui/flex_decoder_core.cpp"
         "../ui/pocsag_scan_list.cpp"
         "../ui/pocsag_store.cpp"
         "../ui/radio_session.cpp"
         "../ui/radio_ui_service.cpp"
+        "../core/rf_database.cpp"
+        "../core/pocsag_verifier.cpp"
+        "../core/pager_app_layer.cpp"
+        "../core/rf_autopop.cpp"
         "../ui/rf_analysis.cpp"
         "../ui/rf_lab.cpp"
         "../ui/rf_visualizer.cpp"
@@ -352,7 +358,7 @@ idf_component_register(
         "../ui/dead_air_mic.cpp"
         "../ui/rf24_dashboard.cpp"
         "../ui/wifi_service.cpp"
-    INCLUDE_DIRS "." "../ui" "../dsp" "${CMAKE_CURRENT_BINARY_DIR}"
+    INCLUDE_DIRS "." "../ui" "../dsp" "../core" "${CMAKE_CURRENT_BINARY_DIR}"
         "../../../components/orcsdr_dmr/include" "../../../components/orcsdr_dmr/d1_protocol/include"
         "../../../components/orcsdr_dmr/d1_frontend/include" "../../../components/orcsdr_dmr/d1_integration/include"
         "../../../components/orcsdr_nxdn/include"

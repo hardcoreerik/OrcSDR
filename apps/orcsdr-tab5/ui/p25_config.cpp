@@ -110,9 +110,17 @@ bool parse_text_impl(const char* text, Config* config, char* error, size_t error
     ++line_number;
     char line[128]{};
     size_t length = 0;
-    while (*cursor && *cursor != '\n' && length + 1 < sizeof(line)) line[length++] = *cursor++;
-    if (*cursor == '\n') ++cursor;
-    if (*cursor && length + 1 == sizeof(line)) {
+    while (*cursor && *cursor != '\n' && length <= 126) {
+      if (*cursor != '\r') line[length++] = *cursor;
+      ++cursor;
+    }
+    if (*cursor == '\n') {
+      ++cursor;
+    } else if (*cursor != '\0') {
+      set_error(error, error_size, "line too long");
+      return false;
+    }
+    if (length > 126) {
       set_error(error, error_size, "line too long");
       return false;
     }
@@ -134,13 +142,23 @@ bool parse_text_impl(const char* text, Config* config, char* error, size_t error
       }
       parsed.version = kSchemaVersion;
       has_version = true;
-    } else if (strcmp(key, "protocol") == 0) {                        // version 3 system.cfg: only P25 systems belong to this store
-      if (strcmp(field, "p25") != 0) {
+    } else if (strcmp(key, "protocol") == 0) {                        // version 3 system.cfg: p25|dmr|nxdn|conventional
+      if (strcmp(field, "p25") == 0) parsed.protocol = Protocol::p25;
+      else if (strcmp(field, "dmr") == 0) parsed.protocol = Protocol::dmr;
+      else if (strcmp(field, "nxdn") == 0) parsed.protocol = Protocol::nxdn;
+      else if (strcmp(field, "conventional") == 0) parsed.protocol = Protocol::conventional;
+      else {
         snprintf(error, error_size, "line %lu protocol", static_cast<unsigned long>(line_number));
         return false;
       }
     } else if (strcmp(key, "system_name") == 0) {
-      if (*field == '\0' || strlen(field) >= sizeof(parsed.system_name)) {
+      const size_t nlen = strlen(field);
+      bool ascii_ok = nlen > 0 && nlen < sizeof(parsed.system_name);
+      for (size_t i = 0; ascii_ok && i < nlen; ++i) {
+        const unsigned char ch = static_cast<unsigned char>(field[i]);
+        if (ch < 0x20 || ch > 0x7e) ascii_ok = false;
+      }
+      if (!ascii_ok) {
         snprintf(error, error_size, "line %lu system_name", static_cast<unsigned long>(line_number));
         return false;
       }
@@ -404,7 +422,10 @@ bool valid_profile_id(const char* id) {
 bool refresh(orcsdr::storage::FileSystem& fs, StoreState* state, char* error,
              size_t error_size) {
   if (state == nullptr) return false;
-  *state = {};
+  state->count = 0;
+  state->active_index = -1;
+  state->active_id[0] = '\0';
+  for (auto& p : state->profiles) p = ProfileSummary{};
   File active = fs.open(kActivePath, FILE_READ);
   if (active) {
     const size_t bytes = active.readBytes(state->active_id, sizeof(state->active_id) - 1);
@@ -436,9 +457,11 @@ bool refresh(orcsdr::storage::FileSystem& fs, StoreState* state, char* error,
         snprintf(backup, sizeof(backup), "%s.bak", path);
         if (pass == 0 || load(fs, backup, &config, error, error_size) != LoadResult::ok) continue;
       }
+      if (config.protocol != Protocol::p25) continue;  // keep dmr/nxdn/conventional out of the P25 profile list
       ProfileSummary& summary = state->profiles[state->count++];
       snprintf(summary.id, sizeof(summary.id), "%s", id);
       snprintf(summary.name, sizeof(summary.name), "%s", config.system_name);
+      summary.protocol = config.protocol;
     }
   }
   std::sort(std::begin(state->profiles), std::begin(state->profiles) + state->count,
@@ -465,6 +488,10 @@ bool select(orcsdr::storage::FileSystem& fs, const char* id, Config* config,
     if (load(fs, backup, config, error, error_size) != LoadResult::ok) return false;
     fs.remove(path);
     if (!save(fs, path, *config, error, error_size)) return false;
+  }
+  if (config->protocol != Protocol::p25) {  // the P25 decoder cannot run dmr/nxdn/conventional
+    set_error(error, error_size, "not a P25 system");
+    return false;
   }
   if (!write_active(fs, id)) {
     set_error(error, error_size, "cannot save active profile");
@@ -577,6 +604,16 @@ bool delete_profile(orcsdr::storage::FileSystem& fs, const char* id,
   return refresh(fs, state, error, error_size);
 }
 
+const char* protocol_name(Protocol protocol) {
+  switch (protocol) {
+    case Protocol::p25: return "p25";
+    case Protocol::dmr: return "dmr";
+    case Protocol::nxdn: return "nxdn";
+    case Protocol::conventional: return "conventional";
+  }
+  return "p25";
+}
+
 LoadResult load_active(orcsdr::storage::FileSystem& fs, Config* config,
                        StoreState* state, char* error, size_t error_size) {
   if (!refresh(fs, state, error, error_size)) return LoadResult::io_error;
@@ -586,8 +623,10 @@ LoadResult load_active(orcsdr::storage::FileSystem& fs, Config* config,
   if (state->count > 0)
     return select(fs, state->profiles[0].id, config, state, error, error_size)
                ? LoadResult::ok : LoadResult::invalid;
-  if (!fs.exists(kLegacyPath)) return LoadResult::missing;
-  if (!import_profile(fs, kLegacyPath, "legacy-import", state, error, error_size))
+  const char* legacy = fs.exists(kLegacyPath) ? kLegacyPath :
+                       (fs.exists(kLegacyImportPath) ? kLegacyImportPath : nullptr);
+  if (legacy == nullptr) return LoadResult::missing;
+  if (!import_profile(fs, legacy, "legacy-import", state, error, error_size))
     return LoadResult::invalid;
   return select(fs, "legacy-import", config, state, error, error_size)
              ? LoadResult::ok : LoadResult::invalid;

@@ -3,6 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "flex_decoder_core.hpp"
+#include "pager_app_layer.hpp"
+
 // Hardware-independent POCSAG pager receiver: FSK demodulation, symbol
 // timing/baud detection, BCH(31,21) forward error correction, and batch/
 // codeword framing. No FreeRTOS, M5GFX, USB, SD, or network dependency --
@@ -15,6 +18,10 @@ namespace orcsdr::pocsag {
 // 960000 / kInternalSampleRateHz == 25, an exact two-stage (5x5)
 // decimation ratio with no fractional residue.
 constexpr uint32_t kInputSampleRateHz = 960000;
+// Wideband burst watch rate: exact RTL2832U ratio (28.8 MHz / 12.5) and exact 12:1 decimation to 192 kS/s.
+constexpr uint32_t kWidebandSampleRateHz = 2304000;
+// Maximum wideband burst watch rate: exact RTL2832U ratio (28.8 MHz / 9.375) and exact 16:1 decimation to 192 kS/s.
+constexpr uint32_t kWidebandMaxSampleRateHz = 3072000;
 // Post-decimation discriminator rate. Chosen so all three standard POCSAG
 // baud rates land on an exact integer samples-per-symbol count:
 // 38400/512=75, 38400/1200=32, 38400/2400=16.
@@ -50,7 +57,7 @@ enum class LockState : uint8_t {
 // practice; a malformed/never-idle stream is truncated rather than allowed
 // to grow this buffer further. Kept modest because this struct is embedded
 // (by value) in bounded arrays elsewhere -- see Snapshot::messages.
-constexpr size_t kMaxMessageChars = 96;
+constexpr size_t kMaxMessageChars = 512;
 // Message codewords kept verbatim per message (40 x 20 bits is more than the
 // 95 characters the text buffer can hold in either format).
 constexpr size_t kMaxRawWords = 40;
@@ -62,6 +69,18 @@ struct Message {
   MessageType type = MessageType::unknown;
   uint16_t baud = 0;
   bool inverted = false;
+  bool is_flex = false;
+  bool flex_has_ssid = false;
+  uint16_t flex_lid = 0;
+  uint8_t flex_cov = 0;
+  bool flex_has_date = false;
+  uint16_t flex_year = 0;
+  uint8_t flex_month = 0;
+  uint8_t flex_day = 0;
+  bool flex_has_time = false;
+  uint8_t flex_hour = 0;
+  uint8_t flex_min = 0;
+  uint8_t flex_sec = 0;
   bool truncated = false;
   // The transmission ended (lost batch sync) before the message ended, so the
   // text is only the part that was received.
@@ -69,10 +88,19 @@ struct Message {
   // The format was chosen by looking at the payload because the function
   // value does not define one.
   bool format_inferred = false;
+  bool encrypted = false;
+  bool decrypted = false;
+  pager_app::VectorType vector_type = pager_app::VectorType::unknown;
+  pager_app::AppResult app{};
+  bool frag_gap = false;
+  uint8_t duplicate_frags = 0;
   uint16_t corrected_bits = 0;
   uint16_t uncorrectable_words = 0;
   char text[kMaxMessageChars] = {};
   uint16_t text_length = 0;
+  uint16_t payload_bit_len = 0;
+  uint8_t binary_blocking = 0;
+  flex::BinaryHeader flex_binary_header{};
   // The message codewords' 20-bit payloads after error correction (a word that
   // could not be corrected is kRawLost), so an interpretation can be redone.
   uint8_t raw_word_count = 0;
@@ -111,6 +139,18 @@ struct Stats {
   float in_channel_ratio = 0.0f;
   uint16_t detected_baud = 0;
   bool inverted = false;
+  bool is_flex = false;
+  bool flex_has_ssid = false;
+  uint16_t flex_lid = 0;
+  uint8_t flex_cov = 0;
+  bool flex_has_date = false;
+  uint16_t flex_year = 0;
+  uint8_t flex_month = 0;
+  uint8_t flex_day = 0;
+  bool flex_has_time = false;
+  uint8_t flex_hour = 0;
+  uint8_t flex_min = 0;
+  uint8_t flex_sec = 0;
 
   // Estimated from the FSK mark/space discriminator clusters once locked,
   // not a hardcoded constant.
@@ -157,6 +197,11 @@ class Decoder {
   // before symbol timing and framing.
   void process_cu8(const uint8_t* iq, size_t bytes, MessageCallback callback,
                     void* context);
+  // Zero-retune wideband DDC entry point: shifts `offset_hz` from `sample_rate_sps`
+  // (e.g. 2.304 MS/s -> 12:1 integer CIC) down to 192 kS/s baseband and feeds the same demodulator.
+  void process_cu8_ddc(const uint8_t* iq, size_t bytes, uint32_t sample_rate_sps,
+                       int32_t offset_hz, MessageCallback callback, void* context);
+  void reset_ddc();
 
   // Test/replay seam: one already-demodulated discriminator sample at
   // kInternalSampleRateHz, bypassing the IQ front end. Used by host tests
@@ -172,6 +217,7 @@ class Decoder {
                                   void* context);
 
   const Stats& stats() const { return stats_; }
+  bool has_active_fragments() const { return flex_.has_active_fragments(); }
   static bool self_check();
 
  private:
@@ -205,6 +251,9 @@ class Decoder {
 
   // Feeds one discriminator sample to every enabled search channel; returns
   // true and sets *winner if one achieves sync-word correlation this call.
+  void process_dual_discriminator_impl(float wide, float narrow_pocsag, float narrow_flex,
+                                       MessageCallback callback, void* context);
+  void process_iq_192k(float s2_i, float s2_q, MessageCallback callback, void* context);
   bool search_channels(float wide, float narrow, size_t* winner);
   // Feeds one discriminator sample to the active (locked) channel's bit
   // slicer; returns true and sets *bit when a new symbol decision lands.
@@ -332,6 +381,24 @@ class Decoder {
   // once a channel is locked.
   float mark_mean_ = 0.5f;
   float space_mean_ = -0.5f;
+
+  // Zero-retune digital downconverter (allocated inside PSRAM Decoder instance).
+  int16_t ddc_sin_lut_[1024]{};
+  int16_t ddc_u8_lut_[256]{};
+  uint32_t ddc_phase_ = 0;
+  int32_t ddc_last_offset_hz_ = 0;
+  uint32_t ddc_last_rate_sps_ = 0;
+  uint32_t ddc_cic_i1_ = 0;
+  uint32_t ddc_cic_i2_ = 0;
+  uint32_t ddc_cic_q1_ = 0;
+  uint32_t ddc_cic_q2_ = 0;
+  uint32_t ddc_cic_d1_i_ = 0;
+  uint32_t ddc_cic_d2_i_ = 0;
+  uint32_t ddc_cic_d1_q_ = 0;
+  uint32_t ddc_cic_d2_q_ = 0;
+  uint32_t ddc_cic_phase_ = 0;
+
+  orcsdr::flex::FlexDecoder flex_{};
 };
 
 }  // namespace orcsdr::pocsag

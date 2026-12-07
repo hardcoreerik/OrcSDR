@@ -41,6 +41,7 @@ struct Snapshot {
   uint32_t scan_frequency_hz = 0;
   int8_t selected_preset = -1;
   int32_t battery_percent = -1;
+  char db_match[48]{};
 };
 
 enum class ActionKind : uint8_t {
@@ -104,6 +105,8 @@ void note_tuned(uint32_t frequency_hz);
 uint32_t cycle_tune_step();
 uint32_t toggle_scan_spacing();
 uint32_t preset(size_t index);
+size_t preset_count();
+size_t set_presets(const uint32_t* freqs_hz, size_t count, bool replace);
 void save_current_preset();
 bool replace_preset(size_t index);
 bool delete_preset(size_t index);

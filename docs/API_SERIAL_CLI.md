@@ -5,7 +5,7 @@ the COM number is not a device identity), 8N1, line-terminated (`\n`). Examples
 use 115200 for compatibility; see the native-USB note below.
 **Firmware:** `apps/orcsdr-tab5/ui/main.cpp`, `process_command()` / `poll_serial()`.
 
-This is the human/AI-facing control surface for the Tab5 radio — everything
+This is the human/AI-facing control surface for the Tab5 radio â€” everything
 needed to tune, scan, monitor telemetry, and pull files off the device
 without touching the touchscreen. It's the same protocol the physical UI
 itself drives internally (touch handlers call the same underlying functions
@@ -15,7 +15,7 @@ is already doing live.
 Send one command per line. Most commands reply with one or more lines
 prefixed by the command's own name (e.g. `RTL_TUNE ...` replies
 `RTL_TUNE_OK ...` or `RTL_TUNE_INVALID ...`). A command that doesn't match
-anything produces no reply at all — there is no error line for "unknown
+anything produces no reply at all â€” there is no error line for "unknown
 command," so typos fail silently. `RTL_HELP` is authoritative for the exact
 command set; this document explains what each one does and how to use them
 together.
@@ -39,7 +39,7 @@ while ($true) { try { $port.ReadLine() } catch { break } }
 $port.Close()
 ```
 
-Any serial library in any language works the same way — this is a plain
+Any serial library in any language works the same way â€” this is a plain
 line protocol, nothing OrcSDR-specific about the transport itself.
 
 ## USB Serial/JTAG: baud, identity, and large transfers
@@ -106,13 +106,13 @@ COM port, unplug the cable, then use the LAN console.
 ## Auth model
 
 Two tiers, and the split is not fully consistent across the codebase (some
-state-changing commands require auth, some don't — documented per-command
+state-changing commands require auth, some don't â€” documented per-command
 below rather than papered over):
 
-- **Unauthenticated** — works immediately over the physical serial
+- **Unauthenticated** â€” works immediately over the physical serial
   connection. Covers all status/query commands and several state-changing
   ones (`RTL_REC_START`, `RTL_TOOL`, `RTL_RDS_STATUS`, `RTL_FREQ` query).
-- **`authenticated`** — gates the rest (`RTL_TUNE`, `RTL_VOLUME <n>`,
+- **`authenticated`** â€” gates the rest (`RTL_TUNE`, `RTL_VOLUME <n>`,
   `RTL_CAPTURE`/`RTL_LISTEN`, `RTL_STOP`, `RTL_PRESET_SCAN`,
   `RTL_PRESET_TUNE`, `RTL_P25_IQ_START`, `RTL_P25_IQ_STOP`, and
   `RTL_P25_REPLAY`, and `ORC_RTC_SET`). Requires the `PAIR`/`AUTH` HMAC
@@ -133,7 +133,7 @@ below rather than papered over):
 The pairing key is stored in NVS after first pair and persists across
 reboots. There is currently no documented out-of-band way to generate a
 compliant nonce/proof pair from a plain script without replicating the
-HMAC-SHA256 handshake — treat the authenticated commands as requiring a
+HMAC-SHA256 handshake â€” treat the authenticated commands as requiring a
 proper pairing client, not something to hand-roll casually.
 
 **Lost key (`PAIR_LOCKED` for every key you have).** After `PAIR_LOCKED` the
@@ -185,15 +185,15 @@ packet age/order, and establishing the clock does not backfill old packet times.
 |---|---|---|---|
 | `RTL_TUNE <BAND> <HZ>` | yes | `RTL_TUNE_OK band=... frequency_hz=...` | `BAND` = `FM\|AM\|WX\|CB\|P25\|LORA\|BROWSE`. Full retune (stops/restarts the capture path as needed). |
 | `RTL_FREQ` | no | `RTL_FREQ_STATUS band=... frequency_hz=... mode=...` | Query only. |
-| `RTL_FREQ <HZ>` | yes | `RTL_FREQ_OK band=... frequency_hz=...` | Hot retune *within* the current band — cheaper than `RTL_TUNE`, use for stepping/scanning. |
-| `RTL_CAPTURE` / `RTL_LISTEN <BAND>` | yes | `RTL_CAPTURE_QUEUED ...` or `RTL_CAPTURE_BUSY_OR_UNAVAILABLE` | Older, band-limited entry point (`FM`/`KZEL`/`NOAA`/`WX`/`AM`/`LORA` only, no `CB`/`BROWSE`, no arbitrary frequency). `RTL_LISTEN` is continuous, bare `RTL_CAPTURE` is one-shot. Prefer `RTL_TUNE` for new work — this exists for compatibility with older tooling. |
+| `RTL_FREQ <HZ>` | yes | `RTL_FREQ_OK band=... frequency_hz=...` | Hot retune *within* the current band â€” cheaper than `RTL_TUNE`, use for stepping/scanning. |
+| `RTL_CAPTURE` / `RTL_LISTEN <BAND>` | yes | `RTL_CAPTURE_QUEUED ...` or `RTL_CAPTURE_BUSY_OR_UNAVAILABLE` | Older, band-limited entry point (`FM`/`KZEL`/`NOAA`/`WX`/`AM`/`LORA` only, no `CB`/`BROWSE`, no arbitrary frequency). `RTL_LISTEN` is continuous, bare `RTL_CAPTURE` is one-shot. Prefer `RTL_TUNE` for new work â€” this exists for compatibility with older tooling. |
 | `RTL_STOP` | yes | `RTL_STOPPING` | Stops the active capture/stream. |
 | `RTL_TOOL` | no | `RTL_TOOL_STATUS tool=RADIO\|SCOPE\|CAPTURE` | Query the active tool tab. |
 | `RTL_TOOL <RADIO\|SCOPE\|CAPTURE>` | no | (none) or `RTL_TOOL_INVALID` | Switch tool tab. Case-insensitive value. |
 
 Band default frequencies (used when a command doesn't specify one, e.g.
 `RTL_LISTEN WX`): FM 96.113 MHz (last-tuned FM freq persists in NVS and
-overrides this), AM/WX/CB/LoRa each have their own fixed default — see
+overrides this), AM/WX/CB/LoRa each have their own fixed default â€” see
 `rtl_band_default_frequency()` in `main.cpp` for exact values, they're
 band-plan specific and not usually worth hardcoding in a client.
 
@@ -206,30 +206,30 @@ band-plan specific and not usually worth hardcoding in a client.
 
 ## LAN web console
 
-Off by default. Enable from Settings → Companion or the serial commands
+Off by default. Enable from Settings â†’ Companion or the serial commands
 below. The page is read-only (`GET /` and `GET /api/status`); it does not
 tune, change volume, or return passwords or coordinates.
 
 | Command | Auth | Reply |
 |---|---|---|
-| `RTL_WEB` / `RTL_WEB_STATUS` | no | `RTL_WEB_STATUS enabled=0\|1 listening=0\|1 url=http://…/\|offline` |
-| `RTL_WEB ON\|OFF` | yes | `RTL_WEB_OK enabled=… listening=… url=…` |
+| `RTL_WEB` / `RTL_WEB_STATUS` | no | `RTL_WEB_STATUS enabled=0\|1 listening=0\|1 url=http://â€¦/\|offline` |
+| `RTL_WEB ON\|OFF` | yes | `RTL_WEB_OK enabled=â€¦ listening=â€¦ url=â€¦` |
 
 ## Telemetry
 
 | Command | Auth | Reply |
 |---|---|---|
-| `RTL_STATUS` | no | `RTL_SDR_STATUS connected=... vid=... pid=... speed=... serial="..."` — is the RTL-SDR dongle itself present/enumerated. |
-| `RTL_SIGNAL` | no | `RTL_SIGNAL_STATUS band=... frequency_hz=... signal_dbfs=... stereo_locked=0\|1 left_dbfs=... right_dbfs=... rds_carrier=0\|1 rds_signal=...` — one-shot snapshot of everything the dashboard's meters show. |
-| `RTL_ACARS STATUS` | no | `RTL_ACARS_UI open=... view=... demo=... receiver=... tune=... held=... total=...` then `RTL_ACARS_STATUS running=... channel_hz=... blocks=... gaps=... level=... crc_ok=...` � ACARS dashboard state, receiver counters and paint timings. Read-only. |
-| `RTL_UI STATUS` | no | `RTL_UI_STATUS ... home_font=0\|1 graphics=0\|1` — active dashboard ownership plus the current display font and live spectrum/waterfall state. It also reports `volume=` (0-255), `audio_enabled=0\|1` and `tray=0\|1` (the volume tray is open). |
+| `RTL_STATUS` | no | `RTL_SDR_STATUS connected=... vid=... pid=... speed=... serial="..."` â€” is the RTL-SDR dongle itself present/enumerated. |
+| `RTL_SIGNAL` | no | `RTL_SIGNAL_STATUS band=... frequency_hz=... signal_dbfs=... stereo_locked=0\|1 left_dbfs=... right_dbfs=... rds_carrier=0\|1 rds_signal=...` â€” one-shot snapshot of everything the dashboard's meters show. |
+| `RTL_ACARS STATUS` | no | `RTL_ACARS_UI open=... view=... demo=... receiver=... tune=... held=... total=...` then `RTL_ACARS_STATUS running=... channel_hz=... blocks=... gaps=... level=... crc_ok=...` — ACARS dashboard state, receiver counters and paint timings. Read-only. |
+| `RTL_UI STATUS` | no | `RTL_UI_STATUS ... home_font=0\|1 graphics=0\|1` â€” active dashboard ownership plus the current display font and live spectrum/waterfall state. It also reports `volume=` (0-255), `audio_enabled=0\|1` and `tray=0\|1` (the volume tray is open). |
 | `RTL_AIS STATUS` | no | `RTL_AIS_UI ...` (dashboard state, `test=0\|1`) then `RTL_AIS_STATUS ...` (receiver link, IQ blocks, per-channel CRC-valid counts, parser-rejected frames, drops). |
 
 `signal_dbfs` is the RF-level meter (matches the SIG bar). `left_dbfs`/
-`right_dbfs` are FM stereo decoder outputs — meaningful only when
+`right_dbfs` are FM stereo decoder outputs â€” meaningful only when
 `stereo_locked=1`; when unlocked they mirror mono and both read the same
 value. `rds_carrier`/`rds_signal` are RDS Stage 1 (carrier presence only,
-see below) — always present on FM band regardless of whether the station
+see below) â€” always present on FM band regardless of whether the station
 actually broadcasts RDS.
 
 ## POCSAG (pager receive)
@@ -239,12 +239,21 @@ The status and periodic lines never include decoded message text, only lock/baud
 | Command | Auth | Reply |
 |---|---|---|
 | (periodic, debug verbosity, ~5 s) | no | Same line as `RTL_POCSAG STATUS` below, emitted only while POCSAG is the active band. |
-| `RTL_POCSAG STATUS` | no | `RTL_POCSAG_STATUS lock=... baud=... inverted=0\|1 frequency_hz=... scanning=0\|1 batches=... sync_losses=... codewords=... valid=... corrected=... corrected_bits=... uncorrectable=... parity_failures=... messages=... truncated=... incomplete=... sync_misses=... addresses_dropped=... narrow=0\|1 in_channel=...` (`narrow=1`: the locked candidate listens through the channel filter; `in_channel` is the share of received power inside it, about 0.15 for noise alone and low when a strong neighbouring channel dominates) on demand, at any verbosity, whether or not POCSAG is the active band (`RTL_POCSAG_STATUS_ERROR not_initialized` if the decoder hasn't been allocated yet). |
+| `RTL_POCSAG STATUS` | no | `RTL_POCSAG_STATUS lock=... baud=... inverted=0\|1 frequency_hz=... scanning=0\|1 batches=... sync_losses=... codewords=... valid=... corrected=... corrected_bits=... uncorrectable=... parity_failures=... messages=... truncated=... incomplete=... sync_misses=... addresses_dropped=... narrow=0\|1 in_channel=... ... app_plain=... app_cand=... app_opaque=... app_data=... app_secure_vec=... app_malformed=... app_pad_err=... app_buf_ovf=... app_dec_cand=... app_dec_auth=... app_dec_fail=...` (`narrow=1`: the locked candidate listens through the channel filter; `in_channel` is the share of received power inside it, about 0.15 for noise alone and low when a strong neighbouring channel dominates; `app_*` are aggregate application-layer classification counts, no text or capcodes) on demand, at any verbosity, whether or not POCSAG is the active band (`RTL_POCSAG_STATUS_ERROR not_initialized` if the decoder hasn't been allocated yet). |
+| `RTL_POCSAG_APPSTATS` | no | `RTL_POCSAG_APPSTATS plain=... cand_a64=... opaque_a64=... app_data=... secure_vec=... hex=... malformed=... pad_err=... buf_ovf=... frag_gaps=... dup_frags=... dec_cand=... dec_app_ok=... dec_auth=... dec_fail=...` (privacy-safe aggregate application-layer counters; never includes message bodies or capcodes). |
+| `RTL_POCSAG_PAGE_FILTER <ALL\|PLAIN\|OPAQ\|FLEX\|POC\|NUM>` | yes | `RTL_POCSAG_PAGE_FILTER_OK filter=...` or `RTL_POCSAG_PAGE_FILTER_INVALID ...`. Sets the PAGES tab filter pill and resets selection to page 1. |
+| `RTL_POCSAG_PAGE_SELECT <INDEX>` | yes | `RTL_POCSAG_PAGE_SELECT_OK index=...` or `RTL_POCSAG_PAGE_SELECT_INVALID ...`. Highlights the filtered page at `<INDEX>` on PAGES and updates the receiver row's displayed frequency without retuning. |
+| `RTL_POCSAG_PAGE_VIEW <TEXT\|HEX\|BITS\|HEADER\|APP>` | yes | `RTL_POCSAG_PAGE_VIEW_OK view=...` or `RTL_POCSAG_PAGE_VIEW_INVALID ...`. Switches the PAGES inspector representation tab (`HDR` accepted as alias for `HEADER`). |
+| `RTL_POCSAG_PAGE_PROFILE <PROFILE>` | yes | `RTL_POCSAG_PAGE_PROFILE_OK profile=...` or `RTL_POCSAG_PAGE_PROFILE_INVALID ...`. Selects an explicit decoding profile (`AUTO`, `RAW`, `ASCII-7`, `LATIN-1`, `WIN-1252`, `UTF-16LE`, `UTF-16BE`, `UCS-2LE`, `UCS-2BE`, `JIS0201`, `JIS0208`, `SHIFT-JIS`, `BASE64`, `ARMOR64`). |
+| `RTL_POCSAG_PAGE_RESET` | yes | `RTL_POCSAG_PAGE_RESET_OK view=TEXT profile=AUTO`. Resets the PAGES inspector view and decoding profile to `TEXT` / `AUTO`. |
+| `RTL_POCSAG_PAGE_INSPECT <INDEX> [PROFILE]` | yes | Prints `RTL_POCSAG_PAGE_INSPECT_META`, optional `RTL_POCSAG_PAGE_INSPECT_HDR` (full FLEX binary header fields, bit 8 & bit 12/8..11, K/S status, association link & paired flag), `RTL_POCSAG_PAGE_INSPECT_RAW` (preserved original payload), and `RTL_POCSAG_PAGE_INSPECT_DEC` (UTF-8 decoded output and error state) for retained page `<INDEX>` (newest first). |
+| `RTL_POCSAG_AUTOLOG [STATUS\|ON\|OFF\|FLUSH\|BATCH <1..64>]` | yes | Controls and inspects the PSRAM-buffered rolling SD CSV auto-logger (`/orcsdr/pocsag/autolog_YYYYMMDD.csv`, or `autolog_boot.csv` when UTC time is unset). `ON`/`OFF` (default `1`) and `BATCH` (default `10`, range `1..64`) persist in NVS; `FLUSH` writes queued rows to SD immediately. |
+| `RTL_POCSAG_BURST_RATE [STATUS\|2304K\|3072K]` | yes | Inspects or selects the wideband `BURST` mode sample rate (`2304000` default, or `3072000` opt-in for 2.8 MHz span across 929/931 MHz clusters; switches live when `BURST` is active and reports `iq_drops`, `blocks`, and `frag_active`). |
 | `RTL_POCSAG MESSAGES` | yes | `RTL_POCSAG_MESSAGES count=N`, then one `RTL_POCSAG_MESSAGE index=... age_ms=... capcode=... function=... type=alpha\|numeric\|tone\|raw baud=... inverted=0\|1 corrected_bits=... bad_words=... truncated=0\|1 incomplete=0\|1 inferred=0\|1 text="..."` per retained page, newest first (up to 12). Authenticated because it carries message text; non-printable characters, quotes, backslashes and `<` appear as `<hex>`. Lets a bench score decoded pages against what it transmitted. |
-| `RTL_POCSAG_SCAN` | yes | `RTL_POCSAG_SCAN_QUEUED` or `RTL_POCSAG_SCAN_INVALID` (not on POCSAG). Dwells 4 s per channel (`dwell_ms=` in the file changes it, 1000 to 30000) over up to 256 frequencies in `/orcsdr/pocsag_scan.cfg`, where one line can be a whole band (`931.0125-931.9875/25k`); a boot line `RTL_POCSAG_SCAN_LIST count=... rejected=... duplicates=... full=... dwell_ms=... truncated=0\|1 using=file\|builtin` reports how the file was read (`truncated=1`: only the first 16 KiB, or what could be read, was parsed, up to its last complete line; `using=builtin`: no channel was read from it, so the built-in list is scanned). Uses (or the built-in nationwide-US default if that file doesn't exist), looking for a real BCH-valid decode. Serial diagnostics: `RTL_POCSAG_DISCOVERY start candidates=...`, one `RTL_POCSAG_DISCOVERY_SAMPLE index=... frequency_hz=... relative_dbfs=... valid=... corrected=... uncorrectable=... messages=...` per channel, then `RTL_POCSAG_DISCOVERY_DONE found=0\|1 confidence=clean\|weak\|none best_index=... frequency_hz=... valid=... corrected=... messages=...`. `confidence=clean` means at least one genuinely BCH-valid codeword (syndrome 0, not merely corrected) was seen — a much stronger signal than `weak` (corrected-only, the same pattern a false sync lock on noise produces). Retunes to the winner only if `found=1`. |
+| `RTL_POCSAG_SCAN` | yes | `RTL_POCSAG_SCAN_QUEUED` or `RTL_POCSAG_SCAN_INVALID` (not on POCSAG). Dwells 4 s per channel (`dwell_ms=` in the file changes it, 1000 to 30000) over up to 256 frequencies in `/orcsdr/pocsag_scan.cfg`, where one line can be a whole band (`931.0125-931.9875/25k`); a boot line `RTL_POCSAG_SCAN_LIST count=... rejected=... duplicates=... full=... dwell_ms=... truncated=0\|1 using=file\|builtin` reports how the file was read (`truncated=1`: only the first 16 KiB, or what could be read, was parsed, up to its last complete line; `using=builtin`: no channel was read from it, so the built-in list is scanned). Uses (or the built-in nationwide-US default if that file doesn't exist), looking for a real BCH-valid decode. Serial diagnostics: `RTL_POCSAG_DISCOVERY start candidates=...`, one `RTL_POCSAG_DISCOVERY_SAMPLE index=... frequency_hz=... relative_dbfs=... valid=... corrected=... uncorrectable=... messages=...` per channel, then `RTL_POCSAG_DISCOVERY_DONE found=0\|1 confidence=clean\|weak\|none best_index=... frequency_hz=... valid=... corrected=... messages=...`. `confidence=clean` means at least one genuinely BCH-valid codeword (syndrome 0, not merely corrected) was seen â€” a much stronger signal than `weak` (corrected-only, the same pattern a false sync lock on noise produces). Retunes to the winner only if `found=1`. |
 | `RTL_POCSAG_SCAN_STOP` | yes | `RTL_POCSAG_SCAN_STOP_QUEUED`. Cancels an in-progress scan and restores the frequency the scan started from. |
-| `RTL_POCSAG_TUNE <HZ>` | yes | `RTL_POCSAG_TUNE_OK frequency_hz=...` or `RTL_POCSAG_TUNE_INVALID usage: RTL_POCSAG_TUNE <HZ>`. Clamped to the RTL-SDR's general receive range (same clamp BROWSE uses — POCSAG has no fixed band). Switches into POCSAG if it wasn't already active, and updates the frequency the dashboard header and a future discovery scan will treat as current — unlike the generic `RTL_TUNE POCSAG <HZ>`, which retunes the radio but does not update POCSAG's own frequency-of-record. |
-| `RTL_POCSAG_SET_BAUD <AUTO\|512\|1200\|2400>` | yes | `RTL_POCSAG_SET_BAUD_OK baud=...` or `RTL_POCSAG_SET_BAUD_INVALID use AUTO\|512\|1200\|2400`. Restricts the decoder's parallel search to the given baud only (`AUTO` re-enables all three). Applied on the next IQ block, and resets decoder state exactly as changing baud always does — expect a brief resync. Not persisted across reboot; power-cycling returns to AUTO. |
+| `RTL_POCSAG_TUNE <HZ>` | yes | `RTL_POCSAG_TUNE_OK frequency_hz=...` or `RTL_POCSAG_TUNE_INVALID usage: RTL_POCSAG_TUNE <HZ>`. Clamped to the RTL-SDR's general receive range (same clamp BROWSE uses â€” POCSAG has no fixed band). Switches into POCSAG if it wasn't already active, and updates the frequency the dashboard header and a future discovery scan will treat as current â€” unlike the generic `RTL_TUNE POCSAG <HZ>`, which retunes the radio but does not update POCSAG's own frequency-of-record. |
+| `RTL_POCSAG_SET_BAUD <AUTO\|512\|1200\|2400>` | yes | `RTL_POCSAG_SET_BAUD_OK baud=...` or `RTL_POCSAG_SET_BAUD_INVALID use AUTO\|512\|1200\|2400`. Restricts the decoder's parallel search to the given baud only (`AUTO` re-enables all three). Applied on the next IQ block, and resets decoder state exactly as changing baud always does â€” expect a brief resync. Not persisted across reboot; power-cycling returns to AUTO. |
 | `RTL_POCSAG_SET_POLARITY <AUTO\|NORMAL\|INVERTED>` | yes | `RTL_POCSAG_SET_POLARITY_OK polarity=...` or `RTL_POCSAG_SET_POLARITY_INVALID use AUTO\|NORMAL\|INVERTED`. Same mechanics as baud above. |
 
 `lock` is `orcsdr::pocsag::LockState` (0=no_signal, 1=searching, 2=locked,
@@ -273,13 +282,13 @@ While scanning, each stop prints `RTL_CB_SCAN stop channel=... snr_db=...`, and
 
 | Command | Auth | Reply |
 |---|---|---|
-| `RTL_PRESET_SCAN` | yes | `RTL_PRESET_SCAN_QUEUED` or `RTL_PRESET_SCAN_INVALID` (not on FM). Sweeps 76–108 MHz in ~800 kHz steps and collects up to 10 stations by signal strength. Takes tens of seconds; poll `RTL_PRESET_LIST` afterward. |
-| `RTL_PRESET_LIST` | no | `RTL_PRESET_LIST_BEGIN count=N` then N × `RTL_PRESET <n> frequency_hz=... level=...` then `RTL_PRESET_LIST_END` | Persists across reboots (NVS). |
+| `RTL_PRESET_SCAN` | yes | `RTL_PRESET_SCAN_QUEUED` or `RTL_PRESET_SCAN_INVALID` (not on FM). Sweeps 76â€“108 MHz in ~800 kHz steps and collects up to 10 stations by signal strength. Takes tens of seconds; poll `RTL_PRESET_LIST` afterward. |
+| `RTL_PRESET_LIST` | no | `RTL_PRESET_LIST_BEGIN count=N` then N Ã— `RTL_PRESET <n> frequency_hz=... level=...` then `RTL_PRESET_LIST_END` | Persists across reboots (NVS). |
 | `RTL_PRESET_TUNE <n>` | yes | `RTL_PRESET_TUNE_OK index=... frequency_hz=...` or `RTL_PRESET_TUNE_INVALID` | 1-based index, matching the on-screen list numbering. |
 
 ## RDS (FM band only)
 
-RDS decoding is staged — see `phasing.md` for the current status. Stage 1
+RDS decoding is staged â€” see `phasing.md` for the current status. Stage 1
 (carrier detection) and Stage 2 (bit/block sync) are hardware-verified against
 live 96.1 KZEL and a captured MPX replay. Stage 3 parsing/display of PS, PTY,
 and RadioText remains open.
@@ -302,15 +311,15 @@ RDS_STATUS carrier=0|1 carrier_signal=<dB> block_locked=0|1 bler=<%>
            audio_chunks=<n> audio_drops=<n>
 ```
 
-- `carrier` — Stage 1, whether 57 kHz subcarrier energy is present.
-- `block_locked` / `bler` / `good` / `total` — Stage 2 block-sync status.
+- `carrier` â€” Stage 1, whether 57 kHz subcarrier energy is present.
+- `block_locked` / `bler` / `good` / `total` â€” Stage 2 block-sync status.
   `bler=100%` with `total=0` means block sync has never been achieved since
   tuning to this frequency, not that the signal is bad.
-- `hyp0_streak` / `hyp1_streak` — best streak for each chip-pair polarity
+- `hyp0_streak` / `hyp1_streak` â€” best streak for each chip-pair polarity
   across four fractional timing phases. A streak of 4 correctly-spaced
   offset-word matches declares lock.
-- `A`/`B`/`C`/`D` — last decoded block content (hex). **Not meaningful
-  until `block_locked=1`** — treat as noise otherwise, per the current
+- `A`/`B`/`C`/`D` â€” last decoded block content (hex). **Not meaningful
+  until `block_locked=1`** â€” treat as noise otherwise, per the current
   known-issue in `phasing.md`.
 
 The legacy periodic diagnostic pair is compiled off by default. Use
@@ -365,7 +374,7 @@ RTL_RDS_STATUS
 |---|---|---|
 | `RTL_REC_START` | no | (switches to Capture tool, starts recording); `RTL_REC_ERROR saving` while the previous recording is still being written to SD |
 | `RTL_REC_STOP` | no | (stops and exports WAV to SD). Answers at once with `RTL_REC_STOP samples=...`; the card is written in the background and `RTL_REC_WAV ok path=...` (or an error and `RTL_REC_PSRAM_HOLD`) follows when it ends, under 1 s for a full 12 s clip. A full buffer is saved the same way without a command. A repeat stop meanwhile answers `RTL_REC_STOP busy=saving` |
-| `RTL_REC_STATUS` | no | multi-line status (buffered seconds, sample count, last file path — see `audio_rec_status_print()`) |
+| `RTL_REC_STATUS` | no | multi-line status (buffered seconds, sample count, last file path â€” see `audio_rec_status_print()`) |
 | `RTL_REC_SAVE` | no | re-exports the currently-held PCM buffer, useful after inserting an SD card mid-session |
 
 Capped at `kAudioRecMaxSeconds` (12s) per recording, 48 kHz mono PCM,
@@ -387,10 +396,10 @@ re-implementing the binary framing by hand; they handle chunking and hashing:
 
 `SD_LIST` alone (no chunking needed) returns one `SD_LIST_ENTRY
 bytes=... modified=... pathhex=<hex>` line per file, then
-`SD_LIST_DONE count=N` — safe to call directly for a quick directory dump.
+`SD_LIST_DONE count=N` â€” safe to call directly for a quick directory dump.
 
 All SD writes are refused with `..._ERROR radio_busy` while a capture/
-stream is active — stop the radio (`RTL_STOP`, needs auth) or wait for it
+stream is active â€” stop the radio (`RTL_STOP`, needs auth) or wait for it
 to be idle first.
 
 ## Data Catalog
@@ -551,8 +560,8 @@ RTL_KEYBOARD ECHO <0|1>
 RTL_KEYBOARD KEY <UP|DOWN|LEFT|RIGHT|ENTER|ESC|TAB|SPACE|BACKSPACE|char>
 ```
 
-- `STATUS` (no authentication) prints `RTL_KEYBOARD_STATUS present=� firmware=� mode=� keys=� dropped=�
-  bus_errors=� attaches=�` and `RTL_KEYBOARD_FOCUS controls=<n> x= y= w= h= ring=<0|1>`, the control that
+- `STATUS` (no authentication) prints `RTL_KEYBOARD_STATUS present=ï¿½ firmware=ï¿½ mode=ï¿½ keys=ï¿½ dropped=ï¿½
+  bus_errors=ï¿½ attaches=ï¿½` and `RTL_KEYBOARD_FOCUS controls=<n> x= y= w= h= ring=<0|1>`, the control that
   currently has the keyboard focus ring.
 - `ECHO 1` (authenticated) logs every decoded key event to serial, for debugging key decoding. `ECHO 0` turns it off.
 - `KEY` (authenticated) injects one key as if it were typed, through the same routing as the real keyboard: focus
@@ -692,12 +701,12 @@ streaming, otherwise switches into it), `RTL_LORA_PLAN_STATUS`,
 `RTL_UI ACTION LORA SLOT <1-based-slot>`, and
 `RTL_UI ACTION LORA SLOT_PREV|SLOT_NEXT` (selection commands require auth and
 persist region/slot), `LORA_SD_LOG ON|OFF|STATUS`,
-`LORA_MESSAGE_CLEAR` — raw IQ capture and the LoRa/Meshtastic
+`LORA_MESSAGE_CLEAR` â€” raw IQ capture and the LoRa/Meshtastic
 energy-triggered decode pipeline. See
 [docs/lora/README.md](lora/README.md) for the intended workflow (these are
 oriented around the LoRa energy-trigger + host-decode round trip, not
 general-purpose IQ dumping). There is no live serial override for spreading
-factor or bandwidth yet — those load once from `/orcsdr/lora.cfg` at boot;
+factor or bandwidth yet â€” those load once from `/orcsdr/lora.cfg` at boot;
 tracked as follow-up work alongside POCSAG's `SET_BAUD`/`SET_POLARITY`
 precedent.
 
@@ -839,7 +848,7 @@ apps/orcsdr-tab5/tools/run-p25-validation.ps1 `
 
 ## What's not here yet
 
-- No JSON output mode — everything is `key=value` space-separated text.
+- No JSON output mode â€” everything is `key=value` space-separated text.
   Fine for line-oriented parsing, more work for a strict JSON client.
-- `RTL_HELP`'s command list is maintained by hand alongside this doc — if
+- `RTL_HELP`'s command list is maintained by hand alongside this doc â€” if
   you add a command, update both.

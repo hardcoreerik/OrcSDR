@@ -800,6 +800,13 @@ void draw_live_dynamic() {
     g_spectrum.setTextColor(kCyan);
     g_spectrum.setTextSize(2);
     g_spectrum.drawString("SPECTRUM", 8, 6);
+    const Runtime rt_now = runtime();
+    if (rt_now.db_match[0]) {
+      g_spectrum.setTextDatum(top_right);
+      g_spectrum.setTextColor(kGreen);
+      g_spectrum.drawString(rt_now.db_match, width - 8, 6);
+      g_spectrum.setTextDatum(top_left);
+    }
     g_spectrum.pushSprite(x0, y0);   // one transfer: no cleared frame is ever on screen
   }
   const float floor = std::clamp(g_snapshot.noise - 15.0f, -140.0f, -45.0f);
@@ -1006,7 +1013,8 @@ void set_runtime(const Runtime& value) {
                        previous.tuner_bandwidth_requested_hz != value.tuner_bandwidth_requested_hz ||
                        previous.tuner_bandwidth_applied_hz != value.tuner_bandwidth_applied_hz ||
                        previous.source_available != value.source_available ||
-                       strcmp(previous.health, value.health) != 0;
+                       strcmp(previous.health, value.health) != 0 ||
+                       strcmp(previous.db_match, value.db_match) != 0;
   // Hotswap safety: a bias acknowledgement belongs to the receiver it was
   // given for. Any change of receiver (disconnect, different dongle or
   // profile) cancels it, on screen and over serial.

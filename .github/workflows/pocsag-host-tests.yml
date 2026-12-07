@@ -4,6 +4,13 @@ on:
   pull_request:
     paths:
       - 'apps/orcsdr-tab5/ui/pocsag_*'
+      - 'apps/orcsdr-tab5/ui/flex_*'
+      - 'apps/orcsdr-tab5/core/pager_*'
+      - 'tests/flex_*'
+      - 'tests/pager_*'
+      - 'tools/test-flex-core.sh'
+      - 'tools/test-pager-app-layer.sh'
+      - 'tools/generate_pager_jis0208.py'
       - 'tests/pocsag_*'
       - 'tests/pocsag_dashboard_render/**'
       - 'tools/pocsag_*'
@@ -14,6 +21,13 @@ on:
       - main
     paths:
       - 'apps/orcsdr-tab5/ui/pocsag_*'
+      - 'apps/orcsdr-tab5/ui/flex_*'
+      - 'apps/orcsdr-tab5/core/pager_*'
+      - 'tests/flex_*'
+      - 'tests/pager_*'
+      - 'tools/test-flex-core.sh'
+      - 'tools/test-pager-app-layer.sh'
+      - 'tools/generate_pager_jis0208.py'
       - 'tests/pocsag_*'
       - 'tests/pocsag_dashboard_render/**'
       - 'tools/pocsag_*'
@@ -34,6 +48,12 @@ jobs:
         run: python3 tools/pocsag_golden_vectors.py | diff --strip-trailing-cr - tests/pocsag_golden_vectors.inc
       - name: Decoder core
         run: bash tools/test-pocsag-core.sh
+      - name: FLEX decoder and header association
+        run: bash tools/test-flex-core.sh
+      - name: Pager application profiles
+        run: bash tools/test-pager-app-layer.sh
+      - name: JIS table reproducibility
+        run: python3 tools/generate_pager_jis0208.py && git diff --exit-code -- apps/orcsdr-tab5/core/pager_jis0208.inc
       - name: Scan list
         run: bash tools/test-pocsag-scan-list.sh
       - name: Injector scoring

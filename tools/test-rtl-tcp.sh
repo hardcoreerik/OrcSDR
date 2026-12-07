@@ -28,7 +28,8 @@ g++ "${flags[@]}" "$app/ui/rtl_tcp_protocol.cpp" "$app/ui/rtl_tcp_session.cpp" \
   "$app/tests/rtl_tcp_replay_host_test.cpp" -o "$out/replay"
 # The Settings screen carries older format warnings of its own, so this one is not -Werror.
 g++ -std=c++17 -UNDEBUG -Wall -Wno-format-truncation -fsanitize=address,undefined \
-  "-I$app/tests/maps/ui_stubs" "-I$app/ui" "$app/tests/settings_remote_ui_tests.cpp" \
+  "-I$app/tests/maps/ui_stubs" "-I$app/ui" "-I$app/core" "$app/tests/settings_remote_ui_tests.cpp" \
+  "$app/tests/rf_database_ui_stub.cpp" \
   "$app/ui/settings_app.cpp" "$app/ui/text_editor.cpp" "$app/ui/focus_nav.cpp" \
   "$app/ui/keyboard_input.cpp" "$app/ui/clock_settings.cpp" "$app/ui/screen_controller.cpp" \
   "$app/ui/receiver_location.cpp" -o "$out/settings_ui"

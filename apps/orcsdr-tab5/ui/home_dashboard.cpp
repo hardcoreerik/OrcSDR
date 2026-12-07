@@ -849,8 +849,15 @@ void draw_footer() {
 // covered is cleared; the spectrum redraws on its next frame and the waterfall refills as it scrolls.
 // The band in plain words (FM RADIO, 70 CM HAM, AIR BAND...), centered above the spectrum.
 void draw_band_label() {
-  M5.Display.fillRect(kPlotX + 150, 84, kPlotW - 300, 28, TFT_BLACK);
-  text(current.band[0] ? current.band : "", kPlotX + kPlotW / 2, 98, kGreen, 2, middle_center);
+  M5.Display.fillRect(kPlotX + 100, 84, kPlotW - 200, 28, TFT_BLACK);
+  char combined[90];
+  if (current.db_match[0]) {
+    snprintf(combined, sizeof(combined), "%s  |  %s",
+             current.band[0] ? current.band : "RF", current.db_match);
+  } else {
+    snprintf(combined, sizeof(combined), "%s", current.band[0] ? current.band : "");
+  }
+  text(combined, kPlotX + kPlotW / 2, 98, current.db_match[0] ? kCyan : kGreen, 2, middle_center);
 }
 
 void draw_footer();
@@ -1096,11 +1103,12 @@ void update(const Snapshot& snapshot) {
   const bool level_changed = static_cast<int>(std::lround(snapshot.relative_dbfs)) !=
                              static_cast<int>(std::lround(current.relative_dbfs));
   const bool gain_state_changed = gain_changed(snapshot, current);
+  const bool db_match_changed = std::strcmp(snapshot.db_match, current.db_match) != 0;
   current = snapshot;
   const bool covered = gain_popup || filter_popup || mode_popup || bias_popup;   // a popup is over the lower half
   M5.Display.startWrite();
   if (status_changed || receiver_changed) draw_header_status();
-  if (tuner_changed) draw_band_label();
+  if (tuner_changed || db_match_changed) draw_band_label();
   if (waterfall_state_changed) {
     if (current.tuner_out_of_range) {
       draw_idle_spectrum();
