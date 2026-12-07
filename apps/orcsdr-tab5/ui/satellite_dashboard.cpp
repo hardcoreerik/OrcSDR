@@ -50,7 +50,8 @@ constexpr uint16_t kGrid = 0x2945;
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kDeg = kPi / 180.0;
 
-enum Font : uint8_t { f18, f24, f40, f56, f72 };
+// f80 is DejaVu40 at twice the size: no larger font is linked into the firmware (the app partition is tight).
+enum Font : uint8_t { f18, f24, f40, f80 };
 
 // All drawing goes through this shim: coordinates are absolute screen coordinates and the shim subtracts the
 // target's origin row, so the same code paints a region canvas or a full-screen target.
@@ -62,11 +63,9 @@ struct Painter {
     switch (f) {
       case f18: g->setFont(&fonts::DejaVu18); break;
       case f24: g->setFont(&fonts::DejaVu24); break;
-      case f40: g->setFont(&fonts::DejaVu40); break;
-      case f56: g->setFont(&fonts::DejaVu56); break;
-      default: g->setFont(&fonts::DejaVu72); break;
+      default: g->setFont(&fonts::DejaVu40); break;
     }
-    g->setTextSize(1);
+    g->setTextSize(f == f80 ? 2 : 1);
   }
   // The DejaVu fonts in M5GFX carry ASCII only, so a UTF-8 degree sign ("\xc2\xb0") is drawn as a small ring.
   static constexpr const char* kDegree = "\xc2\xb0";
@@ -436,11 +435,11 @@ void draw_next() {
       const bool now = M->phase(pass) == PassPhase::in_progress;
       P.text(now ? "PASS IN PROGRESS" : "NEXT PASS", hero.x + 24, hero.y + 26, now ? kGreen : kCyan, f18);
       chip({hero.x + hero.w - 170, hero.y + 10, 150, 34}, liveness_label(e.liveness), liveness_color(e.liveness));
-      P.text(e.short_name, hero.x + 24, hero.y + 78, kWhite, f56);
+      P.fit(e.short_name, hero.x + 24, hero.y + 78, 360, kWhite, f40);
       char count[24], line[120];
       format_countdown(count, sizeof(count), now ? pass.los_unix - M->now() : pass.aos_unix - M->now());
-      P.text(now ? "LOS IN" : "AOS IN", hero.x + 400, hero.y + 58, kMuted, f18);
-      P.text(count, hero.x + 400, hero.y + 100, now ? kGreen : kYellow, f56);
+      P.text(now ? "LOS IN" : "AOS IN", hero.x + 400, hero.y + 40, kMuted, f18);
+      P.text(count, hero.x + 400, hero.y + 96, now ? kGreen : kYellow, f80);
       const int minutes = static_cast<int>((pass.los_unix - pass.aos_unix + 30) / 60);
       std::snprintf(line, sizeof(line), "MAX %.0f\xc2\xb0   %d MIN   RISES %s  PEAKS %s  SETS %s",
                     pass.max_elevation_deg, minutes, compass_point(pass.aos_azimuth_deg),
@@ -668,11 +667,11 @@ void draw_track() {
   const Look& now = state.now;
   std::snprintf(line, sizeof(line), "%03.0f\xc2\xb0", now.azimuth_deg);
   P.text("AZ", big.x + 20, big.y + 84, kMuted, f18);
-  P.text(line, big.x + 20, big.y + 146, up ? kYellow : kLightGrey, f72);
+  P.text(line, big.x + 20, big.y + 146, up ? kYellow : kLightGrey, f80);
   P.text(compass_point(now.azimuth_deg), big.x + 250, big.y + 172, kMuted, f24);
   std::snprintf(line, sizeof(line), "%.0f\xc2\xb0", now.elevation_deg);
   P.text("EL", big.x + 380, big.y + 84, kMuted, f18);
-  P.text(line, big.x + 380, big.y + 146, up ? kYellow : kLightGrey, f72);
+  P.text(line, big.x + 380, big.y + 146, up ? kYellow : kLightGrey, f80);
   P.text(up ? (now.range_rate_kms < 0 ? "RISING" : "SETTING") : "BELOW HORIZON", big.x + big.w - 20, big.y + 186,
          up ? kGreen : kMuted, f18, middle_right);
 
