@@ -172,6 +172,12 @@ struct WidebandBlock {
   size_t member_count = 0;
 };
 
+// Listed channels closer than this to a block center are not watched (DC spike). Below 12.5 kHz so that the
+// 12.5 kHz center shift leaves both neighbours on a 25 kHz raster watchable.
+constexpr uint32_t kWidebandDcGuardHz = 12000u;
+// Widest channel group for a sample rate such that every member stays inside the detector's usable bins.
+uint32_t wideband_span_cap_hz(uint32_t rate_sps);
+
 size_t build_wideband_blocks(const uint32_t* channels_hz, size_t count,
                              WidebandBlock* blocks_out, size_t max_blocks,
                              uint32_t max_span_hz = 1920000u);

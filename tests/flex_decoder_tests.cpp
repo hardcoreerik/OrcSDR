@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace {
@@ -1079,6 +1080,26 @@ int main() {
     for (size_t i = 0; i < arm43_len; ++i) full_sig_sum += static_cast<uint8_t>(arm43[i]);
     const uint8_t full_sig = static_cast<uint8_t>((~full_sig_sum) & 0x7Fu);
 
+    // 8a2. A complete alpha replacement with a bad S leaves the open assembly alone.
+    {
+      uint32_t s = 0;
+      for (const char c : std::string("HELLO_WORLD")) s += static_cast<uint8_t>(c);
+      const uint8_t good = static_cast<uint8_t>((~s) & 0x7Fu);
+      std::vector<float> samples;
+      append_alpha_frame(samples, 5, 555099u, 9, 3, 1, "HELLO_", good, true);
+      append_alpha_frame(samples, 5, 555099u, 9, 3, 0, "OTHER", 0, true);
+      append_alpha_frame(samples, 5, 555099u, 9, 0, 0, "WORLD", 0, false);
+      orcsdr::pocsag::Decoder dec;
+      Capture cap;
+      for (float x : samples) dec.process_discriminator_sample(x, on_msg, &cap);
+      CHECK(cap.msgs.size() == 2);
+      if (cap.msgs.size() == 2) {
+        CHECK(cap.msgs[0].uncorrectable_words > 0);
+        CHECK(!cap.msgs[1].frag_gap && !cap.msgs[1].incomplete && cap.msgs[1].uncorrectable_words == 0);
+        CHECK(std::strcmp(cap.msgs[1].text, "HELLO_WORLD") == 0);
+      }
+    }
+
     // 8b. Multi-fragment in-order reassembly of armor64_0x30_lsb
     {
       std::vector<float> samples;
@@ -1771,6 +1792,51 @@ int main() {
         CHECK(m.flex_binary_header.fragment_checksum == orcsdr::flex::Integrity::passed);
         CHECK(m.flex_binary_header.message_signature == orcsdr::flex::Integrity::passed);
         CHECK(std::strcmp(m.text, "102030405060") == 0);
+      }
+
+      // A retransmission that fails K never displaces the clean copy: initial (after a continuation),
+      // in-order continuation, and a buffered final out-of-order fragment.
+      for (int scenario = 0; scenario < 3; ++scenario) {
+        samples.clear();
+        append_bin_frag(samples, 5, 610606, false, 9, 3, 1, of0, 8, bin_sig(ooo_all));
+        if (scenario == 2) {
+          append_bin_frag(samples, 6, 610606, false, 9, 1, 0, of2, 8, 0, false);
+          append_bin_frag(samples, 7, 610606, false, 9, 1, 0, of2, 8, 0, true);
+          append_bin_frag(samples, 8, 610606, false, 9, 0, 1, of1, 8, 0, false);
+        } else {
+          append_bin_frag(samples, 6, 610606, false, 9, 0, 1, of1, 8, 0, false);
+          if (scenario == 0) append_bin_frag(samples, 7, 610606, false, 9, 3, 1, of0, 8, bin_sig(ooo_all), true);
+          else append_bin_frag(samples, 7, 610606, false, 9, 0, 1, of1, 8, 0, true);
+          append_bin_frag(samples, 8, 610606, false, 9, 1, 0, of2, 8, 0, false);
+        }
+        orcsdr::pocsag::Decoder dec_keep;
+        Capture cap_keep;
+        for (float s : samples) dec_keep.process_discriminator_sample(s, on_msg, &cap_keep);
+        CHECK(cap_keep.msgs.size() == 1);
+        if (cap_keep.msgs.size() == 1) {
+          const auto& m = cap_keep.msgs[0];
+          CHECK(!m.frag_gap && !m.incomplete && m.uncorrectable_words == 0 && m.duplicate_frags == 1);
+          CHECK(m.flex_binary_header.message_signature == orcsdr::flex::Integrity::passed);
+          CHECK(std::strcmp(m.text, "102030405060") == 0);
+        }
+      }
+
+      // A complete replacement that fails K leaves the open assembly alone.
+      {
+        samples.clear();
+        append_bin_frag(samples, 5, 610607, false, 9, 3, 1, of0, 8, bin_sig(ooo_all));
+        append_bin_frag(samples, 6, 610607, false, 9, 3, 0, of2, 8, bin_sig(of2), true);
+        append_bin_frag(samples, 7, 610607, false, 9, 0, 1, of1, 8, 0, false);
+        append_bin_frag(samples, 8, 610607, false, 9, 1, 0, of2, 8, 0, false);
+        orcsdr::pocsag::Decoder dec_repl;
+        Capture cap_repl;
+        for (float s : samples) dec_repl.process_discriminator_sample(s, on_msg, &cap_repl);
+        CHECK(cap_repl.msgs.size() == 2);
+        if (cap_repl.msgs.size() == 2) {
+          CHECK(cap_repl.msgs[0].uncorrectable_words > 0);
+          CHECK(!cap_repl.msgs[1].frag_gap && cap_repl.msgs[1].uncorrectable_words == 0);
+          CHECK(std::strcmp(cap_repl.msgs[1].text, "102030405060") == 0);
+        }
       }
 
       // H=1 followed by H=0 with B=8 (not B=1) must NOT pair; group addr 2029568 excluded

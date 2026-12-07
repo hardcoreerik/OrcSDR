@@ -4,6 +4,12 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Pager review fixes (FLEX, auto-log, burst watch)
+- FLEX: a complete replacement that fails its checksum or signature no longer closes an open fragment assembly, and a retransmission that fails K no longer replaces or duplicates the clean copy.
+- Auto-log: the saved on/off and batch settings now load after reboot; one flush owner writes at most about 4 KiB per pass from the main loop, on every screen; rows leave the queue only after write, sync and close succeed, and a failed append is retried at the same offset; rows for a day whose file reached 8 MiB are dropped and counted.
+- Pages are stamped with the frequency the receiver was tuned to, including after `RTL_FREQ` in SINGLE mode.
+- Burst watch: an unchanged `RTL_POCSAG_BURST_RATE` keeps the current hold; blocks stay inside the detector's usable FFT bins; a channel moved off DC by the 12.5 kHz shift is now watched (the guard was 15 kHz, so it never was).
+
 ### Digital voice review fixes
 - A System Fusion or D-STAR stream reset no longer moves the voice queue's read position under a copy in progress; a System Fusion message the voice service still holds is dropped.
 - A D-STAR transmission joined without its header now keeps a scan on its channel while usable voice arrives. Nothing is marked verified and no callsign is shown.

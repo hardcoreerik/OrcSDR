@@ -779,15 +779,16 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
       frag_text[frag_len] = '\0';
 
       if (frag == 3u && cont == 0u) {
-        // Complete single-fragment message: evict any stale partial slot for (capcode, msg_n).
-        for (auto& s : frag_slots_) {
-          if (s.active && !s.is_hex && s.capcode == capcode && s.msg_n == msg_n) {
-            s.active = false;
-          }
-        }
+        // Complete single-fragment message.
         frag_len = trim_spaces_inplace(frag_text, frag_len);
         if (frag_len == 0 && bad_words > 0) continue;
         if (bad_words == 0 && (((~sig_sum) & 0x7Fu) != rx_sig)) ++bad_words;
+        // Only a clean replacement evicts a stale partial slot for (capcode, msg_n).
+        for (auto& s : frag_slots_) {
+          if (bad_words == 0 && s.active && !s.is_hex && s.capcode == capcode && s.msg_n == msg_n) {
+            s.active = false;
+          }
+        }
         std::memcpy(msg.text, frag_text, frag_len + 1);
         msg.text_length = static_cast<uint16_t>(frag_len);
         msg.type = pocsag::MessageType::alpha;
@@ -1121,15 +1122,16 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
       if (fill_invalid) ++bad_words;
 
       if (frag == 3u && cont == 0u) {
-        for (auto& s : frag_slots_) {
-          if (s.active && s.is_hex && s.capcode == capcode && s.msg_n == msg_n) {
-            s.active = false;
-          }
-        }
         if (bad_words == 0 && has_sig && !frag_trunc) {
           const bool valid = flex_binary_signature(frag_data, frag_bits) == rx_sig;
           msg.flex_binary_header.message_signature = valid ? Integrity::passed : Integrity::failed;
           if (!valid) ++bad_words;
+        }
+        // Only a clean replacement evicts an open assembly.
+        for (auto& s : frag_slots_) {
+          if (bad_words == 0 && s.active && s.is_hex && s.capcode == capcode && s.msg_n == msg_n) {
+            s.active = false;
+          }
         }
         size_t hi = 0;
         bool hex_trunc = false;
@@ -1153,12 +1155,13 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
             break;
           }
         }
-        if (target && target->header.first == hdr &&
-            target->header.second == msg.flex_binary_header.second &&
-            target->first_frag_checksum == Integrity::passed &&
-            msg.flex_binary_header.fragment_checksum == Integrity::passed &&
-            frag_bits == target->frag3_bits &&
-            bits_equal(target->bin.data, target->bin.lost, 0, frag_data, frag_lost, 0, frag_bits)) {
+        // A copy that fails K never replaces a clean initial fragment.
+        if (target && target->first_frag_checksum == Integrity::passed &&
+            (msg.flex_binary_header.fragment_checksum != Integrity::passed ||
+             (target->header.first == hdr &&
+              target->header.second == msg.flex_binary_header.second &&
+              frag_bits == target->frag3_bits &&
+              bits_equal(target->bin.data, target->bin.lost, 0, frag_data, frag_lost, 0, frag_bits)))) {
           ++target->dup_count;
           target->age_frames = 0;
           continue;
@@ -1211,11 +1214,14 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
           }
         }
         if (target) {
-          if (hdr == target->header.last && frag == target->last_frag &&
-              frag_bits == target->last_frag_bits &&
-              target->last_frag_bit_off + frag_bits <= target->bin_bits &&
-              bits_equal(target->bin.data, target->bin.lost, target->last_frag_bit_off,
-                         frag_data, frag_lost, 0, frag_bits)) {
+          // A retransmission that fails K is dropped, whatever its payload says.
+          const bool k_ok = msg.flex_binary_header.fragment_checksum == Integrity::passed;
+          if ((!k_ok && (frag == target->last_frag || (target->has_ooo && frag == target->ooo_frag))) ||
+              (hdr == target->header.last && frag == target->last_frag &&
+               frag_bits == target->last_frag_bits &&
+               target->last_frag_bit_off + frag_bits <= target->bin_bits &&
+               bits_equal(target->bin.data, target->bin.lost, target->last_frag_bit_off,
+                          frag_data, frag_lost, 0, frag_bits))) {
             ++target->dup_count;
             target->age_frames = 0;
             continue;
@@ -1225,14 +1231,12 @@ void FlexDecoder::decode_phase(uint8_t phase, pocsag::Stats* stats,
                 frag_bits == target->ooo_bits &&
                 bits_equal(target->ooo_bin.data, target->ooo_bin.lost, 0,
                            frag_data, frag_lost, 0, frag_bits) &&
-                (target->ooo_checksum == Integrity::passed ||
-                 msg.flex_binary_header.fragment_checksum != Integrity::passed)) {
+                target->ooo_checksum == Integrity::passed) {
               ++target->dup_count;
               target->age_frames = 0;
               continue;
             }
-            if (target->ooo_checksum != Integrity::passed &&
-                msg.flex_binary_header.fragment_checksum == Integrity::passed) {
+            if (target->ooo_checksum != Integrity::passed && k_ok) {
               ++target->dup_count;
               target->ooo_header = hdr;
               target->ooo_cont = cont;

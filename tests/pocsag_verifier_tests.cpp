@@ -482,6 +482,40 @@ int main(int argc, char** argv) {
     }
   }
 
+  // 22. Every member of every block is detectable, at both burst rates, including the edges after the DC shift
+  {
+    const uint32_t edge3[3] = {929012500u, 930412500u, 931812500u};  // 2.8 MHz span, middle channel on DC
+    uint32_t raster[117]{};
+    for (uint32_t i = 0; i < 117; ++i) raster[i] = 929012500u + i * 25000u;  // 929.0125..931.9125
+    const uint32_t pair[2] = {931862500u, 931887500u};
+    const uint32_t lone[1] = {152840000u};
+    const uint32_t wide[3] = {929012500u, 929962500u, 930912500u};  // 1.9 MHz span, middle channel on DC
+    const struct { const uint32_t* hz; size_t n; } sets[] = {
+        {edge3, 3}, {raster, 117}, {pair, 2}, {lone, 1}, {wide, 3}};
+    for (const uint32_t rate : {2304000u, 3072000u}) {
+      for (const auto& set : sets) {
+        WidebandBlock blocks[8]{};
+        const size_t nb = build_wideband_blocks(set.hz, set.n, blocks, 8, wideband_span_cap_hz(rate));
+        size_t members = 0;
+        for (size_t k = 0; k < nb; ++k) {
+          members += blocks[k].member_count;
+          for (size_t m = 0; m < blocks[k].member_count; ++m) {
+            const uint32_t f = set.hz[blocks[k].member_indices[m]];
+            float power[2048];
+            for (float& p : power) p = 1.0f;
+            const double bin_hz = rate / 2048.0;
+            power[1024 + static_cast<int>((static_cast<double>(f) - blocks[k].center_hz) / bin_hz)] = 100.0f;
+            const auto hit = detect_wideband_burst(power, 2048, rate, blocks[k], set.hz, set.n, 9.0f);
+            // Neighbouring raster channels share window edges, so any channel within 12.5 kHz counts.
+            CHECK(hit.detected && !hit.unlisted);
+            CHECK((hit.freq_hz > f ? hit.freq_hz - f : f - hit.freq_hz) <= 12500u);
+          }
+        }
+        CHECK(members == set.n);
+      }
+    }
+  }
+
   std::printf("POCSAG_VERIFIER_TESTS PASS\n");
   return 0;
 }

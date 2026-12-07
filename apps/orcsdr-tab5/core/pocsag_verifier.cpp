@@ -756,6 +756,11 @@ void merge_saved_channels(ChannelState* dst, size_t dst_count, const ChannelStat
   }
 }
 
+uint32_t wideband_span_cap_hz(uint32_t rate_sps) {
+  // Twice the farthest offset whose whole search window fits detect_wideband_burst()'s usable bins.
+  return rate_sps >= 2880000u ? 2800000u : 1900000u;
+}
+
 size_t build_wideband_blocks(const uint32_t* channels_hz, size_t count,
                              WidebandBlock* blocks_out, size_t max_blocks,
                              uint32_t max_span_hz) {
@@ -775,16 +780,21 @@ size_t build_wideband_blocks(const uint32_t* channels_hz, size_t count,
     while (end < n && (channels_hz[idx[end]] - min_hz) <= span_cap && (end - start) < 64) {
       ++end;
     }
-    const uint32_t max_hz = channels_hz[idx[end - 1]];
-    uint32_t center_hz = min_hz + (max_hz - min_hz) / 2u;
-    // Shift center by 12.5 kHz if a channel sits within +/-15 kHz of DC.
-    for (size_t k = start; k < end; ++k) {
-      const uint32_t f = channels_hz[idx[k]];
-      const uint32_t d = f > center_hz ? (f - center_hz) : (center_hz - f);
-      if (d < 15000u) {
-        center_hz += 12500u;
-        break;
+    uint32_t center_hz = 0;
+    for (;; --end) {
+      const uint32_t max_hz = channels_hz[idx[end - 1]];
+      center_hz = min_hz + (max_hz - min_hz) / 2u;
+      // Shift the center if a channel sits on DC.
+      for (size_t k = start; k < end; ++k) {
+        const uint32_t f = channels_hz[idx[k]];
+        const uint32_t d = f > center_hz ? (f - center_hz) : (center_hz - f);
+        if (d < kWidebandDcGuardHz) {
+          center_hz += 12500u;
+          break;
+        }
       }
+      // The shift moves the lowest member outward: split rather than lose it past the usable bins.
+      if (end == start + 1 || center_hz - min_hz <= span_cap / 2u) break;
     }
     WidebandBlock& b = blocks_out[nb++];
     b = {};
@@ -853,7 +863,7 @@ BurstHit detect_wideband_burst(const float* power_bins, size_t n_bins,
     if (is_excluded(f_hz)) continue;
     const int64_t offset_hz = static_cast<int64_t>(f_hz) - static_cast<int64_t>(block.center_hz);
     const int64_t abs_off = offset_hz < 0 ? -offset_hz : offset_hz;
-    if (abs_off < 15000) continue;
+    if (abs_off < static_cast<int64_t>(kWidebandDcGuardHz)) continue;
     const int center_bin = static_cast<int>(n_bins / 2) + static_cast<int>(static_cast<double>(offset_hz) / hz_per_bin);
     if (center_bin - half_w < static_cast<int>(span_lo) ||
         center_bin + half_w >= static_cast<int>(span_hi)) {
