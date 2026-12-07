@@ -4,6 +4,12 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Overlapping screen text
+
+- Digital Voice SETUP uses one layout in both densities; in ANALYSIS its two button columns and the band picker covered each other.
+- Digital Voice LIVE (ANALYSIS): the audio level meter no longer covers the slot and frame-count lines.
+- Pager SIGNAL and CHANNELS: the codeword title and the channels hint no longer run into their neighbours, and channel names no longer touch "MHz".
+
 ### Pager and digital voice on one build, driver v0.99
 
 - The RF database, POCSAG verifier and FLEX application-protocol work are merged with the current digital voice work.
