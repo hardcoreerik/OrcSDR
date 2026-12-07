@@ -20,6 +20,8 @@
 #include <utility>
 
 #include "acars_dirty_rects.hpp"
+#include "ft8_map_source.hpp"
+#include "ft8_world_projection.hpp"
 #include "satellite_dashboard.hpp"
 #include "satellite_model.hpp"
 #include "satellite_ui.hpp"
@@ -73,6 +75,17 @@ uint32_t g_drawn_model = 0;
 uint32_t g_drawn_spectrum = 0;
 uint32_t g_last_paint_ms = 0;
 uint32_t g_last_observer_ms = 0;
+// MAP basemap: the shared map worker's firmware world (a 512 px Web Mercator square, as on FT8's MAP) remapped
+// to the page's equirectangular plot. Allocated in PSRAM when MAP is first shown, released on close().
+LGFX_Sprite* g_world = nullptr;
+uint16_t* g_basemap = nullptr;
+bool g_basemap_ready = false;
+bool g_map_pending = false;
+uint32_t g_map_revision_seen = 0xffffffffu;
+uint32_t g_map_poll_ms = 0;
+uint32_t g_basemap_version = 0;
+uint32_t g_drawn_basemap = 0;
+constexpr uint32_t kMapPollMs = 500;
 
 // ---- element download (task -> UI task hand-off)
 enum class FetchPhase : uint8_t { idle, running, done };
@@ -333,6 +346,99 @@ void apply_tune_request() {
     ESP_LOGW(kTag, "tune refused hz=%u", static_cast<unsigned>(request.frequency_hz));
 }
 
+// ---- MAP basemap
+
+void free_basemap() {
+  if (g_world) {
+    g_world->deleteSprite();
+    delete g_world;
+    g_world = nullptr;
+  }
+  heap_caps_free(g_basemap);
+  g_basemap = nullptr;
+  g_basemap_ready = false;
+  g_map_pending = false;
+  g_map_revision_seen = 0xffffffffu;
+  g_frame.basemap = nullptr;
+}
+
+void set_map_note(const char* text) {
+  if (std::strcmp(g_frame.basemap_note, text) == 0) return;
+  std::snprintf(g_frame.basemap_note, sizeof(g_frame.basemap_note), "%.*s",
+                static_cast<int>(sizeof(g_frame.basemap_note) - 1), text);
+  ++g_basemap_version;
+}
+
+// Remaps the Mercator square to the equirectangular plot; the polar caps beyond Mercator's limit stay dark.
+void remap_basemap() {
+  constexpr int kW = L::kMapImage.w, kH = L::kMapImage.h, kSide = ft8::world_map::kMercatorSide;
+  static uint16_t source_row[kSide];
+  const bool swap = g_world->getSwapBytes();
+  g_world->setSwapBytes(true);   // native RGB565, whatever the sprite's byte order
+  int previous = -1;
+  for (int y = 0; y < kH; ++y) {
+    uint16_t* out = g_basemap + static_cast<size_t>(y) * kW;
+    int ignored = 0, src_y = 0;
+    if (!ft8::world_map::source_pixel(0, y, kW, kH, &ignored, &src_y)) {
+      std::memset(out, 0, kW * sizeof(uint16_t));
+      continue;
+    }
+    if (src_y != previous) {
+      g_world->readRect(0, src_y, kSide, 1, source_row);
+      previous = src_y;
+    }
+    for (int x = 0; x < kW; ++x) out[x] = source_row[((2 * x + 1) * kSide) / (2 * kW)];
+  }
+  g_world->setSwapBytes(swap);
+}
+
+void service_basemap() {
+  if (g_state->ui.view() != satellite_ui::View::map) return;
+  if (!g_world) {
+    g_world = new (std::nothrow) LGFX_Sprite();
+    if (g_world) {
+      g_world->setPsram(true);
+      g_world->setColorDepth(16);
+      if (!g_world->createSprite(ft8::world_map::kMercatorSide, ft8::world_map::kMercatorSide)) {
+        delete g_world;
+        g_world = nullptr;
+      }
+    }
+  }
+  if (!g_basemap)
+    g_basemap = static_cast<uint16_t*>(heap_caps_malloc(static_cast<size_t>(L::kMapImage.w) * L::kMapImage.h * 2,
+                                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!g_world || !g_basemap) {
+    free_basemap();
+    set_map_note("LOW MEMORY - GRID ONLY");
+    return;
+  }
+  // Observe the worker generation before drawing, so a publication racing draw() is seen on the next poll.
+  const uint32_t revision = ft8::map_source::revision();
+  const uint32_t ms = now_ms();
+  if (!g_map_pending && revision == g_map_revision_seen) return;
+  if (g_map_pending && revision == g_map_revision_seen && ms - g_map_poll_ms < kMapPollMs) return;
+  g_map_poll_ms = ms;
+  const ft8::map_source::Result result = ft8::map_source::draw(*g_world, false);
+  if (result.state == ft8::map_source::State::pending) {
+    g_map_pending = true;
+    g_map_revision_seen = revision;
+    if (!g_basemap_ready) set_map_note("LOADING WORLD");
+    return;
+  }
+  g_map_pending = false;
+  g_map_revision_seen = revision;
+  if (result.state == ft8::map_source::State::ready) {
+    remap_basemap();
+    g_basemap_ready = true;
+    g_frame.basemap = g_basemap;
+    set_map_note(result.credit[0] ? result.credit : "Made with Natural Earth");
+    ++g_basemap_version;
+  } else if (!g_basemap_ready) {
+    set_map_note(result.low_memory ? "LOW MEMORY - GRID ONLY" : "NO BASEMAP - GRID ONLY");
+  }
+}
+
 // ---- painting
 
 void sync_frame() {
@@ -385,6 +491,7 @@ void paint(bool force_whole) {
   g_drawn_ui = g_state->ui.revision();
   g_drawn_model = g_state->model.revision();
   g_drawn_spectrum = g_state->model.spectrum_revision();
+  g_drawn_basemap = g_basemap_version;
   g_last_paint_ms = now_ms();
 }
 
@@ -426,6 +533,7 @@ void close() {
     save_settings();
   }
   free_canvases();
+  free_basemap();
 }
 
 void tick() {
@@ -452,7 +560,8 @@ void tick() {
   if (!screens::owns(screens::Id::satellite)) return;
   screens::note_visible_update(screens::Id::satellite);
   if (g_hooks.overlay_open && g_hooks.overlay_open()) return;   // the volume tray owns those pixels
-  const bool ui_changed = g_drawn_ui != g_state->ui.revision();
+  service_basemap();
+  const bool ui_changed = g_drawn_ui != g_state->ui.revision() || g_drawn_basemap != g_basemap_version;
   const bool model_changed = g_drawn_model != g_state->model.revision();
   const bool spectrum_changed = g_state->ui.view() == satellite_ui::View::receive &&
                                 g_drawn_spectrum != g_state->model.spectrum_revision();

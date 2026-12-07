@@ -6,12 +6,14 @@
 // Build and run: tools/render-satellite-screens.sh [out_dir]
 #include <M5GFX.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 
+#include "ft8_world_data.hpp"
 #include "satellite_catalog.hpp"
 #include "satellite_dashboard.hpp"
 #include "satellite_model.hpp"
@@ -76,6 +78,51 @@ void draw_header_stub(lgfx::LovyanGFX& g) {
   g.drawRect(L::kStatusBar.x, L::kStatusBar.y, L::kStatusBar.w, L::kStatusBar.h, 0x2945);
   g.setTextDatum(textdatum_t::middle_center);
   g.drawString("status bar", L::kStatusBar.x + L::kStatusBar.w / 2, L::kStatusBar.y + L::kStatusBar.h / 2);
+}
+
+// Stand-in basemap for host renders. On the Tab5 the MAP page shows the shared map worker's firmware world (as
+// FT8 does); that worker does not run on a host, so the coarse Natural Earth outline from ft8_world_data is filled
+// here instead (even-odd scanline fill of the land rings, then country borders).
+void build_host_basemap(uint16_t* out) {
+  constexpr int kW = satellite_ui::layout::kMapImage.w, kH = satellite_ui::layout::kMapImage.h;
+  constexpr uint16_t kWater = 0x0866, kLandFill = 0x2a87, kCoast = 0x4bae, kBorder = 0x31a9;
+  lgfx::LGFX_Sprite map;
+  map.setColorDepth(16);
+  if (!map.createSprite(kW, kH)) return;
+  map.fillScreen(kWater);
+  const auto px = [](int16_t lon) { return (lon / 100.0 + 180.0) / 360.0 * kW; };
+  const auto py = [](int16_t lat) { return (90.0 - lat / 100.0) / 180.0 * kH; };
+  for (int y = 0; y < kH; ++y) {
+    const double yc = y + 0.5;
+    double xs[512];
+    int count = 0;
+    for (size_t s = 0; s < ft8::kWorldSegmentCount; ++s) {
+      const ft8::WorldSegment& seg = ft8::kWorldSegments[s];
+      if (seg.kind != 0) continue;
+      for (uint16_t k = 0; k + 1 < seg.count && count < 510; ++k) {
+        const int16_t* a = &ft8::kWorldPoints[2 * (seg.start + k)];
+        const int16_t* b = &ft8::kWorldPoints[2 * (seg.start + k + 1)];
+        const double y0 = py(a[1]), y1 = py(b[1]);
+        if ((y0 <= yc) == (y1 <= yc)) continue;
+        xs[count++] = px(a[0]) + (px(b[0]) - px(a[0])) * (yc - y0) / (y1 - y0);
+      }
+    }
+    std::sort(xs, xs + count);
+    for (int i = 0; i + 1 < count; i += 2)
+      map.drawFastHLine(static_cast<int>(xs[i]), y, static_cast<int>(xs[i + 1]) - static_cast<int>(xs[i]) + 1, kLandFill);
+  }
+  for (size_t s = 0; s < ft8::kWorldSegmentCount; ++s) {
+    const ft8::WorldSegment& seg = ft8::kWorldSegments[s];
+    for (uint16_t k = 1; k < seg.count; ++k) {
+      const int16_t* a = &ft8::kWorldPoints[2 * (seg.start + k - 1)];
+      const int16_t* b = &ft8::kWorldPoints[2 * (seg.start + k)];
+      if (std::abs(a[0] - b[0]) > 18000) continue;
+      map.drawLine(static_cast<int>(px(a[0])), static_cast<int>(py(a[1])), static_cast<int>(px(b[0])),
+                   static_cast<int>(py(b[1])), seg.kind == 0 ? kCoast : kBorder);
+    }
+  }
+  map.setSwapBytes(true);
+  map.readRect(0, 0, kW, kH, out);
 }
 
 bool write_png(lgfx::LGFX_Sprite& sprite, const std::string& path) {
@@ -148,6 +195,10 @@ int main(int argc, char** argv) {
   frame.sd_available = true;
   frame.fetch = satellite_dashboard::FetchState::ok;
   std::snprintf(frame.fetch_note, sizeof(frame.fetch_note), "Demo element set (host render)");
+  static uint16_t basemap[satellite_ui::layout::kMapImage.w * satellite_ui::layout::kMapImage.h];
+  build_host_basemap(basemap);
+  frame.basemap = basemap;
+  std::snprintf(frame.basemap_note, sizeof(frame.basemap_note), "Host basemap: Natural Earth outline");
 
   lgfx::LGFX_Sprite sprite;
   sprite.setColorDepth(16);

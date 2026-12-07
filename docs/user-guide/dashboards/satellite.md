@@ -5,7 +5,7 @@ The Satellite dashboard predicts when amateur, ISS and weather satellites pass o
 ## Evidence level: read this first
 
 - **Checked on the host:** the orbit engine (an independent near-Earth SGP4 implementation) matches the published SGP4 verification vectors to within a few metres, and pass times agree with a brute-force elevation search to within a second. The dashboard model, the filters, the arm/listen automation, the Doppler retune rules and the touch map are covered by `tests/satellite_dashboard_tests.cpp`.
-- **Not yet proven:** anything on a Tab5. The firmware build and on-device behaviour are pending, and no satellite has been received with it yet.
+- **Built, not yet run:** the Tab5 firmware builds with ESP-IDF 5.5.4 (2026-12-07). Nothing has been checked on a Tab5 yet: on-device behaviour, touch, the element download and reception of a real satellite are all still unproven.
 - **About the pictures below:** they are **host renders**, not Tab5 screenshots. The same M5GFX drawing code that runs on the Tab5 painted them into a 1280×720 sprite on a computer (`apps/orcsdr-tab5/tools/render-satellite-screens.sh`). The shared header (Orc badge, status bar, Home / speaker / Settings) is drawn by the firmware and is only outlined. The orbital elements are a fixed demo set, so the passes, the spectrum and the log are plausible but are not real observations.
 
 ## Before you open it
@@ -52,7 +52,7 @@ Modes without a decoder in this build (LRPT images, APRS packets, BPSK telemetry
 
 ![World map with the ground track, the footprint and other satellites' positions (host render)](../images/satellite/satellite-5-map.png)
 
-A world map with day and night, the selected satellite's ground track for the next 100 minutes, its footprint (everywhere that can hear it), the other satellites with elements, and you. The panel gives the sub-satellite point, altitude, speed, footprint radius and whether it is in view.
+A world map with day and night, the selected satellite's ground track for the next 100 minutes, its footprint (everywhere that can hear it), the other satellites with elements, and you. The map is the same offline world the FT8 MAP page uses (built into the firmware, no Wi-Fi or SD needed); the polar caps beyond the map's Mercator source show only the grid. In the host render above, a filled Natural Earth outline stands in for it. The panel gives the sub-satellite point, altitude, speed, footprint radius and whether it is in view.
 
 ### Data
 

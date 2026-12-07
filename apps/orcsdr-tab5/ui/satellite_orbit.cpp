@@ -247,11 +247,11 @@ Status parse_tle(const char* name, const char* line1, const char* line2, Tle& ou
       !column(line2, len2, 44, 51, field, sizeof(field)) || !parse_double(field, mean_anom) ||
       !column(line2, len2, 53, 63, field, sizeof(field)) || !parse_double(field, motion))
     return Status::bad_format;
-  char ecc_text[16] = "0.";
+  char ecc_text[16];
   if (!column(line2, len2, 27, 33, field, sizeof(field))) return Status::bad_format;
   for (const char* p = field; *p; ++p)
     if (!std::isdigit(static_cast<unsigned char>(*p)) && *p != ' ') return Status::bad_format;
-  std::strncat(ecc_text, field, sizeof(ecc_text) - 3);
+  std::snprintf(ecc_text, sizeof(ecc_text), "0.%.7s", field);   // columns 27-33: seven implied-decimal digits
   for (char* p = ecc_text; *p; ++p)
     if (*p == ' ') *p = '0';
   tle.eccentricity = std::strtod(ecc_text, nullptr);
@@ -344,7 +344,7 @@ bool parse_omm_header(const char* header_line, OmmColumns& columns) {
   columns = OmmColumns{};
   if (!header_line) return false;
   char buffer[512];
-  std::snprintf(buffer, sizeof(buffer), "%s", header_line);
+  std::snprintf(buffer, sizeof(buffer), "%.*s", static_cast<int>(sizeof(buffer) - 1), header_line);
   char* fields[40];
   const size_t count = split_csv(buffer, fields, 40);
   for (size_t i = 0; i < count && i < 127; ++i) {
@@ -367,7 +367,7 @@ bool parse_omm_header(const char* header_line, OmmColumns& columns) {
 Status parse_omm_row(const OmmColumns& columns, const char* row, Tle& out) {
   if (!row || !columns.complete()) return Status::bad_format;
   char buffer[512];
-  std::snprintf(buffer, sizeof(buffer), "%s", row);
+  std::snprintf(buffer, sizeof(buffer), "%.*s", static_cast<int>(sizeof(buffer) - 1), row);
   char* fields[40];
   const size_t count = split_csv(buffer, fields, 40);
   auto field = [&](int8_t index) -> const char* {

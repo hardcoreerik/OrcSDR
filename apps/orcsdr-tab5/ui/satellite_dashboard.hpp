@@ -28,6 +28,10 @@ struct Frame {
   bool sd_available = false;
   FetchState fetch = FetchState::idle;
   char fetch_note[64] = {};         // last element-update result in plain words
+  // MAP basemap: native RGB565 pixels, layout::kMapImage.w x .h, equirectangular (longitude -180..180 left to
+  // right, latitude 90..-90 top to bottom). Null draws the plain grid. basemap_note is the credit or the status.
+  const uint16_t* basemap = nullptr;
+  char basemap_note[96] = {};
 };
 
 // Paints the whole region (context strip, page, tabs). `origin_y` is the screen row that is pixel row 0 of

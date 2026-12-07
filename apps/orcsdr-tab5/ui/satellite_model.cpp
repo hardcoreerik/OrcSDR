@@ -112,7 +112,7 @@ size_t Model::load_elements(const char* text, size_t length, ElementSource sourc
     if (is_omm) {
       parsed = parse_omm_row(omm, line, tle) == Status::ok;
     } else if (is_tle_line(line, '1')) {
-      std::snprintf(line1, sizeof(line1), "%s", line);
+      std::snprintf(line1, sizeof(line1), "%.*s", static_cast<int>(sizeof(line1) - 1), line);
       have_line1 = true;
       continue;
     } else if (is_tle_line(line, '2') && have_line1) {
@@ -120,7 +120,7 @@ size_t Model::load_elements(const char* text, size_t length, ElementSource sourc
       have_line1 = false;
       name[0] = '\0';
     } else {
-      std::snprintf(name, sizeof(name), "%s", line);
+      std::snprintf(name, sizeof(name), "%.*s", static_cast<int>(sizeof(name) - 1), line);
       have_line1 = false;
       continue;
     }

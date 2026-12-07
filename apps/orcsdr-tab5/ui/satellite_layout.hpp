@@ -87,6 +87,8 @@ constexpr Rect kRxArm{1116, 538, 128, 52};
 // ---- MAP: equirectangular world with ground track and footprint
 constexpr Rect kMapCard{20, 158, 1000, 480};
 constexpr Rect kMapPlot{40, 162, 960, 472};   // 2:1 aside from 8 px of header/footer room
+// The equirectangular world inside the map card (exactly 2:1); a basemap supplied to the renderer has this size.
+constexpr Rect kMapImage{48, 162, 944, 472};
 constexpr Rect kMapInfo{1036, 158, 224, 480};
 
 // ---- DATA: catalog, orbit data, pass log

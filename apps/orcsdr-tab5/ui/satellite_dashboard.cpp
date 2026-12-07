@@ -8,7 +8,13 @@
 #include <cstring>
 
 #include "dashboard_audio_control.hpp"
-#include "ft8_world_data.hpp"
+
+#if defined(ESP_PLATFORM)
+#include <esp_attr.h>
+#define SAT_PSRAM_BSS EXT_RAM_BSS_ATTR
+#else
+#define SAT_PSRAM_BSS
+#endif
 
 namespace orcsdr::satellite_dashboard {
 namespace {
@@ -38,8 +44,6 @@ constexpr uint16_t kWhite = 0xffff;
 constexpr uint16_t kLightGrey = 0xd69a;
 constexpr uint16_t kOcean = 0x0886;
 constexpr uint16_t kNight = 0x0023;
-constexpr uint16_t kLand = 0x3b2c;
-constexpr uint16_t kBorderLine = 0x2208;
 constexpr uint16_t kDarkGreen = 0x0320;
 constexpr uint16_t kGrid = 0x2945;
 
@@ -127,7 +131,7 @@ struct Painter {
   // Text shortened with "..." to fit max_w pixels.
   void fit(const char* s, int x, int y, int max_w, uint16_t color, Font f, textdatum_t datum = middle_left) {
     char line[96];
-    std::snprintf(line, sizeof(line), "%s", s);
+    std::snprintf(line, sizeof(line), "%.*s", static_cast<int>(sizeof(line) - 1), s);
     font(f);
     size_t n = std::strlen(line);
     if (measure(line) > max_w) {
@@ -250,7 +254,7 @@ void draw_context() {
     fmt_mhz(mhz, sizeof(mhz), tx->downlink_hz);
     std::snprintf(line, sizeof(line), "%s  /  %s  %s", e.short_name, tx->label, mhz);
   } else {
-    std::snprintf(line, sizeof(line), "%s", e.short_name);
+    std::snprintf(line, sizeof(line), "%.*s", static_cast<int>(sizeof(line) - 1), e.short_name);
   }
   P.fit(line, r.x + 14, r.y + r.h / 2, 470, kCyan, f18);
 
@@ -844,37 +848,43 @@ void map_polyline(const MapFrame& m, const double* lats, const double* lons, siz
 void draw_map() {
   const Rect& card_r = L::kMapCard;
   card(card_r);
-  const MapFrame m{48, 162, 944, 472};
-  P.fill(m.x, m.y, m.w, m.h, kOcean);
+  constexpr int kW = L::kMapImage.w, kH = L::kMapImage.h;
+  const MapFrame m{L::kMapImage.x, L::kMapImage.y, kW, kH};
   Clip clip(P, {m.x, m.y, m.w, m.h});
-  // Night side: for each column, shade from the terminator to the dark pole.
-  if (M->clock_valid()) {
-    double slat = 0, slon = 0;
+  // Night side: per column, the row where the terminator crosses (night is below it when the sun is north).
+  SAT_PSRAM_BSS static int16_t terminator[kW];
+  double slat = 0, slon = 0;
+  const bool night = M->clock_valid();
+  if (night) {
     subsolar_point(M->now(), &slat, &slon);
     const double tan_decl = std::tan(slat * kDeg);
-    for (int x = 0; x < m.w; x += 2) {
-      const double lon = (x + 0.5) / m.w * 360.0 - 180.0;
+    for (int x = 0; x < kW; ++x) {
+      const double lon = (x + 0.5) / kW * 360.0 - 180.0;
       const double ha = (lon - slon) * kDeg;
-      double lat_t = std::fabs(tan_decl) < 1e-6 ? (std::cos(ha) > 0 ? -90.0 : 90.0)
-                                                : std::atan(-std::cos(ha) / tan_decl) / kDeg;
-      const int yt = m.py(lat_t);
-      if (slat >= 0) P.fill(m.x + x, yt, 2, m.y + m.h - yt, kNight);
-      else P.fill(m.x + x, m.y, 2, yt - m.y, kNight);
+      const double lat_t = std::fabs(tan_decl) < 1e-6 ? (std::cos(ha) > 0 ? -90.0 : 90.0)
+                                                      : std::atan(-std::cos(ha) / tan_decl) / kDeg;
+      terminator[x] = static_cast<int16_t>(m.py(lat_t) - m.y);
     }
+  }
+  const auto is_night = [&](int x, int y) { return night && (slat >= 0 ? y >= terminator[x] : y < terminator[x]); };
+  if (F->basemap) {
+    // The basemap row by row, halved in brightness on the night side.
+    SAT_PSRAM_BSS static lgfx::rgb565_t row[kW];
+    for (int y = 0; y < kH; ++y) {
+      const uint16_t* src = F->basemap + static_cast<size_t>(y) * kW;
+      for (int x = 0; x < kW; ++x) row[x].raw = is_night(x, y) ? static_cast<uint16_t>((src[x] >> 1) & 0x7BEF) : src[x];
+      P.g->pushImage(m.x, m.y + y - P.oy, kW, 1, row);
+    }
+  } else {
+    P.fill(m.x, m.y, m.w, m.h, kOcean);
+    if (night)
+      for (int x = 0; x < kW; x += 2) {
+        if (slat >= 0) P.fill(m.x + x, m.y + terminator[x], 2, kH - terminator[x], kNight);
+        else P.fill(m.x + x, m.y, 2, terminator[x], kNight);
+      }
   }
   for (int lon = -150; lon <= 150; lon += 30) P.vline(m.px(lon), m.y, m.h, 0x10a3);
   for (int lat = -60; lat <= 60; lat += 30) P.hline(m.x, m.py(lat), m.w, 0x10a3);
-  // Coarse Natural Earth outline shared with the FT8 map.
-  for (size_t s = 0; s < ft8::kWorldSegmentCount; ++s) {
-    const ft8::WorldSegment& seg = ft8::kWorldSegments[s];
-    const uint16_t color = seg.kind == 0 ? kLand : kBorderLine;
-    for (uint16_t k = 1; k < seg.count; ++k) {
-      const int16_t* a = &ft8::kWorldPoints[2 * (seg.start + k - 1)];
-      const int16_t* b = &ft8::kWorldPoints[2 * (seg.start + k)];
-      if (std::abs(a[0] - b[0]) > 18000) continue;
-      P.line(m.px(a[0] / 100.0), m.py(a[1] / 100.0), m.px(b[0] / 100.0), m.py(b[1] / 100.0), color);
-    }
-  }
   // Every tracked satellite as a small dot, the selected one with track and footprint.
   for (size_t i = 0; i < M->sat_count(); ++i) {
     const SatState& s = M->sat(i);
@@ -923,6 +933,18 @@ void draw_map() {
   }
   P.unclip();
 
+  {
+    // Captions along the map's bottom edge: the basemap credit or status, and the track legend.
+    const Rect& img = L::kMapImage;
+    const char* note = F->basemap_note[0] ? F->basemap_note : "LOADING WORLD";
+    const int w = std::min(P.width(note, f18) + 16, img.w / 2);
+    P.fill(img.x, img.y + img.h - 26, w, 26, kBg);
+    P.fit(note, img.x + 8, img.y + img.h - 13, w - 12, kMuted, f18);
+    const char* legend = "Yellow: next 100 min";
+    const int lw = P.width(legend, f18) + 16;
+    P.fill(img.x + img.w - lw, img.y + img.h - 26, lw, 26, kBg);
+    P.text(legend, img.x + img.w - 8, img.y + img.h - 13, kMuted, f18, middle_right);
+  }
   const Rect& info = L::kMapInfo;
   card(info, "GROUND TRACK");
   const uint8_t sat = M->selected_sat();
@@ -950,7 +972,7 @@ void draw_map() {
     P.text(rows[i].label, info.x + 16, info.y + 108 + i * 54, kMuted, f18);
     P.text(rows[i].value, info.x + 16, info.y + 132 + i * 54, rows[i].color, f24);
   }
-  P.fit("Yellow: next 100 min", info.x + 16, info.y + info.h - 18, info.w - 32, kDim, f18);
+
 }
 
 // ---------------------------------------------------------------- DATA
