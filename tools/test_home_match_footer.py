@@ -81,7 +81,7 @@ code += "".join(constants(name) for name in ("kMainX", "kPlotX", "kSpectrumY", "
 for signature in (r"void draw_footer_receiver\(", r"void draw_footer_sample\(", r"void draw_footer_bandwidth\(",
                   r"void draw_footer_level\(", r"void repaint_around_match\(", r"void draw_receiver_chrome\(",
                   r"bool popup_open\(", r"void close_popup\(", r"void update\("):
-    code += function(signature).replace("(bool keep_graphics = false)", "(bool keep_graphics = false)") + "\n"
+    code += function(signature) + "\n"
 code += "Action tap_to_dismiss() {\n" + dismiss[1] + "  return {};\n}\n"
 code += r'''
 static_assert(kMainY + kMainH <= 654, "the report must not reach the footer");
