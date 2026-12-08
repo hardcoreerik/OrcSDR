@@ -3,6 +3,7 @@
 #include "digital_voice_live_common.hpp"
 #include "dashboard_info_button.hpp"
 #include "dv_bandplan.hpp"
+#include "dv_p25p2.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -77,7 +78,7 @@ void protocol_facts(Paint& p,const Snapshot& s,Rect card,int x,int y) {
   } else if (s.protocol==Protocol::p25_phase1 || s.protocol==Protocol::p25_phase2) {
     if (s.nac_valid){std::snprintf(v,sizeof(v),"%03X",s.nac);p.fact("NAC",v,x,y+52,card,kGreen);}
     else p.fact("NAC","UNKNOWN",x,y+52,card,kAmber);
-    if(s.protocol==Protocol::p25_phase2)p.fact("PHASE II","VOICE UNSUPPORTED",x,y+92,card,kAmber);
+    if(s.protocol==Protocol::p25_phase2)p.fact("PHASE II",dv_p25p2::kLiveAudio?"CLEAR VOICE ONLY":"VOICE UNSUPPORTED",x,y+92,card,dv_p25p2::kLiveAudio?kGreen:kAmber);
   } else if (s.protocol==Protocol::nxdn48 || s.protocol==Protocol::nxdn96) {
     const bool ran=s.ran_valid && s.evidence>=Evidence::integrity_valid;
     if(ran){std::snprintf(v,sizeof(v),"%u",s.ran);p.fact("RAN",v,x,y+52,card,kGreen);}

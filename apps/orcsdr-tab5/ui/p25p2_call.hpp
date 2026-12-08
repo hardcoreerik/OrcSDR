@@ -7,8 +7,9 @@
 // scrambled control message; the one that passes is the position, and a second pass at the advanced position confirms it.
 // No inter-slot position code is needed.
 //
-// Queued audio: every release is stamped with an epoch. The epoch moves when permission is withdrawn, so whatever holds
-// released audio must drop anything stamped with an older epoch.
+// Queued audio: every release is stamped with an epoch. The epoch moves when permission is withdrawn on doubt (encryption,
+// another talkgroup, lost or stale timing, retune), so whatever holds released audio must drop anything stamped with an
+// older epoch. A normal end of the talkspurt does not move it: the last fraction of a second still plays.
 
 #include <cstddef>
 #include <cstdint>
@@ -167,6 +168,12 @@ class CallTracker {
     voice_bursts_ = 0;
   }
 
+  // The talkspurt ended normally: nothing more is released, and the clear speech already released may still play out.
+  void finish() {
+    authorized_ = false;
+    voice_bursts_ = 0;
+  }
+
   void forget_call() {
     identity_ = 0;
     encrypted_ = false;
@@ -187,7 +194,7 @@ class CallTracker {
     out->has_message = true;
     out->message = m;
     if (m.type == MacType::end_ptt || m.type == MacType::idle || m.type == MacType::hangtime) {
-      close();
+      finish();
       forget_call();
       return;
     }

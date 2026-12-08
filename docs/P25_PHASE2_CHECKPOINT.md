@@ -144,15 +144,32 @@ The P25 stage (control channel and voice together) averaged at most 1.77 us per 
 9% of one core. This is an average over mostly control-channel time, not a worst case, and it leaves
 out the vocoder. Lowest free internal RAM seen: 38,643 bytes.
 
+## Live audio on by default (2026-12-08)
+
+`ORCSDR_P25P2_LIVE_AUDIO` is now ON by default and the two Digital Voice labels say so. Done on the
+owner's instruction to complete Phase II; nothing is merged.
+
+The end of each call is no longer cut. A normal END_PTT, IDLE or HANGTIME used to move the permission
+stamp, which dropped about 0.25 to 0.3 s of confirmed-clear speech still queued. It now plays out.
+Encryption, another talkgroup, lost or stale timing, retune and disarm still drop queued speech. The
+behaviour note says to "flush pending speech" on END_PTT, marked there as an inferred default; this
+reads its hard rule (nothing from a forbidden interval is heard) as the requirement.
+
+The I-ISCH words were tried as a way to find the position sooner: no extra voice frame at 4, 5, 6 or
+20 dB, so they are not used. What is withheld at the start of a call is the wait for proof that the
+call is clear.
+
+On COM39 with the weak-signal changes (`3e8c5d85`, 10 minutes at night, 770.20625): control channel
+2026 of 2026 blocks, 21 calls of which 19 encrypted and silent, one clear Phase II call followed
+(52 frames played, 0 errors, 0 underruns), lowest free internal RAM 38,039 bytes, no reset.
+
 ## Known limits
 
-- About 0.25 to 0.3 s is cut from the end of each call.
 - CPU load of the Phase II path on the Tab5 is not measured. While unpositioned, each control slot
   can cost up to 12 Reed-Solomon decodes.
 - The Phase II counters are on serial only (`RTL_DV P25`), not on any screen.
 - Digital Voice was left for Home once during an earlier ten minute run. The cause is not known; a
   touch on the screen is the likely one.
-- The Digital Voice labels still read "VOICE UNSUPPORTED" and "PARTIAL / NO VOICE".
 - Only Digital Voice follows TDMA grants. The older P25 dashboard still refuses them.
 
 
@@ -166,4 +183,4 @@ bands has not been done.
 2. Worst-case CPU during a voice call, including the vocoder.
 3. A comparison with another decoder on the same files.
 4. Whether to use the learned I-ISCH words in the firmware to find the position sooner.
-5. Owner decision on turning live audio on by default, then updating the screen labels.
+5. Owner review of live audio being on by default before any merge.

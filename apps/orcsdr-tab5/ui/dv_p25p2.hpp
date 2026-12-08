@@ -14,10 +14,10 @@
 #include "dv_channelizer.hpp"
 #include "p25p2_demod.hpp"
 
-// Live Phase II audio is off until the owner accepts how the superframe position is established (see
-// docs/P25_PHASE2_CHECKPOINT.md). With it off, TDMA grants are not followed and none of this runs on the device.
+// Live Phase II audio is on. Built with -D ORCSDR_P25P2_LIVE_AUDIO=OFF, TDMA grants are not followed and none of this
+// runs on the device (see docs/P25_PHASE2_CHECKPOINT.md for how the superframe position is established).
 #ifndef ORCSDR_P25P2_LIVE_AUDIO
-#define ORCSDR_P25P2_LIVE_AUDIO 0
+#define ORCSDR_P25P2_LIVE_AUDIO 1
 #endif
 
 namespace orcsdr::dv_p25p2 {

@@ -117,7 +117,7 @@ int main() {
   CHECK(svc::start());
   svc::set_enabled(true);
   CHECK(p2::init());
-  CHECK(!p2::kLiveAudio);  // the shipped default
+  CHECK(p2::kLiveAudio);  // the shipped default
 
   static Air air;
   CHECK(air.scrambler.set(kWacn, kSystem, kNac));
@@ -140,14 +140,14 @@ int main() {
   run(600);
   CHECK(g_loud == 0 && p2::activity().encrypted);
 
-  // END_PTT: speech already synthesized and waiting to play is dropped.
+  // END_PTT: clear speech already released still plays out.
   air.call_start(kAlgClear);
   air.voice(true, 0, air.clear_sync);
   g_loud = 0;
   air.mac[0] = 2u << 5;
   p2::push_slot(acch_slot(AcchKind::facch, air.mac, air.position, air.index, air.scrambler));
   run(600);
-  CHECK(g_loud == 0);
+  CHECK(g_loud > 0);
 
   // Disarm (the follower leaving the channel) does the same.
   air.call_start(kAlgClear);

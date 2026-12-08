@@ -191,11 +191,18 @@ struct Channel {
 void test_withdrawal() {
   static Channel c;
 
-  // Queued audio is stamped with an epoch that END_PTT, an encrypted verdict and a retune all move on.
+  // Queued audio is stamped with an epoch. END_PTT closes the gate but lets what was released play out; an encrypted
+  // call start and a retune move the epoch on so that it is dropped.
   c.open();
   CallResult r = c.send(c.voice(true, 0, c.clear_sync));
   CHECK(r.voice_count == 4 && r.epoch == c.call.epoch());
   c.mac[0] = 2u << 5;
+  c.send_mac();
+  CHECK(!c.call.audible() && r.epoch == c.call.epoch());
+  CHECK(c.send(c.voice(true, 0, c.clear_sync)).voice_count == 0);
+  c.open();
+  r = c.send(c.voice(true, 0, c.clear_sync));
+  ptt(c.mac, 0x84, 4242);
   c.send_mac();
   CHECK(!c.call.audible() && r.epoch != c.call.epoch());
   c.open();
