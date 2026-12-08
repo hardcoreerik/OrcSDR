@@ -6,7 +6,7 @@ This is the **project-level release and current-source index**. It links the aut
 
 ### LoRa capture only on the LoRa dashboard
 
-- LoRa IQ is collected, and the LoRa channel survey samples, only while the LoRa dashboard is on screen. The radio band can stay on LoRa while Home or Digital Voice is shown; the LoRa energy capture then held memory that Digital Voice needed, so its scan refused to start (`link=no_memory`). When the LoRa dashboard is left, a running channel survey is cancelled (the saved channel comes back), an in-progress capture is closed, and the LoRa IQ buffers are given back once nothing is using them (retried about once a second while busy).
+- LoRa IQ is collected, and the LoRa channel survey samples, only while the LoRa dashboard is on screen. The radio band can stay on LoRa while Home or Digital Voice is shown; the LoRa energy capture then held memory that Digital Voice needed, so its scan refused to start (`link=no_memory`). When the LoRa dashboard is left, a running channel survey is cancelled (the saved channel comes back), an in-progress capture is closed, and the LoRa IQ buffers are given back once nothing is using them (retried about once a second while busy). A manual RTL_IQ_START is refused with RTL_IQ_ERROR lora_screen_required unless the LoRa dashboard is on screen, and an export waits when a buffer release is running (RTL_IQ_ERROR buffers_busy).
 
 ### Overlapping screen text
 

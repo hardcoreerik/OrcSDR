@@ -6122,8 +6122,9 @@ size_t lora_iq_release_buffers() {
   // so the buffers are not touched then and can be given back.
   const auto in_use_elsewhere = [] {
     return orcsdr::screens::owns(orcsdr::screens::Id::lora) ||
-           g_iq_rec_active.load(std::memory_order_acquire) || g_iq_rec_ready.load(std::memory_order_acquire) ||
-           g_iq_rec_export_pending.load(std::memory_order_acquire) || lora_native_decode_busy.load(std::memory_order_acquire) ||
+           g_iq_rec_active.load(std::memory_order_seq_cst) || g_iq_rec_ready.load(std::memory_order_acquire) ||
+           g_iq_rec_export_pending.load(std::memory_order_acquire) || g_iq_rec_export_busy.load(std::memory_order_seq_cst) ||
+           lora_native_decode_busy.load(std::memory_order_acquire) ||
            orcsdr::iq_transfer_engine::get_active() ||   // a serial download or replay upload is reading or filling the buffer
            orcsdr::iq_transfer_engine::replay_active();
   };
@@ -6142,6 +6143,8 @@ size_t lora_iq_release_buffers() {
   g_iq_rec_buf = nullptr;   // clear first: every user of these checks for null and the next LoRa visit allocates them again
   g_lora_decode_buf = nullptr;
   g_lora_pre_roll_buf = nullptr;
+  g_lora_pre_roll_write = 0;   // the ring is gone: the next allocation starts empty (lora_iq_ensure_buffers() zeroes it too)
+  g_lora_pre_roll_fill = 0;
   heap_caps_free(capture);
   heap_caps_free(decode);
   heap_caps_free(pre_roll);
@@ -6306,6 +6309,10 @@ bool iq_rec_start() {
   }
   if (rtl_ui_band != RtlBand::lora) {
     Serial.println("RTL_IQ_ERROR lora_mode_required");
+    return false;
+  }
+  if (!orcsdr::screens::owns(orcsdr::screens::Id::lora)) {   // blocks are dropped off the LoRa screen, so a capture started here would stay empty
+    Serial.println("RTL_IQ_ERROR lora_screen_required");
     return false;
   }
   if (!lora_native_decoder_start()) {
@@ -6833,11 +6840,17 @@ void lora_iq_offer(const uint8_t* iq, size_t bytes) {
 }
 
 bool iq_rec_stop_and_export() {
-  if (g_iq_rec_export_busy.exchange(true, std::memory_order_acq_rel)) return false;
+  // Handshake with lora_iq_release_buffers(): this side sets export_busy and then checks the lifecycle lock; the release takes the lock
+  // and then checks export_busy. Both are sequentially consistent, so at least one of them sees the other and backs off.
+  if (g_iq_rec_export_busy.exchange(true, std::memory_order_seq_cst)) return false;
   const auto finish = [](bool result) {
     g_iq_rec_export_busy.store(false, std::memory_order_release);
     return result;
   };
+  if (g_lora_iq_lifecycle.load(std::memory_order_seq_cst)) {   // a buffer release or allocation is running: try again shortly
+    Serial.println("RTL_IQ_ERROR buffers_busy");
+    return finish(false);
+  }
   g_iq_rec_active.store(false, std::memory_order_release);
   const size_t bytes = g_iq_rec_write.load(std::memory_order_acquire);
   if (g_iq_rec_buf == nullptr || bytes == 0 || !ensure_tab5_sd()) {
@@ -12307,20 +12320,6 @@ static bool p25_select_profile_hook(const char* id, char* error, size_t capacity
 }
 
 void service_lora_survey(uint32_t now) {
-  // Give the LoRa IQ buffers back once the LoRa dashboard has been left (checked at most once a second; the release itself
-  // refuses while anything still uses them, so a busy try costs nothing and is simply retried).
-  if (!lora_dashboard_on_screen()) {
-    // A survey that was hopping the receiver stops, and the saved channel comes back if the band is still LoRa.
-    if (orcsdr::lora_channel::survey_active()) {
-      const uint32_t restore_hz = orcsdr::lora_channel::cancel_survey();
-      if (g_stream_band == RtlBand::lora && restore_hz != 0) request_hot_retune(restore_hz);
-    }
-    static uint32_t last_release_try_ms = 0;
-    if (lora_iq_held_bytes() > 0 && now - last_release_try_ms >= 1000) {
-      last_release_try_ms = now;
-      (void)lora_iq_release_buffers();
-    }
-  }
   const auto step = orcsdr::lora_channel::service_survey(
       now, g_stream_band == RtlBand::lora && lora_dashboard_on_screen(),
       rtl_signal_dbfs.load(std::memory_order_relaxed));
@@ -23612,6 +23611,31 @@ static void service_rtl_tcp_header_tag(uint32_t now) {
   orcsdr::rtl_tcp_header_tag::update(tag, tag_screen, now, tag_blocked);
 }
 
+// Runs on every pass of loop(), so it also works while the receiver is stopped or Settings is open. Leaving the LoRa dashboard stops
+// a channel survey (the saved channel comes back if the receiver is still on LoRa), closes a manual capture that was left running,
+// and gives the LoRa IQ buffers back once nothing uses them. A busy release is retried about once a second.
+void service_lora_screen_leave(uint32_t now) {
+  if (lora_dashboard_on_screen()) return;
+  if (orcsdr::lora_channel::survey_active()) {
+    const uint32_t restore_hz = orcsdr::lora_channel::cancel_survey();
+    if (g_stream_band == RtlBand::lora && restore_hz != 0 &&
+        rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running) {
+      request_hot_retune(restore_hz);
+    }
+  }
+  // With the receiver running, the DSP task closes the capture on its next block. Without it, no block ever comes, so close it here.
+  if (rtl_capture_state.load(std::memory_order_acquire) != RtlCaptureState::running &&
+      g_iq_rec_active.load(std::memory_order_acquire) &&
+      g_iq_rec_kind.load(std::memory_order_acquire) == IqCaptureKind::lora) {
+    iq_rec_finish();
+  }
+  static uint32_t last_release_try_ms = 0;
+  if (lora_iq_held_bytes() > 0 && now - last_release_try_ms >= 1000) {
+    last_release_try_ms = now;
+    (void)lora_iq_release_buffers();
+  }
+}
+
 void loop() {
   static uint32_t previous_loop_ms = 0;
   const uint32_t loop_started_ms = millis();
@@ -23635,6 +23659,7 @@ void loop() {
   orcdial_poll();
 #endif
   ft8_native_service();
+  service_lora_screen_leave(loop_started_ms);
   (void)flush_pocsag_autolog_to_sd(false);  // serviced on every screen, not only the POCSAG dashboard
   // Finished WithCaps workers park themselves; delete them here, from another task (a self-delete can abort on low internal RAM).
   orcsdr::ft8_runtime::reap();
