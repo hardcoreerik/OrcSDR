@@ -92,19 +92,21 @@ The live-audio build was flashed to the second Tab5 (COM39) on 2026-12-07 with t
 It boots without a crash, the C6 comes up and the dongle streams. Sound on that unit was switched off;
 it was turned on with `RTL_SOUND ON` for the test.
 
-On air, Digital Voice scanning 770.20625 MHz (control channel decode 100% in the first minute,
-1250 of 1250 blocks). Counters from `RTL_DV P25` part way through a 15 minute listen:
+On air, Digital Voice scanning 770.20625 MHz (typed in over serial; control channel decode 1250 of
+1250 blocks in the first minute). Totals after a 15 minute listen:
 
 ```
-follows=3 slots=190 checked=42 voice_bursts=44 released=142 withheld=5 dropped=0 no_memory=0
+calls=47 ret_encrypted=30 ret_hang=12 ret_no_voice=4
+follows=13 slots=1243 checked=166 voice_bursts=427 released=1246 withheld=83 dropped=0 no_memory=0
+audio: frames=1240 speech=1240 errors=0 underruns=0 overruns=0 clipped=0
 ```
 
-142 released frames are about 2.8 s of speech. The owner reported voice from the Tab5. Calls flagged
-encrypted were left without audio (4 returns as encrypted over the same stretch).
+About 25 s of Phase II speech was played, and the owner reported voice from the Tab5. Calls flagged
+encrypted were left without audio.
 
-The P25 stage (control channel and voice together) averaged 1.44 us per 48 kS/s sample, about 7% of
-one core. This is an average over mostly control-channel time, not a worst case, and it leaves out the
-vocoder. Lowest free internal RAM seen: 38,643 bytes.
+The P25 stage (control channel and voice together) averaged at most 1.77 us per 48 kS/s sample, about
+9% of one core. This is an average over mostly control-channel time, not a worst case, and it leaves
+out the vocoder. Lowest free internal RAM seen: 38,643 bytes.
 
 ## Known limits
 
@@ -116,6 +118,10 @@ vocoder. Lowest free internal RAM seen: 38,643 bytes.
   touch on the screen is the likely one.
 - The Digital Voice labels still read "VOICE UNSUPPORTED" and "PARTIAL / NO VOICE".
 - Only Digital Voice follows TDMA grants. The older P25 dashboard still refuses them.
+
+- Discover cannot find this system: Digital Voice has no 700 MHz band, and its 800 and 900 MHz bands
+  (806-824, 896-901) are the radios' transmit side, not the towers' (851-869, 935-940). Waiting for the
+  owner's decision.
 
 ## Open gates
 
