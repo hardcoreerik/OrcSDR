@@ -2899,6 +2899,13 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
                     static_cast<unsigned long>(st.p25f.returns_hang()), static_cast<unsigned>(st.p25f.held_tg()), st.p25f.hold_pending() ? 1 : 0, static_cast<unsigned long>(st.p25f.returns_encrypted()), static_cast<unsigned long>(p2.identity_events),
                     static_cast<unsigned long>(p2.grant_events), static_cast<unsigned long>(p2.voice_frames), static_cast<unsigned long>(p2.voice_dropped), st.rot_pinned ? 1 : 0);
       write_line(line);
+      const dv_p25p2::Stats tdma = dv_p25p2::stats();
+      const dv_p25p2::Activity heard = dv_p25p2::activity();
+      std::snprintf(line, sizeof(line), "RTL_DV_P25P2 live=%d armed=%d follows=%lu slots=%lu checked=%lu voice_bursts=%lu released=%lu withheld=%lu dropped=%lu no_memory=%lu",
+                    dv_p25p2::kLiveAudio ? 1 : 0, dv_p25p2::armed() ? 1 : 0, static_cast<unsigned long>(tdma.follows), static_cast<unsigned long>(tdma.slots),
+                    static_cast<unsigned long>(heard.checked), static_cast<unsigned long>(heard.voice_bursts), static_cast<unsigned long>(tdma.released),
+                    static_cast<unsigned long>(tdma.withheld), static_cast<unsigned long>(tdma.dropped), static_cast<unsigned long>(tdma.no_memory));
+      write_line(line);
     }
     return true;
   }

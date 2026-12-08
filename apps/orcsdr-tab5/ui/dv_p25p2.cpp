@@ -31,6 +31,7 @@ std::atomic<uint32_t> g_generation{0}, g_epoch{0};
 std::atomic<uint32_t> g_voice_bursts{0}, g_checked{0}, g_privacy{0};
 std::atomic<bool> g_encrypted{false};
 std::atomic<uint32_t> g_slots{0}, g_released{0}, g_withheld{0}, g_dropped{0}, g_no_memory{0};
+std::atomic<uint32_t> g_follows{0};
 uint32_t g_applied_serial = 0;  // decode worker only
 bool g_ready = false;           // decode worker only: the tracker holds a usable system identity
 
@@ -94,6 +95,7 @@ void arm(const Assignment& assignment) {
   g_state->pending = assignment;
   g_arm_serial.fetch_add(1, std::memory_order_acq_rel);
   g_armed.store(true, std::memory_order_release);
+  g_follows.fetch_add(1, std::memory_order_relaxed);
 }
 
 void disarm() {
@@ -123,6 +125,7 @@ Stats stats() {
   s.withheld = g_withheld.load(std::memory_order_relaxed);
   s.dropped = g_dropped.load(std::memory_order_relaxed);
   s.no_memory = g_no_memory.load(std::memory_order_relaxed);
+  s.follows = g_follows.load(std::memory_order_relaxed);
   return s;
 }
 

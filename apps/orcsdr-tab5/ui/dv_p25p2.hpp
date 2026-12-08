@@ -50,6 +50,7 @@ struct Activity {
 struct Stats {
   uint32_t slots = 0, released = 0, withheld = 0, dropped = 0;
   uint32_t no_memory = 0;  // times arming failed for lack of memory
+  uint32_t follows = 0;    // TDMA grants the receiver was armed for
 };
 
 bool init();     // allocate (external RAM on the device). False without memory.

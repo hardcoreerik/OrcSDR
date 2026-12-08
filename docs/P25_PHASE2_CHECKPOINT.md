@@ -1,0 +1,126 @@
+# P25 Phase II receive: engineering checkpoint
+
+Last updated 2026-12-07. Branch `claude/p25-phase2-rx`. Receive only: no transmit, no keys, no decryption.
+
+**Full Phase II support is not claimed.** Live audio is a build option, off by default
+(`-D ORCSDR_P25P2_LIVE_AUDIO=ON`), and the open gates below still apply.
+
+## Commits
+
+| SHA | Content |
+|---|---|
+| `11fcddab` | Starting point on `main` |
+| `6d5029d1` | H-DQPSK demodulator and slot framer |
+| `9f6ff84c` | Message layer (scrambler, ISCH sync, Reed-Solomon, CRC, MAC) and the call gate |
+| `91ef3fbb` | Hardening of demodulator, framer and gate; tests; replay tool |
+| `76313d36` | Digital Voice grant following and voice path |
+
+Code: `apps/orcsdr-tab5/ui/p25p2_*.hpp`, `dv_p25p2.{hpp,cpp}`, `dv_p25_follow.hpp`.
+Reference used: the clean-room implementation note from the REA comparison (revision `90755cb`).
+No GPL source or tables, and nothing from the `codex/p25-phase2-receive` branch is in this code.
+
+## Superframe position and logical slot
+
+The standard way to learn a slot's position is the I-ISCH word. We have no I-ISCH generator whose
+source is documented well enough to ship, so none is implemented.
+
+Used instead: descramble a scrambled ACCH burst at each of the 12 possible positions and accept a
+position only when Reed-Solomon and the CRC pass, twice. The owner approved this method for live
+audio on 2026-12-07. S-ISCH cadence alone is never treated as a position.
+
+Cross-check on the recordings: against the I-ISCH decoder on `codex/p25-phase2-receive` (compiled in
+a scratch folder only), the two methods agreed on 872 of 872 positions.
+
+To remove the substitute: obtain the I-ISCH generator from a copy of the TIA document that the
+project is entitled to use.
+
+## Test evidence
+
+Host tests, all passing (re-run with the serial counter line added):
+
+```
+wsl bash ./tools/test-p25-core.sh                  # core, Phase II message, demodulator, voice
+cmake/ctest in tests/digital_voice_dashboard_preview   # 5 of 5
+cmake/ctest in tests/digital_voice_live                # 24 of 24, with sanitizers
+```
+
+Synthetic demodulator signal (dibit errors / dibits compared; SNR in the 48 kS/s stream): no errors
+for carrier offset within 900 Hz, any start phase, clock error within 60 ppm, inverted spectrum, weak
+level, 8 dB level swing, SNR of 6 dB or more, and an echo up to 0.6 at 0.30 symbol. SNR 2 dB:
+122/5940. 0 dB: 507/5760. -2 dB: 770/3960. -4 dB: no lock. Echo 0.6 at 0.50 symbol: 66/3960.
+60 s of noise: no false sync.
+
+Recorded IQ (8 channel files, 48 kS/s complex float32, kept outside git): 1752 of 1752 slots with a
+readable burst type, 1081 of 1081 control messages passing, 2298 of 2424 voice frames released (the
+rest withheld until the call was confirmed clear), none rejected. All 8 files were also used while
+developing, so **there is no held-out recording**.
+
+```
+bash ./tools/p25p2-replay.sh 9254A 00A 006,00B -o <outside the repo> <channels/*.f32>
+```
+
+| File | SHA-256 |
+|---|---|
+| `p2_769693750_210512_00.0s` | `0ed3c5c3f7373f9959c1ac958139192aeb641ab8f83c4f46cf81177234a24ed0` |
+| `p2_769918750_210512_13.9s` | `9b1cffcf80f67fdaca32047e4a309916e0f69b86f326a82d61a6e8ede4d141ac` |
+| `p2_770431250_205928_06.8s` | `a192642030e503ea8e14b3ccd0ae6eb3b69eb7b9234b716d380e5e04ddcd6c22` |
+| `p2_770431250_210512_13.9s` | `eb24e434eeda68451fd82c10d485221db03b8aa24c33e104f3a0f86da3850a20` |
+| `p2_770706250_205748_17.7s` | `eebc984c75feb8f7f056884884f53a61e1dc96ceeb55c47c65350b21c5ca29ce` |
+| `p2_774293750_210103_01.3s` | `f472c137c0fe0877936d4883b1e2ec2e1e76f1d91c811b27b8ce414e03fc23d0` |
+| `p2_774793750_210103_05.3s` | `b9cdddb901a8702f1691a20c20b68cc9267d10562e213d2398517ea73f4cc89b` |
+| `p2_774793750_210103_16.1s` | `f7f75c06cb5e920024c8dca0a3bbd5e925163033a19205ed5b6b318a91f04ac9` |
+
+The decoded audio is third-party public-safety traffic: never commit, share or transcribe it.
+
+## Firmware
+
+Same options for all three builds (ESP-IDF 5.5.4, embedded C6 firmware and map catalog included).
+
+| Build | Image size | Free in the 6400 KiB app partition |
+|---|---|---|
+| `main` `11fcddab` | `0x609d00` | `0x36300` (217 KiB) |
+| `76313d36`, live audio off | `0x60d4a0` | `0x32b60` (203 KiB) |
+| `76313d36`, live audio on | `0x60d4a0` | `0x32b60` (203 KiB) |
+| with the serial counter line, live audio on | `0x60d5b0` | `0x32a50` (202 KiB) |
+
+Flash growth to `76313d36` is 14,240 bytes (13.9 KiB). Static internal RAM with live audio on is 312 bytes lower than
+on `main` (375,844 against 376,156). Phase II state is allocated in PSRAM.
+
+## Device
+
+The live-audio build was flashed to the second Tab5 (COM39) on 2026-12-07 with the owner's approval.
+It boots without a crash, the C6 comes up and the dongle streams. Sound on that unit was switched off;
+it was turned on with `RTL_SOUND ON` for the test.
+
+On air, Digital Voice scanning 770.20625 MHz (control channel decode 100% in the first minute,
+1250 of 1250 blocks). Counters from `RTL_DV P25` part way through a 15 minute listen:
+
+```
+follows=3 slots=190 checked=42 voice_bursts=44 released=142 withheld=5 dropped=0 no_memory=0
+```
+
+142 released frames are about 2.8 s of speech. The owner reported voice from the Tab5. Calls flagged
+encrypted were left without audio (4 returns as encrypted over the same stretch).
+
+The P25 stage (control channel and voice together) averaged 1.44 us per 48 kS/s sample, about 7% of
+one core. This is an average over mostly control-channel time, not a worst case, and it leaves out the
+vocoder. Lowest free internal RAM seen: 38,643 bytes.
+
+## Known limits
+
+- About 0.25 to 0.3 s is cut from the end of each call.
+- CPU load of the Phase II path on the Tab5 is not measured. While unpositioned, each control slot
+  can cost up to 12 Reed-Solomon decodes.
+- The Phase II counters are on serial only (`RTL_DV P25`), not on any screen.
+- Digital Voice was left for Home once during an earlier ten minute run. The cause is not known; a
+  touch on the screen is the likely one.
+- The Digital Voice labels still read "VOICE UNSUPPORTED" and "PARTIAL / NO VOICE".
+- Only Digital Voice follows TDMA grants. The older P25 dashboard still refuses them.
+
+## Open gates
+
+1. Longer listening: several calls heard start to finish, with speech quality judged by ear.
+2. Worst-case CPU during a voice call, including the vocoder.
+3. A held-out recording that was not used during development.
+4. A documented I-ISCH source (or the owner's decision that the checksum method is permanent).
+5. Owner decision on turning live audio on by default, then updating the screen labels.
