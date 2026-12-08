@@ -6703,8 +6703,12 @@ bool lora_dashboard_on_screen() {
 void lora_iq_offer(const uint8_t* iq, size_t bytes) {
   if (iq == nullptr || bytes == 0) return;
   if (!lora_dashboard_on_screen()) {
-    // Left the LoRa screen mid-capture: close it here, on the DSP task that owns the capture, so it is not left open and pinning memory.
-    if (g_iq_rec_active.load(std::memory_order_acquire)) iq_rec_finish();
+    // Left the LoRa screen mid-capture: close a LoRa capture here, on the DSP task that owns it, so it does not pin memory. Other kinds
+    // (diagnostic, P25, POCSAG) keep running to their own limit.
+    if (g_iq_rec_active.load(std::memory_order_acquire) &&
+        g_iq_rec_kind.load(std::memory_order_acquire) == IqCaptureKind::lora) {
+      iq_rec_finish();
+    }
     return;
   }
   if (g_lora_iq_releasing.load(std::memory_order_seq_cst)) {
