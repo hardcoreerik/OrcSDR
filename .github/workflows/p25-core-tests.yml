@@ -11,6 +11,7 @@ on:
       - components/mbelib/**
       - tests/fixtures/p25_control_lane_453925.orciq
       - tests/p25_core_tests.cpp
+      - tests/p25p2_tests.cpp
       - tests/p25_config_tests.cpp
       - tests/test_data_catalog.py
       - tools/data_catalog/build_catalog.py
@@ -28,6 +29,7 @@ on:
       - components/mbelib/**
       - tests/fixtures/p25_control_lane_453925.orciq
       - tests/p25_core_tests.cpp
+      - tests/p25p2_tests.cpp
       - tests/p25_config_tests.cpp
       - tests/test_data_catalog.py
       - tools/data_catalog/build_catalog.py

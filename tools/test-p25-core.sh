@@ -26,3 +26,7 @@ g++ "${common[@]}" -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
   "${sources[@]}" "${san_objects[@]}" -Wl,--gc-sections -lm -o "$build_dir/p25_core_tests_sanitized"
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
   "$build_dir/p25_core_tests_sanitized" tests/fixtures/p25_control_lane_453925.orciq
+
+# Phase II message layer and call gate (header only).
+g++ "${common[@]}" -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer tests/p25p2_tests.cpp -o "$build_dir/p25p2_tests"
+"$build_dir/p25p2_tests"

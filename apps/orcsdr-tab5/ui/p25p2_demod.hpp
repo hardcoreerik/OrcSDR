@@ -198,6 +198,7 @@ struct Slot {
   uint8_t duid_codeword = 0, duid = 0, duid_errors = 0;
   bool duid_valid = false;
   bool has_sync = false;             // this slot's signalling field is the sync word
+  uint32_t start_symbol = 0;         // symbols since reset at the slot's first dibit; slots are 180 apart
 };
 
 struct FramerStats {
@@ -223,10 +224,12 @@ class Framer {
     locked_ = false;
     size_ = 0;
     since_sync_ = 0;
+    count_ = 0;
   }
 
   // One symbol in; true when slot() holds a complete new slot.
   bool push(const Symbol& symbol) {
+    ++count_;
     history_ = ((history_ << 2) | symbol.dibit) & 0xFFFFFFFFFFULL;
     if (primed_ < 20) ++primed_;
     uint8_t errors = 40;
@@ -252,6 +255,7 @@ class Framer {
         slot_.soft_high[19 - index] = slot_.soft_low[19 - index] = 255;
       }
       size_ = 20;
+      slot_.start_symbol = count_ - 20;
     }
     if (anchor || on_grid) {
       ++stats_.sync_words;
@@ -284,7 +288,7 @@ class Framer {
   }
 
   void store(size_t at, const Symbol& symbol) {
-    if (at == 0) slot_.has_sync = false;
+    if (at == 0) { slot_.has_sync = false; slot_.start_symbol = count_ - 1; }
     slot_.dibits[at] = static_cast<uint8_t>(stats_.reverse_polarity ? symbol.dibit ^ 2u : symbol.dibit);
     slot_.soft_high[at] = symbol.soft_high;
     slot_.soft_low[at] = symbol.soft_low;
@@ -310,6 +314,7 @@ class Framer {
   bool locked_ = false;
   size_t size_ = 0;
   uint32_t since_sync_ = 0;
+  uint32_t count_ = 0;
 };
 
 struct Receiver {
