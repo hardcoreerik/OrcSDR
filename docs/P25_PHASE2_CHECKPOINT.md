@@ -31,13 +31,21 @@ audio on 2026-12-07. S-ISCH cadence alone is never treated as a position.
 Cross-check on the recordings: against the I-ISCH decoder on `codex/p25-phase2-receive` (compiled in
 a scratch folder only), the two methods agreed on 872 of 872 positions.
 
-To remove the substitute: obtain the I-ISCH generator from a copy of the TIA document that the
-project is entitled to use, or learn the codewords from our own recordings. Feasibility measured on the
-8 files (scratch tool, not in the repo): 872 I-ISCH words, 24 distinct, each received identically and
-always at one position, closest pair 16 bits apart. That spans 6 of the code's 9 dimensions and covers
-all six I-ISCH positions; the other fields never varied on this system. The positions were labelled by
-the checksum method, so this is not a verification: that needs a new recording that took no part in
-building the table.
+### I-ISCH words learned from our own recordings (2026-12-07)
+
+`tools/p25p2_iisch_table.txt` holds 24 words, each with the one position it was heard at, learned from
+the 8 development files and committed (`7eb186d2`) before the held-out recording was made. No outside
+table or generator was used. The closest pair is 16 bits apart.
+
+| Data | I-ISCH slots | Agree with the checksum position | Disagree | Not recognised | Sync slots wrongly decoded |
+|---|---|---|---|---|---|
+| Development (8 files) | 872 | 872 | 0 | 0 | 0 of 880 |
+| Held out (12 files, new traffic) | 531 | 499 | 0 | 32 | 0 of 529 |
+
+The 32 unrecognised words are 12 to 18 bits from every table word, as noise would be; labelled slots
+include some just before or after a transmission. A table learned from the held-out files alone holds
+the same 24 words. Limit: one radio system, and the channel type and access fields never changed, so
+another system may send words this table does not know. The firmware does not use the table.
 
 ## Test evidence
 
@@ -58,7 +66,7 @@ level, 8 dB level swing, SNR of 6 dB or more, and an echo up to 0.6 at 0.30 symb
 Recorded IQ (8 channel files, 48 kS/s complex float32, kept outside git): 1752 of 1752 slots with a
 readable burst type, 1081 of 1081 control messages passing, 2298 of 2424 voice frames released (the
 rest withheld until the call was confirmed clear), none rejected. All 8 files were also used while
-developing, so **there is no held-out recording**.
+developing. A held-out set was recorded afterwards (below).
 
 ```
 bash ./tools/p25p2-replay.sh 9254A 00A 006,00B -o <outside the repo> <channels/*.f32>
@@ -76,6 +84,29 @@ bash ./tools/p25p2-replay.sh 9254A 00A 006,00B -o <outside the repo> <channels/*
 | `p2_774793750_210103_16.1s` | `f7f75c06cb5e920024c8dca0a3bbd5e925163033a19205ed5b6b318a91f04ac9` |
 
 The decoded audio is third-party public-safety traffic: never commit, share or transcribe it.
+
+## Weak signals (2026-12-07/08)
+
+`tools/p25p2_degrade.py` adds seeded noise to a channel file (SNR is signal over noise in 12.5 kHz) and
+`tools/p25p2-bench.sh` replays each level. Five changes were chosen on the development files: more
+weight on the newest symbol in the phase reference, a soft second try for the burst type, up to 8 bit
+errors for a sync word that falls where the grid expects one, erasures for the encryption sync, and
+finer erasure steps for control messages.
+
+Voice frames released, before and after:
+
+| SNR | Development, before | after | Held out, before | after |
+|---|---|---|---|---|
+| 3 dB | 0 | 106 | 48 | 100 |
+| 4 dB | 832 | 1766 | 440 | 866 |
+| 5 dB | 1930 | 2246 | 980 | 1078 |
+| 6 dB | 2238 | | 1016 | 1078 |
+| clean / 20 dB | 2298 | | 1078 | 1078 |
+
+On the development files at 3 to 5 dB, no released voice burst differed in position or type from the
+clean decode. 200,000 random encryption-sync words produced none that read as clear. This is added
+white noise on strong recordings; it is not fading, multipath or a weak signal off the air, and no
+other decoder has been run on the same files yet.
 
 ## Firmware
 
@@ -133,6 +164,6 @@ bands has not been done.
 
 1. Longer listening: several calls heard start to finish, with speech quality judged by ear.
 2. Worst-case CPU during a voice call, including the vocoder.
-3. A held-out recording that was not used during development.
-4. A documented I-ISCH source (or the owner's decision that the checksum method is permanent).
+3. A comparison with another decoder on the same files.
+4. Whether to use the learned I-ISCH words in the firmware to find the position sooner.
 5. Owner decision on turning live audio on by default, then updating the screen labels.

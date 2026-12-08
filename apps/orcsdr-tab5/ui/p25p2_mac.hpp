@@ -245,7 +245,7 @@ inline MacPdu decode_acch(const Slot& slot, AcchKind kind, bool scrambled, const
   const size_t data_bits = facch ? 144 : kind == AcchKind::lcch ? 164 : 168;
   const unsigned crc_bits = kind == AcchKind::lcch ? 16 : 12;
   const int erasure_limit = soft_retries ? ReedSolomon::kParity - 8 : punctured;
-  for (int extra = 0; punctured + extra <= erasure_limit; extra += 4) {
+  for (int extra = 0; punctured + extra <= erasure_limit; extra += 2) {
     uint8_t trial[ReedSolomon::kN], erasures[ReedSolomon::kParity];
     std::memcpy(trial, word, sizeof(trial));
     int count = 0;
@@ -355,17 +355,41 @@ class EssCollector {
     if (!complete) return result;
     uint8_t word[ReedSolomon::kN] = {};
     for (int s = 0; s < 16; ++s) word[19 + s] = static_cast<uint8_t>(detail::field(data_, s * 6, 6));
+    uint8_t confidence[ReedSolomon::kParity], order[ReedSolomon::kParity];
     size_t bit = 0;
-    uint8_t symbol = 0;
+    uint8_t symbol = 0, weakest = 255;
     for (size_t j = 148; j < 318; ++j) {
       if (j == 244 || j == 245) continue;
       symbol = static_cast<uint8_t>((symbol << 1) | (burst_bit(slot, j) ^ scrambler.mask(position, j)));
-      if (++bit % 6 == 0) { word[35 + bit / 6 - 1] = symbol; symbol = 0; }
+      if (burst_soft(slot, j) < weakest) weakest = burst_soft(slot, j);
+      if (++bit % 6 == 0) {
+        word[35 + bit / 6 - 1] = symbol;
+        confidence[bit / 6 - 1] = weakest;
+        symbol = 0;
+        weakest = 255;
+      }
     }
-    const int changed = rs.decode(word, nullptr, 0);
+    for (int i = 0; i < ReedSolomon::kParity; ++i) {
+      int at = i;
+      while (at > 0 && confidence[order[at - 1]] > confidence[i]) { order[at] = order[at - 1]; --at; }
+      order[at] = static_cast<uint8_t>(i);
+    }
+    // There is no checksum here, so few of the parity symbols are given up as erasures; the 19 leading symbols that were
+    // never sent must also come out zero.
+    constexpr int kEraseLimit = 12;
+    int changed = -1;
+    for (int extra = 0; extra <= kEraseLimit && changed < 0; extra += 4) {
+      uint8_t trial[ReedSolomon::kN], erasures[kEraseLimit];
+      std::memcpy(trial, word, sizeof(trial));
+      for (int i = 0; i < extra; ++i) erasures[i] = static_cast<uint8_t>(35 + order[i]);
+      const int repaired = rs.decode(trial, erasures, extra);
+      bool clean = repaired >= 0;
+      for (int i = 0; i < 19; ++i) clean = clean && trial[i] == 0;
+      if (!clean) continue;
+      std::memcpy(word, trial, sizeof(word));
+      changed = repaired;
+    }
     if (changed < 0) return result;
-    for (int i = 0; i < 19; ++i)
-      if (word[i] != 0) return result;
     uint8_t bits[96];
     for (size_t i = 0; i < 96; ++i) bits[i] = static_cast<uint8_t>((word[19 + i / 6] >> (5 - i % 6)) & 1u);
     result.valid = true;

@@ -130,6 +130,7 @@ int main(int argc, char** argv) {
 
   long slots = 0, iisch = 0, agree = 0, disagree = 0, unknown = 0, with_errors = 0, other = 0, false_accept = 0;
   int worst = 0;
+  std::map<int, long> unknown_by_distance;  // bits away from the nearest table word
   for (int a = 6; a < argc; ++a) {
     const std::vector<Labelled> list = label(argv[a], wacn, system, nacs);
     long file_iisch = 0, file_agree = 0;
@@ -144,7 +145,7 @@ int main(int argc, char** argv) {
       const bool decoded = nearest <= kMaxDistance && nearest < second;
       if (l.position % 4 < 2) {
         ++iisch; ++file_iisch;
-        if (!decoded) ++unknown;
+        if (!decoded) { ++unknown; ++unknown_by_distance[nearest]; }
         else if (position == l.position) {
           ++agree; ++file_agree;
           if (nearest) ++with_errors;
@@ -161,5 +162,8 @@ int main(int argc, char** argv) {
   std::printf("TOTAL table %zu words | positioned slots %ld | I-ISCH slots %ld: agree %ld, disagree %ld, not in table %ld "
               "(agreeing with bit errors %ld, most %d) | sync-position slots %ld, wrongly decoded %ld\n",
               table.size(), slots, iisch, agree, disagree, unknown, with_errors, worst, other, false_accept);
+  std::printf("not in table, by bits from the nearest word:");
+  for (const auto& u : unknown_by_distance) std::printf(" %d:%ld", u.first, u.second);
+  std::printf("\n");
   return disagree || false_accept ? 1 : 0;
 }

@@ -20,7 +20,8 @@ constexpr size_t kSamplesPerSymbol = 8;  // 48000 / 6000
 constexpr size_t kSlotDibits = 180;
 constexpr uint64_t kSync = 0x575D57F7FFULL;
 constexpr uint64_t kSyncInverted = kSync ^ 0xAAAAAAAAAAULL;  // spectrum inversion flips the first bit of every dibit
-constexpr uint8_t kSyncMaxErrors = 4;
+constexpr uint8_t kSyncMaxErrors = 4;        // to place a grid
+constexpr uint8_t kSyncMaxErrorsOnGrid = 8;  // to confirm one where a sync word belongs
 
 struct Symbol {
   uint8_t dibit = 0;
@@ -159,7 +160,7 @@ class Demod {
     const float move_i = (negative_i ? -0.70710678f : 0.70710678f), move_q = (negative_q ? -0.70710678f : 0.70710678f);
     const float turn_i = move_i * rot_i - move_q * rot_q, turn_q = move_i * rot_q + move_q * rot_i;
     const float advanced_i = ref_i_ * turn_i - ref_q_ * turn_q, advanced_q = ref_i_ * turn_q + ref_q_ * turn_i;
-    constexpr float kNew = 1.0f / 3.0f;
+    constexpr float kNew = 0.5f;  // weight of the newest symbol; measured with tools/p25p2-bench.sh
     ref_i_ = (1.0f - kNew) * advanced_i + kNew * i;
     ref_q_ = (1.0f - kNew) * advanced_q + kNew * q;
     return true;
@@ -177,16 +178,39 @@ class Demod {
   bool have_symbol_ = false;
 };
 
+inline uint8_t duid_codeword_of(uint8_t duid) {
+  uint8_t parity = 0;
+  if ((duid & 1u) != 0) parity ^= 0x7u;
+  if ((duid & 2u) != 0) parity ^= 0xEu;
+  if ((duid & 4u) != 0) parity ^= 0xBu;
+  if ((duid & 8u) != 0) parity ^= 0xDu;
+  return static_cast<uint8_t>((duid << 4) | parity);
+}
+
+// Second try when more than one bit is wrong: the codeword that disagrees only with the least trusted bits, accepted
+// when it beats every other codeword by a clear margin. `soft[0]` belongs to the codeword's high bit.
+inline bool decode_duid_soft(uint8_t codeword, const uint8_t soft[8], uint8_t* duid) {
+  constexpr int kMargin = 64;
+  int best = 1 << 20, next = 1 << 20;
+  uint8_t pick = 0;
+  for (uint8_t candidate = 0; candidate < 16; ++candidate) {
+    const uint8_t difference = static_cast<uint8_t>(codeword ^ duid_codeword_of(candidate));
+    int cost = 0;
+    for (int bit = 0; bit < 8; ++bit)
+      if ((difference & (0x80u >> bit)) != 0) cost += soft[bit] + 1;
+    if (cost < best) { next = best; best = cost; pick = candidate; }
+    else if (cost < next) next = cost;
+  }
+  if (next - best < kMargin) return false;
+  if (duid != nullptr) *duid = pick;
+  return true;
+}
+
 // Extended Hamming (8,4) codeword of the data unit identifier; corrects one bit.
 inline bool decode_duid(uint8_t codeword, uint8_t* duid, uint8_t* errors) {
   uint8_t best_duid = 0, best_errors = 9;
   for (uint8_t candidate = 0; candidate < 16; ++candidate) {
-    uint8_t parity = 0;
-    if ((candidate & 1u) != 0) parity ^= 0x7u;
-    if ((candidate & 2u) != 0) parity ^= 0xEu;
-    if ((candidate & 4u) != 0) parity ^= 0xBu;
-    if ((candidate & 8u) != 0) parity ^= 0xDu;
-    uint8_t difference = static_cast<uint8_t>(codeword ^ ((candidate << 4) | parity));
+    uint8_t difference = static_cast<uint8_t>(codeword ^ duid_codeword_of(candidate));
     uint8_t distance = 0;
     while (difference != 0) { difference &= static_cast<uint8_t>(difference - 1u); ++distance; }
     if (distance < best_errors) { best_errors = distance; best_duid = candidate; }
@@ -257,7 +281,7 @@ class Framer {
     if (locked_ && size_ < kSlotDibits) store(size_++, symbol);
 
     // Where a sync word belongs on the grid, 20 dibits into the slot; or a perfect one elsewhere once the grid looks stale.
-    const bool on_grid = locked_ && size_ == 20 && errors <= kSyncMaxErrors && inverted == stats_.reverse_polarity;
+    const bool on_grid = locked_ && size_ == 20 && errors <= kSyncMaxErrorsOnGrid && inverted == stats_.reverse_polarity;
     const bool anchor = (!locked_ && errors <= kSyncMaxErrors) || (locked_ && size_ != 20 && errors == 0 && since_sync_ >= 4);
     if (anchor) {
       locked_ = true;
@@ -316,6 +340,15 @@ class Framer {
     slot_.duid_codeword = static_cast<uint8_t>((slot_.dibits[20] << 6) | (slot_.dibits[57] << 4) |
                                                (slot_.dibits[142] << 2) | slot_.dibits[179]);
     slot_.duid_valid = decode_duid(slot_.duid_codeword, &slot_.duid, &slot_.duid_errors);
+    if (!slot_.duid_valid) {
+      uint8_t soft[8];
+      static constexpr uint8_t kAt[4] = {20, 57, 142, 179};
+      for (int d = 0; d < 4; ++d) {
+        soft[2 * d] = slot_.soft_high[kAt[d]];
+        soft[2 * d + 1] = slot_.soft_low[kAt[d]];
+      }
+      slot_.duid_valid = decode_duid_soft(slot_.duid_codeword, soft, &slot_.duid);
+    }
     const uint8_t type = slot_.duid;
     if (!slot_.duid_valid) ++stats_.unknown;
     else if (type == 0 || type == 6) ++stats_.voice;

@@ -284,11 +284,63 @@ void test_withdrawal() {
   CHECK(!c.call.audible());
 }
 
+void test_soft_decisions() {
+  // Burst type: two doubted bits are recovered, two confident wrong bits are not guessed at.
+  for (uint8_t duid = 0; duid < 16; ++duid) {
+    const uint8_t damaged = static_cast<uint8_t>(duid_codeword_of(duid) ^ 0x81u);
+    uint8_t soft[8] = {5, 200, 200, 200, 200, 200, 200, 5};
+    uint8_t got = 99, errors = 0;
+    CHECK(!decode_duid(damaged, &got, &errors));
+    CHECK(decode_duid_soft(damaged, soft, &got) && got == duid);
+    std::memset(soft, 200, sizeof(soft));
+    CHECK(!decode_duid_soft(damaged, soft, &got));
+  }
+
+  // Encryption sync: more wrong symbols than plain correction can take, all of them doubted.
+  static Scrambler scrambler;
+  static ReedSolomon rs;
+  CHECK(scrambler.set(kWacn, kSystem, kNac));
+  uint8_t clear_sync[63];
+  encode_sync(kAlgClear, 0, clear_sync);
+  EssCollector ess;
+  EncryptionSync result;
+  for (int part = 0; part < 5; ++part) {
+    Slot s = voice_slot(part < 4, part, clear_sync, 0, static_cast<uint32_t>(part), scrambler);
+    std::memset(s.soft_high, 200, sizeof(s.soft_high));
+    std::memset(s.soft_low, 200, sizeof(s.soft_low));
+    if (part < 4) { ess.add_4v(s, scrambler, 0); continue; }
+    for (size_t symbol = 0; symbol < 18; ++symbol) {  // 18 > 14, the limit without erasures
+      const size_t j = 148 + 6 * symbol;
+      if (j >= 238) break;
+      s.dibits[20 + j / 2] ^= 2u;
+      s.soft_high[20 + j / 2] = 3;
+    }
+    result = ess.add_2v(s, scrambler, 0, rs);
+  }
+  CHECK(result.valid && result.algorithm == kAlgClear);
+
+  // Noise must never read as a clear call.
+  for (int trial = 0; trial < 3000; ++trial) {
+    Slot s{};
+    for (int part = 0; part < 5; ++part) {
+      for (size_t d = 0; d < kSlotDibits; ++d) {
+        s.dibits[d] = static_cast<uint8_t>(random_value() & 3u);
+        s.soft_high[d] = static_cast<uint8_t>(random_value());
+        s.soft_low[d] = static_cast<uint8_t>(random_value());
+      }
+      if (part < 4) ess.add_4v(s, scrambler, 0);
+      else result = ess.add_2v(s, scrambler, 0, rs);
+    }
+    CHECK(!result.valid || result.algorithm != kAlgClear);
+  }
+}
+
 }  // namespace
 
 int main() {
   test_scrambler_and_crc();
   test_reed_solomon_limits();
+  test_soft_decisions();
   test_messages_and_gate();
   test_withdrawal();
   std::printf("p25p2_tests: PASS\n");
