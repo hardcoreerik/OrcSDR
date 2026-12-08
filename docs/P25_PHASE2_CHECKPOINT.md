@@ -214,6 +214,24 @@ a gap, because nothing told it the call was over. It is now told when the talksp
 change (`b9fadbad`, 30 minutes, a quieter hour): 4 TDMA grants followed, 266 voice frames played, 0
 underruns, 0 errors, lowest free internal RAM 38,055 bytes. Four calls is a small sample.
 
+## Automated listening run (2026-12-08)
+
+COM39, `b9fadbad`, about 4.5 hours. Speaker-path audio was recorded in fixed 12 s windows (60 full,
+1 partial) and measured. **Nobody has listened to it**, and windows do not show that a call was heard
+start to finish. Recordings stay local and are not in the repository.
+
+- 306 TDMA grants followed, 44,194 voice frames released (about 884 s). 0 decode errors, drops, IQ
+  gaps or overruns; 1 audio underrun in each of the two sessions.
+- Load about 11% of a core for decode and 34% for synthesis. The longest decode chunk took 39.7 ms for
+  10.7 ms of signal; no error was counted from it.
+- No clipped samples, holes or repeated frames.
+- Level is high: median -14 dBFS against -30 dBFS in eight PC reference decodes (different calls and
+  gain). 73 of 78 flagged clicks are loud peaks flattened at the output limiter, which may sound harsh.
+- 23 places go from loud (above 0.2 of full scale) straight to silence, which may sound like a tick.
+- About 11:34 to 11:52 no call produced voice while following continued, mostly encrypted calls. Voice
+  returned after a restart. Probably quiet traffic; a receive stall is not ruled out.
+- One reset before the main run is unexplained; no panic text was captured.
+
 ## Known limits
 
 - While unpositioned, each control slot can cost up to 12 Reed-Solomon decodes. This is inside the
