@@ -249,8 +249,9 @@ void Matcher::report(Report* out, const char* (*county_name)(uint32_t), const ch
     } else if (out->adjacent_count < kAdjacentRows) {
       Row row{};
       describe(query_, e, county_name, &row);
-      std::snprintf(out->adjacent[out->adjacent_count++], sizeof(out->adjacent[0]), "Nearby channel: %.37s  %.37s",
-                    row.name, row.detail);
+      const double khz = (static_cast<double>(e.freq_hz) - static_cast<double>(query_.freq_hz)) / 1000.0;
+      std::snprintf(out->adjacent[out->adjacent_count++], sizeof(out->adjacent[0]), "Nearby %+.2f kHz: %.40s  %.11s",
+                    khz, row.name, e.name[0] ? e.callsign : "");
     }
   }
 }

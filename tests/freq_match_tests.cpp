@@ -115,6 +115,7 @@ static void ranking() {
   m.add(entry("NEXT CHANNEL", 154212500, 41039, 5));
   m.report(&r, county_name, "x");
   CHECK(r.confidence == fm::Confidence::not_listed && r.row_count == 0 && r.adjacent_count == 1);
+  CHECK(std::strcmp(r.adjacent[0], "Nearby +7.50 kHz: NEXT CHANNEL  ") == 0);
 
   // Another state counts only when close.
   m.reset(q);

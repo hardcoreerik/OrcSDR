@@ -121,6 +121,8 @@ const char* last_ordb_error();
 size_t builtin_record_count();
 size_t sd_user_record_count();
 size_t sd_pack_record_count();
+// True when a named SD database pack is loaded (area files hold no names and are not counted).
+bool sd_pack_has_names();
 
 // A named record with what is needed to rank it by place: used by "match frequencies".
 struct Listing {

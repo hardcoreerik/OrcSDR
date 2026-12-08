@@ -182,7 +182,7 @@ const freq_match::Report* run(uint32_t freq_hz, freq_match::Context context, uin
   rf_db::for_each_listing(lo_hz, hi_hz, add_listing, nullptr);
   if (what.located) search_state_data(location.state_fips, lo_hz, hi_hz, &what);
   const bool lists = search_lists();
-  what.card = lists || rf_db::sd_user_record_count() != 0;
+  what.card = lists || rf_db::sd_user_record_count() != 0 || rf_db::sd_pack_has_names();
 
   char searched[sizeof(freq_match::Report::searched)];
   freq_match::describe_search(what, searched, sizeof(searched));

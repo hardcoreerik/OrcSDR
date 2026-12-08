@@ -22,6 +22,11 @@ from this section, this section is what the code does.
   of memory, is named there. The name filter is a rule of thumb, not a name
   classifier: review new builds. The website data itself still holds the contact
   lines and individual names that this build drops.
+- **On a Tab5 (2026-12-08):** reports on Home and Digital Voice, with the public safety
+  data read from flash. The main loop was held 0.68 to 0.76 s per search (46 ms idle);
+  internal RAM was unchanged by repeated searches. The C6 reinstall from the compressed
+  image completed and Wi-Fi reconnected. Not covered: flicker by eye, POCSAG, a damaged
+  or missing data area on the device, and a card with the website builder's lists.
 - **SD:** website builder systems and `/orcsdr/lists/channels.csv` and
   `pocsag.csv` are searched; the `by_area` fallback is fixed (it stopped after
   4096 entries), not removed. Area files have no names, so MATCH ignores them.

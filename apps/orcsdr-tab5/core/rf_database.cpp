@@ -1069,6 +1069,11 @@ size_t sd_pack_record_count() {
   return g_sd_pack_ordb.loaded ? g_sd_pack_ordb.records.count : g_sd_area.count;
 }
 
+bool sd_pack_has_names() {
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  return g_sd_pack_ordb.loaded;
+}
+
 void for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, const Listing&), void* context) {
   if (!on_listing || lo_hz > hi_hz) return;
   std::lock_guard<std::mutex> lock(g_db_mutex);

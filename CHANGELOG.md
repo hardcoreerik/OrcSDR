@@ -13,11 +13,11 @@ This is the **project-level release and current-source index**. It links the aut
 - MATCH says what it could really read: it names a built-in list that failed to load, and public safety data that is missing, damaged or skipped for lack of memory.
 - A failed load of the built-in list is tried up to three times instead of being given up on after one, which also covers a moment without free PSRAM.
 - The new public safety data drops contact lines ("c/o ...", "Attn ...") and names that look like one person, and has its own privacy and integrity test.
-- See [the design and what was built](docs/match-frequencies/AUDIT_AND_DESIGN.md). Not yet checked on a Tab5.
+- See [the design and what was built](docs/match-frequencies/AUDIT_AND_DESIGN.md). Checked on a Tab5: Home and Digital Voice reports, an FM station, a VHF fire channel and a 700 MHz P25 channel; a search held the UI about 0.75 s.
 
 ### Smaller application image
 
-- The C6 update image is stored compressed and unpacked only during a C6 update (about 536 KB saved). Not yet tested on a device.
+- The C6 update image is stored compressed and unpacked only during a C6 update (about 536 KB saved). Reinstalled once from the compressed image on a Tab5; Wi-Fi came back.
 - The SSTV self-test draws its picture (colour bars, ramp, checkerboard, diagonal) instead of storing one (230 KB saved).
 - `RTL_DISPLAY_BENCH` is left out unless built with `-D ORCSDR_DISPLAY_BENCH=1`.
 
