@@ -170,6 +170,7 @@ struct State {
   bool show_replay_db = false;       // the newest event came from a replay (and is not being learned)
   bool learn_replay = false;         // RTL_DV DB LEARN_REPLAY ON: the owner chose to let recorded captures feed the persistent database
   uint32_t db_saved_revision = 0, db_saved_structure = 0, db_last_save_ms = 0, db_saves = 0, db_save_failures = 0;
+  bool persist_blocked = false;      // a save from the last visit never finished: leave its buffers and files alone
   bool db_saving = false;
   bool rec_saving = false;           // a speech recording or IQ capture is being written by the shared SD writer
   // Data log (SETUP > LOG DATA): verified events as JSON lines, in numbered segments through the shared writer. Two 32 KiB PSRAM buffers.
@@ -2201,7 +2202,10 @@ void open() {
   apply_p25_settings(*g_state);
   (void)names_reload();                         // talkgroup names from the SD card (empty when there are none: nothing is invented)
   g_state->db.clear();
-  if (g_hooks.db_load) {
+  // A save abandoned by the last visit may still be reading the buffers below and writing the files they load.
+  for (uint32_t t0 = now(); g_hooks.save_orphaned && g_hooks.save_orphaned() && now() - t0 < 5000u;) {}
+  g_state->persist_blocked = g_hooks.save_orphaned && g_hooks.save_orphaned();
+  if (!g_state->persist_blocked && g_hooks.db_load) {
     if (!g_persist) g_persist = static_cast<char*>(heap_caps_malloc(dv::kMaxSerializedBytes + 64, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (g_persist) {
       const size_t n = g_hooks.db_load(g_persist, dv::kMaxSerializedBytes);
@@ -2210,7 +2214,7 @@ void open() {
   }
   g_state->db_saved_revision = g_state->db.revision();
   g_state->db_saved_structure = g_state->db.structure_revision();
-  if (g_hooks.file_load) {
+  if (!g_state->persist_blocked && g_hooks.file_load) {
     if (!g_heard_buf) g_heard_buf = static_cast<char*>(heap_caps_malloc(dv_last_heard::kMaxSerializedBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (g_heard_buf) {
       const size_t n = g_hooks.file_load(dv_last_heard::kStoragePath, g_heard_buf, dv_last_heard::kMaxSerializedBytes);
@@ -2292,7 +2296,7 @@ void close() {
 
 namespace {
 void service_persistence(State& st, bool final_flush) {
-  if (!g_hooks.db_save || !g_hooks.db_save_result) return;
+  if (st.persist_blocked || !g_hooks.db_save || !g_hooks.db_save_result) return;
   if (st.db_saving) {
     const int r = g_hooks.db_save_result();
     if (r == 0) return;
@@ -2396,6 +2400,7 @@ void service_candidates(State& st, bool final_flush) {
   if (!st.cand_dirty || st.led_n == 0) return;
   if (!final_flush && now() - st.cand_last_ms < 30000u) return;
   if (st.db_saving || st.rec_saving || st.cap_saving || st.cap_phase || st.heard_saving) return;   // the writer is shared: never two jobs at once
+  if (st.persist_blocked) return;
   if (!g_cand_buf) g_cand_buf = static_cast<char*>(heap_caps_malloc(kCandBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (!g_cand_buf) return;
   if (st.cand_session_utc == 0) st.cand_session_utc = g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0;
@@ -2413,7 +2418,7 @@ void service_last_heard(State& st, bool final_flush) {
     if (r == 1) ++st.heard_saves; else { ++st.heard_save_failures; st.heard_dirty = true; }
     return;
   }
-  if (!st.heard_dirty || st.snapshot.history_count == 0) return;
+  if (st.persist_blocked || !st.heard_dirty || st.snapshot.history_count == 0) return;
   if (!final_flush && now() - st.heard_last_save_ms < 10000u) return;
   if (st.db_saving || st.rec_saving || st.cap_saving || st.cap_phase || st.log_saving || st.cand_saving) return;
   if (!g_heard_buf) g_heard_buf = static_cast<char*>(heap_caps_malloc(dv_last_heard::kMaxSerializedBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));

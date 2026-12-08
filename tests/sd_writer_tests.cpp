@@ -95,6 +95,15 @@ void test_abandon() {
       CHECK(w.result().state == State::idle);
     }
   }
+  // A delayed write: until it has run, the data stays claimed, and what reaches the card is the data as abandoned.
+  reset_card();
+  CHECK(w.submit("/orcsdr/slow.bin", nullptr, 0, data.data(), data.size()));
+  CHECK(!w.orphaned());
+  w.abandon();
+  CHECK(w.orphaned() && w.busy());
+  CHECK(!w.submit("/orcsdr/other.bin", nullptr, 0, data.data(), data.size()));
+  CHECK(w.run_once() && !w.orphaned());
+  CHECK(card.bytes == data);
   // The flag belongs to one job: the next one waits for its owner as usual.
   reset_card();
   w.abandon();

@@ -29,6 +29,7 @@ struct Hooks {
   bool (*file_save)(const char* path, const void* header, size_t header_len, const void* data, size_t length) = nullptr;
   int (*file_save_result)() = nullptr;
   void (*save_abandon)() = nullptr;   // the screen is closing: the writer collects the job in hand itself
+  bool (*save_orphaned)() = nullptr;  // an abandoned job is still writing
   bool (*flag_load)(const char* key) = nullptr;
   void (*flag_store)(const char* key, bool value) = nullptr;
   uint32_t (*u32_load)(const char* key, uint32_t fallback) = nullptr;   // band picker selection (persistent)

@@ -54,6 +54,8 @@ class Writer {
   // The caller will not collect the result: the job still runs (its data must stay alive) and the writer frees
   // itself when it ends.
   void abandon();
+  // True while an abandoned job is still queued or writing: its data and file are not free to reuse yet.
+  bool orphaned() const;
 
   // Worker side. Performs a queued job, if any. Returns true when it ran one.
   bool run_once();

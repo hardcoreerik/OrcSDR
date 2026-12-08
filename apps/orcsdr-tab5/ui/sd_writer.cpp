@@ -48,6 +48,8 @@ void Writer::acknowledge() {
   }
 }
 
+bool Writer::orphaned() const { return abandoned_.load() && state_.load() != State::idle; }
+
 // Sequentially consistent on both sides: either this sees the finished job or the worker sees the flag.
 void Writer::abandon() {
   abandoned_.store(true);
