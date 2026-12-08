@@ -144,10 +144,13 @@ int main() {
   air.call_start(kAlgClear);
   air.voice(true, 0, air.clear_sync);
   g_loud = 0;
+  const auto gaps = svc::snapshot().engine.stats.underruns;
+  const uint32_t ends = p2::talkspurts_ended();
   air.mac[0] = 2u << 5;
   p2::push_slot(acch_slot(AcchKind::facch, air.mac, air.position, air.index, air.scrambler));
-  run(600);
-  CHECK(g_loud > 0);
+  run(1000);
+  CHECK(g_loud > 0 && p2::talkspurts_ended() == ends + 1);
+  CHECK(svc::snapshot().engine.stats.underruns == gaps);  // silence after the call is not a gap
 
   // Disarm (the follower leaving the channel) does the same.
   air.call_start(kAlgClear);

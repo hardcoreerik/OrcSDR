@@ -77,6 +77,8 @@ void note_decode(uint32_t us, uint32_t samples);
 // Voice service.
 bool pop_voice(VoiceMsg* out);
 void note_synth(uint32_t us);
+// Goes up when the followed channel says its talkspurt is over; every frame released before that is already queued.
+uint32_t talkspurts_ended();
 Load load();  // from the thread that calls release(), or with it excluded
 
 }  // namespace orcsdr::dv_p25p2

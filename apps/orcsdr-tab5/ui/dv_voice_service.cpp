@@ -86,7 +86,7 @@ P25Rx* g_p25 = nullptr;
 struct P2Rx {
   orc_vocoder vocoder;
   uint64_t stamp = 0;
-  uint32_t call = 0, last_frame_ms = 0;
+  uint32_t call = 0, last_frame_ms = 0, ends = 0;
   bool active = false;
 };
 P2Rx* g_p2 = nullptr;
@@ -365,7 +365,9 @@ void p25p2_step(P2Rx& r, Engine& e, uint32_t now) {
     r.active = false;
   }
   dv_p25p2::VoiceMsg m;
-  for (int n = 0; n < 6 && dv_p25p2::pop_voice(&m); ++n) {
+  const uint32_t ends = dv_p25p2::talkspurts_ended();   // read before the queue is drained
+  bool drained = false;
+  for (int n = 0; n < 6 && !(drained = !dv_p25p2::pop_voice(&m)); ++n) {
     if (!r.active || m.call != r.call) {
       orc_vocoder_reset(&r.vocoder);
       r.active = true;
@@ -381,7 +383,10 @@ void p25p2_step(P2Rx& r, Engine& e, uint32_t now) {
     // The top three bits keep this call serial apart from the other streams sharing the engine.
     e.handle_pcm8k(pcm, 0x20000000u | (m.call & 0x1FFFFFFFu), m.source, m.talkgroup, true, now);
   }
-  if (r.active && now - r.last_frame_ms > 600u) {
+  // Told the call is over, the engine lets the queued speech run out instead of counting the silence after it as a gap.
+  const bool over = drained && ends != r.ends;
+  if (drained) r.ends = ends;
+  if (r.active && (over || now - r.last_frame_ms > 600u)) {
     e.end_pcm8k_call(now);
     r.active = false;
   }

@@ -23,6 +23,7 @@ struct State {
   // Each group has one writer: the decode worker, then the voice service.
   std::atomic<uint32_t> samples{0}, decode_us{0}, chunk_us_max{0}, chunk_samples{0};
   std::atomic<uint32_t> frames{0}, synth_us{0}, synth_us_max{0};
+  std::atomic<uint32_t> ends{0};
 };
 
 State* g_state = nullptr;
@@ -151,6 +152,9 @@ void push_slot(const p25p2::Slot& slot) {
     g_checked.fetch_add(1, std::memory_order_relaxed);
     if (result.message.has_algorithm) verdict(result.message.algorithm != p25p2::kAlgClear);
     else if (result.message.has_group && result.message.service_encrypted) verdict(true);
+    const p25p2::MacType type = result.message.type;
+    if (type == p25p2::MacType::end_ptt || type == p25p2::MacType::idle || type == p25p2::MacType::hangtime)
+      g_state->ends.fetch_add(1, std::memory_order_release);
   }
   if (result.voice_count == 0 && !result.voice_withheld) return;
   g_voice_bursts.fetch_add(1, std::memory_order_relaxed);
@@ -210,6 +214,8 @@ Load load() {
   l.synth_us_max = g_state->synth_us_max.load(std::memory_order_relaxed);
   return l;
 }
+
+uint32_t talkspurts_ended() { return g_state ? g_state->ends.load(std::memory_order_acquire) : 0; }
 
 bool pop_voice(VoiceMsg* out) {
   if (!out || !g_state) return false;

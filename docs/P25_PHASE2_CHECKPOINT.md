@@ -194,10 +194,28 @@ On COM39 with the weak-signal changes (`3e8c5d85`, 10 minutes at night, 770.2062
 2026 of 2026 blocks, 21 calls of which 19 encrypted and silent, one clear Phase II call followed
 (52 frames played, 0 errors, 0 underruns), lowest free internal RAM 38,039 bytes, no reset.
 
+## Processor load (2026-12-08)
+
+`RTL_DV P25` prints `RTL_DV_P25P2_LOAD`. COM39, `398ad88b`, 40 minutes on air before dawn on
+770.20625: 26 TDMA grants followed, 5268 voice frames (105 s of speech) played.
+
+| Stage | Average | Slowest single piece |
+|---|---|---|
+| Phase II decode (48 kS/s) | 2.23 us per sample, about 11% of one core | 5.9 ms for a 512-sample chunk (10.7 ms of signal), 55% |
+| Voice synthesis | 7.0 ms per 20 ms frame, about 35% of one core | 25.8 ms for one frame, longer than the frame |
+
+Times are wall time, so interruption by other tasks is included. No voice frame was dropped, no
+sample ring overflowed, no audio error, no reset; lowest free internal RAM 32,347 bytes. Both stages
+are inside the 40% per stage target on average. The one slow synthesis frame is covered by the 250 ms
+playout buffer.
+
+That run counted 24 audio underruns. The audio engine counted the silence after each finished call as
+a gap, because nothing told it the call was over. It is now told when the talkspurt ends.
+
 ## Known limits
 
-- CPU load of the Phase II path on the Tab5 is not measured. While unpositioned, each control slot
-  can cost up to 12 Reed-Solomon decodes.
+- While unpositioned, each control slot can cost up to 12 Reed-Solomon decodes. This is inside the
+  decode figures above but has not been measured on its own.
 - The Phase II counters are on serial only (`RTL_DV P25`), not on any screen.
 - Digital Voice was left for Home once during an earlier ten minute run. The cause is not known; a
   touch on the screen is the likely one.
@@ -211,7 +229,7 @@ bands has not been done.
 ## Open gates
 
 1. Longer listening: several calls heard start to finish, with speech quality judged by ear.
-2. Worst-case CPU during a voice call, including the vocoder.
+2. Processor load in a busier hour, and with a weak signal that keeps losing position.
 3. Comparison with a second decoder (SDRTrunk), and a comparison on signals that are weak off the air.
 4. Whether to use the learned I-ISCH words in the firmware to find the position sooner.
 5. Owner review of live audio being on by default before any merge.
