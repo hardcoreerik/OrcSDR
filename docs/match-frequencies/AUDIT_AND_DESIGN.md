@@ -162,8 +162,9 @@ shipped records. No second SD database format is added.
 
 **Consequences.** The partition table changes, so the first update needs a full
 flash (web flasher or M5Burner), the theorc.dev flasher's pinned layouts need
-the same change, and the merged image grows by about 7 MiB. The county table
-stays in the app so location still works if the partition is missing.
+the same change, and the merged image grows by about 7 MiB. The current
+embedded list stays in the app unchanged (owner decision): OrcSDR ships with a
+built-in FCC database, and the per-state data is added to it, not swapped in.
 
 Learned entries (a later step): on user confirmation, store frequency, decoded
 identity and chosen name in an SD file. IDs only, never audio or traffic. This
@@ -173,7 +174,7 @@ is the route for 700 MHz systems that FCC data does not list per frequency.
 
 | Resource | Cost |
 |---|---|
-| App partition | 15 to 25 KiB of code; the 185 KiB embedded list can then shrink to the county table |
+| App partition | 15 to 25 KiB of code; the 185 KiB embedded list stays as it is |
 | Data partition | about 7.5 to 8 MiB for all land mobile |
 | PSRAM, while the panel loads | the state's block, 0.3 MiB Oregon to 1.4 MiB California; freed afterwards |
 | PSRAM, held | under 4 KB for results |
@@ -196,3 +197,33 @@ Open:
 
 1. **What ships:** all land mobile (recommended) or public safety only.
 2. **Partition change** and the one-time full flash: accept?
+
+## 4. Compatibility with the website database builder
+
+Reviewed 2026-12-07 against `theorc-site` `origin/main`.
+
+**Works today:** state and county are the same Census FIPS codes on both sides.
+The page writes `/orcsdr/systems/<id>/` (`system.cfg` version 3, `sites.csv`,
+`talkgroups.csv`) and a legacy `p25-import.cfg`, by ZIP, card write or the
+firmware's `SD_PUT_*` USB commands. The firmware reads those. None of this may
+change without changing both sides.
+
+**Gaps:**
+
+- `/orcsdr/lists/channels.csv` and `pocsag.csv` are not read by the firmware.
+- FCC rows staged on the page become a P25 system (first 8 as control
+  channels). Analog channels only stay analog if switched to Conventional,
+  which writes the unread list.
+- `by_area/<ST>.json.gz` is the website's format. Its firmware reader should be
+  fixed (4,096 cap), not removed; this replaces the earlier decision.
+- The website data (`/db`) is built by `build_tiny_index.py` (branch
+  `antigravity/fcc-tiny-index`) plus a later name scrub in the site repo; the
+  firmware lists use a different privacy filter. They can disagree.
+
+**State and county selection:** every record in the embedded list already
+carries both, and `rf_db::query_by_area` filters on the location picked in
+Settings. What the embedded list lacks is depth, not a way to split it.
+
+**Trial per-state image** from the raw FCC files with the firmware's filter:
+56 states, 761,390 records, 5.17 MiB (61% of the proposed partition). It is not
+committed and nothing reads it yet.
