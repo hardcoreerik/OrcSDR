@@ -2132,6 +2132,9 @@ static uint8_t* g_lora_pre_roll_buf = nullptr;
 // while a release is pending or done (until lora_iq_ensure_buffers() has allocated them again) and flags when it is inside the call.
 static std::atomic<bool> g_lora_iq_releasing{false};
 static std::atomic<bool> g_lora_iq_in_use{false};
+// Taken by lora_iq_release_buffers() and lora_iq_ensure_buffers() (main task, UI task and DSP task can all call them). Whoever holds it
+// owns the buffer pointers and the releasing flag; the other side gets "busy" and does nothing.
+static std::atomic<bool> g_lora_iq_lifecycle{false};
 static std::atomic<size_t> g_iq_rec_write{0};
 static std::atomic<bool> g_iq_rec_active{false};
 static std::atomic<uint32_t> g_iq_rec_last_append_ms{0};
@@ -6110,6 +6113,10 @@ size_t lora_iq_held_bytes() {
 }
 
 size_t lora_iq_release_buffers() {
+  // One caller at a time: a second caller would free the same pointers again.
+  bool expected_lifecycle = false;
+  if (!g_lora_iq_lifecycle.compare_exchange_strong(expected_lifecycle, true, std::memory_order_seq_cst)) return 0;
+  struct LifecycleUnlock { ~LifecycleUnlock() { g_lora_iq_lifecycle.store(false, std::memory_order_seq_cst); } } lifecycle_unlock;
   // Never while the LoRa dashboard is on screen, a capture is running or waiting to be read or exported, or the decoder task is
   // working on one of the buffers. The radio band may still be LoRa: lora_iq_offer() drops blocks while another dashboard is shown,
   // so the buffers are not touched then and can be given back.
@@ -6144,6 +6151,10 @@ size_t lora_iq_release_buffers() {
 
 bool lora_iq_ensure_buffers() {
   (void)orcsdr::memory_reclaim::register_holder({"LoRa IQ buffers", lora_iq_held_bytes, lora_iq_release_buffers});
+  // Busy with a release: the buffers are being freed, so report not ready and let the caller drop the block.
+  bool expected_lifecycle = false;
+  if (!g_lora_iq_lifecycle.compare_exchange_strong(expected_lifecycle, true, std::memory_order_seq_cst)) return false;
+  struct LifecycleUnlock { ~LifecycleUnlock() { g_lora_iq_lifecycle.store(false, std::memory_order_seq_cst); } } lifecycle_unlock;
   if (!iq_rec_ensure_buffer()) return false;
   if (g_lora_decode_buf == nullptr) {
     g_lora_decode_buf = static_cast<uint8_t*>(
@@ -6152,6 +6163,9 @@ bool lora_iq_ensure_buffers() {
   if (g_lora_pre_roll_buf == nullptr) {
     g_lora_pre_roll_buf = static_cast<uint8_t*>(
         heap_caps_malloc(kLoraPreRollBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    // A new buffer is not initialised: forget the indices left from the last visit, or the next trigger copies garbage.
+    g_lora_pre_roll_write = 0;
+    g_lora_pre_roll_fill = 0;
   }
   // Best effort: without the preamble detector the energy trigger still works.
   (void)orcsdr::lora_preamble::configure(lora_sf.load(std::memory_order_relaxed));
@@ -6681,7 +6695,11 @@ bool lora_dashboard_on_screen() {
 
 void lora_iq_offer(const uint8_t* iq, size_t bytes) {
   if (iq == nullptr || bytes == 0) return;
-  if (!lora_dashboard_on_screen()) return;
+  if (!lora_dashboard_on_screen()) {
+    // Left the LoRa screen mid-capture: close it here, on the DSP task that owns the capture, so it is not left open and pinning memory.
+    if (g_iq_rec_active.load(std::memory_order_acquire)) iq_rec_finish();
+    return;
+  }
   if (g_lora_iq_releasing.load(std::memory_order_seq_cst)) {
     // The buffers are being, or have been, given back. A block that arrives after the band moved away is stale: drop it. When LoRa
     // is the band again, allocate them here (the same call this function makes below) and carry on; that also clears the flag.
@@ -12291,10 +12309,17 @@ static bool p25_select_profile_hook(const char* id, char* error, size_t capacity
 void service_lora_survey(uint32_t now) {
   // Give the LoRa IQ buffers back once the LoRa dashboard has been left (checked at most once a second; the release itself
   // refuses while anything still uses them, so a busy try costs nothing and is simply retried).
-  static uint32_t last_release_try_ms = 0;
-  if (!lora_dashboard_on_screen() && lora_iq_held_bytes() > 0 && now - last_release_try_ms >= 1000) {
-    last_release_try_ms = now;
-    (void)lora_iq_release_buffers();
+  if (!lora_dashboard_on_screen()) {
+    // A survey that was hopping the receiver stops, and the saved channel comes back if the band is still LoRa.
+    if (orcsdr::lora_channel::survey_active()) {
+      const uint32_t restore_hz = orcsdr::lora_channel::cancel_survey();
+      if (g_stream_band == RtlBand::lora && restore_hz != 0) request_hot_retune(restore_hz);
+    }
+    static uint32_t last_release_try_ms = 0;
+    if (lora_iq_held_bytes() > 0 && now - last_release_try_ms >= 1000) {
+      last_release_try_ms = now;
+      (void)lora_iq_release_buffers();
+    }
   }
   const auto step = orcsdr::lora_channel::service_survey(
       now, g_stream_band == RtlBand::lora && lora_dashboard_on_screen(),
