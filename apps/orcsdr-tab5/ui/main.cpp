@@ -15493,6 +15493,7 @@ void open_digital_voice_dashboard() {
     if (st == orcsdr::sd_writer::State::failed) { w.acknowledge(); return 2; }
     return 0;
   };
+  app.save_abandon = [] { orcsdr::sd_writer::shared().abandon(); };
   app.flag_load = [](const char* key) { return preferences.getBool(key, false); };
   app.flag_store = [](const char* key, bool value) { preferences.putBool(key, value); };
   app.u32_load = [](const char* key, uint32_t fallback) { return preferences.getUInt(key, fallback); };

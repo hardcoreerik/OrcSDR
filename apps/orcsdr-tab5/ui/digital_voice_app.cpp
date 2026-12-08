@@ -2283,6 +2283,10 @@ void close() {
   dv_radio::stop();
   survey_release(*g_state);                   // the survey's wide rate, if it still holds one
   g_state->surface.leave();
+  // A save that outlasted its wait above has nobody left to collect it, which would block every later card save.
+  if ((g_state->db_saving || g_state->cand_saving || g_state->heard_saving || g_state->log_saving ||
+       g_state->rec_saving || g_state->cap_saving) && g_hooks.save_abandon)
+    g_hooks.save_abandon();
   free_state();
 }
 

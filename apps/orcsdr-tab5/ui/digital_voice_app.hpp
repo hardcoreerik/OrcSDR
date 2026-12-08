@@ -28,6 +28,7 @@ struct Hooks {
   // file_save_result() reports 1 = done or 2 = failed) and a persistent boolean setting.
   bool (*file_save)(const char* path, const void* header, size_t header_len, const void* data, size_t length) = nullptr;
   int (*file_save_result)() = nullptr;
+  void (*save_abandon)() = nullptr;   // the screen is closing: the writer collects the job in hand itself
   bool (*flag_load)(const char* key) = nullptr;
   void (*flag_store)(const char* key, bool value) = nullptr;
   uint32_t (*u32_load)(const char* key, uint32_t fallback) = nullptr;   // band picker selection (persistent)

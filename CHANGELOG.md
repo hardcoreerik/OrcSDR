@@ -6,7 +6,7 @@ This is the **project-level release and current-source index**. It links the aut
 
 ### Card saves stopped working after Digital Voice
 
-- Fixed: leaving Digital Voice after hearing a call could leave the SD writer blocked until a reboot, so audio recordings and other background saves never finished.
+- Fixed: leaving Digital Voice after hearing a call could leave the SD writer blocked until a reboot, so audio recordings and other background saves never finished. This also covers a save slower than the screen's wait.
 
 ### Match frequencies
 

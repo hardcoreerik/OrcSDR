@@ -70,13 +70,16 @@ void c6_update_task(void* offered_state) {
   // Unpack and check the whole image before touching the C6, so a bad image cannot half-write it.
   constexpr size_t size = ORCSDR_C6_FIRMWARE_RAW_BYTES;
   uint8_t* const image = static_cast<uint8_t*>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  if (!image) {   // nothing was written: put the offer back so it can be tried again
+  bool out_of_memory = !image;
+  const bool unpacked = image && orcsdr::rf_db::inflate_exact(c6_packed_start, c6_packed_end - c6_packed_start,
+                                                              image, size, &out_of_memory);
+  if (out_of_memory) {   // nothing was written: put the offer back so it can be tried again
+    heap_caps_free(image);
     set_update_status(static_cast<C6UpdateState>(reinterpret_cast<uintptr_t>(offered_state)), 0, "image_memory");
     ESP_LOGE("orcsdr_wifi", "RTL_WIFI_C6_UPDATE state=not_started stage=image_memory");
     vTaskDelete(nullptr); return;
   }
-  if (!orcsdr::rf_db::inflate_exact(c6_packed_start, c6_packed_end - c6_packed_start, image, size) ||
-      orcsdr::rf_db::crc32(image, size) != ORCSDR_C6_FIRMWARE_CRC32) {
+  if (!unpacked || orcsdr::rf_db::crc32(image, size) != ORCSDR_C6_FIRMWARE_CRC32) {
     heap_caps_free(image);
     update_fail("image_unpack", ESP_ERR_INVALID_CRC); vTaskDelete(nullptr); return;
   }
