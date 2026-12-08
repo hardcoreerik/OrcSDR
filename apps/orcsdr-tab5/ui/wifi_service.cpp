@@ -65,12 +65,16 @@ void update_fail(const char* stage, esp_err_t error) {
            esp_err_to_name(error));
 }
 
-void c6_update_task(void*) {
+void c6_update_task(void* offered_state) {
 #if ORCSDR_HAS_EMBEDDED_C6_FIRMWARE
   // Unpack and check the whole image before touching the C6, so a bad image cannot half-write it.
   constexpr size_t size = ORCSDR_C6_FIRMWARE_RAW_BYTES;
   uint8_t* const image = static_cast<uint8_t*>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  if (!image) { update_fail("image_memory", ESP_ERR_NO_MEM); vTaskDelete(nullptr); return; }
+  if (!image) {   // nothing was written: put the offer back so it can be tried again
+    set_update_status(static_cast<C6UpdateState>(reinterpret_cast<uintptr_t>(offered_state)), 0, "image_memory");
+    ESP_LOGE("orcsdr_wifi", "RTL_WIFI_C6_UPDATE state=not_started stage=image_memory");
+    vTaskDelete(nullptr); return;
+  }
   if (!orcsdr::rf_db::inflate_exact(c6_packed_start, c6_packed_end - c6_packed_start, image, size) ||
       orcsdr::rf_db::crc32(image, size) != ORCSDR_C6_FIRMWARE_CRC32) {
     heap_caps_free(image);
@@ -547,7 +551,8 @@ bool begin_c6_update(bool allow_current_for_orcdial) {
   if (!hosted_transport_ready() || !status.image_embedded || !eligible)
     return false;
   set_update_status(C6UpdateState::updating, 0, "starting");
-  if (xTaskCreate(c6_update_task, "c6_ota", 4096, nullptr, 4, nullptr) != pdPASS) {
+  if (xTaskCreate(c6_update_task, "c6_ota", 4096, reinterpret_cast<void*>(static_cast<uintptr_t>(status.state)), 4,
+                  nullptr) != pdPASS) {
     update_fail("task_create", ESP_ERR_NO_MEM);
     return false;
   }

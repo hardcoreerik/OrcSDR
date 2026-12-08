@@ -76,7 +76,9 @@ Status scan_state(ReadFn read, void* read_context, uint8_t state_fips, uint32_t 
     Buffer packed(zlen);
     if (!raw.data || !packed.data) return Status::no_memory;
     if (!read(read_context, offset, packed.data, zlen)) return Status::damaged;
-    if (!rf_db::inflate_exact(packed.data, zlen, raw.data, raw_len)) return Status::damaged;
+    bool out_of_memory = false;
+    if (!rf_db::inflate_exact(packed.data, zlen, raw.data, raw_len, &out_of_memory))
+      return out_of_memory ? Status::no_memory : Status::damaged;
   }
   if (rf_db::crc32(raw.data, raw_len) != crc) return Status::damaged;
 

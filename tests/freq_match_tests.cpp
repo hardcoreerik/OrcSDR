@@ -136,6 +136,17 @@ static void ranking() {
   m.report(&r, county_name, "x");
   CHECK(r.confidence == fm::Confidence::confirmed && std::strcmp(r.rows[0].name, "My system") == 0);
 
+  // The same system twice on the card with different NACs: the one heard survives the merge, in either order.
+  for (int first_matches = 0; first_matches < 2; ++first_matches) {
+    m.reset(q);
+    user.nac = first_matches ? 0x293 : 0x111;
+    m.add(user);
+    user.nac = first_matches ? 0x111 : 0x293;
+    m.add(user);
+    m.report(&r, county_name, "x");
+    CHECK(r.confidence == fm::Confidence::confirmed);
+  }
+
   // More candidates than the table holds: the best one still comes first.
   q.nac = 0;
   m.reset(q);
@@ -278,12 +289,12 @@ static void listings(const std::vector<uint8_t>& builtin) {
     size_t n = 0;
     bool outside = false, placed = false;
   } seen;
-  db::for_each_listing(88000000, 108000000, [](void* context, const db::Listing& item) {
+  CHECK(db::for_each_listing(88000000, 108000000, [](void* context, const db::Listing& item) {
     Seen& s = *static_cast<Seen*>(context);
     ++s.n;
     if (item.match.freq_hz < 88000000 || item.match.freq_hz > 108000000) s.outside = true;
     if (item.has_centroid) s.placed = true;
-  }, &seen);
+  }, &seen));
   CHECK(seen.n > 100 && !seen.outside && seen.placed);
 
   int32_t lat = 0, lon = 0;

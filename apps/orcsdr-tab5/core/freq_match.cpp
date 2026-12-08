@@ -182,7 +182,7 @@ void Matcher::add(const Entry& entry) {
   for (size_t i = 0; i < count_; ++i) {
     if (!same_licensee(entries_[i], entry)) continue;
     const uint8_t flags = entries_[i].flags | entry.flags;
-    const uint16_t nac = entries_[i].nac ? entries_[i].nac : entry.nac;
+    const uint16_t nac = !entries_[i].nac || (query_.nac && entry.nac == query_.nac) ? entry.nac : entries_[i].nac;
     // The state data has no call signs: keep one from another source for the same licensee and county.
     const Entry old = entries_[i];
     if (before(entry, entries_[i])) entries_[i] = entry;

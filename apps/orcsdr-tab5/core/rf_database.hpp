@@ -97,7 +97,8 @@ struct Match {
 
 // Unpacks a zlib stream whose unpacked size is already known. `out` must hold out_len bytes;
 // false unless the stream produces exactly that many. Uses a temporary PSRAM buffer of out_len.
-bool inflate_exact(const uint8_t* src, size_t src_len, uint8_t* out, size_t out_len);
+bool inflate_exact(const uint8_t* src, size_t src_len, uint8_t* out, size_t out_len,
+                   bool* out_of_memory = nullptr);
 // CRC-32 (IEEE, as zlib.crc32).
 uint32_t crc32(const uint8_t* data, size_t len);
 
@@ -135,7 +136,8 @@ struct Listing {
 // Every SD system, SD pack and built-in record with lo_hz <= frequency <= hi_hz, in all states.
 // SD area files hold no names and are left out. The database is locked during the call:
 // on_listing must not call back into rf_db.
-void for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, const Listing&), void* context);
+// Returns true when the built-in list was loaded and part of the search.
+bool for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, const Listing&), void* context);
 bool county_centroid(uint32_t county_fips, int32_t* lat_e4, int32_t* lon_e4);
 // States that have a county centre within radius_km of the point.
 size_t states_near(int32_t lat_e4, int32_t lon_e4, float radius_km, uint8_t* out, size_t cap);

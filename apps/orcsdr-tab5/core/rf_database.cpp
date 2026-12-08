@@ -229,9 +229,13 @@ struct InflateScratchOwner {
   ~InflateScratchOwner() { psram_free(s); }
 };
 
-bool inflate_raw(const uint8_t* src, size_t src_len, PsramVec<uint8_t>& out, size_t max_out) {
+bool inflate_raw(const uint8_t* src, size_t src_len, PsramVec<uint8_t>& out, size_t max_out,
+                 bool* out_of_memory = nullptr) {
   const InflateScratchOwner scratch;
-  if (!scratch.s) return false;
+  if (!scratch.s) {
+    if (out_of_memory) *out_of_memory = true;
+    return false;
+  }
   HuffTable& lit_tab = scratch.s->lit_tab;
   HuffTable& dist_tab = scratch.s->dist_tab;
   HuffTable& cl_tab = scratch.s->cl_tab;
@@ -857,16 +861,20 @@ bool find_area_names_locked(uint8_t state_fips, uint32_t county_fips, AreaInfo* 
 
 }  // namespace
 
-bool inflate_exact(const uint8_t* src, size_t src_len, uint8_t* out, size_t out_len) {
+bool inflate_exact(const uint8_t* src, size_t src_len, uint8_t* out, size_t out_len, bool* out_of_memory) {
+  if (out_of_memory) *out_of_memory = false;
   if (!src || !out || out_len == 0) return false;
   PsramVec<uint8_t> raw;
   // Reserve the final size first so the decoder never has to grow and copy.
-  if (!raw.reserve(out_len)) return false;
+  if (!raw.reserve(out_len)) {
+    if (out_of_memory) *out_of_memory = true;
+    return false;
+  }
   if (src_len < 6 || (src[0] & 0x0F) != 0x08 || (src[1] & 0x20) != 0 ||
       ((static_cast<uint16_t>(src[0]) << 8) | src[1]) % 31 != 0) {
     return false;
   }
-  if (!inflate_raw(src + 2, src_len - 6, raw, out_len) || raw.count != out_len) return false;
+  if (!inflate_raw(src + 2, src_len - 6, raw, out_len, out_of_memory) || raw.count != out_len) return false;
   std::memcpy(out, raw.data, out_len);
   return true;
 }
@@ -1074,8 +1082,8 @@ bool sd_pack_has_names() {
   return g_sd_pack_ordb.loaded;
 }
 
-void for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, const Listing&), void* context) {
-  if (!on_listing || lo_hz > hi_hz) return;
+bool for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, const Listing&), void* context) {
+  if (!on_listing || lo_hz > hi_hz) return false;
   std::lock_guard<std::mutex> lock(g_db_mutex);
   ensure_builtin_loaded_locked();
   const auto place = [](Listing& item) {
@@ -1103,6 +1111,7 @@ void for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, 
   };
   scan(g_sd_pack_ordb, Source::sd_db_pack);
   scan(g_builtin, Source::builtin_fcc);
+  return g_builtin.loaded;
 }
 
 bool county_centroid(uint32_t county_fips, int32_t* lat_e4, int32_t* lon_e4) {

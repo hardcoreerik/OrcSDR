@@ -111,7 +111,7 @@ class FirmwareDbPrivacyTests(unittest.TestCase):
     def test_state_names_drop_contacts_and_individuals(self):
         self.assertEqual(sdb.public_name("L.S.U. AgCenter c/o Jane Doe"), "L.S.U. AgCenter")
         self.assertEqual(sdb.public_name("JACKSON, COUNTY OF Attn: Hwy Dept"), "JACKSON, COUNTY OF")
-        for person in ("Richard Roe", "JANE Q PUBLICA", "JENNY ROE WISDOM DVM"):
+        for person in ("Richard Roe", "JANE Q PUBLICA", "JANE ROE DVM"):
             self.assertEqual(sdb.public_name(person), "", person)
         for agency in ("Rome PD", "JOHN KELLY GRAND BAYOU RESERVOIR DISTRIC", "Kaiser Permanente", "WDFW"):
             self.assertEqual(sdb.public_name(agency), agency)

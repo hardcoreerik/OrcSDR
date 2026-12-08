@@ -105,7 +105,11 @@ void search_state_data(uint8_t own_state, uint32_t lo_hz, uint32_t hi_hz, freq_m
   if (!partition) return;
   uint8_t header[16];
   void* context = const_cast<esp_partition_t*>(partition);
-  if (!read_partition(context, 0, header, sizeof(header)) || std::memcmp(header, "OFDB", 4) != 0) return;
+  if (!read_partition(context, 0, header, sizeof(header))) {
+    searched->state_data = freq_match::DataState::damaged;
+    return;
+  }
+  if (std::memcmp(header, "OFDB", 4) != 0) return;
   searched->state_date =
       header[8] | (header[9] << 8) | (uint32_t(header[10]) << 16) | (uint32_t(header[11]) << 24);
 
@@ -166,7 +170,8 @@ const freq_match::Report* run(uint32_t freq_hz, freq_match::Context context, uin
   query.county_fips = location.county_fips;
   g_work->matcher.reset(query);
 
-  g_work->have_point = receiver_location::valid(location.configured, location.latitude_e7, location.longitude_e7);
+  g_work->have_point = location.configured &&
+                       receiver_location::valid(true, location.latitude_e7, location.longitude_e7);
   if (g_work->have_point) {
     g_work->lat_e4 = location.latitude_e7 / 1000;
     g_work->lon_e4 = location.longitude_e7 / 1000;
@@ -178,8 +183,7 @@ const freq_match::Report* run(uint32_t freq_hz, freq_match::Context context, uin
   const uint32_t lo_hz = freq_hz > window ? freq_hz - window : 0u, hi_hz = freq_hz + window;
   freq_match::Searched what{};
   what.located = location.state_fips != 0;
-  what.builtin = rf_db::ensure_builtin_loaded();
-  rf_db::for_each_listing(lo_hz, hi_hz, add_listing, nullptr);
+  what.builtin = rf_db::for_each_listing(lo_hz, hi_hz, add_listing, nullptr);
   if (what.located) search_state_data(location.state_fips, lo_hz, hi_hz, &what);
   const bool lists = search_lists();
   what.card = lists || rf_db::sd_user_record_count() != 0 || rf_db::sd_pack_has_names();

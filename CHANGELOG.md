@@ -4,6 +4,10 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Card saves stopped working after Digital Voice
+
+- Fixed: leaving Digital Voice after hearing a call could leave the SD writer blocked until a reboot, so audio recordings and other background saves never finished.
+
 ### Match frequencies
 
 - New MATCH button on Home and Digital Voice: ranks who is licensed on the tuned frequency near your location, from the built-in FCC list, added public safety data and your SD card, with a confidence word. A licence is not proof of who is talking.
@@ -11,6 +15,7 @@ This is the **project-level release and current-source index**. It links the aut
 - Digital Voice no longer puts a licensee name in the talkgroup field; it shows as a directory suggestion. Frequency labels no longer name a neighbouring channel.
 - Fixed: SD `by_area` files stopped loading after 4096 entries, so counties late in a state were missing.
 - MATCH says what it could really read: it names a built-in list that failed to load, and public safety data that is missing, damaged or skipped for lack of memory.
+- Review fixes: an out-of-memory or unreadable data area is reported as such, the NAC heard survives merging SD systems, an unconfigured location is not read as 0,0, the Home footer stays current under the report, FM labels keep their window below 87.5 MHz, and a C6 update that could not get memory can be tried again.
 - A failed load of the built-in list is tried up to three times instead of being given up on after one, which also covers a moment without free PSRAM.
 - The new public safety data drops contact lines ("c/o ...", "Attn ...") and names that look like one person, and has its own privacy and integrity test.
 - See [the design and what was built](docs/match-frequencies/AUDIT_AND_DESIGN.md). Checked on a Tab5: Home and Digital Voice reports, an FM station, a VHF fire channel and a 700 MHz P25 channel; a search held the UI about 0.75 s.

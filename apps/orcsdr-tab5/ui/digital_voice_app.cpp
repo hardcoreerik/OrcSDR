@@ -284,12 +284,13 @@ void refresh_voice(Snapshot& s, const dv_voice_service::Published& p) {
 void refresh_licence(State& st, uint32_t hz) {
   const auto loc = orcsdr::receiver_location::snapshot();
   if (hz == st.licence_hz && loc.county_fips == st.licence_county) return;
+  st.licence_hz = 0;
+  st.licence[0] = st.licence_source[0] = '\0';
+  if (!orcsdr::rf_db::ensure_builtin_loaded()) return;   // not remembered: a later event asks again
   st.licence_hz = hz;
   st.licence_county = loc.county_fips;
-  st.licence[0] = st.licence_source[0] = '\0';
   orcsdr::rf_db::Match m{};
-  if (!orcsdr::rf_db::ensure_builtin_loaded() ||
-      !orcsdr::rf_db::lookup_by_freq(hz, loc.state_fips, loc.county_fips,
+  if (!orcsdr::rf_db::lookup_by_freq(hz, loc.state_fips, loc.county_fips,
                                      orcsdr::freq_match::exact_tolerance_hz(orcsdr::freq_match::Context::land_mobile, hz), &m))
     return;
   std::snprintf(st.licence, sizeof(st.licence), "%.35s", m.entity_name[0] ? m.entity_name : m.callsign);
@@ -2255,6 +2256,8 @@ void close() {
     if (g_state->cand_saving && g_hooks.file_save_result && g_hooks.file_save_result() != 0) g_state->cand_saving = false;
   }
   service_last_heard(*g_state, true);          // flushes confirmed-voice Last Heard to SD; the buffer is global and outlives the screen
+  // The writer is shared: a finished job nobody takes blocks every later card save until a reboot.
+  for (uint32_t t0 = now(); g_state->heard_saving && now() - t0 < 2500u;) service_last_heard(*g_state, false);
   g_state->survey.stop();
   dv_survey::install(nullptr);
   if (g_state->cap_phase) capture_end(*g_state);
