@@ -28,7 +28,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
-$env:IDF_PYTHON_ENV_PATH = 'C:\Espressif\python_env\idf5.5_py3.14_env'
+if (-not $env:IDF_PYTHON_ENV_PATH) {
+  $env:IDF_PYTHON_ENV_PATH = 'C:\Espressif\python_env\idf5.5_py3.14_env'
+}
 $env:PATH = "$env:IDF_PYTHON_ENV_PATH\Scripts;$env:PATH"
 $resolvedC6Firmware = $null
 if ($WithoutC6 -and $C6Firmware) { throw 'Use either -C6Firmware or -WithoutC6, not both.' }
