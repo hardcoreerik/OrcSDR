@@ -8,6 +8,14 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### P25 Phase II receive (in progress)
+
+- New Phase II demodulator and time-slot framer (`ui/p25p2_demod.hpp`): frequency correction, matched filter,
+  symbol timing and a decision-fed phase reference. On eight recorded transmissions every one of 1,752 slots now
+  yields a valid burst type; before, about half or more did not.
+- Its filter state is held in external RAM. Phase II voice is still not decoded or played, and the new
+  demodulator has not been run or timed on a device.
+
 ### Overlapping screen text
 
 - Digital Voice SETUP uses one layout in both densities; in ANALYSIS its two button columns and the band picker covered each other.

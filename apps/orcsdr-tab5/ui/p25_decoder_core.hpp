@@ -116,7 +116,8 @@ using VoiceSink = bool (*)(const VoiceFrame& frame, void* context);
 
 // Hardware-independent Phase I C4FM/CQPSK receiver. Callers supply the
 // monotonic clock and an optional bounded voice-frame sink. The radio has one
-// receiver, so the core owns one fixed-memory instance and allocates no heap.
+// receiver, so the core owns one fixed-memory instance and allocates no heap
+// beyond one external-RAM block for Phase II, made on first use.
 void reset(uint32_t now_ms = 0);
 // Select the demodulator and CQPSK Gardner/Costas gains. Invalid/non-positive
 // gains use the stable defaults (0.005 and 0.008).

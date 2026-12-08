@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <vector>
 
 #include "p25_decoder_core.hpp"
 #include "p25_voice.hpp"
@@ -72,16 +73,21 @@ void test_phase2_burst_sync() {
   constexpr float pi = 3.14159265358979323846f;
   set_phase2_acquisition(true, 1);
   float phase = 0.0f;
-  for (size_t sample = 0; sample < 8; ++sample)
-    process_channel_iq(std::cos(phase), std::sin(phase), 1);
-  for (int shift = 38, symbol = 0; shift >= 0; shift -= 2, ++symbol) {
-    const uint8_t dibit = static_cast<uint8_t>((sync >> shift) & 3u);
+  uint32_t noise = 12345;
+  auto send = [&](uint8_t dibit) {
     constexpr float delta[4] = {pi / 4.0f, 3.0f * pi / 4.0f,
                                 -pi / 4.0f, -3.0f * pi / 4.0f};
     phase += delta[dibit];
     for (size_t sample = 0; sample < 8; ++sample)
-      process_channel_iq(std::cos(phase), std::sin(phase), 2 + symbol);
-  }
+      process_channel_iq(std::cos(phase), std::sin(phase), 2);
+  };
+  auto filler = [&] {
+    noise = noise * 1103515245u + 12345u;
+    send(static_cast<uint8_t>((noise >> 16) & 3u));
+  };
+  for (size_t symbol = 0; symbol < 400; ++symbol) filler();  // the demodulator settles
+  for (int shift = 38; shift >= 0; shift -= 2) send(static_cast<uint8_t>((sync >> shift) & 3u));
+  for (size_t symbol = 0; symbol < 16; ++symbol) filler();  // the matched filter drains
   const Snapshot state = snapshot();
   CHECK(state.phase2_acquisition);
   CHECK(state.phase2_symbols >= 20);
@@ -136,6 +142,63 @@ void test_phase2_complete_and_truncated_bursts() {
   CHECK(state.phase2_complete_bursts == 0);
   CHECK(state.phase2_truncated_bursts == 1);
   CHECK(state.phase2_reverse_polarity);
+}
+
+// A whole signal as a receiver would see it: shaped H-DQPSK, 900 Hz off frequency, with noise. Twelve slots, sync words in
+// the pattern seen on air, every slot a 4V voice burst. Every slot after the first sync must come out clean.
+void test_phase2_waveform_offset_and_noise() {
+  using namespace orcsdr::p25core;
+  constexpr uint64_t sync = 0x575D57F7FFULL;
+  constexpr float pi = 3.14159265358979323846f;
+  constexpr size_t kSlots = 24, kLead = 360, kTail = 40;
+  std::vector<uint8_t> dibits;
+  uint32_t random = 77;
+  auto next = [&] { random = random * 1103515245u + 12345u; return (random >> 16) & 0xFFFFu; };
+  for (size_t i = 0; i < kLead; ++i) dibits.push_back(static_cast<uint8_t>(next() & 3u));
+  for (size_t slot = 0; slot < kSlots; ++slot) {
+    std::array<uint8_t, 180> burst{};
+    for (uint8_t& d : burst) d = static_cast<uint8_t>(next() & 3u);
+    if (slot % 4 < 2)
+      for (size_t i = 0; i < 20; ++i) burst[i] = static_cast<uint8_t>((sync >> ((19 - i) * 2)) & 3u);
+    burst[20] = burst[57] = burst[142] = burst[179] = 0;  // DUID 0, 4V
+    dibits.insert(dibits.end(), burst.begin(), burst.end());
+  }
+  for (size_t i = 0; i < kTail; ++i) dibits.push_back(static_cast<uint8_t>(next() & 3u));
+
+  // Impulses at the symbol instants through a root-raised cosine (roll-off 1.0).
+  std::vector<float> re(dibits.size() * 8 + 64, 0.0f), im(re.size(), 0.0f);
+  float angle = 0.0f;
+  for (size_t n = 0; n < dibits.size(); ++n) {
+    constexpr float delta[4] = {pi / 4.0f, 3.0f * pi / 4.0f, -pi / 4.0f, -3.0f * pi / 4.0f};
+    angle += delta[dibits[n]];
+    for (int t = -24; t <= 24; ++t) {
+      const float v = static_cast<float>(t) / 8.0f;
+      float h = std::fabs(v) < 1e-4f ? 4.0f / pi
+                : std::fabs(std::fabs(v) - 0.25f) < 1e-4f ? 1.0f
+                : 4.0f * v * std::cos(2.0f * pi * v) / (pi * v * (1.0f - 16.0f * v * v));
+      const size_t at = n * 8 + 32 + static_cast<size_t>(t + 24) - 24;
+      re[at] += h * std::cos(angle);
+      im[at] += h * std::sin(angle);
+    }
+  }
+  auto gaussian = [&] {
+    const float u = (static_cast<float>(next()) + 1.0f) / 65537.0f;
+    const float w = static_cast<float>(next()) / 65536.0f;
+    return std::sqrt(-2.0f * std::log(u)) * std::cos(2.0f * pi * w);
+  };
+  set_phase2_acquisition(true, 1000);
+  for (size_t i = 0; i < re.size(); ++i) {
+    const float turn = 2.0f * pi * 900.0f * static_cast<float>(i % 48000) / 48000.0f;
+    const float x = re[i] * std::cos(turn) - im[i] * std::sin(turn) + 0.15f * gaussian();
+    const float y = re[i] * std::sin(turn) + im[i] * std::cos(turn) + 0.15f * gaussian();
+    process_channel_iq(x, y, 1000 + static_cast<uint32_t>(i / 48));
+  }
+  const Snapshot state = snapshot();
+  CHECK(state.phase2_sync_words == kSlots / 2);
+  CHECK(state.phase2_voice_bursts == kSlots);
+  CHECK(state.phase2_last_duid_errors == 0);
+  CHECK(!state.phase2_reverse_polarity);
+  set_phase2_acquisition(false, 2000);
 }
 
 void test_voice_decode_bounds_and_reset() {
@@ -343,6 +406,7 @@ int main(int argc, char** argv) {
   test_phase2_channel_mapping();
   test_phase2_burst_sync();
   test_phase2_complete_and_truncated_bursts();
+  test_phase2_waveform_offset_and_noise();
   test_voice_decode_bounds_and_reset();
   test_encryption_sync_decode();
   test_control_fixture(argv[1]);
