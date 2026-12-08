@@ -8,6 +8,7 @@
 #include <new>
 
 #include "dv_p25.hpp"
+#include "dv_p25p2.hpp"
 #include "dv_dstar.hpp"
 #include "dv_ysf.hpp"
 #include "orcsdr_vocoder.h"
@@ -81,6 +82,14 @@ struct P25Rx {
   uint32_t frames_played = 0, frames_withheld = 0, errors = 0, synth_us_max = 0;
 };
 P25Rx* g_p25 = nullptr;
+// P25 Phase II voice: 9-byte AMBE+2 frames already released by the clear-only gate in dv_p25p2, synthesized here.
+struct P2Rx {
+  orc_vocoder vocoder;
+  uint64_t stamp = 0;
+  uint32_t call = 0, last_frame_ms = 0;
+  bool active = false;
+};
+P2Rx* g_p2 = nullptr;
 // System Fusion DN voice: 49-bit AMBE+2 parameter sets from dv_ysf, synthesized here by the OrcSDR vocoder (mbelib is not
 // reentrant, so all synthesis stays on this thread). State is in PSRAM (allocated by start()).
 constexpr unsigned kYsfFramesPerPump = 3;
@@ -242,6 +251,7 @@ bool start() {
   g_rec = new (alloc(sizeof(dv_speech_rec::Recorder))) dv_speech_rec::Recorder();
   g_engine->set_speech_sink(speech_sink, nullptr);
   g_p25 = new (alloc(sizeof(P25Rx))) P25Rx();
+  if (void* q = alloc(sizeof(P2Rx))) g_p2 = new (q) P2Rx();
   if (void* y = alloc(sizeof(YsfRx))) g_ysf = new (y) YsfRx();
   g_ysf_frames = g_ysf_errors = g_ysf_synth_us = 0;
   if (void* d = alloc(sizeof(DstarRx))) g_dstar = new (d) DstarRx();
@@ -292,6 +302,7 @@ void stop() {
     g_engine = nullptr;
   }
   if (g_p25) { g_p25->~P25Rx(); release(g_p25); g_p25 = nullptr; }
+  if (g_p2) { g_p2->~P2Rx(); release(g_p2); g_p2 = nullptr; }
   if (g_ysf) { g_ysf->~YsfRx(); release(g_ysf); g_ysf = nullptr; }
   if (g_dstar) { g_dstar->~DstarRx(); release(g_dstar); g_dstar = nullptr; }
   if (g_rec) { g_rec->~Recorder(); release(g_rec); g_rec = nullptr; }
@@ -345,6 +356,32 @@ void p25_housekeeping(P25Rx& r, Engine& e, uint32_t now) {
     if (r.decided && !r.clear) e.note_protected_stream(now);
     e.end_pcm8k_call(now);
     r.active = false; r.held = 0;
+  }
+}
+
+void p25p2_step(P2Rx& r, Engine& e, uint32_t now) {
+  if (r.active && r.stamp != dv_p25p2::stamp()) {   // permission withdrawn: what is not yet played is not played
+    e.reset_stream();
+    r.active = false;
+  }
+  dv_p25p2::VoiceMsg m;
+  for (int n = 0; n < 6 && dv_p25p2::pop_voice(&m); ++n) {
+    if (!r.active || m.call != r.call) {
+      orc_vocoder_reset(&r.vocoder);
+      r.active = true;
+      r.call = m.call;
+    }
+    r.stamp = m.stamp;
+    r.last_frame_ms = now;
+    int16_t pcm[160];
+    orc_vocoder_result result{};
+    (void)orc_vocoder_dmr(&r.vocoder, m.frame, ORC_PRIVACY_CLEAR, pcm, &result);
+    // The top three bits keep this call serial apart from the other streams sharing the engine.
+    e.handle_pcm8k(pcm, 0x20000000u | (m.call & 0x1FFFFFFFu), m.source, m.talkgroup, true, now);
+  }
+  if (r.active && now - r.last_frame_ms > 600u) {
+    e.end_pcm8k_call(now);
+    r.active = false;
   }
 }
 
@@ -486,6 +523,7 @@ void pump() {
     for (int n = 0; n < 6 && dv_p25::pop_voice(&pm); ++n) p25_frame(*g_p25, e, pm, now);
     p25_housekeeping(*g_p25, e, now);
   }
+  if (g_p2) p25p2_step(*g_p2, e, now);
   if (g_ysf) ysf_step(*g_ysf, e, now);
   if (g_dstar) dstar_step(*g_dstar, e, now);
 #if ORCSDR_NXDN_BENCH_VOICE

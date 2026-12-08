@@ -1,0 +1,71 @@
+#pragma once
+// P25 Phase II voice inside the Digital Voice receiver. While a TDMA grant is followed the decode worker feeds the shared
+// 48 kS/s channel stream here instead of to the Phase I receiver:
+//
+//   Iq48 chunk --> p25p2::Receiver (symbols, slots) --> p25p2::CallTracker (position, messages, clear-only gate)
+//                    `-- released AMBE+2 frames --> a small SPSC ring, drained by the voice service
+//
+// Every queued frame carries the permission it was released under. When that permission is withdrawn (end of call,
+// encryption, lost timing, retune, disarm) stamp() changes: frames of the old stamp are never handed out, and the consumer
+// drops what it has already synthesized and not yet played. Host-portable (no ESP-IDF).
+#include <cstddef>
+#include <cstdint>
+
+#include "dv_channelizer.hpp"
+#include "p25p2_demod.hpp"
+
+// Live Phase II audio is off until the owner accepts how the superframe position is established (see
+// docs/P25_PHASE2_CHECKPOINT.md). With it off, TDMA grants are not followed and none of this runs on the device.
+#ifndef ORCSDR_P25P2_LIVE_AUDIO
+#define ORCSDR_P25P2_LIVE_AUDIO 0
+#endif
+
+namespace orcsdr::dv_p25p2 {
+
+constexpr bool kLiveAudio = ORCSDR_P25P2_LIVE_AUDIO != 0;
+constexpr size_t kVoiceRing = 24;  // AMBE+2 frames (20 ms each) waiting for the voice service
+
+struct Assignment {
+  uint32_t wacn = 0;
+  uint16_t system_id = 0, nac = 0, talkgroup = 0;
+  uint8_t channel = 0;  // TDMA logical channel, 0 or 1
+  uint32_t source = 0;
+};
+
+struct VoiceMsg {
+  uint8_t frame[9] = {};
+  uint64_t stamp = 0;
+  uint32_t call = 0;  // changes with the stamp: one value per stretch of permitted speech
+  uint32_t talkgroup = 0, source = 0;
+};
+
+// What the grant follower watches. Counters only increase.
+struct Activity {
+  uint32_t voice_bursts = 0;  // voice bursts of the followed channel, played or withheld
+  uint32_t checked = 0;       // control messages that passed their checksum
+  uint32_t privacy = 0;       // privacy verdicts seen
+  bool encrypted = false;     // the newest verdict
+};
+
+struct Stats {
+  uint32_t slots = 0, released = 0, withheld = 0, dropped = 0;
+  uint32_t no_memory = 0;  // times arming failed for lack of memory
+};
+
+bool init();     // allocate (external RAM on the device). False without memory.
+void release();  // only with the decode worker and the voice service stopped
+// Any thread.
+void arm(const Assignment& assignment);  // follow this logical channel from the next chunk on
+void disarm();
+bool armed();
+uint64_t stamp();
+Activity activity();
+Stats stats();
+// Decode worker.
+void reset();                             // the stream broke (retune, input gap): position and permission are forgotten
+void process(const dv::Iq48* in, size_t n);
+void push_slot(const p25p2::Slot& slot);  // test seam: one framed slot, as process() would hand it on
+// Voice service.
+bool pop_voice(VoiceMsg* out);
+
+}  // namespace orcsdr::dv_p25p2
