@@ -48,9 +48,14 @@ class Demod {
     symbols_ = 0;
   }
 
+  // Test hook: puts the start-up counters near their wrap.
+  void set_counters(uint32_t samples, uint32_t symbols) { samples_ = samples; symbols_ = symbols; }
+
   // One channel sample in; true when `out` holds the next symbol.
   bool push(float i, float q, Symbol* out) {
-    ++samples_;
+    // The counters only shape the start-up averaging; a wrap must not restart it (nor divide by zero). The value keeps the
+    // sample phase modulo 8.
+    if (++samples_ == 0) samples_ = 1u << 20;
     // Coarse frequency: the angle of the lag-1 autocorrelation is the centre of the spectrum.
     const float k_coarse = samples_ < 4800 ? 1.0f / static_cast<float>(samples_) : 1.0f / 4800.0f;
     r1_i_ += k_coarse * (i * prev_i_ + q * prev_q_ - r1_i_);
@@ -119,7 +124,7 @@ class Demod {
   }
 
   bool decide(float i, float q, Symbol* out) {
-    ++symbols_;
+    if (++symbols_ == 0) symbols_ = 1u << 20;
     if (!have_symbol_) {
       have_symbol_ = true;
       last_i_ = ref_i_ = i; last_q_ = ref_q_ = q;
@@ -199,6 +204,9 @@ struct Slot {
   bool duid_valid = false;
   bool has_sync = false;             // this slot's signalling field is the sync word
   uint32_t start_symbol = 0;         // symbols since reset at the slot's first dibit; slots are 180 apart
+  uint32_t generation = 0;           // counts grid placements; a change means earlier positions no longer apply
+  uint8_t sync_age = 0;              // slots since the last sync word (0: this slot)
+  bool corroborated = false;         // a second sync word has landed where this grid expects one
 };
 
 struct FramerStats {
@@ -214,8 +222,9 @@ struct FramerStats {
 
 class Framer {
  public:
-  // Slots without a sync word that the grid carries before it is given up (a sync word comes at least every third slot).
-  static constexpr uint32_t kGridLife = 8;
+  // Slots without a sync word that the grid carries before it is given up. Two of every four slots carry one, so this
+  // rides over one missed pair.
+  static constexpr uint32_t kGridLife = 6;
 
   void reset() {
     stats_ = {};
@@ -224,12 +233,16 @@ class Framer {
     locked_ = false;
     size_ = 0;
     since_sync_ = 0;
+    grid_syncs_ = 0;
     count_ = 0;
+    ++generation_;  // survives a reset, so a consumer can tell the streams apart
+    for (Symbol& s : recent_) s = {};
   }
 
   // One symbol in; true when slot() holds a complete new slot.
   bool push(const Symbol& symbol) {
     ++count_;
+    recent_[count_ % 20] = symbol;
     history_ = ((history_ << 2) | symbol.dibit) & 0xFFFFFFFFFFULL;
     if (primed_ < 20) ++primed_;
     uint8_t errors = 40;
@@ -252,13 +265,18 @@ class Framer {
       const uint64_t word = inverted ? history_ ^ 0xAAAAAAAAAAULL : history_;
       for (size_t index = 0; index < 20; ++index) {
         slot_.dibits[19 - index] = static_cast<uint8_t>((word >> (index * 2)) & 3u);
-        slot_.soft_high[19 - index] = slot_.soft_low[19 - index] = 255;
+        const Symbol& received = recent_[(count_ - index) % 20];
+        slot_.soft_high[19 - index] = received.soft_high;
+        slot_.soft_low[19 - index] = received.soft_low;
       }
+      ++generation_;
+      grid_syncs_ = 0;
       size_ = 20;
       slot_.start_symbol = count_ - 20;
     }
     if (anchor || on_grid) {
       ++stats_.sync_words;
+      if (grid_syncs_ < 2) ++grid_syncs_;
       since_sync_ = 0;
       slot_.has_sync = true;
     }
@@ -304,6 +322,9 @@ class Framer {
     else if (type == 3 || type == 4 || type == 9 || type == 12 || type == 13 || type == 15) ++stats_.control;
     else ++stats_.unknown;
     ++stats_.slots;
+    slot_.generation = generation_;
+    slot_.sync_age = static_cast<uint8_t>(since_sync_);
+    slot_.corroborated = grid_syncs_ >= 2;
     if (++since_sync_ > kGridLife) locked_ = false;
   }
 
@@ -315,6 +336,9 @@ class Framer {
   size_t size_ = 0;
   uint32_t since_sync_ = 0;
   uint32_t count_ = 0;
+  uint32_t generation_ = 0;
+  uint8_t grid_syncs_ = 0;
+  Symbol recent_[20] = {};
 };
 
 struct Receiver {

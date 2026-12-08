@@ -204,7 +204,7 @@ inline size_t field(const uint8_t* bits, size_t at, size_t width) {
 // matters for scrambled bursts. When plain correction fails the least confident symbols are given up as erasures, keeping
 // at least eight parity symbols to catch a wrong answer; the checksum must pass either way.
 inline MacPdu decode_acch(const Slot& slot, AcchKind kind, bool scrambled, const Scrambler& scrambler, size_t position,
-                          const ReedSolomon& rs) {
+                          const ReedSolomon& rs, bool soft_retries = true) {
   MacPdu out;
   if (kind == AcchKind::none || (scrambled && !scrambler.ready())) return out;
   static constexpr uint16_t kFacch[][2] = {{2, 74}, {76, 138}, {180, 244}, {246, 318}};
@@ -244,7 +244,8 @@ inline MacPdu decode_acch(const Slot& slot, AcchKind kind, bool scrambled, const
   const size_t info_symbols = facch ? 26 : 30;
   const size_t data_bits = facch ? 144 : kind == AcchKind::lcch ? 164 : 168;
   const unsigned crc_bits = kind == AcchKind::lcch ? 16 : 12;
-  for (int extra = 0; punctured + extra <= ReedSolomon::kParity - 8; extra += 4) {
+  const int erasure_limit = soft_retries ? ReedSolomon::kParity - 8 : punctured;
+  for (int extra = 0; punctured + extra <= erasure_limit; extra += 4) {
     uint8_t trial[ReedSolomon::kN], erasures[ReedSolomon::kParity];
     std::memcpy(trial, word, sizeof(trial));
     int count = 0;

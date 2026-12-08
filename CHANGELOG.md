@@ -10,6 +10,7 @@ This is the **project-level release and current-source index**. It links the aut
 
 ### P25 Phase II receive (in progress)
 
+- Hardened the Phase II call gate and framer: permission is withdrawn on lost or moved slot timing and after 720 ms without a checked message, released audio is stamped so queued audio can be dropped, sync bits report their real confidence, and counters that would have broken the demodulator after a day of continuous running no longer wrap. Added an independent waveform test, a 72-bit voice layout test and a recording replay tool.
 - Added the Phase II message layer and call gate (descrambling, control messages with error correction and checksums, voice frame extraction, encryption sync). Host-tested only: not yet connected to the Tab5 receiver, so Phase II is still silent on the device.
 - New Phase II demodulator and time-slot framer (`ui/p25p2_demod.hpp`): frequency correction, matched filter,
   symbol timing and a decision-fed phase reference. On eight recorded transmissions every one of 1,752 slots now

@@ -27,6 +27,14 @@ g++ "${common[@]}" -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
   "$build_dir/p25_core_tests_sanitized" tests/fixtures/p25_control_lane_453925.orciq
 
-# Phase II message layer and call gate (header only).
-g++ "${common[@]}" -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer tests/p25p2_tests.cpp -o "$build_dir/p25p2_tests"
+# Phase II: message layer and call gate, demodulator against an independent waveform, and voice into the vocoder.
+phase2=(g++ "${common[@]}" -Icomponents/orcsdr_vocoder -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer)
+"${phase2[@]}" tests/p25p2_tests.cpp -o "$build_dir/p25p2_tests"
 "$build_dir/p25p2_tests"
+g++ "${common[@]}" -O2 tests/p25p2_demod_tests.cpp -lm -o "$build_dir/p25p2_demod_tests"
+"$build_dir/p25p2_demod_tests"
+for source in components/orcsdr_vocoder/orcsdr_vocoder.c components/mbelib/ambe3600x2450.c components/mbelib/ambe3600x2400.c; do
+  cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -fno-omit-frame-pointer -Icomponents/mbelib -Icomponents/orcsdr_vocoder     -c "$source" -o "$build_dir/$(basename "$source" .c).san.o"
+done
+"${phase2[@]}" tests/p25p2_voice_tests.cpp "${san_objects[@]}" "$build_dir/orcsdr_vocoder.san.o"   "$build_dir/ambe3600x2450.san.o" "$build_dir/ambe3600x2400.san.o" -lm -o "$build_dir/p25p2_voice_tests"
+"$build_dir/p25p2_voice_tests"

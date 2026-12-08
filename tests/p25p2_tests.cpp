@@ -60,6 +60,8 @@ Slot blank_slot(uint8_t duid, uint32_t index) {
   s.duid = duid;
   s.duid_valid = true;
   s.start_symbol = 1000 + index * 180;
+  s.generation = 1;
+  s.corroborated = true;
   return s;
 }
 
@@ -88,6 +90,7 @@ Slot acch_slot(AcchKind kind, const uint8_t* mac, int position, uint32_t index, 
     }
   }
   CHECK(bit == received * 6);
+  s.has_sync = position >= 0 && position % 4 >= 2;
   return s;
 }
 
@@ -108,6 +111,7 @@ Slot voice_slot(bool four, int part, const uint8_t* sync_word, int position, uin
       ++bit;
     }
   }
+  s.has_sync = position % 4 >= 2;
   return s;
 }
 
@@ -265,11 +269,142 @@ void test_messages_and_gate() {
   CHECK(!r.positioned && !r.has_message);
 }
 
+// Brings a fresh tracker to an open clear call on channel 0; `position` and `index` end at channel 0's next slot.
+struct Channel {
+  CallTracker call;
+  Scrambler scrambler;
+  uint8_t clear_sync[63], secret_sync[63], mac[23];
+  uint32_t index = 0;
+  int position = 0;
+
+  void open(uint16_t wanted = 0) {
+    CHECK(scrambler.set(kWacn, kSystem, kNac));
+    CHECK(call.start(kWacn, kSystem, kNac, 0, wanted));
+    encode_sync(kAlgClear, 0, clear_sync);
+    encode_sync(0x84, 0x1234, secret_sync);
+    index = 0;
+    position = 0;
+    ptt(mac, kAlgClear, 4242);
+    send_mac();
+    send_mac();
+  }
+  void step() {
+    position += 2;
+    index += 2;
+    if (position >= 10) { position = 0; index += 2; }
+  }
+  Slot mac_slot() { return acch_slot(AcchKind::facch, mac, position, index, scrambler); }
+  Slot voice(bool four, int part, const uint8_t* sync) { return voice_slot(four, part, sync, position, index, scrambler); }
+  CallResult send(const Slot& slot) {
+    const CallResult r = call.push(slot);
+    step();
+    return r;
+  }
+  CallResult send_mac() { return send(mac_slot()); }
+};
+
+void test_withdrawal() {
+  static Channel c;
+
+  // Queued audio is stamped with an epoch that END_PTT, an encrypted verdict and a retune all move on.
+  c.open();
+  CallResult r = c.send(c.voice(true, 0, c.clear_sync));
+  CHECK(r.voice_count == 4 && r.epoch == c.call.epoch());
+  c.mac[0] = 2u << 5;
+  c.send_mac();
+  CHECK(!c.call.audible() && r.epoch != c.call.epoch());
+  c.open();
+  r = c.send(c.voice(true, 0, c.clear_sync));
+  CHECK(c.call.start(kWacn, kSystem, kNac, 0, 0));
+  CHECK(r.epoch != c.call.epoch() && !c.call.audible());
+
+  // 720 ms of slots with nothing checked forgets the call.
+  c.open();
+  for (int i = 0; i < 14; ++i) { Slot s = c.voice(true, 0, c.clear_sync); s.duid_valid = false; c.send(s); }
+  CHECK(!c.call.audible() && c.call.talkgroup() == 0 && !c.call.confirmed());
+
+  // A grid that was placed again, a symbol slip, an uncorroborated grid, an old sync word and a sync word where none
+  // belongs all close the gate.
+  for (int fault = 0; fault < 5; ++fault) {
+    c.open();
+    CHECK(c.call.audible());
+    if (fault == 4) while (c.position % 4 >= 2) c.send(c.voice(true, 0, c.clear_sync));
+    Slot s = c.voice(true, 0, c.clear_sync);
+    if (fault == 0) s.generation = 2;
+    if (fault == 1) s.start_symbol += 40;
+    if (fault == 2) s.corroborated = false;
+    if (fault == 3) s.sync_age = 5;
+    if (fault == 4) s.has_sync = true;
+    r = c.send(s);
+    CHECK(r.voice_count == 0 && !c.call.audible());
+  }
+
+  // Two sync words missing where they belong.
+  c.open();
+  int dropped = 0;
+  while (dropped < 2) {
+    Slot s = c.voice(true, 0, c.clear_sync);
+    if (c.position % 4 >= 2) { s.has_sync = false; ++dropped; }
+    c.send(s);
+  }
+  CHECK(!c.call.audible());
+
+  // A message that checks out at another position replaces the held one, muted until confirmed again.
+  c.open();
+  r = c.call.push(acch_slot(AcchKind::facch, c.mac, (c.position + 4) % 12, c.index, c.scrambler));
+  CHECK(r.positioned && r.position == (c.position + 4) % 12 && !c.call.audible());
+
+  // A group message with the privacy bit set outranks a clear encryption sync.
+  c.open();
+  std::memset(c.mac, 0, sizeof(c.mac));
+  c.mac[0] = 4u << 5;
+  c.mac[1] = 0x01;
+  c.mac[2] = 0x40;
+  c.mac[3] = static_cast<uint8_t>(4242 >> 8);
+  c.mac[4] = static_cast<uint8_t>(4242);
+  c.send_mac();
+  CHECK(!c.call.audible());
+  for (int i = 0; i < 10; ++i) CHECK(c.send(c.voice(i % 5 < 4, i % 5, c.clear_sync)).voice_count == 0);
+
+  // Encryption announced by one group is not undone by a clear-looking one later in the same talkspurt.
+  c.open();
+  for (int i = 0; i < 5; ++i) c.send(c.voice(i < 4, i, c.secret_sync));
+  for (int i = 0; i < 5; ++i) c.send(c.voice(i < 4, i, c.clear_sync));
+  CHECK(!c.call.audible());
+
+  // Late entry: identity from a group message, then a whole clear group, then audio from the next group.
+  c.open();
+  c.mac[0] = 2u << 5;
+  c.send_mac();
+  std::memset(c.mac, 0, sizeof(c.mac));
+  c.mac[0] = 4u << 5;
+  c.mac[1] = 0x01;
+  c.mac[3] = static_cast<uint8_t>(4242 >> 8);
+  c.mac[4] = static_cast<uint8_t>(4242);
+  c.send_mac();
+  int frames = 0;
+  for (int i = 0; i < 5; ++i) frames += c.send(c.voice(i < 4, i, c.clear_sync)).voice_count;
+  CHECK(frames == 0 && c.call.audible());
+  CHECK(c.send(c.voice(true, 0, c.clear_sync)).voice_count == 4);
+
+  // A group with a fragment missing grants nothing.
+  c.mac[0] = 2u << 5;
+  c.send_mac();
+  c.mac[0] = 4u << 5;
+  c.send_mac();
+  for (int i = 0; i < 5; ++i) {
+    if (i == 1) { c.step(); continue; }
+    c.send(c.voice(i < 4, i, c.clear_sync));
+  }
+  CHECK(!c.call.audible());
+}
+
 }  // namespace
 
 int main() {
   test_scrambler_and_crc();
   test_reed_solomon_limits();
   test_messages_and_gate();
+  test_withdrawal();
   std::printf("p25p2_tests: PASS\n");
 }
