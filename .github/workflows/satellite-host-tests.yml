@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - "feat/satellite-*"
+      - "feature/satellite-*"
     paths:
       - "apps/orcsdr-tab5/ui/satellite_*"
       - "tests/satellite_*"
