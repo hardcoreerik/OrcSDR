@@ -4,6 +4,10 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Match frequencies (design only)
+
+- Added [an audit of the FCC lookup and a design for a "match frequencies" panel](docs/match-frequencies/AUDIT_AND_DESIGN.md). No firmware change.
+
 ### Overlapping screen text
 
 - Digital Voice SETUP uses one layout in both densities; in ANALYSIS its two button columns and the band picker covered each other.

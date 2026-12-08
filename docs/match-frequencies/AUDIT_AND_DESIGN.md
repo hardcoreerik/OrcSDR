@@ -1,0 +1,174 @@
+# Match frequencies: audit and design
+
+Date: 2026-12-07. Base: `11fcddab`. Read-only audit: no firmware code changed,
+nothing built, nothing flashed. Numbers come from parsing the data files and
+reading the code; nothing here was measured on a device.
+
+## 1. Audit
+
+### 1.1 Three data sets
+
+| | Built-in | SD pack | Website |
+|---|---|---|---|
+| File | `main/orcsdr_us_fcc.ordb.z` | `sd-pack/us_fcc.ordb.z` | `public/db/` shards |
+| Records | 9,667 | 195,000 | 1,864,171 |
+| Size, compressed / raw | 185 KiB / 405 KiB | 1.8 MiB / 4.9 MiB | ~16 MB |
+| Public safety | 3,243 | 162,039 | all land mobile services |
+| Paging | 1,616 | 7,068 | - |
+| FM / AM / weather | 2,919 / 1,882 / 7 | 21,791 / 4,095 / 7 | none |
+| Business and industrial | none | none | yes |
+| Oregon records | 131 | 3,279 | 20,596 |
+| Lane County records | 4 | 146 | 1,546 (1,068 frequencies) |
+
+**Trimming of the built-in list** (`tools/fcc_database/build_firmware_db.py`):
+185 KiB compressed budget; one record per county per category, then up to three
+extras per county as space allows; public safety prefers trunked and 700 MHz
+and up; only active, non-individual licensees; no names of people, addresses or
+coordinates; fixed-link (`FX`) rows dropped. The SD pack keeps all broadcast and
+paging, and public safety up to the 195,000 cap. Neither keeps the emission
+designator or the station class (base, mobile).
+
+**The built-in list cannot answer the Lane County fire example.** Its only Lane
+public safety record is the Sheriff on 806.1625 MHz. The website data has
+Springfield Fire and Lane Fire Authority VHF channels, for example 154.205 MHz,
+which both are licensed on.
+
+**The four Phase II frequencies** (770.20625, 773.81875, 774.29375, 769.91875)
+have no Oregon record in any of the three. Same-frequency records exist in
+Idaho, Tennessee and Oklahoma only. Area licensing as the reason is unverified.
+
+### 1.2 Receiver location
+
+NVS `loc_point` (latitude and longitude, e7) and `loc_area` (country, state
+FIPS, county FIPS, label). Read through `receiver_location::snapshot()`. The
+county is picked by the user or derived as the nearest county bounding-box
+centre. Lookup uses only the county, not the exact position.
+
+### 1.3 Dashboards and the identity text they show now
+
+| Dashboard | Text today | Tolerance |
+|---|---|---|
+| Home | band name + `CALLSIGN ENTITY [SOURCE]` | 100 kHz FM, 5 kHz AM, else 12.5 kHz |
+| FM | database line, RDS beside it | 100 kHz |
+| AM | database line | 5 kHz |
+| POCSAG | hero line and per-channel callsign / label | 12.5 kHz line, 2.5 kHz list |
+| RF Lab | line on the spectrum | 12.5 kHz |
+| Digital Voice | licensee in the TALKGROUP / DESTINATION fact | 12.5 kHz |
+| P25 | SD profile system name; no database lookup | - |
+| Airband | its own airport catalog | - |
+| Weather, marine, CB, shortwave | channel plans or own library | - |
+
+### 1.4 Problems found in the current lookup
+
+1. It returns one answer. Other licensees on the same frequency are never shown
+   (in Lane, 250 of 1,068 frequencies have two or more licensee names, case
+   variants included).
+2. 12.5 kHz is wider than narrowband channel spacing, so a neighbouring
+   channel's licensee can be shown as a match. A same-county record 4 kHz or
+   more off also beats an exact one in the next county (county +10000, offset
+   penalty capped at 4000).
+3. Digital Voice puts the licensee in the talkgroup field, cut to 14
+   characters (callsign plus a few letters). It reads as the talkgroup's name,
+   and appears only when a talkgroup was decoded.
+4. The SD `by_area/<ST>.json.gz` fallback stops at 4,096 entries. Oregon has
+   13,172 and Lane starts at entry 5,427, so a Springfield user would get no
+   Lane records. It also has no names. (Code and file reading; not run.)
+5. Records outside the receiver's state are skipped, so a receiver near a state
+   line misses the other side.
+6. The full SD pack would hold about 9 MB of PSRAM permanently, more while
+   loading. Unproven on device.
+
+## 2. Design
+
+### 2.1 Behaviour
+
+A MATCH action opens a read-only panel for the tuned (or selected) frequency.
+It never retunes, changes presets or writes labels by itself. The radio keeps
+running. The panel shows up to five candidates, each with callsign, licensee,
+county, distance, offset in kHz, source, and the reasons it ranked there.
+
+### 2.2 Modules
+
+- `core/freq_match.{hpp,cpp}`: pure ranking, host-tested. Input: frequency,
+  dashboard context, receiver position, decoded on-air identity. Output:
+  candidates, confidence, what was searched.
+- `core/rf_database`: add a "all records within tolerance" query.
+- `ui/freq_match_view.{hpp,cpp}`: the panel.
+- `main.cpp`: only the call that opens it.
+
+### 2.3 Ranking
+
+Gate first, then order. No summed "probability".
+
+1. **Frequency.** Land mobile ±3 kHz, paging ±2.5 kHz, AM ±5 kHz, FM ±100 kHz.
+   Anything wider but within one channel is listed separately as "adjacent".
+2. **On-air identity.** Protocol, NAC / WACN / system ID, colour code, RAN or
+   talkgroup that equals an entry in the user's SD profile or a learned entry
+   ranks first. FCC data carries none of these.
+3. **Service fit** to the dashboard: paging on POCSAG, broadcast on FM and AM,
+   land mobile on Digital Voice, everything on Home and RF Lab.
+4. **Mode fit** (needs rebuilt data): emission designator against the decoded
+   mode (analog FM, P25, DMR, NXDN), and base or repeater above mobile.
+5. **Place.** Distance from the receiver to the county centre: own county, then
+   up to 80 km (across state lines), then statewide, then farther. Site
+   coordinates are not stored, so distance is coarse and is shown as such.
+
+Case variants of one licensee are merged.
+
+### 2.4 Confidence wording
+
+| Label | Meaning |
+|---|---|
+| CONFIRMED | decoded identity equals a profile or learned entry |
+| LIKELY | exact frequency, one licensee in range, service fits |
+| POSSIBLE | several licensees fit, or only a nearby county |
+| WEAK | statewide or distant licence only |
+| NOT LISTED | nothing within tolerance; shows what was searched |
+
+A licence is never presented as proof of who is transmitting. NOT LISTED says
+which pack, state and radius were searched, so "no data" and "not in the data"
+are different messages ("only built-in list installed" is its own case).
+
+### 2.5 Data
+
+Per-state packs on SD, `/orcsdr/db/us/<ST>.ordb.z`, built from the raw ULS
+files with all land mobile services, plus emission and station class. Estimated
+from the website data for Oregon: about 150 KiB compressed, 510 KiB raw.
+California has about 135,000 records, roughly seven times Oregon. The built-in
+list stays as the no-card fallback and the panel says it is thin.
+
+Learned entries (a later step): on user confirmation, store frequency, decoded
+identity and chosen name in an SD file. IDs only, never audio or traffic. This
+is the route for 700 MHz systems that FCC data does not list per frequency.
+
+### 2.6 Cost (estimates, not measured)
+
+| Resource | Cost |
+|---|---|
+| Flash | 15 to 25 KiB of code; no data growth |
+| PSRAM, while the panel loads | about 1 to 1.5 MB for Oregon, 6 to 8 MB for California if loaded whole; freed afterwards |
+| PSRAM, held | under 4 KB for results |
+| Internal RAM | target under 100 bytes of statics; no new task |
+| SD | about 150 KiB per state; roughly 15 to 20 MB for all |
+
+Rules for the implementation: no new static `OrdbStore` (its service table
+alone is 2 KB of internal `.bss`); load on demand; keep only records within the
+search radius while parsing; measure load time and main-task stack on a Tab5
+before calling it done.
+
+## 3. Decisions needed
+
+1. **Where is the button?** Recommended: a MATCH button that opens the same
+   panel, on Home and Digital Voice first, then POCSAG, FM, AM, RF Lab.
+2. **Data.** Recommended: per-state SD packs (2.5). Alternatives: keep the
+   built-in list only (fails the Lane example), or the one national SD pack.
+3. **How the pack gets onto the card.** Copy by hand first, or add a catalog
+   download (needs signed publishing on theorc.dev).
+4. **Business and industrial licences** in the packs? Recommended: yes.
+5. **Digital Voice talkgroup field.** Recommended: stop putting the licensee
+   there and show it on its own line. This changes dashboard behaviour.
+6. **Tighter tolerances for the existing labels** (1.4 item 2). Recommended:
+   yes, the same gates as the panel. Also a behaviour change.
+7. **Learned entries:** first release or later? Recommended: later.
+8. **The `by_area` fallback** (1.4 item 4): fix, or remove once state packs
+   exist? Recommended: remove.
