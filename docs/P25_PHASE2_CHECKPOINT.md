@@ -210,7 +210,9 @@ are inside the 40% per stage target on average. The one slow synthesis frame is 
 playout buffer.
 
 That run counted 24 audio underruns. The audio engine counted the silence after each finished call as
-a gap, because nothing told it the call was over. It is now told when the talkspurt ends.
+a gap, because nothing told it the call was over. It is now told when the talkspurt ends. With that
+change (`b9fadbad`, 30 minutes, a quieter hour): 4 TDMA grants followed, 266 voice frames played, 0
+underruns, 0 errors, lowest free internal RAM 38,055 bytes. Four calls is a small sample.
 
 ## Known limits
 
