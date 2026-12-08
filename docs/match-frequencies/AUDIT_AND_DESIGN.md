@@ -129,13 +129,41 @@ A licence is never presented as proof of who is transmitting. NOT LISTED says
 which pack, state and radius were searched, so "no data" and "not in the data"
 are different messages ("only built-in list installed" is its own case).
 
-### 2.5 Data
+### 2.5 Data (revised 2026-12-07 after owner direction)
 
-Per-state packs on SD, `/orcsdr/db/us/<ST>.ordb.z`, built from the raw ULS
-files with all land mobile services, plus emission and station class. Estimated
-from the website data for Oregon: about 150 KiB compressed, 510 KiB raw.
-California has about 135,000 records, roughly seven times Oregon. The built-in
-list stays as the no-card fallback and the panel says it is thin.
+**Shipped with the firmware, split by state.** A read-only flash partition holds
+an index and one compressed block per state. The firmware loads only the
+receiver's state, plus a neighbouring state when its counties are in range.
+The 16 MB flash has about 8.4 MiB unallocated after `coredump` (0x790000 up).
+
+Measured from the website's data (land mobile, frequencies up to 1766 MHz, one
+record per frequency, county and licensee name; names cut to 40 characters):
+
+| Content | Records | All states, compressed | Oregon: flash / PSRAM | California: flash / PSRAM |
+|---|---|---|---|---|
+| All land mobile | 1,107,249 | 6.95 MiB | 122 KiB / 0.28 MiB | 567 KiB / 1.4 MiB |
+| Public safety only | 297,149 | 1.88 MiB | 34 KiB / 0.08 MiB | 108 KiB / 0.26 MiB |
+
+Not in the measurement: broadcast and paging (a few hundred KiB at most) and
+emission and station class (estimated 0.5 to 1 MiB for all land mobile). The
+firmware builder's privacy filter is stricter than the website's, so a build
+through it should be smaller; that also drops some business names.
+
+On Lane 154.205 MHz this data has Springfield, Lane Fire Authority, Eugene and
+others. Neither the current built-in list nor the 195,000-record SD pack has any
+Lane record there. FCC data cannot tell which of them is transmitting, or that a
+channel is called "Fire Com"; that name has to come from the user's card.
+
+**Supplemental, on SD:** what [theorc.dev/sdr/database](https://theorc.dev/sdr/database/)
+already writes: `/orcsdr/systems/<id>/` (read today for control channels and
+talkgroup names) and `/orcsdr/lists/channels.csv` and `pocsag.csv` (not read by
+the firmware yet; the match panel should read them). User entries rank above
+shipped records. No second SD database format is added.
+
+**Consequences.** The partition table changes, so the first update needs a full
+flash (web flasher or M5Burner), the theorc.dev flasher's pinned layouts need
+the same change, and the merged image grows by about 7 MiB. The county table
+stays in the app so location still works if the partition is missing.
 
 Learned entries (a later step): on user confirmation, store frequency, decoded
 identity and chosen name in an SD file. IDs only, never audio or traffic. This
@@ -145,30 +173,26 @@ is the route for 700 MHz systems that FCC data does not list per frequency.
 
 | Resource | Cost |
 |---|---|
-| Flash | 15 to 25 KiB of code; no data growth |
-| PSRAM, while the panel loads | about 1 to 1.5 MB for Oregon, 6 to 8 MB for California if loaded whole; freed afterwards |
+| App partition | 15 to 25 KiB of code; the 185 KiB embedded list can then shrink to the county table |
+| Data partition | about 7.5 to 8 MiB for all land mobile |
+| PSRAM, while the panel loads | the state's block, 0.3 MiB Oregon to 1.4 MiB California; freed afterwards |
 | PSRAM, held | under 4 KB for results |
 | Internal RAM | target under 100 bytes of statics; no new task |
-| SD | about 150 KiB per state; roughly 15 to 20 MB for all |
 
 Rules for the implementation: no new static `OrdbStore` (its service table
-alone is 2 KB of internal `.bss`); load on demand; keep only records within the
-search radius while parsing; measure load time and main-task stack on a Tab5
-before calling it done.
+alone is 2 KB of internal `.bss`); load on demand; measure load time and
+main-task stack on a Tab5 before calling it done.
 
-## 3. Decisions needed
+## 3. Decisions
 
-1. **Where is the button?** Recommended: a MATCH button that opens the same
-   panel, on Home and Digital Voice first, then POCSAG, FM, AM, RF Lab.
-2. **Data.** Recommended: per-state SD packs (2.5). Alternatives: keep the
-   built-in list only (fails the Lane example), or the one national SD pack.
-3. **How the pack gets onto the card.** Copy by hand first, or add a catalog
-   download (needs signed publishing on theorc.dev).
-4. **Business and industrial licences** in the packs? Recommended: yes.
-5. **Digital Voice talkgroup field.** Recommended: stop putting the licensee
-   there and show it on its own line. This changes dashboard behaviour.
-6. **Tighter tolerances for the existing labels** (1.4 item 2). Recommended:
-   yes, the same gates as the panel. Also a behaviour change.
-7. **Learned entries:** first release or later? Recommended: later.
-8. **The `by_area` fallback** (1.4 item 4): fix, or remove once state packs
-   exist? Recommended: remove.
+Accepted 2026-12-07: MATCH on Home and Digital Voice first; the Digital Voice
+licensee moves out of the talkgroup field; existing labels get the tighter
+tolerances; learned entries later; the `by_area` fallback is removed.
+
+Changed by the owner: the FCC database ships with the firmware, separated by
+state; SD data is supplemental and comes from the website builder.
+
+Open:
+
+1. **What ships:** all land mobile (recommended) or public safety only.
+2. **Partition change** and the one-time full flash: accept?
