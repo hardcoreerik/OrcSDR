@@ -1506,7 +1506,7 @@ bool start_replay(State& st, const char* path, uint32_t channel_hz) {
 // floor, decode those in batches of the saved-list size, then survey again. The decoders only ever see occupied channels.
 // Prioritize high-yield digital-voice bands (VHF/UHF Business, Public Safety, 800/900) before ham/gov bands.
 size_t my_bands_segments(const State& st, dv::Segment* seg, bool fine_625 = false) {
-  static constexpr size_t kOrder[dv::kBandPresetCount] = {1, 2, 4, 5, 8, 0, 3, 6, 7};
+  static constexpr size_t kOrder[dv::kBandPresetCount] = {1, 2, 4, 9, 10, 11, 5, 8, 0, 3, 6, 7};
   size_t n = 0;
   for (size_t idx = 0; idx < dv::kBandPresetCount && n < dv::kMaxSegments; ++idx) {
     const size_t i = kOrder[idx];
@@ -2831,7 +2831,7 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
     }
     const uint32_t start = static_cast<uint32_t>(std::llround(a * 1e6)), step = static_cast<uint32_t>(std::llround(k * 1e3));
     const size_t count = static_cast<size_t>(std::llround((b - a) * 1e6 / step)) + 1;
-    if (!st.scanner.set_range(start, step, count)) { write_line("RTL_DV_RANGE_INVALID outside 24 MHz..1.766 GHz or more than 8192 channels"); return true; }
+    if (!st.scanner.set_range(start, step, count)) { write_line("RTL_DV_RANGE_INVALID outside 24 MHz..1.766 GHz or more than 12288 channels"); return true; }
     st.custom_start = start; st.custom_step = step; st.custom_count = count;
     st.plan_option = static_cast<uint8_t>(2 + dv::kBandPresetCount);
     std::snprintf(line, sizeof(line), "RTL_DV_RANGE_OK channels=%u est_pass_s=%u", static_cast<unsigned>(count), static_cast<unsigned>(count * 2200u / 1000u));

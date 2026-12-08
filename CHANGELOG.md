@@ -10,6 +10,7 @@ This is the **project-level release and current-source index**. It links the aut
 
 ### P25 Phase II receive (in progress)
 
+- Digital Voice DISCOVER and SCAN BANDS gained the tower side of the trunked bands: 769-775, 851-869 and 935-940 MHz. The existing 806-824 and 896-901 entries (the radio side) stay, and saved band picks are unchanged.
 - `RTL_DV P25` now also prints a Phase II line (follows, slots, checked messages, voice frames released and withheld), and `docs/P25_PHASE2_CHECKPOINT.md` records the test evidence and open gates.
 - Connected the Phase II receiver to Digital Voice: a TDMA grant can be followed to its channel and slot, confirmed-clear speech plays through the normal speaker path, and queued speech is dropped when permission ends. This is off by default (build option ORCSDR_P25P2_LIVE_AUDIO) and has not run on a Tab5.
 - Hardened the Phase II call gate and framer: permission is withdrawn on lost or moved slot timing and after 720 ms without a checked message, released audio is stamped so queued audio can be dropped, sync bits report their real confidence, and counters that would have broken the demodulator after a day of continuous running no longer wrap. Added an independent waveform test, a 72-bit voice layout test and a recording replay tool.

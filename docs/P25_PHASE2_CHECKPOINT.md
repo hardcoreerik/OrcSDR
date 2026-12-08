@@ -32,7 +32,12 @@ Cross-check on the recordings: against the I-ISCH decoder on `codex/p25-phase2-r
 a scratch folder only), the two methods agreed on 872 of 872 positions.
 
 To remove the substitute: obtain the I-ISCH generator from a copy of the TIA document that the
-project is entitled to use.
+project is entitled to use, or learn the codewords from our own recordings. Feasibility measured on the
+8 files (scratch tool, not in the repo): 872 I-ISCH words, 24 distinct, each received identically and
+always at one position, closest pair 16 bits apart. That spans 6 of the code's 9 dimensions and covers
+all six I-ISCH positions; the other fields never varied on this system. The positions were labelled by
+the checksum method, so this is not a verification: that needs a new recording that took no part in
+building the table.
 
 ## Test evidence
 
@@ -119,9 +124,10 @@ out the vocoder. Lowest free internal RAM seen: 38,643 bytes.
 - The Digital Voice labels still read "VOICE UNSUPPORTED" and "PARTIAL / NO VOICE".
 - Only Digital Voice follows TDMA grants. The older P25 dashboard still refuses them.
 
-- Discover cannot find this system: Digital Voice has no 700 MHz band, and its 800 and 900 MHz bands
-  (806-824, 896-901) are the radios' transmit side, not the towers' (851-869, 935-940). Waiting for the
-  owner's decision.
+
+Digital Voice now has the tower side of the trunked bands (769-775, 851-869, 935-940 MHz); they are not
+picked by default. Both band pickers were checked by screenshot on COM39. A Discover run over the new
+bands has not been done.
 
 ## Open gates
 

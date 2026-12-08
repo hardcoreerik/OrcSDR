@@ -490,7 +490,7 @@ Rect disc_band_btn(const DiscGeom& g,unsigned idx) {
   const int gap=6;
   const int bw=(g.a.w-28-gap*2)/3;
   const int col=static_cast<int>(idx%3),row=static_cast<int>(idx/3);
-  return {g.a.x+14+col*(bw+gap),g.a.y+52+row*50,bw,44};
+  return {g.a.x+14+col*(bw+gap),g.a.y+50+row*39,bw,36};   // four rows above the progress panel
 }
 void disc_mhz(char (&out)[32],uint32_t hz) {
   std::snprintf(out,sizeof(out),"%lu.%06lu MHz",static_cast<unsigned long>(hz/1000000u),static_cast<unsigned long>(hz%1000000u));
@@ -732,7 +732,7 @@ void follow_page(Paint& p,const Snapshot& s,const UiState&) {
 // SIGNAL is drawn by signal_service() (digital_voice_signal_view.hpp), not as a page.
 // The four P25 settings sit in the right column of the receive card, left of the band picker card (never over it).
 Rect p25_button(Rect a,Rect b,unsigned i) {return {a.x+408,a.y+52+static_cast<int>(i)*54,b.x-(a.x+408)-14,44};}
-Rect band_button(Rect b,unsigned i) {return {b.x+14+static_cast<int>(i%2)*206,b.y+60+static_cast<int>(i/2)*52,198,44};}
+Rect band_button(Rect b,unsigned i) {return {b.x+14+static_cast<int>(i%2)*206,b.y+56+static_cast<int>(i/2)*46,198,40};}
 // SETUP keeps one layout in both densities: its two button columns do not fit the narrower ANALYSIS cards.
 void setup(Paint& p,const Snapshot& s,Density mode) {
   const auto a=layout::kBasicHero,b=layout::kBasicFacts;
