@@ -1,0 +1,286 @@
+#include "freq_match.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace orcsdr::freq_match {
+namespace {
+
+bool in_fm_band(uint32_t hz) { return hz >= 87500000u && hz <= 108000000u; }
+bool in_am_band(uint32_t hz) { return hz >= 520000u && hz <= 1710000u; }
+
+uint32_t offset_of(uint32_t a, uint32_t b) { return a > b ? a - b : b - a; }
+
+// Same licensee: broadcast by callsign, everyone else by the letters and digits of the name.
+bool same_licensee(const Entry& a, const Entry& b) {
+  if (a.freq_hz != b.freq_hz || (a.origin == Origin::user_card) != (b.origin == Origin::user_card)) return false;
+  const bool broadcast = a.kind == Kind::fm || a.kind == Kind::am;
+  const char* x = broadcast ? a.callsign : a.name;
+  const char* y = broadcast ? b.callsign : b.name;
+  for (;;) {
+    while (*x && !std::isalnum(static_cast<unsigned char>(*x))) ++x;
+    while (*y && !std::isalnum(static_cast<unsigned char>(*y))) ++y;
+    if (!*x || !*y) return !*x && !*y;
+    if (std::tolower(static_cast<unsigned char>(*x++)) != std::tolower(static_cast<unsigned char>(*y++))) return false;
+  }
+}
+
+// 2 = what this dashboard listens to, 1 = possible, 0 = another kind of service.
+int service_fit(Context context, const Entry& e) {
+  switch (context) {
+    case Context::broadcast_fm: return e.kind == Kind::fm ? 2 : 0;
+    case Context::broadcast_am: return e.kind == Kind::am ? 2 : 0;
+    case Context::paging: return e.kind == Kind::paging ? 2 : e.kind == Kind::land_mobile ? 1 : 0;
+    case Context::land_mobile: return e.kind == Kind::land_mobile ? 2 : e.kind == Kind::paging ? 1 : 0;
+    case Context::any: return 1;
+  }
+  return 1;
+}
+
+// 2 = the licence lists the decoded mode, 1 = unknown, 0 = it lists other modes only.
+int mode_fit(const Query& q, const Entry& e) {
+  const uint8_t listed = e.flags & 31u;
+  if (!q.emission || !listed) return 1;
+  return (listed & q.emission) ? 2 : 0;
+}
+
+// 3 = own county or the user's own entry, 2 = within kNearKm, 1 = statewide, 0 = farther.
+int place_tier(const Query& q, const Entry& e) {
+  if (e.origin == Origin::user_card) return 3;
+  if (e.county_fips != 0) {
+    if (e.county_fips == q.county_fips) return 3;
+    return e.distance_km >= 0 && e.distance_km <= kNearKm ? 2 : 0;
+  }
+  return e.state_fips == 0 || e.state_fips == q.state_fips ? 1 : -1;
+}
+
+bool exact(const Query& q, const Entry& e) {
+  return offset_of(q.freq_hz, e.freq_hz) <= exact_tolerance_hz(q.context, q.freq_hz);
+}
+
+bool nac_match(const Query& q, const Entry& e) { return q.nac && e.nac == q.nac; }
+
+void add_part(char* out, size_t cap, const char* part) {
+  if (!part || !part[0]) return;
+  const size_t used = std::strlen(out);
+  std::snprintf(out + used, cap - used, "%s%s", used ? "  " : "", part);
+}
+
+const char* emission_text(uint8_t flags, char* out, size_t cap) {
+  out[0] = '\0';
+  if (flags & fcc_state_db::kEmissionFm) add_part(out, cap, "FM");
+  if (flags & fcc_state_db::kEmissionP25) add_part(out, cap, "P25");
+  if (flags & fcc_state_db::kEmissionDmr) add_part(out, cap, "DMR");
+  if (flags & fcc_state_db::kEmissionNxdn) add_part(out, cap, "NXDN");
+  return out;
+}
+
+void describe(const Query& q, const Entry& e, const char* (*county_name)(uint32_t), Row* row) {
+  std::snprintf(row->name, sizeof(row->name), "%s", e.name[0] ? e.name : e.callsign);
+  row->detail[0] = '\0';
+  char part[40];
+  add_part(row->detail, sizeof(row->detail), e.name[0] ? e.callsign : "");
+  if (e.origin == Origin::user_card) {
+    add_part(row->detail, sizeof(row->detail), "YOUR SD CARD");
+  } else if (e.county_fips) {
+    const char* county = county_name ? county_name(e.county_fips) : "";
+    if (county && county[0]) {
+      std::snprintf(part, sizeof(part), "%s Co.", county);
+      add_part(row->detail, sizeof(row->detail), part);
+    }
+    if (e.county_fips != q.county_fips && e.distance_km >= 0) {
+      std::snprintf(part, sizeof(part), "~%d km", e.distance_km);
+      add_part(row->detail, sizeof(row->detail), part);
+    }
+  } else {
+    add_part(row->detail, sizeof(row->detail), e.state_fips ? "statewide" : "national");
+  }
+  add_part(row->detail, sizeof(row->detail), emission_text(e.flags, part, sizeof(part)));
+  if (e.freq_hz != q.freq_hz) {
+    const double khz = (static_cast<double>(e.freq_hz) - static_cast<double>(q.freq_hz)) / 1000.0;
+    std::snprintf(part, sizeof(part), "%+.2f kHz", khz);
+    add_part(row->detail, sizeof(row->detail), part);
+  }
+}
+
+// Split one CSV line into fields (RFC 4180 quoting), in place.
+size_t split_csv(char* line, char** fields, size_t cap) {
+  size_t n = 0;
+  char* read = line;
+  while (n < cap) {
+    char* write = read;
+    fields[n++] = write;
+    bool quoted = *read == '"';
+    if (quoted) ++read;
+    while (*read && *read != '\r' && *read != '\n') {
+      if (quoted && *read == '"') {
+        if (read[1] == '"') ++read;
+        else { quoted = false; ++read; continue; }
+      } else if (!quoted && *read == ',') {
+        break;
+      }
+      *write++ = *read++;
+    }
+    const bool more = *read == ',';
+    *write = '\0';
+    if (!more) break;
+    ++read;
+  }
+  return n;
+}
+
+}  // namespace
+
+uint32_t exact_tolerance_hz(Context context, uint32_t freq_hz) {
+  if (context == Context::broadcast_fm || in_fm_band(freq_hz)) return 100000u;
+  if (context == Context::broadcast_am || in_am_band(freq_hz)) return 5000u;
+  return context == Context::paging ? 2500u : 3000u;
+}
+
+uint32_t adjacent_tolerance_hz(Context context, uint32_t freq_hz) {
+  if (context == Context::broadcast_fm || in_fm_band(freq_hz)) return 200000u;
+  if (context == Context::broadcast_am || in_am_band(freq_hz)) return 10000u;
+  return 12500u;
+}
+
+void Matcher::reset(const Query& query) {
+  query_ = query;
+  count_ = 0;
+  overflow_ = false;
+}
+
+bool Matcher::before(const Entry& a, const Entry& b) const {
+  const auto key = [this](const Entry& e, int* k) {
+    const int tier = place_tier(query_, e);
+    k[0] = exact(query_, e);
+    k[1] = nac_match(query_, e);
+    k[2] = e.origin == Origin::user_card;
+    k[3] = service_fit(query_.context, e);
+    k[4] = tier >= 2;
+    k[5] = mode_fit(query_, e);
+    k[6] = tier;
+    k[7] = !(e.flags & fcc_state_db::kStationMobile) || (e.flags & fcc_state_db::kStationBase);
+    k[8] = -(e.distance_km < 0 ? 32767 : e.distance_km);
+    k[9] = -static_cast<int>(offset_of(query_.freq_hz, e.freq_hz));
+  };
+  int x[10], y[10];
+  key(a, x);
+  key(b, y);
+  for (int i = 0; i < 10; ++i)
+    if (x[i] != y[i]) return x[i] > y[i];
+  return std::strcmp(a.name, b.name) < 0;
+}
+
+void Matcher::add(const Entry& entry) {
+  if (offset_of(query_.freq_hz, entry.freq_hz) > adjacent_tolerance_hz(query_.context, query_.freq_hz)) return;
+  const int tier = place_tier(query_, entry);
+  // Another state only counts when it is close.
+  if (tier < 0 || (tier == 0 && entry.state_fips != query_.state_fips)) return;
+  for (size_t i = 0; i < count_; ++i) {
+    if (!same_licensee(entries_[i], entry)) continue;
+    const uint8_t flags = entries_[i].flags | entry.flags;
+    const uint16_t nac = entries_[i].nac ? entries_[i].nac : entry.nac;
+    if (before(entry, entries_[i])) entries_[i] = entry;
+    entries_[i].flags = flags;
+    entries_[i].nac = nac;
+    return;
+  }
+  if (count_ < kEntries) {
+    entries_[count_++] = entry;
+    return;
+  }
+  overflow_ = true;
+  size_t worst = 0;
+  for (size_t i = 1; i < count_; ++i)
+    if (before(entries_[worst], entries_[i])) worst = i;
+  if (before(entry, entries_[worst])) entries_[worst] = entry;
+}
+
+void Matcher::report(Report* out, const char* (*county_name)(uint32_t), const char* searched) {
+  if (!out) return;
+  *out = {};
+  std::sort(entries_, entries_ + count_, [this](const Entry& a, const Entry& b) { return before(a, b); });
+  std::snprintf(out->searched, sizeof(out->searched), "%s", searched ? searched : "");
+
+  size_t exact_count = 0, in_range = 0;
+  const Entry* top = nullptr;
+  for (size_t i = 0; i < count_; ++i) {
+    const Entry& e = entries_[i];
+    if (!exact(query_, e)) continue;
+    if (!top) top = &e;
+    ++exact_count;
+    if (place_tier(query_, e) >= 2 && service_fit(query_.context, e) > 0 && mode_fit(query_, e) > 0 &&
+        (e.origin == Origin::user_card) == (top->origin == Origin::user_card))
+      ++in_range;
+  }
+
+  if (top) {
+    if (nac_match(query_, *top)) out->confidence = Confidence::confirmed;
+    else if (place_tier(query_, *top) < 2 || service_fit(query_.context, *top) == 0 || mode_fit(query_, *top) == 0)
+      out->confidence = Confidence::weak;
+    else if (in_range == 1 && place_tier(query_, *top) == 3) out->confidence = Confidence::likely;
+    else out->confidence = Confidence::possible;
+  }
+
+  std::snprintf(out->title, sizeof(out->title), "%.5f MHz   %s", query_.freq_hz / 1e6,
+                confidence_name(out->confidence));
+  if (!top) {
+    std::snprintf(out->summary, sizeof(out->summary), "Nothing listed within %.1f kHz of this frequency here.",
+                  exact_tolerance_hz(query_.context, query_.freq_hz) / 1000.0);
+  } else if (out->confidence == Confidence::confirmed) {
+    std::snprintf(out->summary, sizeof(out->summary), "The decoded NAC matches an entry on your SD card.");
+  } else {
+    std::snprintf(out->summary, sizeof(out->summary), "%u%s listed on this frequency. A licence is not proof of who is talking.",
+                  static_cast<unsigned>(exact_count), overflow_ ? "+" : "");
+  }
+
+  for (size_t i = 0; i < count_; ++i) {
+    const Entry& e = entries_[i];
+    if (exact(query_, e)) {
+      if (out->row_count < kRows) describe(query_, e, county_name, &out->rows[out->row_count++]);
+    } else if (out->adjacent_count < kAdjacentRows) {
+      Row row{};
+      describe(query_, e, county_name, &row);
+      std::snprintf(out->adjacent[out->adjacent_count++], sizeof(out->adjacent[0]), "Nearby channel: %.40s  %.40s",
+                    row.name, row.detail);
+    }
+  }
+}
+
+bool parse_list_row(const char* line, bool pocsag_list, Entry* out) {
+  if (!line || !out) return false;
+  char buf[256];
+  std::snprintf(buf, sizeof(buf), "%s", line);
+  char* fields[8]{};
+  const size_t n = split_csv(buf, fields, 8);
+  const size_t label = pocsag_list ? 3 : 2;
+  if (n <= label) return false;
+  char* end = nullptr;
+  const unsigned long hz = std::strtoul(fields[0], &end, 10);
+  if (end == fields[0] || *end != '\0' || hz < 100000ul || hz > 1766000000ul) return false;
+  *out = {};
+  out->freq_hz = static_cast<uint32_t>(hz);
+  out->origin = Origin::user_card;
+  out->kind = pocsag_list ? Kind::paging : in_fm_band(out->freq_hz) ? Kind::fm
+              : in_am_band(out->freq_hz) ? Kind::am : Kind::land_mobile;
+  std::snprintf(out->name, sizeof(out->name), "%s", fields[label]);
+  // Callsign column is not in the list format; broadcast merging uses the label instead.
+  std::snprintf(out->callsign, sizeof(out->callsign), "%.11s", pocsag_list ? "PAGER" : n > 3 ? fields[3] : "");
+  return out->name[0] != '\0';
+}
+
+const char* confidence_name(Confidence confidence) {
+  switch (confidence) {
+    case Confidence::confirmed: return "CONFIRMED";
+    case Confidence::likely: return "LIKELY";
+    case Confidence::possible: return "POSSIBLE";
+    case Confidence::weak: return "WEAK";
+    case Confidence::not_listed: return "NOT LISTED";
+  }
+  return "NOT LISTED";
+}
+
+}  // namespace orcsdr::freq_match
