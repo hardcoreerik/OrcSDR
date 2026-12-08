@@ -105,8 +105,39 @@ Voice frames released, before and after:
 
 On the development files at 3 to 5 dB, no released voice burst differed in position or type from the
 clean decode. 200,000 random encryption-sync words produced none that read as clear. This is added
-white noise on strong recordings; it is not fading, multipath or a weak signal off the air, and no
-other decoder has been run on the same files yet.
+white noise on strong recordings; it is not fading, multipath or a weak signal off the air.
+
+## Comparison with OP25 (2026-12-08)
+
+OP25 (boatbod, `a43e6cd8`, 2026-11-30) was built in a container and run as a black box with its
+trunking application and example-config settings on the held-out wideband captures. Its source was not
+read for this. Six Phase II calls, one system, recorded with the PC dongle.
+
+- Both decoders got the same file, shifted by -1000 Hz (the dongle reads high and OP25 does best there).
+- Noise was added only inside the voice channels, so both followed the same control channel.
+- OP25 varies from run to run; its best of three counts. OrcSDR gives the same result every time.
+- OrcSDR used the PC channelizer, not the Tab5's.
+- The count is 20 ms voice frames handed to audio. It is not a measure of how the speech sounds. The
+  voice decoder rejected none of OrcSDR's frames.
+
+| SNR | OrcSDR, noise draw A | OP25 | OP25, draw A again | OrcSDR, noise draw B | OP25 |
+|---|---|---|---|---|---|
+| clean | 516 | 534 | | | |
+| 8 dB | 516 | 522 | | | |
+| 6 dB | 516 | 442 | 440 | 516 | 428 |
+| 5 dB | 498 | 342 | 348 | 498 | 394 |
+| 4 dB | 362 | 180 | 190 | 294 | 48 |
+
+At 6 dB and below OrcSDR released more voice in total in every run. Single calls can go the other way
+(for example 34 against 42 at 4 dB, 80 against 82 at 5 dB).
+
+**On a clean signal OP25 is ahead by 18 frames (0.36 s), and by 6 at 8 dB.** The clean difference is
+one call that was already in progress when the capture began. The trace shows its first voice group
+(18 frames) withheld: no call start was seen, so nothing had yet proved the call unencrypted. The
+behaviour note says an encryption sync applies to the following group and earlier speech must never be
+released on the strength of it. That rule is kept. Changing it is an owner decision.
+
+SDRTrunk has not been compared.
 
 ## Firmware
 
@@ -181,6 +212,6 @@ bands has not been done.
 
 1. Longer listening: several calls heard start to finish, with speech quality judged by ear.
 2. Worst-case CPU during a voice call, including the vocoder.
-3. A comparison with another decoder on the same files.
+3. Comparison with a second decoder (SDRTrunk), and a comparison on signals that are weak off the air.
 4. Whether to use the learned I-ISCH words in the firmware to find the position sooner.
 5. Owner review of live audio being on by default before any merge.
