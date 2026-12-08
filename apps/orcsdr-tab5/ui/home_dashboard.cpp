@@ -840,6 +840,22 @@ void draw_footer_level() {
                         i < static_cast<int>(strength * 9) ? kGreen : kDim);
 }
 
+// While the MATCH report covers the main panel, only the header and the footer may repaint.
+void repaint_around_match(bool status_changed, bool receiver_changed, bool sample_changed, bool bandwidth_changed,
+                          bool level_changed, bool gain_state_changed) {
+  M5.Display.startWrite();
+  if (status_changed || receiver_changed) draw_header_status();
+  if (receiver_changed) draw_footer_receiver();
+  if (sample_changed) draw_footer_sample();
+  if (bandwidth_changed) draw_footer_bandwidth();
+  if (level_changed) draw_footer_level();
+  if (gain_state_changed || receiver_changed) {
+    draw_footer_gain();
+    draw_footer_bias();
+  }
+  M5.Display.endWrite();
+}
+
 void draw_footer() {
   frame(24, 654, 1224, 48, kCyan, 8);
   for (const int x : {170, 384, 560, 700, 856})
@@ -1145,17 +1161,8 @@ void update(const Snapshot& snapshot) {
   current = snapshot;
   const bool covered = gain_popup || filter_popup || mode_popup || bias_popup;   // a popup is over the lower half
   if (match_open) {   // the report covers the main panel: only the header and footer may repaint
-    M5.Display.startWrite();
-    if (status_changed || receiver_changed) draw_header_status();
-    if (receiver_changed) draw_footer_receiver();
-    if (sample_changed) draw_footer_sample();
-    if (bandwidth_changed) draw_footer_bandwidth();
-    if (level_changed) draw_footer_level();
-    if (gain_state_changed || receiver_changed) {
-      draw_footer_gain();
-      draw_footer_bias();
-    }
-    M5.Display.endWrite();
+    repaint_around_match(status_changed, receiver_changed, sample_changed, bandwidth_changed, level_changed,
+                         gain_state_changed);
     return;
   }
   M5.Display.startWrite();
