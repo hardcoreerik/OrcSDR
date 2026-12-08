@@ -20,6 +20,9 @@ struct State {
   p25p2::CallTracker call;
   VoiceMsg ring[kVoiceRing];
   Assignment pending, active;
+  // Each group has one writer: the decode worker, then the voice service.
+  std::atomic<uint32_t> samples{0}, decode_us{0}, chunk_us_max{0}, chunk_samples{0};
+  std::atomic<uint32_t> frames{0}, synth_us{0}, synth_us_max{0};
 };
 
 State* g_state = nullptr;
@@ -176,6 +179,36 @@ void process(const dv::Iq48* in, size_t n) {
   if (!g_state || !armed() || !apply_pending()) return;
   for (size_t i = 0; i < n; ++i)
     if (g_state->receiver.push(in[i].re, in[i].im)) push_slot(g_state->receiver.framer.slot());
+}
+
+void note_decode(uint32_t us, uint32_t samples) {
+  if (!g_state) return;
+  g_state->samples.fetch_add(samples, std::memory_order_relaxed);
+  g_state->decode_us.fetch_add(us, std::memory_order_relaxed);
+  if (us > g_state->chunk_us_max.load(std::memory_order_relaxed)) {
+    g_state->chunk_us_max.store(us, std::memory_order_relaxed);
+    g_state->chunk_samples.store(samples, std::memory_order_relaxed);
+  }
+}
+
+void note_synth(uint32_t us) {
+  if (!g_state) return;
+  g_state->frames.fetch_add(1, std::memory_order_relaxed);
+  g_state->synth_us.fetch_add(us, std::memory_order_relaxed);
+  if (us > g_state->synth_us_max.load(std::memory_order_relaxed)) g_state->synth_us_max.store(us, std::memory_order_relaxed);
+}
+
+Load load() {
+  Load l;
+  if (!g_state) return l;
+  l.samples = g_state->samples.load(std::memory_order_relaxed);
+  l.decode_us = g_state->decode_us.load(std::memory_order_relaxed);
+  l.chunk_us_max = g_state->chunk_us_max.load(std::memory_order_relaxed);
+  l.chunk_samples = g_state->chunk_samples.load(std::memory_order_relaxed);
+  l.frames = g_state->frames.load(std::memory_order_relaxed);
+  l.synth_us = g_state->synth_us.load(std::memory_order_relaxed);
+  l.synth_us_max = g_state->synth_us_max.load(std::memory_order_relaxed);
+  return l;
 }
 
 bool pop_voice(VoiceMsg* out) {

@@ -675,8 +675,12 @@ void decode_samples(const dv::Iq48* in, size_t n, uint8_t mask) {
   }
   if (mask & kMaskP25) {   // P25: the unchanged p25core receiver on the shared 48 kS/s channel stream, events and voice frames out (dv_p25.cpp)
     a = micros32();
-    if (dv_p25p2::armed()) dv_p25p2::process(in, n);   // on a followed TDMA voice channel
-    else dv_p25::process(in, n, now(), on_p25_event);
+    if (dv_p25p2::armed()) {   // on a followed TDMA voice channel
+      dv_p25p2::process(in, n);
+      dv_p25p2::note_decode(micros32() - a, static_cast<uint32_t>(n));
+    } else {
+      dv_p25::process(in, n, now(), on_p25_event);
+    }
     g_smp_p25.fetch_add(n, std::memory_order_relaxed);
     g_us_p25.fetch_add(micros32() - a, std::memory_order_relaxed);
   }

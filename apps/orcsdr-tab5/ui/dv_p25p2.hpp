@@ -53,6 +53,13 @@ struct Stats {
   uint32_t follows = 0;    // TDMA grants the receiver was armed for
 };
 
+// Processor time spent on Phase II since init(). Wall time, so a higher-priority task that interrupts is counted too.
+struct Load {
+  uint32_t samples = 0, decode_us = 0;            // 48 kS/s samples decoded and the time they took
+  uint32_t chunk_us_max = 0, chunk_samples = 0;   // slowest single chunk and its size
+  uint32_t frames = 0, synth_us = 0, synth_us_max = 0;  // voice frames synthesized (20 ms each)
+};
+
 bool init();     // allocate (external RAM on the device). False without memory.
 void release();  // only with the decode worker and the voice service stopped
 // Any thread.
@@ -66,7 +73,10 @@ Stats stats();
 void reset();                             // the stream broke (retune, input gap): position and permission are forgotten
 void process(const dv::Iq48* in, size_t n);
 void push_slot(const p25p2::Slot& slot);  // test seam: one framed slot, as process() would hand it on
+void note_decode(uint32_t us, uint32_t samples);
 // Voice service.
 bool pop_voice(VoiceMsg* out);
+void note_synth(uint32_t us);
+Load load();  // from the thread that calls release(), or with it excluded
 
 }  // namespace orcsdr::dv_p25p2

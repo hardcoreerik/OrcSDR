@@ -10,6 +10,7 @@ This is the **project-level release and current-source index**. It links the aut
 
 ### P25 Phase II receive (in progress)
 
+- `RTL_DV P25` now also prints `RTL_DV_P25P2_LOAD`: processor time spent decoding and synthesizing Phase II, with the slowest chunk and frame.
 - Compared with OP25 on the same recordings (results and limits in `docs/P25_PHASE2_CHECKPOINT.md`): OrcSDR released more voice with added noise at 6 dB and below, and slightly less on the clean signal, where it keeps the start of a call joined late muted until the call is proven unencrypted.
 - Phase II voice is now on by default: clear calls play, and Digital Voice no longer labels Phase II as having no voice. The last fraction of a second of each call is no longer cut off; speech is still dropped at once on encryption, lost timing or retune.
 - Weak Phase II signals decode better: in a seeded-noise test on recordings, about twice as many voice frames are recovered at 4 dB and the 5 dB result rose to within a few percent of the clean one. Added the noise benchmark and a table of I-ISCH words learned from our own recordings (checked against a later recording; not used by the firmware).

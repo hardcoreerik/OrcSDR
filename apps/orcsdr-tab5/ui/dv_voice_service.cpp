@@ -375,7 +375,9 @@ void p25p2_step(P2Rx& r, Engine& e, uint32_t now) {
     r.last_frame_ms = now;
     int16_t pcm[160];
     orc_vocoder_result result{};
+    const uint32_t t0 = micros();
     (void)orc_vocoder_dmr(&r.vocoder, m.frame, ORC_PRIVACY_CLEAR, pcm, &result);
+    dv_p25p2::note_synth(micros() - t0);
     // The top three bits keep this call serial apart from the other streams sharing the engine.
     e.handle_pcm8k(pcm, 0x20000000u | (m.call & 0x1FFFFFFFu), m.source, m.talkgroup, true, now);
   }

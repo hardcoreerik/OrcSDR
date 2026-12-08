@@ -2906,6 +2906,12 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
                     static_cast<unsigned long>(heard.checked), static_cast<unsigned long>(heard.voice_bursts), static_cast<unsigned long>(tdma.released),
                     static_cast<unsigned long>(tdma.withheld), static_cast<unsigned long>(tdma.dropped), static_cast<unsigned long>(tdma.no_memory));
       write_line(line);
+      const dv_p25p2::Load busy = dv_p25p2::load();
+      std::snprintf(line, sizeof(line), "RTL_DV_P25P2_LOAD samples=%lu decode_us=%lu chunk_us_max=%lu chunk_samples=%lu frames=%lu synth_us=%lu synth_us_max=%lu",
+                    static_cast<unsigned long>(busy.samples), static_cast<unsigned long>(busy.decode_us), static_cast<unsigned long>(busy.chunk_us_max),
+                    static_cast<unsigned long>(busy.chunk_samples), static_cast<unsigned long>(busy.frames), static_cast<unsigned long>(busy.synth_us),
+                    static_cast<unsigned long>(busy.synth_us_max));
+      write_line(line);
     }
     return true;
   }
