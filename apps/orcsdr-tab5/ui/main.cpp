@@ -6110,10 +6110,11 @@ size_t lora_iq_held_bytes() {
 }
 
 size_t lora_iq_release_buffers() {
-  // Never while LoRa is on screen or is still the receiver's band, a capture is running or waiting to be read or exported, or the
-  // decoder task is working on one of the buffers.
+  // Never while the LoRa dashboard is on screen, a capture is running or waiting to be read or exported, or the decoder task is
+  // working on one of the buffers. The radio band may still be LoRa: lora_iq_offer() drops blocks while another dashboard is shown,
+  // so the buffers are not touched then and can be given back.
   const auto in_use_elsewhere = [] {
-    return orcsdr::screens::owns(orcsdr::screens::Id::lora) || rtl_ui_band == RtlBand::lora ||
+    return orcsdr::screens::owns(orcsdr::screens::Id::lora) ||
            g_iq_rec_active.load(std::memory_order_acquire) || g_iq_rec_ready.load(std::memory_order_acquire) ||
            g_iq_rec_export_pending.load(std::memory_order_acquire) || lora_native_decode_busy.load(std::memory_order_acquire) ||
            orcsdr::iq_transfer_engine::get_active() ||   // a serial download or replay upload is reading or filling the buffer
@@ -6672,8 +6673,15 @@ bool lora_native_decoder_start() {
   return true;
 }
 
+// LoRa IQ is collected only while the LoRa dashboard is on screen. The radio band can stay on LoRa while another
+// dashboard (Home, Digital Voice, ...) is shown, and collecting then costs memory and can starve other receivers.
+bool lora_dashboard_on_screen() {
+  return orcsdr::screens::owns(orcsdr::screens::Id::lora);
+}
+
 void lora_iq_offer(const uint8_t* iq, size_t bytes) {
   if (iq == nullptr || bytes == 0) return;
+  if (!lora_dashboard_on_screen()) return;
   if (g_lora_iq_releasing.load(std::memory_order_seq_cst)) {
     // The buffers are being, or have been, given back. A block that arrives after the band moved away is stale: drop it. When LoRa
     // is the band again, allocate them here (the same call this function makes below) and carry on; that also clears the flag.
@@ -12281,8 +12289,15 @@ static bool p25_select_profile_hook(const char* id, char* error, size_t capacity
 }
 
 void service_lora_survey(uint32_t now) {
+  // Give the LoRa IQ buffers back once the LoRa dashboard has been left (checked at most once a second; the release itself
+  // refuses while anything still uses them, so a busy try costs nothing and is simply retried).
+  static uint32_t last_release_try_ms = 0;
+  if (!lora_dashboard_on_screen() && lora_iq_held_bytes() > 0 && now - last_release_try_ms >= 1000) {
+    last_release_try_ms = now;
+    (void)lora_iq_release_buffers();
+  }
   const auto step = orcsdr::lora_channel::service_survey(
-      now, g_stream_band == RtlBand::lora,
+      now, g_stream_band == RtlBand::lora && lora_dashboard_on_screen(),
       rtl_signal_dbfs.load(std::memory_order_relaxed));
   if (step.frequency_hz == 0) return;
   if (step.sampled) {

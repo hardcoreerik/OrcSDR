@@ -4,6 +4,10 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### LoRa capture only on the LoRa dashboard
+
+- LoRa IQ is collected, and the LoRa channel survey samples, only while the LoRa dashboard is on screen. The radio band can stay on LoRa while Home or Digital Voice is shown; the LoRa energy capture then held memory that Digital Voice needed, so its scan refused to start (`link=no_memory`). The LoRa IQ buffers are also given back about a second after the LoRa dashboard is left, when nothing is using them.
+
 ### Overlapping screen text
 
 - Digital Voice SETUP uses one layout in both densities; in ANALYSIS its two button columns and the band picker covered each other.
