@@ -1,5 +1,6 @@
 #include "wifi_service.hpp"
 #include "orcsdr_restart.hpp"
+#include "rf_database.hpp"
 
 #include <cstring>
 #include <atomic>
@@ -39,10 +40,11 @@ char g_ssid[33]{};
 std::atomic<uint32_t> g_ip_addr{0};
 
 #if ORCSDR_HAS_EMBEDDED_C6_FIRMWARE
-extern const uint8_t esp_hosted_tab5_c6_bin_start[]
-    asm("_binary_esp_hosted_tab5_c6_bin_start");
-extern const uint8_t esp_hosted_tab5_c6_bin_end[]
-    asm("_binary_esp_hosted_tab5_c6_bin_end");
+// zlib-compressed C6 image; the unpacked size and CRC come from the build (main/CMakeLists.txt).
+extern const uint8_t c6_packed_start[]
+    asm("_binary_esp_hosted_tab5_c6_bin_z_start");
+extern const uint8_t c6_packed_end[]
+    asm("_binary_esp_hosted_tab5_c6_bin_z_end");
 #endif
 
 void set_update_status(C6UpdateState state, uint8_t progress, const char* stage) {
@@ -65,17 +67,26 @@ void update_fail(const char* stage, esp_err_t error) {
 
 void c6_update_task(void*) {
 #if ORCSDR_HAS_EMBEDDED_C6_FIRMWARE
-  const size_t size = esp_hosted_tab5_c6_bin_end - esp_hosted_tab5_c6_bin_start;
-  if (size == 0) { update_fail("image_empty", ESP_ERR_INVALID_SIZE); vTaskDelete(nullptr); return; }
+  // Unpack and check the whole image before touching the C6, so a bad image cannot half-write it.
+  constexpr size_t size = ORCSDR_C6_FIRMWARE_RAW_BYTES;
+  uint8_t* const image = static_cast<uint8_t*>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!image) { update_fail("image_memory", ESP_ERR_NO_MEM); vTaskDelete(nullptr); return; }
+  if (!orcsdr::rf_db::inflate_exact(c6_packed_start, c6_packed_end - c6_packed_start, image, size) ||
+      orcsdr::rf_db::crc32(image, size) != ORCSDR_C6_FIRMWARE_CRC32) {
+    heap_caps_free(image);
+    update_fail("image_unpack", ESP_ERR_INVALID_CRC); vTaskDelete(nullptr); return;
+  }
   if (const esp_err_t result = esp_hosted_slave_ota_begin(); result != ESP_OK) {
+    heap_caps_free(image);
     update_fail("ota_begin", result); vTaskDelete(nullptr); return;
   }
   uint8_t reported = 0;
   for (size_t offset = 0; offset < size;) {
     const size_t chunk = size - offset > 1024 ? 1024 : size - offset;
-    if (const esp_err_t result = esp_hosted_slave_ota_write(esp_hosted_tab5_c6_bin_start + offset, chunk);
+    if (const esp_err_t result = esp_hosted_slave_ota_write(image + offset, chunk);
         result != ESP_OK) {
       (void)esp_hosted_slave_ota_end();
+      heap_caps_free(image);
       update_fail("ota_write", result); vTaskDelete(nullptr); return;
     }
     offset += chunk;
@@ -87,6 +98,7 @@ void c6_update_task(void*) {
     }
     vTaskDelay(1);
   }
+  heap_caps_free(image);
   if (const esp_err_t result = esp_hosted_slave_ota_end(); result != ESP_OK) {
     update_fail("ota_end", result); vTaskDelete(nullptr); return;
   }

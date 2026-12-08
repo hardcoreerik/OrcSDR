@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -17,7 +18,7 @@ uint32_t offset_of(uint32_t a, uint32_t b) { return a > b ? a - b : b - a; }
 // Same licensee: broadcast by callsign, everyone else by the letters and digits of the name.
 bool same_licensee(const Entry& a, const Entry& b) {
   if (a.freq_hz != b.freq_hz || (a.origin == Origin::user_card) != (b.origin == Origin::user_card)) return false;
-  const bool broadcast = a.kind == Kind::fm || a.kind == Kind::am;
+  const bool broadcast = (a.kind == Kind::fm || a.kind == Kind::am) && a.callsign[0] && b.callsign[0];
   const char* x = broadcast ? a.callsign : a.name;
   const char* y = broadcast ? b.callsign : b.name;
   for (;;) {
@@ -42,7 +43,7 @@ int service_fit(Context context, const Entry& e) {
 
 // 2 = the licence lists the decoded mode, 1 = unknown, 0 = it lists other modes only.
 int mode_fit(const Query& q, const Entry& e) {
-  const uint8_t listed = e.flags & 31u;
+  const uint8_t listed = e.flags;
   if (!q.emission || !listed) return 1;
   return (listed & q.emission) ? 2 : 0;
 }
@@ -71,10 +72,10 @@ void add_part(char* out, size_t cap, const char* part) {
 
 const char* emission_text(uint8_t flags, char* out, size_t cap) {
   out[0] = '\0';
-  if (flags & fcc_state_db::kEmissionFm) add_part(out, cap, "FM");
-  if (flags & fcc_state_db::kEmissionP25) add_part(out, cap, "P25");
-  if (flags & fcc_state_db::kEmissionDmr) add_part(out, cap, "DMR");
-  if (flags & fcc_state_db::kEmissionNxdn) add_part(out, cap, "NXDN");
+  if (flags & kEmissionFm) add_part(out, cap, "FM");
+  if (flags & kEmissionP25) add_part(out, cap, "P25");
+  if (flags & kEmissionDmr) add_part(out, cap, "DMR");
+  if (flags & kEmissionNxdn) add_part(out, cap, "NXDN");
   return out;
 }
 
@@ -162,14 +163,13 @@ bool Matcher::before(const Entry& a, const Entry& b) const {
     k[4] = tier >= 2;
     k[5] = mode_fit(query_, e);
     k[6] = tier;
-    k[7] = !(e.flags & fcc_state_db::kStationMobile) || (e.flags & fcc_state_db::kStationBase);
-    k[8] = -(e.distance_km < 0 ? 32767 : e.distance_km);
-    k[9] = -static_cast<int>(offset_of(query_.freq_hz, e.freq_hz));
+    k[7] = -(e.distance_km < 0 ? 32767 : e.distance_km);
+    k[8] = -static_cast<int>(offset_of(query_.freq_hz, e.freq_hz));
   };
-  int x[10], y[10];
+  int x[9], y[9];
   key(a, x);
   key(b, y);
-  for (int i = 0; i < 10; ++i)
+  for (int i = 0; i < 9; ++i)
     if (x[i] != y[i]) return x[i] > y[i];
   return std::strcmp(a.name, b.name) < 0;
 }
@@ -183,7 +183,12 @@ void Matcher::add(const Entry& entry) {
     if (!same_licensee(entries_[i], entry)) continue;
     const uint8_t flags = entries_[i].flags | entry.flags;
     const uint16_t nac = entries_[i].nac ? entries_[i].nac : entry.nac;
+    // The state data has no call signs: keep one from another source for the same licensee and county.
+    const Entry old = entries_[i];
     if (before(entry, entries_[i])) entries_[i] = entry;
+    if (!entries_[i].callsign[0] && old.county_fips == entry.county_fips) {
+      std::memcpy(entries_[i].callsign, old.callsign[0] ? old.callsign : entry.callsign, sizeof(old.callsign));
+    }
     entries_[i].flags = flags;
     entries_[i].nac = nac;
     return;
@@ -244,7 +249,7 @@ void Matcher::report(Report* out, const char* (*county_name)(uint32_t), const ch
     } else if (out->adjacent_count < kAdjacentRows) {
       Row row{};
       describe(query_, e, county_name, &row);
-      std::snprintf(out->adjacent[out->adjacent_count++], sizeof(out->adjacent[0]), "Nearby channel: %.40s  %.40s",
+      std::snprintf(out->adjacent[out->adjacent_count++], sizeof(out->adjacent[0]), "Nearby channel: %.37s  %.37s",
                     row.name, row.detail);
     }
   }
@@ -267,9 +272,15 @@ bool parse_list_row(const char* line, bool pocsag_list, Entry* out) {
   out->kind = pocsag_list ? Kind::paging : in_fm_band(out->freq_hz) ? Kind::fm
               : in_am_band(out->freq_hz) ? Kind::am : Kind::land_mobile;
   std::snprintf(out->name, sizeof(out->name), "%s", fields[label]);
-  // Callsign column is not in the list format; broadcast merging uses the label instead.
-  std::snprintf(out->callsign, sizeof(out->callsign), "%.11s", pocsag_list ? "PAGER" : n > 3 ? fields[3] : "");
   return out->name[0] != '\0';
+}
+
+int distance_km(int32_t lat1_e4, int32_t lon1_e4, int32_t lat2_e4, int32_t lon2_e4) {
+  const float cos_lat = std::cos(static_cast<float>(lat1_e4) * 1e-4f * 0.0174533f);
+  const float dy = (lat2_e4 - lat1_e4) * 1e-4f * 111.2f;
+  const float dx = (lon2_e4 - lon1_e4) * 1e-4f * 111.2f * cos_lat;
+  const float km = std::sqrt(dx * dx + dy * dy);
+  return km > 32000.0f ? 32000 : static_cast<int>(km + 0.5f);
 }
 
 const char* confidence_name(Confidence confidence) {
@@ -281,6 +292,31 @@ const char* confidence_name(Confidence confidence) {
     case Confidence::not_listed: return "NOT LISTED";
   }
   return "NOT LISTED";
+}
+
+void describe_search(const Searched& s, char* out, size_t cap) {
+  if (!out || cap == 0) return;
+  if (!s.located) {
+    std::snprintf(out, cap, "%s", s.builtin ? "Set a US location in Settings to search licences."
+                                            : "Built-in list failed to load. Set a US location.");
+    return;
+  }
+  char data[48] = "";
+  if (s.state_data == DataState::ok) {
+    std::snprintf(data, sizeof(data), ", public safety %04u-%02u-%02u", static_cast<unsigned>(s.state_date / 10000),
+                  static_cast<unsigned>(s.state_date / 100 % 100), static_cast<unsigned>(s.state_date % 100));
+  }
+  const char* problem = "";
+  switch (s.state_data) {
+    case DataState::ok: problem = s.nearby_unread ? ". A nearby state was not read" : ""; break;
+    case DataState::not_installed: problem = ". Public safety data not installed"; break;
+    case DataState::damaged: problem = ". Public safety data damaged: reflash"; break;
+    case DataState::no_memory: problem = ". Public safety data skipped: low memory"; break;
+    case DataState::state_missing: problem = ". No public safety data for this state"; break;
+  }
+  // A failed built-in list goes first so a narrow panel cannot cut it off.
+  std::snprintf(out, cap, "%s%s%s%s", s.builtin ? "Searched: built-in list" : "BUILT-IN LIST FAILED TO LOAD", data,
+                s.card ? ", your SD card" : "", problem);
 }
 
 }  // namespace orcsdr::freq_match

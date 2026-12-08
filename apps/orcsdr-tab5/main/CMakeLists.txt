@@ -3,7 +3,6 @@ set(ORCSDR_EMBED_FILES
     "orc_badge_104.png"
     "orc_badge_104.rgb565"
     "orcsdr_splash_1280x720.jpg"
-    "sstv_testpattern_320x240.rgb"
     "../ui/web_console.html"
     "../ui/web_audio.js"
     "orcsdr_us_fcc.ordb.z")
@@ -17,9 +16,27 @@ if(C6_FIRMWARE_BIN)
     if(NOT C6_FIRMWARE_NAME STREQUAL "esp_hosted_tab5_c6.bin")
         message(FATAL_ERROR "C6_FIRMWARE_BIN must be named esp_hosted_tab5_c6.bin for stable embedded symbols.")
     endif()
-    list(APPEND ORCSDR_EMBED_FILES "${C6_FIRMWARE_BIN}")
+    # The C6 image is stored zlib-compressed (about half the size) and unpacked to PSRAM only while updating the C6.
+    set(ORCSDR_C6_PACKED "${CMAKE_BINARY_DIR}/esp_hosted_tab5_c6.bin.z")
+    if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+        idf_build_get_property(ORCSDR_PYTHON PYTHON)
+        execute_process(
+            COMMAND "${ORCSDR_PYTHON}" "${CMAKE_CURRENT_LIST_DIR}/../tools/pack_c6_firmware.py"
+                    "${C6_FIRMWARE_BIN}" "${ORCSDR_C6_PACKED}"
+            OUTPUT_VARIABLE ORCSDR_C6_INFO OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE ORCSDR_C6_PACK_RESULT)
+        if(NOT ORCSDR_C6_PACK_RESULT EQUAL 0)
+            message(FATAL_ERROR "Could not compress ${C6_FIRMWARE_BIN}")
+        endif()
+        list(GET ORCSDR_C6_INFO 0 ORCSDR_C6_RAW_BYTES)
+        list(GET ORCSDR_C6_INFO 1 ORCSDR_C6_CRC32)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${C6_FIRMWARE_BIN}")
+    endif()
+    list(APPEND ORCSDR_EMBED_FILES "${ORCSDR_C6_PACKED}")
     list(APPEND ORCSDR_LDFRAGMENTS "linker.lf")
 endif()
+
+# Screen-copy benchmark behind the RTL_DISPLAY_BENCH serial command: measurement builds only.
+set(ORCSDR_DISPLAY_BENCH 0 CACHE STRING "1 = build the RTL_DISPLAY_BENCH screen-copy benchmark")
 
 # Stage-2 frontend benchmark lab (test builds only; see dsp/frontend_lab.hpp).
 set(ORCSDR_DSP_LAB 0 CACHE STRING "1 = Stage-2 multirate frontend benchmark lab (test builds only)")
@@ -306,6 +323,10 @@ idf_component_register(
         "../ui/radio_session.cpp"
         "../ui/radio_ui_service.cpp"
         "../core/rf_database.cpp"
+        "../core/fcc_state_db.cpp"
+        "../core/freq_match.cpp"
+        "../ui/freq_match_service.cpp"
+        "../ui/freq_match_view.cpp"
         "../core/pocsag_verifier.cpp"
         "../core/pager_app_layer.cpp"
         "../core/rf_autopop.cpp"
@@ -390,6 +411,7 @@ idf_component_register(
         esp_system
         espcoredump
         esp_app_format
+        esp_partition
         esp_timer
         sdmmc
         vfs
@@ -441,7 +463,12 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     ORCSDR_DSP_AB=$<BOOL:${ORCSDR_DSP_AB}>
     ORCSDR_C6_FAULT_TEST=$<BOOL:${ORCSDR_C6_FAULT_TEST}>
     ORCSDR_DSP_STAGE_TIMING=$<BOOL:${ORCSDR_DSP_STAGE_TIMING}>
-    ORCSDR_DSP_LAB=$<BOOL:${ORCSDR_DSP_LAB}>)
+    ORCSDR_DSP_LAB=$<BOOL:${ORCSDR_DSP_LAB}>
+    ORCSDR_DISPLAY_BENCH=$<BOOL:${ORCSDR_DISPLAY_BENCH}>)
+if(C6_FIRMWARE_BIN AND NOT CMAKE_BUILD_EARLY_EXPANSION)
+    set_property(SOURCE "../ui/wifi_service.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+        ORCSDR_C6_FIRMWARE_RAW_BYTES=${ORCSDR_C6_RAW_BYTES}u ORCSDR_C6_FIRMWARE_CRC32=${ORCSDR_C6_CRC32}u)
+endif()
 target_compile_options(${COMPONENT_LIB} PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:-include;orcsdr_m5_time.hpp>")
 

@@ -4,9 +4,22 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
-### Match frequencies (design only)
+### Match frequencies
 
-- Added [an audit of the FCC lookup and a design for a "match frequencies" panel](docs/match-frequencies/AUDIT_AND_DESIGN.md). No firmware change.
+- New MATCH button on Home and Digital Voice: ranks who is licensed on the tuned frequency near your location, from the built-in FCC list, added public safety data and your SD card, with a confidence word. A licence is not proof of who is talking.
+- Public safety licences for all states (from the website database builder) now ship in their own flash area. An update has to write the partition table and that area; the theorc.dev web flasher does not yet.
+- Digital Voice no longer puts a licensee name in the talkgroup field; it shows as a directory suggestion. Frequency labels no longer name a neighbouring channel.
+- Fixed: SD `by_area` files stopped loading after 4096 entries, so counties late in a state were missing.
+- MATCH says what it could really read: it names a built-in list that failed to load, and public safety data that is missing, damaged or skipped for lack of memory.
+- A failed load of the built-in list is tried up to three times instead of being given up on after one, which also covers a moment without free PSRAM.
+- The new public safety data drops contact lines ("c/o ...", "Attn ...") and names that look like one person, and has its own privacy and integrity test.
+- See [the design and what was built](docs/match-frequencies/AUDIT_AND_DESIGN.md). Not yet checked on a Tab5.
+
+### Smaller application image
+
+- The C6 update image is stored compressed and unpacked only during a C6 update (about 536 KB saved). Not yet tested on a device.
+- The SSTV self-test draws its picture (colour bars, ramp, checkerboard, diagonal) instead of storing one (230 KB saved).
+- `RTL_DISPLAY_BENCH` is left out unless built with `-D ORCSDR_DISPLAY_BENCH=1`.
 
 ### Overlapping screen text
 

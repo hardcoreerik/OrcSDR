@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace orcsdr::freq_match { struct Report; }
+
 namespace orcsdr::digital_voice_ui {
 enum class Protocol : uint8_t { unknown, p25_phase1, p25_phase2, dmr, dstar, ysf, nxdn48, nxdn96 };
 enum class Receiver : uint8_t { disconnected, ready, receiving, paused, unavailable, error };
@@ -237,12 +239,14 @@ struct UiState {
   bool keypad_open = false;    // the shared direct-tune number pad is showing (tap a frequency to open it)
   char keypad_entry[12] = {};  // what has been typed so far, in MHz
   uint8_t popup = 0;           // LIVE monitor: 0 none, 1 AUDIO, 2 FILTER, 3 TUNE, 4 OPTIONS (presentation only: the popup replaces the right-hand column)
+  bool match_open = false;     // the "match frequencies" report is showing instead of the view
+  const freq_match::Report* match_report = nullptr;   // owned by the app's search; nullptr = the search could not run
 };
 enum class ActionKind : uint8_t { none, switch_view, selected_history, save_channel, scan, setup_protocol,
                                   toggle_hold, skip_frequency, toggle_density, select_scan_hit,
                                   select_system, page_history, plan_prev, plan_next, set_listen, toggle_save_speech, toggle_band, toggle_save_iq, page_systems,
                                   open_discover, close_discover, discover_start, discover_stop, discover_save, monitor_filter,
-                                  follow_system, follow_stop, toggle_log_data, toggle_info, toggle_p25_follow, toggle_p25_skip_encrypted, import_p25_channels, next_p25_system, import_p25_profile, delete_p25_profile, cycle_p25_dwell, cycle_p25_modulation, toggle_popup, toggle_discover_picker, toggle_plan, open_keypad, tune_frequency };
+                                  follow_system, follow_stop, toggle_log_data, toggle_info, toggle_p25_follow, toggle_p25_skip_encrypted, import_p25_channels, next_p25_system, import_p25_profile, delete_p25_profile, cycle_p25_dwell, cycle_p25_modulation, toggle_popup, toggle_discover_picker, toggle_plan, open_keypad, tune_frequency, toggle_match };
 inline constexpr uint8_t kBandToggleAll = 0xFE;
 inline constexpr uint8_t kBandToggleNone = 0xFF;
 // Why a control is unavailable, in words the screen can show. `none` = the control is usable.

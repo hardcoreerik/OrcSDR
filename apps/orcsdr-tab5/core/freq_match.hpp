@@ -5,9 +5,10 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "fcc_state_db.hpp"
-
 namespace orcsdr::freq_match {
+
+// Modes a record lists (0 = the source does not say).
+constexpr uint8_t kEmissionFm = 1, kEmissionP25 = 2, kEmissionDmr = 4, kEmissionNxdn = 8;
 
 enum class Context : uint8_t { any, broadcast_fm, broadcast_am, paging, land_mobile };
 enum class Kind : uint8_t { land_mobile, paging, fm, am, weather };
@@ -22,7 +23,7 @@ constexpr size_t kAdjacentRows = 2;
 struct Query {
   uint32_t freq_hz = 0;
   Context context = Context::any;
-  uint8_t emission = 0;       // fcc_state_db::kEmission* of the decoded signal, 0 = not known
+  uint8_t emission = 0;       // kEmission* of the decoded signal, 0 = not known
   uint16_t nac = 0;           // decoded P25 NAC, 0 = none
   uint8_t state_fips = 0;
   uint32_t county_fips = 0;
@@ -32,7 +33,7 @@ struct Entry {
   uint32_t freq_hz = 0;
   uint32_t county_fips = 0;   // 0 = statewide, national or a user entry
   uint8_t state_fips = 0;     // 0 = national or a user entry
-  uint8_t flags = 0;          // fcc_state_db flags
+  uint8_t flags = 0;          // kEmission*
   Kind kind = Kind::land_mobile;
   Origin origin = Origin::builtin;
   int16_t distance_km = -1;   // receiver to county centre, -1 = unknown
@@ -54,8 +55,20 @@ struct Report {
   uint8_t row_count = 0;
   char adjacent[kAdjacentRows][96]{};
   uint8_t adjacent_count = 0;
-  char searched[96]{};
+  char searched[128]{};
 };
+
+// What a search could actually read, so the report never claims more than that.
+enum class DataState : uint8_t { ok, not_installed, damaged, no_memory, state_missing };
+struct Searched {
+  bool located = false;       // a US state is set
+  bool builtin = false;       // the built-in list loaded
+  DataState state_data = DataState::not_installed;
+  uint32_t state_date = 0;    // yyyymmdd of the public safety data
+  bool nearby_unread = false; // a neighbouring state's data could not be read
+  bool card = false;          // the user's SD entries were searched
+};
+void describe_search(const Searched& searched, char* out, size_t cap);
 
 // Frequency windows: inside `exact` is a match, inside `adjacent` is only a neighbouring channel.
 uint32_t exact_tolerance_hz(Context context, uint32_t freq_hz);
@@ -81,5 +94,7 @@ class Matcher {
 bool parse_list_row(const char* line, bool pocsag_list, Entry* out);
 
 const char* confidence_name(Confidence confidence);
+// Rough ground distance between two points in degrees * 10^4.
+int distance_km(int32_t lat1_e4, int32_t lon1_e4, int32_t lat2_e4, int32_t lon2_e4);
 
 }  // namespace orcsdr::freq_match

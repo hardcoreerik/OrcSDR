@@ -4,6 +4,40 @@ Date: 2026-12-07. Base: `11fcddab`. Read-only audit: no firmware code changed,
 nothing built, nothing flashed. Numbers come from parsing the data files and
 reading the code; nothing here was measured on a device.
 
+## 0. As built (2026-12-08)
+
+Sections 1 to 4 below are the audit and the design as proposed. Where they differ
+from this section, this section is what the code does.
+
+- **MATCH** is on Home (top right of the spectrum panel) and Digital Voice (end of
+  the context strip). Any tap closes the Home report; CLOSE or a tab closes the
+  Digital Voice one. POCSAG, FM, AM and RF Lab do not have it yet.
+- **Built-in list:** unchanged and still inside the app.
+- **Added data:** public safety only, all states, from the website builder's data:
+  298,717 records, 0.90 MiB, in a `fccdb` partition at 0x790000. It has no call
+  signs (they would add 0.55 MiB) and no emission or station class (the website
+  data has none). Rebuild with `tools/fcc_database/build_state_db.py`.
+- **When something is wrong:** the report's last line says what was read. A built-in
+  list that did not load, or state data that is missing, damaged or skipped for lack
+  of memory, is named there. The name filter is a rule of thumb, not a name
+  classifier: review new builds. The website data itself still holds the contact
+  lines and individual names that this build drops.
+- **SD:** website builder systems and `/orcsdr/lists/channels.csv` and
+  `pocsag.csv` are searched; the `by_area` fallback is fixed (it stopped after
+  4096 entries), not removed. Area files have no names, so MATCH ignores them.
+- **Digital Voice:** the talkgroup field shows only names from the SD card. The
+  licensee shows as "likely system (directory)" on LIVE, and as the Last Heard
+  label when there is no talkgroup name.
+- **Size cuts made alongside:** the C6 update image is stored compressed (about
+  536 KB), the SSTV self-test picture is drawn instead of stored (230 KB), and
+  `RTL_DISPLAY_BENCH` needs `-D ORCSDR_DISPLAY_BENCH=1` (about 14 KB).
+- **Updating:** the partition table gained an entry, so an update has to write the
+  partition table and 0x790000 as well as the app. The installers here do. The
+  web flasher on theorc.dev does not yet; without the data MATCH still searches
+  the built-in list and the SD card.
+- **Not yet checked on a Tab5:** the screens, search time, PSRAM and stack use,
+  and a C6 update from the compressed image.
+
 ## 1. Audit
 
 ### 1.1 Three data sets

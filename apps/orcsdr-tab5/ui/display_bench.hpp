@@ -6,6 +6,8 @@
 // (then the bench refuses), so the visible screen does not change. The main loop is busy for the whole run (about
 // 4 x `seconds` plus a few checks): touch and screen updates pause, audio and radio keep running.
 //
+// Built only with -D ORCSDR_DISPLAY_BENCH=1; other builds answer RTL_DISPLAY_BENCH_ERROR unavailable=build.
+//
 // Methods, each run back to back for `seconds`:
 //   idle    nothing drawn: the DSP load with no screen copying at all
 //   m5gfx   M5GFX pushSprite onto a rotated canvas over the framebuffer (the per-pixel path screens use today)

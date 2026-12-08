@@ -19,7 +19,17 @@ constexpr uint32_t kMaxBlock = 4u * 1024u * 1024u;
 uint32_t u32(const uint8_t* p) {
   return p[0] | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
 }
-uint32_t u24(const uint8_t* p) { return p[0] | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16); }
+// Little-endian base-128; false when the block ends early or the value does not fit 32 bits.
+bool varint(const uint8_t*& p, const uint8_t* end, uint32_t& value) {
+  value = 0;
+  for (unsigned shift = 0; shift < 35 && p < end; shift += 7) {
+    const uint8_t byte = *p++;
+    if (shift == 28 && (byte & 0x70)) return false;
+    value |= uint32_t(byte & 0x7F) << shift;
+    if (!(byte & 0x80)) return true;
+  }
+  return false;
+}
 
 struct Buffer {
   uint8_t* data = nullptr;
@@ -49,7 +59,7 @@ Status scan_state(ReadFn read, void* read_context, uint8_t state_fips, uint32_t 
   uint8_t header[16];
   if (!read(read_context, 0, header, sizeof(header)) || std::memcmp(header, "OFDB", 4) != 0) return Status::no_database;
   const uint32_t version = header[4] | (header[5] << 8), states = header[6] | (header[7] << 8);
-  if (version != 1 || states == 0 || states > kMaxStates) return Status::damaged;
+  if (version != 2 || states == 0 || states > kMaxStates) return Status::damaged;
 
   uint8_t entry[20];
   bool found = false;
@@ -59,7 +69,7 @@ Status scan_state(ReadFn read, void* read_context, uint8_t state_fips, uint32_t 
   }
   if (!found) return Status::state_missing;
   const uint32_t offset = u32(entry + 4), zlen = u32(entry + 8), raw_len = u32(entry + 12), crc = u32(entry + 16);
-  if (zlen == 0 || zlen > kMaxBlock || raw_len < 12 || raw_len > kMaxBlock) return Status::damaged;
+  if (zlen == 0 || zlen > kMaxBlock || raw_len < 8 || raw_len > kMaxBlock) return Status::damaged;
 
   Buffer raw(raw_len);
   {
@@ -70,40 +80,35 @@ Status scan_state(ReadFn read, void* read_context, uint8_t state_fips, uint32_t 
   }
   if (rf_db::crc32(raw.data, raw_len) != crc) return Status::damaged;
 
-  const uint32_t records = u32(raw.data), licences = u32(raw.data + 4), names = u32(raw.data + 8);
-  const uint64_t need = 12ull + 10ull * records + 13ull * licences + names;
-  if (need != raw_len || names == 0 || raw.data[raw_len - 1] != 0) return Status::damaged;
-  const uint8_t* rec = raw.data + 12;
-  const uint8_t* lic = rec + 10ull * records;
-  const char* pool = reinterpret_cast<const char*>(lic + 13ull * licences);
+  const uint32_t name_bytes = u32(raw.data), groups = u32(raw.data + 4);
+  if (name_bytes == 0 || name_bytes > raw_len - 8 || raw.data[8 + name_bytes - 1] != 0) return Status::damaged;
+  const char* pool = reinterpret_cast<const char*>(raw.data + 8);
+  const uint8_t* p = raw.data + 8 + name_bytes;
+  const uint8_t* const end = raw.data + raw_len;
 
-  // First record at or above lo_hz.
-  uint32_t first = 0, last = records;
-  while (first < last) {
-    const uint32_t mid = first + (last - first) / 2;
-    if (u32(rec + 10ull * mid) < lo_hz) first = mid + 1;
-    else last = mid;
-  }
-  for (uint32_t i = first; i < records; ++i) {
-    const uint8_t* r = rec + 10ull * i;
+  for (uint32_t g = 0; g < groups; ++g) {
+    uint32_t name = 0, count = 0;
+    if (!varint(p, end, name) || name >= name_bytes || end - p < 2) return Status::damaged;
     Record out{};
-    out.freq_hz = u32(r);
-    if (out.freq_hz > hi_hz) break;
-    const uint32_t county = r[4] | (r[5] << 8);
-    const uint32_t licence = u24(r + 6);
-    if (licence >= licences) return Status::damaged;
-    const uint8_t* l = lic + 13ull * licence;
-    const uint32_t name = u24(l + 10);
-    if (name >= names) return Status::damaged;
+    std::memcpy(out.service, p, 2);
+    p += 2;
     out.state_fips = state_fips;
-    out.county_fips = county ? state_fips * 1000u + county : 0u;
-    out.flags = r[9];
-    std::memcpy(out.callsign, l, 8);
-    std::memcpy(out.service, l + 8, 2);
     out.name = pool + name;
-    on_record(record_context, out);
+    if (!varint(p, end, count)) return Status::damaged;
+    uint32_t units = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+      uint32_t step = 0, rest = 0, county = 0;
+      if (!varint(p, end, step) || ((step & 1u) && !varint(p, end, rest)) || !varint(p, end, county))
+        return Status::damaged;
+      units += step >> 1;
+      if (rest >= 1250 || county > 999 || units > 0xFFFFFFFFu / 1250u - 1u) return Status::damaged;
+      out.freq_hz = units * 1250u + rest;
+      if (out.freq_hz < lo_hz || out.freq_hz > hi_hz) continue;
+      out.county_fips = county ? state_fips * 1000u + county : 0u;
+      on_record(record_context, out);
+    }
   }
-  return Status::ok;
+  return p == end ? Status::ok : Status::damaged;
 }
 
 }  // namespace orcsdr::fcc_state_db

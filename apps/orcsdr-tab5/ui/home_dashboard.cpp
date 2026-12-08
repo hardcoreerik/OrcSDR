@@ -1,6 +1,9 @@
 #include "focus_nav.hpp"
 #include "waterfall_style.hpp"
 #include "home_dashboard.hpp"
+
+#include "freq_match_service.hpp"
+#include "freq_match_view.hpp"
 #include "plot_cadence.hpp"
 #include "freq_keypad.hpp"
 #include "scope_canvas.hpp"
@@ -80,6 +83,10 @@ bool gain_popup = false;
 bool keypad = false;
 bool mode_popup = false;
 bool bias_popup = false;   // second confirmation before the antenna-port power changes
+// "Match frequencies" covers the main panel until tapped. The report lives in PSRAM (freq_match_service).
+bool match_open = false;
+const freq_match::Report* match_report = nullptr;
+constexpr int kMatchX = 1144, kMatchY = 82, kMatchW = 92, kMatchH = 28;
 bool keypad_error = false;   // the last entry was out of range
 char keypad_entry[12]{};
 bool filter_popup = false;
@@ -847,6 +854,16 @@ void draw_footer() {
 
 // keep_graphics: repaint after a popup closes without wiping the live spectrum and waterfall. Only the part the popup
 // covered is cleared; the spectrum redraws on its next frame and the waterfall refills as it scrolls.
+void draw_match_button() {
+  panel(kMatchX, kMatchY, kMatchW, kMatchH, kCyan, 7);
+  M5.Display.setTextDatum(middle_center);
+  M5.Display.setTextColor(TFT_WHITE, kPanel);
+  M5.Display.setTextSize(2);
+  M5.Display.drawString("MATCH", kMatchX + kMatchW / 2, kMatchY + kMatchH / 2);
+}
+
+void draw_match() { freq_match_view::draw(M5.Display, kMainX, kMainY, kMainW, kMainH, match_report); }
+
 // The band in plain words (FM RADIO, 70 CM HAM, AIR BAND...), centered above the spectrum.
 void draw_band_label() {
   M5.Display.fillRect(kPlotX + 100, 84, kPlotW - 200, 28, TFT_BLACK);
@@ -887,6 +904,7 @@ void draw_receiver_chrome(bool keep_graphics = false) {
   frame(kMainX, kMainY, kMainW, kMainH, kCyan, 12);
   text("SPECTRUM", kPlotX, 98, kCyan, 2);
   draw_band_label();
+  draw_match_button();
   if (keep_graphics) {
     M5.Display.drawRect(kPlotX, kSpectrumY, kPlotW, kSpectrumH, kDim);
     M5.Display.drawRect(kPlotX, kWaterfallY, kPlotW, kWaterfallH, kDim);
@@ -907,6 +925,7 @@ void draw_receiver_chrome(bool keep_graphics = false) {
   if (mode_popup) draw_mode_popup();
   if (bias_popup) draw_bias_popup();
   if (keep_graphics) draw_footer();   // the popup covered the footer
+  if (match_open) draw_match();
 }
 
 void draw_browser() {
@@ -989,6 +1008,13 @@ Action tap_action(int32_t x, int32_t y) {
     }
     return {};
   }
+  if (match_open) {   // any other tap closes the report
+    match_open = false;
+    M5.Display.startWrite();
+    draw_receiver_chrome();
+    M5.Display.endWrite();
+    return {};
+  }
   if (bias_popup) return bias_popup_action(x, y);
   if (mode_popup) return mode_popup_action(x, y);
   if (gain_popup) return gain_popup_action(x, y);
@@ -997,6 +1023,14 @@ Action tap_action(int32_t x, int32_t y) {
     return {ActionKind::open_clock};
   if (inside(x, y, kBiasFooterX, kBiasFooterY, kBiasFooterW, kBiasFooterH))
     return current.driver_ready && current.bias_available ? Action{ActionKind::bias_open} : Action{};
+  if (inside(x, y, kMatchX, kMatchY, kMatchW, kMatchH)) {
+    // Handled here: nothing for the firmware to do, so no action is returned.
+    match_open = true;
+    freq_match_view::draw_searching(M5.Display, kMainX, kMainY, kMainW, kMainH);
+    match_report = freq_match_service::run(current.frequency_hz, freq_match::Context::any);
+    draw_match();
+    return {};
+  }
   if (inside(x, y, kGainX, kGainY, kGainW, kGainH)) return {ActionKind::gain_open};
   if (inside(x, y, kFilterPanelX, kFilterPanelY, kFilterPanelW, kFilterPanelH))
     return {ActionKind::filter_open};
@@ -1063,6 +1097,7 @@ void enter(const Snapshot& snapshot) {
   filter_popup = false;
   mode_popup = false;
   bias_popup = false;
+  match_open = false;
   keypad = false;
   gesture = {};
   last_spectrum_ms = 0;
@@ -1073,7 +1108,10 @@ void enter(const Snapshot& snapshot) {
   draw_all();
 }
 
-void leave() { shown = browser = gain_popup = filter_popup = mode_popup = bias_popup = keypad = false; gesture = {}; }
+void leave() {
+  shown = browser = gain_popup = filter_popup = mode_popup = bias_popup = match_open = keypad = false;
+  gesture = {};
+}
 
 void draw() {
   if (!shown) return;
@@ -1106,6 +1144,10 @@ void update(const Snapshot& snapshot) {
   const bool db_match_changed = std::strcmp(snapshot.db_match, current.db_match) != 0;
   current = snapshot;
   const bool covered = gain_popup || filter_popup || mode_popup || bias_popup;   // a popup is over the lower half
+  if (match_open) {   // the report covers the main panel: only the header may repaint
+    if (status_changed || receiver_changed) draw_header_status();
+    return;
+  }
   M5.Display.startWrite();
   if (status_changed || receiver_changed) draw_header_status();
   if (tuner_changed || db_match_changed) draw_band_label();
@@ -1164,7 +1206,7 @@ size_t g_px_first_bin = 0, g_px_visible_bins = 0;
 
 void draw_spectrum(const float* levels, size_t first_bin, size_t visible_bins,
                    float floor, bool audio_stressed) {
-  if (!shown || browser || keypad || current.tuner_out_of_range ||
+  if (!shown || browser || keypad || match_open || current.tuner_out_of_range ||
       levels == nullptr || visible_bins < 2) return;
   const uint32_t now = millis();
   const uint32_t interval = audio_stressed ? 333 : plot::kSpectrumIntervalMs;
@@ -1439,19 +1481,28 @@ Action handle_touch(int32_t x, int32_t y, bool pressed) {
 bool active() { return shown; }
 void open_bias_popup() {
   if (!shown || browser) return;
+  if (match_open) {
+    match_open = false;
+    M5.Display.startWrite();
+    draw_receiver_chrome();
+    M5.Display.endWrite();
+  }
   bias_popup = true;
   M5.Display.startWrite();
   draw_bias_popup();
   M5.Display.endWrite();
 }
 
-bool popup_open() { return shown && !browser && (gain_popup || filter_popup || mode_popup || bias_popup); }
+bool popup_open() {
+  return shown && !browser && (gain_popup || filter_popup || mode_popup || bias_popup || match_open);
+}
 int32_t list_scroll_px() { return scroll_offset_px; }
 void close_popup() {
   if (!popup_open()) return;
-  gain_popup = filter_popup = mode_popup = bias_popup = false;
+  const bool was_match = match_open;
+  gain_popup = filter_popup = mode_popup = bias_popup = match_open = false;
   M5.Display.startWrite();
-  draw_receiver_chrome(true);
+  draw_receiver_chrome(!was_match);
   M5.Display.endWrite();
 }
 bool browser_active() { return shown && browser; }

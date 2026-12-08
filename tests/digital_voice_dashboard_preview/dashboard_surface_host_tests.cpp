@@ -1,6 +1,7 @@
 #include "digital_voice_dashboard_surface.hpp"
 #include "screen_controller.hpp"
 #include "digital_voice_dashboard_demo.hpp"
+#include "../../apps/orcsdr-tab5/core/freq_match.hpp"
 #ifdef NDEBUG
 #undef NDEBUG // Conformance assertions are always active, including Release.
 #endif
@@ -49,6 +50,29 @@ int main(){
   orcsdr::screens::g_owns=false;
   assert(!ui.update(display,scan,false));
   assert(ui.touch(60,550,scan,false).kind==ActionKind::none);
+  // MATCH (context strip): the tap goes to the app, which searches and hands the report back. The report page is painted once,
+  // value ticks do not repaint it, and CLOSE or a tab returns to the view.
+  {
+    orcsdr::screens::g_owns=true;ui.enter();
+    auto ms=demo::make(demo::Case::disconnected);ms.revision=20;
+    assert(ui.draw(display,ms,false,header));
+    const Action open=ui.touch(1190,130,ms,false);
+    assert(open.kind==ActionKind::toggle_match&&ui.state().match_open);
+    static orcsdr::freq_match::Report report{};
+    report.confidence=orcsdr::freq_match::Confidence::likely;
+    std::snprintf(report.title,sizeof(report.title),"154.20500 MHz   LIKELY");
+    std::snprintf(report.rows[0].name,sizeof(report.rows[0].name),"EXAMPLE FIRE");
+    report.row_count=1;
+    ui.set_match(&report);
+    ms.revision=21;host_stub::reset();assert(ui.update(display,ms,false));
+    assert(host_stub::contains("EXAMPLE FIRE")&&host_stub::contains("154.20500 MHz   LIKELY")&&host_stub::contains("CLOSE"));
+    const size_t drawn=host_stub::calls.size();
+    for(uint32_t r=22;r<40;++r) {ms.revision=r;assert(ui.update(display,ms,false));}
+    assert(host_stub::calls.size()==drawn);                                  // nothing repaints while the report is unchanged
+    assert(ui.touch(1100,590,ms,false).kind==ActionKind::none&&!ui.state().match_open);   // CLOSE
+    assert(ui.touch(1190,130,ms,false).kind==ActionKind::toggle_match);
+    assert(ui.touch(30,675,ms,false).kind==ActionKind::none&&!ui.state().match_open);     // a tab leaves the report
+  }
   // Direct tune: tap the frequency, the shared number pad opens, a typed frequency comes back as a tune action, an impossible one keeps the pad open,
   // CANCEL closes it. The receiver owner (not the surface) starts the tuning.
   {

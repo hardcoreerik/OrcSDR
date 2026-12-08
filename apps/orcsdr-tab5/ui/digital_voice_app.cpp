@@ -13,6 +13,9 @@
 #include <new>
 
 #include "digital_voice_dashboard_surface.hpp"
+#include "freq_match_service.hpp"
+#include "freq_match_view.hpp"
+#include "digital_voice_live_common.hpp"
 #include "dv_auto_rotation.hpp"
 #include "dv_bandplan.hpp"
 #include "dv_discovery_bridge.hpp"
@@ -94,6 +97,10 @@ struct State {
   Surface surface;
   Snapshot snapshot;
   live_monitor::PlotData plot{};
+  // Who is licensed on the tuned frequency (FCC or SD list): a suggestion, shown apart from what was received.
+  uint32_t licence_hz = 0, licence_county = 0;
+  char licence[36]{};
+  char licence_source[24]{};
   dv_spectrum::Frame spec{};                   // the newest spectrum frame (PSRAM, with the rest of State)
   dv::Scanner scanner;
   uint32_t last_loss_events = 0;
@@ -272,6 +279,23 @@ void refresh_voice(Snapshot& s, const dv_voice_service::Published& p) {
   }
 }
 
+// Looks the licence up only when the frequency or the receiver's county changes. The window is the tight
+// match tolerance, so a neighbouring channel is never named.
+void refresh_licence(State& st, uint32_t hz) {
+  const auto loc = orcsdr::receiver_location::snapshot();
+  if (hz == st.licence_hz && loc.county_fips == st.licence_county) return;
+  st.licence_hz = hz;
+  st.licence_county = loc.county_fips;
+  st.licence[0] = st.licence_source[0] = '\0';
+  orcsdr::rf_db::Match m{};
+  if (!orcsdr::rf_db::ensure_builtin_loaded() ||
+      !orcsdr::rf_db::lookup_by_freq(hz, loc.state_fips, loc.county_fips,
+                                     orcsdr::freq_match::exact_tolerance_hz(orcsdr::freq_match::Context::land_mobile, hz), &m))
+    return;
+  std::snprintf(st.licence, sizeof(st.licence), "%.35s", m.entity_name[0] ? m.entity_name : m.callsign);
+  std::snprintf(st.licence_source, sizeof(st.licence_source), "%s", orcsdr::rf_db::source_label(m.source));
+}
+
 void refresh_plot(State& st, const dv_radio::Status& rs, const dv_radio::SignalDiag& sd,
                   const dv_voice_service::Published& vp) {
   live_monitor::PlotData& pd = st.plot;
@@ -284,6 +308,17 @@ void refresh_plot(State& st, const dv_radio::Status& rs, const dv_radio::SignalD
   pd.directory_valid = false;
 
   const bool run = rs.running && (st.scanner.active() || st.follow_on || st.disc_running || st.replaying);
+  uint32_t tuned = 0;
+  if (run && live_common::tuned_frequency(st.snapshot, &tuned) && tuned) {
+    refresh_licence(st, tuned);
+    if (st.licence[0]) {
+      pd.directory_valid = true;
+      pd.directory_epoch = pd.epoch;
+      pd.directory_hz = tuned;
+      std::snprintf(pd.directory_hint, sizeof(pd.directory_hint), "%s", st.licence);
+      std::snprintf(pd.directory_source, sizeof(pd.directory_source), "%s", st.licence_source);
+    }
+  }
   const bool diag_fresh = run && sd.epoch == rs.epoch && sd.updated_ms != 0 &&
                           static_cast<uint32_t>(t - sd.updated_ms) <= 500u;
   const bool dmr_fresh = diag_fresh && (sd.dmr_locked || sd.dev_valid || sd.snr_valid);
@@ -662,8 +697,12 @@ void record_confirmed_voice(State& st, bool allow_upgrade) {
   h.frequency_hz = hz;
   h.source_id = s.source_id; h.destination_id = s.destination_id;
   h.has_source = s.has_source; h.has_destination = s.has_destination;
-  std::snprintf(h.label, sizeof(h.label), "%s",
-                s.protocol == Protocol::ysf ? s.ysf_source : s.protocol == Protocol::dstar ? s.dstar_my : s.destination_label);
+  const char* label = s.protocol == Protocol::ysf ? s.ysf_source : s.protocol == Protocol::dstar ? s.dstar_my : s.destination_label;
+  if (!label[0] && s.protocol != Protocol::ysf && s.protocol != Protocol::dstar) {   // no talkgroup name: say who is licensed here
+    refresh_licence(st, hz);
+    label = st.licence;
+  }
+  std::snprintf(h.label, sizeof(h.label), "%.31s", label);
   h.ran = s.ran; h.ran_valid = s.ran_valid;
   h.colour_code = s.colour_code; h.colour_code_valid = s.colour_code_valid;
   h.timeslot = s.timeslot; h.timeslot_valid = s.timeslot_valid;
@@ -1094,14 +1133,6 @@ void note_event(State& st, const dv_radio::Event& e) {
     const char* nm = (e.protocol == Protocol::p25_phase1 || e.protocol == Protocol::p25_phase2) && e.has_destination ? dv_names::find(e.destination_id) : nullptr;
     if (nm && nm[0]) {
       std::snprintf(s.destination_label, sizeof(s.destination_label), "%s", nm);
-    } else if (e.frequency_hz > 0 && orcsdr::rf_db::ensure_builtin_loaded()) {
-      const auto loc = orcsdr::receiver_location::snapshot();
-      orcsdr::rf_db::Match m{};
-      if (orcsdr::rf_db::lookup_by_freq(e.frequency_hz, loc.state_fips, loc.county_fips, 12500u, &m)) {
-        std::snprintf(s.destination_label, sizeof(s.destination_label), "%.10s %.19s", m.callsign, m.entity_name);
-      } else {
-        s.destination_label[0] = '\0';
-      }
     } else {
       s.destination_label[0] = '\0';
     }
@@ -1931,8 +1962,24 @@ void service_follow(State& st) {
   if (follow_arm(st)) { st.follow_lost = false; ++st.snapshot.revision; }
 }
 
+// MATCH: look the tuned frequency up, using what the decoder has verified (mode and NAC).
+void run_match(State& st) {
+  Snapshot& s = st.snapshot;
+  uint32_t hz = s.has_frequency && s.frequency_hz ? s.frequency_hz : st.scanner.status().frequency_hz;
+  const bool verified = s.evidence >= Evidence::integrity_valid;
+  uint8_t emission = 0;
+  if (verified && (s.protocol == Protocol::p25_phase1 || s.protocol == Protocol::p25_phase2)) emission = freq_match::kEmissionP25;
+  else if (verified && s.protocol == Protocol::dmr) emission = freq_match::kEmissionDmr;
+  else if (verified && (s.protocol == Protocol::nxdn48 || s.protocol == Protocol::nxdn96)) emission = freq_match::kEmissionNxdn;
+  freq_match_view::draw_searching(M5.Display, layout::kContent.x, layout::kContent.y, layout::kContent.w, layout::kContent.h);
+  st.surface.set_match(freq_match_service::run(hz, freq_match::Context::land_mobile, emission,
+                                               verified && s.nac_valid ? s.nac : 0));
+  ++s.revision;
+}
+
 void apply_radio_action(State& st, const Action& a) {
   switch (a.kind) {
+    case ActionKind::toggle_match: run_match(st); return;
     case ActionKind::follow_system: {
       const Snapshot& s = st.snapshot;
       if (a.value >= s.observed_system_count || a.value >= kObservedSystems || !s.observed_systems[a.value].has_frequency) { ++g_unapplied_actions; return; }

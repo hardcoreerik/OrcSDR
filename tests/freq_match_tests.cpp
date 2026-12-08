@@ -1,0 +1,319 @@
+// "Match frequencies": ranking, the website builder's SD lists, the shipped per-state data and the
+// database listing search. Usage: freq_match_tests <orcsdr_us_fcc.ordb.z> <fcc_states.bin>
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "fcc_state_db.hpp"
+#include "freq_match.hpp"
+#include "orcsdr_storage.hpp"
+#include "p25_decoder_core.hpp"
+#include "rf_database.hpp"
+
+// rf_database.cpp links against the storage layer; this test never touches an SD card.
+namespace orcsdr::storage {
+File::operator bool() const { return false; }
+size_t File::read(uint8_t*, size_t) { return 0; }
+size_t File::size() const { return 0; }
+bool File::close() { return true; }
+bool File::isDirectory() const { return false; }
+const char* File::name() const { return ""; }
+File File::openNextFile() { return {}; }
+File FileSystem::open(const char*, const char*, bool) const { return {}; }
+bool FileSystem::exists(const char*) const { return false; }
+bool File::available() const { return false; }
+size_t File::printf(const char*, ...) { return 0; }
+size_t File::readBytes(char*, size_t) { return 0; }
+bool FileSystem::mkdir(const char*) const { return false; }
+bool FileSystem::remove(const char*) const { return false; }
+bool FileSystem::rename(const char*, const char*) const { return false; }
+}  // namespace orcsdr::storage
+namespace orcsdr::p25core {
+const char* modulation_name(Modulation) { return "auto"; }
+}  // namespace orcsdr::p25core
+
+namespace fm = orcsdr::freq_match;
+namespace sdb = orcsdr::fcc_state_db;
+
+static int failures = 0;
+#define CHECK(x) \
+  do { \
+    if (!(x)) { \
+      std::fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #x); \
+      ++failures; \
+    } \
+  } while (0)
+
+static std::vector<uint8_t> slurp(const char* path) {
+  std::vector<uint8_t> out;
+  FILE* f = std::fopen(path, "rb");
+  if (!f) {
+    std::fprintf(stderr, "cannot open %s\n", path);
+    std::exit(2);
+  }
+  uint8_t chunk[65536];
+  size_t n;
+  while ((n = std::fread(chunk, 1, sizeof(chunk), f)) > 0) out.insert(out.end(), chunk, chunk + n);
+  std::fclose(f);
+  return out;
+}
+
+static bool read_image(void* context, uint32_t offset, void* out, size_t length) {
+  const auto& image = *static_cast<const std::vector<uint8_t>*>(context);
+  if (offset > image.size() || length > image.size() - offset) return false;
+  std::memcpy(out, image.data() + offset, length);
+  return true;
+}
+
+static fm::Entry entry(const char* name, uint32_t hz, uint32_t county, int km) {
+  fm::Entry e{};
+  e.freq_hz = hz;
+  e.county_fips = county;
+  e.state_fips = static_cast<uint8_t>(county / 1000u);
+  e.distance_km = static_cast<int16_t>(km);
+  e.origin = fm::Origin::state_db;
+  std::snprintf(e.name, sizeof(e.name), "%s", name);
+  return e;
+}
+
+static const char* county_name(uint32_t fips) { return fips == 41039 ? "Lane" : ""; }
+
+static void ranking() {
+  static fm::Matcher m;
+  fm::Report r{};
+  fm::Query q{};
+  q.freq_hz = 154205000;
+  q.context = fm::Context::land_mobile;
+  q.state_fips = 41;
+  q.county_fips = 41039;
+
+  m.reset(q);
+  m.report(&r, county_name, "x");
+  CHECK(r.confidence == fm::Confidence::not_listed && r.row_count == 0);
+
+  // One licence in the receiver's county is LIKELY, and a far one in the same state is listed after it.
+  m.reset(q);
+  m.add(entry("FAR DISTRICT", 154205000, 41011, 200));
+  m.add(entry("SPRINGFIELD FIRE", 154205000, 41039, 5));
+  m.report(&r, county_name, "x");
+  CHECK(r.confidence == fm::Confidence::likely);
+  CHECK(r.row_count == 2 && std::strcmp(r.rows[0].name, "SPRINGFIELD FIRE") == 0);
+
+  // Two in range: only POSSIBLE. The same licensee twice is one row.
+  m.reset(q);
+  m.add(entry("SPRINGFIELD FIRE", 154205000, 41039, 5));
+  m.add(entry("Springfield Fire", 154205000, 41039, 5));
+  m.add(entry("EUGENE FIRE", 154205000, 41039, 8));
+  m.report(&r, county_name, "x");
+  CHECK(r.confidence == fm::Confidence::possible && r.row_count == 2);
+
+  // A neighbouring channel is reported apart and never as a match.
+  m.reset(q);
+  m.add(entry("NEXT CHANNEL", 154212500, 41039, 5));
+  m.report(&r, county_name, "x");
+  CHECK(r.confidence == fm::Confidence::not_listed && r.row_count == 0 && r.adjacent_count == 1);
+
+  // Another state counts only when close.
+  m.reset(q);
+  m.add(entry("OTHER STATE", 154205000, 53033, 300));
+  m.report(&r, county_name, "x");
+  CHECK(r.row_count == 0);
+
+  // A matching NAC from the user's own system is CONFIRMED and goes first.
+  q.nac = 0x293;
+  m.reset(q);
+  m.add(entry("LICENSEE", 154205000, 41039, 5));
+  fm::Entry user{};
+  user.freq_hz = 154205000;
+  user.origin = fm::Origin::user_card;
+  user.nac = 0x293;
+  std::snprintf(user.name, sizeof(user.name), "My system");
+  m.add(user);
+  m.report(&r, county_name, "x");
+  CHECK(r.confidence == fm::Confidence::confirmed && std::strcmp(r.rows[0].name, "My system") == 0);
+
+  // More candidates than the table holds: the best one still comes first.
+  q.nac = 0;
+  m.reset(q);
+  for (int i = 0; i < 200; ++i) {
+    char name[16];
+    std::snprintf(name, sizeof(name), "FAR %03d", i);
+    m.add(entry(name, 154205000, 41011, 200));
+  }
+  m.add(entry("OURS", 154205000, 41039, 1));
+  m.report(&r, county_name, "x");
+  CHECK(std::strcmp(r.rows[0].name, "OURS") == 0 && r.confidence == fm::Confidence::likely);
+
+  CHECK(fm::distance_km(440000, -1230000, 440000, -1230000) == 0);
+  CHECK(fm::distance_km(440000, -1230000, 450000, -1230000) == 111);
+}
+
+static void sd_lists() {
+  fm::Entry e{};
+  CHECK(!fm::parse_list_row("freq_hz,freq_mhz,label,mode", false, &e));
+  CHECK(fm::parse_list_row("154205000,154.205,\"Fire, \"\"Ops\"\" 1\",NFM\r", false, &e));
+  CHECK(e.freq_hz == 154205000 && std::strcmp(e.name, "Fire, \"Ops\" 1") == 0);
+  CHECK(e.origin == fm::Origin::user_card && e.kind == fm::Kind::land_mobile);
+  CHECK(fm::parse_list_row("152345000,152.345,1200,Hospital pagers", true, &e));
+  CHECK(e.kind == fm::Kind::paging && std::strcmp(e.name, "Hospital pagers") == 0);
+  CHECK(!fm::parse_list_row("", false, &e));
+  CHECK(!fm::parse_list_row("12,x,y", false, &e));
+}
+
+struct Found {
+  uint32_t freq_hz;
+  size_t count = 0, lane = 0;
+  bool springfield = false, off_frequency = false;
+};
+static void on_state_record(void* context, const sdb::Record& r) {
+  Found& f = *static_cast<Found*>(context);
+  ++f.count;
+  if (r.freq_hz != f.freq_hz) f.off_frequency = true;
+  if (r.county_fips == 41039) {
+    ++f.lane;
+    if (std::strstr(r.name, "Springfield") || std::strstr(r.name, "SPRINGFIELD")) f.springfield = true;
+  }
+}
+
+static void state_data(std::vector<uint8_t> image) {
+  Found found{154205000};
+  CHECK(sdb::scan_state(read_image, &image, 41, 154205000, 154205000, on_state_record, &found) == sdb::Status::ok);
+  CHECK(found.count > 0 && found.lane > 1 && found.springfield && !found.off_frequency);
+  CHECK(sdb::scan_state(read_image, &image, 99, 1, 2, on_state_record, &found) == sdb::Status::state_missing);
+
+  std::vector<uint8_t> empty(64, 0xFF);  // an erased partition
+  CHECK(sdb::scan_state(read_image, &empty, 41, 1, 2, on_state_record, &found) == sdb::Status::no_database);
+
+  // Every state unpacks and passes its CRC.
+  const unsigned states = image[6] | (image[7] << 8);
+  for (unsigned i = 0; i < states; ++i) {
+    const uint8_t fips = image[16 + 20 * i];
+    CHECK(sdb::scan_state(read_image, &image, fips, 0, 0, on_state_record, &found) == sdb::Status::ok);
+  }
+  // Damage anywhere in a block is refused, not read.
+  std::vector<uint8_t> damaged = image;
+  const uint32_t offset = image[20] | (image[21] << 8) | (image[22] << 16);
+  damaged[offset + 40] ^= 0x55;
+  CHECK(sdb::scan_state(read_image, &damaged, image[16], 0, 0, on_state_record, &found) == sdb::Status::damaged);
+  std::vector<uint8_t> cut(image.begin(), image.begin() + image.size() / 2);
+  CHECK(sdb::scan_state(read_image, &cut, image[16 + 20 * (states - 1)], 0, 0, on_state_record, &found) !=
+        sdb::Status::ok);
+}
+
+static void search_line() {
+  char out[sizeof(fm::Report::searched)];
+  fm::Searched s{};
+  s.located = s.builtin = true;
+  s.state_data = fm::DataState::ok;
+  s.state_date = 20261204;
+  fm::describe_search(s, out, sizeof(out));
+  CHECK(std::strcmp(out, "Searched: built-in list, public safety 2026-12-04") == 0);
+  s.state_data = fm::DataState::damaged;
+  s.card = true;
+  fm::describe_search(s, out, sizeof(out));
+  CHECK(std::strstr(out, "damaged") && !std::strstr(out, "2026") && std::strstr(out, "SD card"));
+  s.builtin = false;
+  fm::describe_search(s, out, sizeof(out));
+  CHECK(std::strstr(out, "FAILED") && !std::strstr(out, "Searched: built-in"));
+}
+
+// A zlib stream of stored blocks, so a test can hand the reader any bytes it likes.
+static std::vector<uint8_t> stored(const std::vector<uint8_t>& raw) {
+  std::vector<uint8_t> z{0x78, 0x01};
+  size_t at = 0;
+  do {
+    const size_t n = std::min<size_t>(raw.size() - at, 65535);
+    z.push_back(at + n == raw.size() ? 1 : 0);
+    for (unsigned v : {static_cast<unsigned>(n), static_cast<unsigned>(~n)}) {
+      z.push_back(v & 0xFF);
+      z.push_back((v >> 8) & 0xFF);
+    }
+    z.insert(z.end(), raw.begin() + at, raw.begin() + at + n);
+    at += n;
+  } while (at < raw.size());
+  z.insert(z.end(), 4, 0);  // adler32 is not checked
+  return z;
+}
+
+static std::vector<uint8_t> one_state(const std::vector<uint8_t>& raw) {
+  const auto z = stored(raw);
+  std::vector<uint8_t> image{'O', 'F', 'D', 'B', 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0};
+  for (uint32_t v : {36u, static_cast<uint32_t>(z.size()), static_cast<uint32_t>(raw.size()),
+                     orcsdr::rf_db::crc32(raw.data(), raw.size())})
+    for (int b = 0; b < 4; ++b) image.push_back((v >> (8 * b)) & 0xFF);
+  image.insert(image.end(), z.begin(), z.end());
+  return image;
+}
+
+// A block that passes its CRC but holds nonsense must be refused, never read past.
+static void mutated_blocks() {
+  // pool "A\0", one group (service PW) with two records.
+  const std::vector<uint8_t> good{2, 0, 0, 0, 1, 0, 0, 0, 'A', 0, 0, 'P', 'W', 2, 2, 39, 4, 39};
+  Found found{1250};
+  auto image = one_state(good);
+  CHECK(sdb::scan_state(read_image, &image, 41, 0, UINT32_MAX, on_state_record, &found) == sdb::Status::ok);
+  CHECK(found.count == 2);
+  uint32_t seed = 1;
+  for (int i = 0; i < 20000; ++i) {
+    std::vector<uint8_t> raw = good;
+    for (int k = 0; k <= i % 4; ++k) {
+      seed = seed * 1103515245u + 12345u;
+      raw[(seed >> 8) % raw.size()] = static_cast<uint8_t>(seed >> 20);
+    }
+    if (i % 7 == 0) raw.resize(8 + (seed >> 4) % (raw.size() - 7));
+    image = one_state(raw);
+    const auto status = sdb::scan_state(read_image, &image, 41, 0, UINT32_MAX, on_state_record, &found);
+    CHECK(status == sdb::Status::ok || status == sdb::Status::damaged);
+  }
+}
+
+static void listings(const std::vector<uint8_t>& builtin) {
+  namespace db = orcsdr::rf_db;
+  CHECK(db::init_builtin(builtin.data(), builtin.size()));
+  struct Seen {
+    size_t n = 0;
+    bool outside = false, placed = false;
+  } seen;
+  db::for_each_listing(88000000, 108000000, [](void* context, const db::Listing& item) {
+    Seen& s = *static_cast<Seen*>(context);
+    ++s.n;
+    if (item.match.freq_hz < 88000000 || item.match.freq_hz > 108000000) s.outside = true;
+    if (item.has_centroid) s.placed = true;
+  }, &seen);
+  CHECK(seen.n > 100 && !seen.outside && seen.placed);
+
+  int32_t lat = 0, lon = 0;
+  CHECK(db::county_centroid(41039, &lat, &lon) && lat > 420000 && lat < 460000 && lon < -1200000);
+  CHECK(!db::county_centroid(99999, &lat, &lon));
+  uint8_t states[8]{};
+  const size_t n = db::states_near(455200, -1226800, 80.0f, states, 8);  // Portland: Oregon and Washington
+  CHECK(std::find(states, states + n, 41) != states + n);
+  CHECK(std::find(states, states + n, 53) != states + n);
+
+  // The inflater gives back exactly the stated size or fails.
+  const uint8_t packed[] = {0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x06, 0x2c, 0x02, 0x15};
+  uint8_t out[8]{};
+  CHECK(db::inflate_exact(packed, sizeof(packed), out, 5) && std::memcmp(out, "hello", 5) == 0);
+  CHECK(!db::inflate_exact(packed, sizeof(packed), out, 4));
+  CHECK(!db::inflate_exact(packed, sizeof(packed), out, 6));
+  CHECK(db::crc32(reinterpret_cast<const uint8_t*>("123456789"), 9) == 0xCBF43926u);
+}
+
+int main(int argc, char** argv) {
+  if (argc != 3) {
+    std::fprintf(stderr, "usage: %s <orcsdr_us_fcc.ordb.z> <fcc_states.bin>\n", argv[0]);
+    return 2;
+  }
+  ranking();
+  sd_lists();
+  state_data(slurp(argv[2]));
+  search_line();
+  mutated_blocks();
+  listings(slurp(argv[1]));
+  if (failures) return 1;
+  std::puts("freq_match_tests PASS");
+  return 0;
+}

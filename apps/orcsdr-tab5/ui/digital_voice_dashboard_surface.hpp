@@ -20,6 +20,8 @@ class Surface final {
   // to the app, never directly executed here. No radio or USB ownership.
   Action touch(int32_t x, int32_t y, const Snapshot& snapshot, bool overlay_open);
   const UiState& state() const { return state_; }
+  // The result of the search asked for by toggle_match; shown until closed.
+  void set_match(const freq_match::Report* report) { state_.match_report = report; }
   void set_plot(const live_monitor::PlotData* plot) { dashboard_.set_plot(plot); }
   void set_keypad(const KeypadOps* ops) { dashboard_.set_keypad(ops); }
   bool active() const { return dashboard_.active(); }

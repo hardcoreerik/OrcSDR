@@ -142,6 +142,7 @@
 #include "serial_p25.hpp"
 #include "serial_rtc.hpp"
 #include "rf_database.hpp"
+#include "../core/freq_match.hpp"
 #include "pocsag_verifier.hpp"
 #include "rf_autopop.hpp"
 #include "serial_wifi.hpp"
@@ -13854,6 +13855,8 @@ void format_rf_db_match(uint32_t freq_hz, uint32_t tol_hz, char* out, size_t cap
   out[0] = '\0';
   if (freq_hz == 0 || !orcsdr::rf_db::ensure_builtin_loaded()) return;
   const auto loc = orcsdr::receiver_location::snapshot();
+  // A label must not name a neighbouring channel: cap the caller's window at the match tolerance.
+  tol_hz = std::min(tol_hz, orcsdr::freq_match::exact_tolerance_hz(orcsdr::freq_match::Context::any, freq_hz));
   orcsdr::rf_db::Match match{};
   if (!orcsdr::rf_db::lookup_by_freq(freq_hz, loc.state_fips, loc.county_fips, tol_hz, &match)) return;
   char tmp[96]{};

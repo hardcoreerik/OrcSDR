@@ -2,8 +2,8 @@
 <#
 OrcSDR settings-safe installer for the M5Stack Tab5.
 
-Writes ONLY the bootloader (0x2000), partition table (0x8000) and application
-(0x10000). It never erases flash and never writes the NVS partition (0x9000), so
+Writes ONLY the bootloader (0x2000), partition table (0x8000), application
+(0x10000) and public safety data (0x790000). It never erases flash and never writes the NVS partition (0x9000), so
 Wi-Fi profiles, location, screen rotation and other saved settings are kept.
 It never touches the C6 Wi-Fi radio; update that from Settings > Firmware & Updates.
 
@@ -20,7 +20,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $manifest = Get-Content -LiteralPath (Join-Path $here 'installer-manifest.json') -Raw | ConvertFrom-Json
-$allowedOffsets = @('0x2000', '0x8000', '0x10000')
+$allowedOffsets = @('0x2000', '0x8000', '0x10000', '0x790000')
 
 function Fail([int]$Code, [string]$Message) {
   Write-Host ''
