@@ -1967,8 +1967,12 @@ void service_follow(State& st) {
 // MATCH: look the tuned frequency up, using what the decoder has verified (mode and NAC).
 void run_match(State& st) {
   Snapshot& s = st.snapshot;
-  uint32_t hz = s.has_frequency && s.frequency_hz ? s.frequency_hz : st.scanner.status().frequency_hz;
-  const bool verified = s.evidence >= Evidence::integrity_valid;
+  // The channel being received (a followed P25 call is not where the snapshot's identity came from).
+  const auto radio = dv_radio::status();
+  const uint32_t hz = radio.running && radio.channel_hz ? radio.channel_hz
+                      : s.has_frequency && s.frequency_hz ? s.frequency_hz : st.scanner.status().frequency_hz;
+  // What was decoded counts only for the channel it came from.
+  const bool verified = s.evidence >= Evidence::integrity_valid && s.has_frequency && s.frequency_hz == hz;
   uint8_t emission = 0;
   if (verified && (s.protocol == Protocol::p25_phase1 || s.protocol == Protocol::p25_phase2)) emission = freq_match::kEmissionP25;
   else if (verified && s.protocol == Protocol::dmr) emission = freq_match::kEmissionDmr;
@@ -2167,6 +2171,26 @@ void apply_radio_action(State& st, const Action& a) {
   ++st.actions_applied;
   ++st.snapshot.revision;
 }
+// The discovery database and Last Heard from the card.
+void load_saved(State& st) {
+  if (g_hooks.db_load) {
+    if (!g_persist) g_persist = static_cast<char*>(heap_caps_malloc(dv::kMaxSerializedBytes + 64, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (g_persist) {
+      const size_t n = g_hooks.db_load(g_persist, dv::kMaxSerializedBytes);
+      if (n && n <= dv::kMaxSerializedBytes) (void)st.db.parse(g_persist, n);     // a corrupt file leaves the table empty
+    }
+  }
+  st.db_saved_revision = st.db.revision();
+  st.db_saved_structure = st.db.structure_revision();
+  if (g_hooks.file_load) {
+    if (!g_heard_buf) g_heard_buf = static_cast<char*>(heap_caps_malloc(dv_last_heard::kMaxSerializedBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (g_heard_buf) {
+      const size_t n = g_hooks.file_load(dv_last_heard::kStoragePath, g_heard_buf, dv_last_heard::kMaxSerializedBytes);
+      if (n && n <= dv_last_heard::kMaxSerializedBytes)
+        st.snapshot.history_count = static_cast<uint8_t>(dv_last_heard::deserialize(g_heard_buf, n, st.snapshot.history, kHistory));
+    }
+  }
+}
 }  // namespace
 
 void install(const Hooks& hooks) { g_hooks = hooks; }
@@ -2202,28 +2226,11 @@ void open() {
   apply_p25_settings(*g_state);
   (void)names_reload();                         // talkgroup names from the SD card (empty when there are none: nothing is invented)
   g_state->db.clear();
-  // A save abandoned by the last visit may still be reading the buffers below and writing the files they load.
-  for (uint32_t t0 = now(); g_hooks.save_orphaned && g_hooks.save_orphaned() && now() - t0 < 5000u;) {}
+  // A save abandoned by the last visit may still be reading the load buffers and writing the files: tick() loads once it
+  // has finished, so opening never waits on the card.
   g_state->persist_blocked = g_hooks.save_orphaned && g_hooks.save_orphaned();
-  if (!g_state->persist_blocked && g_hooks.db_load) {
-    if (!g_persist) g_persist = static_cast<char*>(heap_caps_malloc(dv::kMaxSerializedBytes + 64, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (g_persist) {
-      const size_t n = g_hooks.db_load(g_persist, dv::kMaxSerializedBytes);
-      if (n && n <= dv::kMaxSerializedBytes) (void)g_state->db.parse(g_persist, n);     // a corrupt file leaves the table empty
-    }
-  }
-  g_state->db_saved_revision = g_state->db.revision();
-  g_state->db_saved_structure = g_state->db.structure_revision();
-  if (!g_state->persist_blocked && g_hooks.file_load) {
-    if (!g_heard_buf) g_heard_buf = static_cast<char*>(heap_caps_malloc(dv_last_heard::kMaxSerializedBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (g_heard_buf) {
-      const size_t n = g_hooks.file_load(dv_last_heard::kStoragePath, g_heard_buf, dv_last_heard::kMaxSerializedBytes);
-      if (n && n <= dv_last_heard::kMaxSerializedBytes) {
-        g_state->snapshot.history_count = static_cast<uint8_t>(
-            dv_last_heard::deserialize(g_heard_buf, n, g_state->snapshot.history, kHistory));
-      }
-    }
-  }
+  if (!g_state->persist_blocked) load_saved(*g_state);
+  else { g_state->db_saved_revision = g_state->db.revision(); g_state->db_saved_structure = g_state->db.structure_revision(); }
   fill_systems(*g_state);
   g_state->surface.set_plot(&g_state->plot);
   g_state->surface.set_keypad(&g_keypad_ops);
@@ -2440,6 +2447,15 @@ void tick() {
       if (gap >= 100u) ++g_state->tick_slow;
     }
     g_state->tick_last_ms = t_now; ++g_state->tick_n;
+  }
+  // The abandoned save has finished: load now, unless this visit has already heard something (then stay blocked, so the
+  // files are never replaced by less than they hold).
+  if (g_state->persist_blocked && !g_hooks.save_orphaned() && g_state->db.revision() == g_state->db_saved_revision &&
+      !g_state->heard_dirty && g_state->snapshot.history_count == 0) {
+    load_saved(*g_state);
+    g_state->persist_blocked = false;
+    fill_systems(*g_state);
+    ++g_state->snapshot.revision;
   }
   const uint32_t t_tick0 = g_hooks.micros ? g_hooks.micros() : 0;
   uint32_t cur_us[6]{};
