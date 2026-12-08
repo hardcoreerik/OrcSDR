@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - apps/orcsdr-tab5/ui/p25_decoder_core.*
+      - apps/orcsdr-tab5/ui/p25p2_*
       - apps/orcsdr-tab5/ui/p25_config.*
       - apps/orcsdr-tab5/ui/catalog_sync.*
       - apps/orcsdr-tab5/ui/p25_voice.*
@@ -20,6 +21,7 @@ on:
     branches: [main]
     paths:
       - apps/orcsdr-tab5/ui/p25_decoder_core.*
+      - apps/orcsdr-tab5/ui/p25p2_*
       - apps/orcsdr-tab5/ui/p25_config.*
       - apps/orcsdr-tab5/ui/catalog_sync.*
       - apps/orcsdr-tab5/ui/p25_voice.*
