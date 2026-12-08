@@ -1,6 +1,6 @@
-"""Compile the actual Home footer code that runs while the MATCH report is open, with a recording stand-in.
+"""Compile the actual Home update, MATCH dismissal and footer code, with a recording stand-in.
 Usage: python tools/test_home_match_footer.py OUTPUT_DIR
-Tests only that repaint path; physical display acceptance is separate.
+Tests those paths only; physical display acceptance is separate.
 """
 import pathlib, re, subprocess, sys
 
@@ -10,9 +10,9 @@ out.mkdir(parents=True, exist_ok=True)
 home = (root / "apps/orcsdr-tab5/ui/home_dashboard.cpp").read_text(errors="replace")
 
 
-def function(name):
-    m = re.search(r"^void " + name + r"\([^{};]*\)\s*\{", home, re.M)
-    assert m, name
+def function(signature):
+    m = re.search(r"^" + signature + r"[^{};]*\{", home, re.M)
+    assert m, signature
     end, depth = m.end(), 1
     while depth:
         depth += (home[end] == "{") - (home[end] == "}")
@@ -20,39 +20,71 @@ def function(name):
     return home[m.start():end]
 
 
-# The report path of update() must go through the function under test.
-assert re.search(r"if \(match_open\) \{[^}]*repaint_around_match\(", home), "update() no longer uses repaint_around_match"
+def constants(first):
+    m = re.search(r"^constexpr int " + first + r" =[^;]*;", home, re.M)
+    assert m, first
+    return m[0] + "\n"
+
+
+# The tap that dismisses the report, taken as written from tap_action().
+dismiss = re.search(r"^  if \(match_open\) \{   // any other tap closes the report\n(.*?)^  \}$", home, re.M | re.S)
+assert dismiss, "tap_action() no longer dismisses the report here"
 
 code = r'''
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
-struct Snapshot { bool driver_ready = true; char receiver[12] = "RTL V4"; uint32_t effective_sps = 2400000,
-                  filter_bandwidth_hz = 12000; float relative_dbfs = -40.0f; } current;
+struct Snapshot {
+  bool driver_ready = true, tuner_out_of_range = false, step_adjustable = true;
+  char receiver[12] = "RTL V4", mode[8] = "FM", db_match[8] = "";
+  uint32_t revision = 0, tuner_revision = 0, audio_revision = 0, status_revision = 0;
+  uint32_t effective_sps = 2400000, filter_bandwidth_hz = 12000, span_hz = 0, step_hz = 0;
+  float relative_dbfs = -40.0f;
+} current;
 struct Area { int x, y, w, h; };
 std::vector<Area> areas;
 std::vector<std::string> texts;
-int header_draws = 0, gain_draws = 0, bias_draws = 0, write_depth = 0;
+std::map<int, std::string> footer;   // what each footer position shows now
+int full_clears = 0, header_draws = 0, gain_draws = 0, bias_draws = 0, write_depth = 0;
 struct DisplayStub {
   void startWrite() { ++write_depth; }
   void endWrite() { --write_depth; }
   void fillRect(int x, int y, int w, int h, int) { areas.push_back({x, y, w, h}); }
-} ;
+  void drawRect(int, int, int, int, int) {}
+  void fillScreen(int) { ++full_clears; }
+};
 struct { DisplayStub Display; } M5;
-constexpr int kPanel = 1, kGreen = 2, kDim = 3, TFT_ORANGE = 4, TFT_LIGHTGREY = 5;
-void footer_text(const char* value, int, int) { texts.push_back(value); }
+constexpr int kPanel = 1, kGreen = 2, kDim = 3, TFT_ORANGE = 4, TFT_LIGHTGREY = 5, kCyan = 6, TFT_BLACK = 0;
+bool shown = true, browser = false, keypad = false, match_open = false, gain_popup = false, filter_popup = false,
+     mode_popup = false, bias_popup = false, g_px_valid = false, spectrum_ceiling_valid = false;
+void footer_text(const char* value, int x, int) { texts.push_back(value); footer[x] = value; }
 void draw_header_status() { ++header_draws; }
 void draw_footer_gain() { ++gain_draws; }
 void draw_footer_bias() { ++bias_draws; }
+bool gain_changed(const Snapshot&, const Snapshot&) { return false; }
+void frame(int, int, int, int, int, int) {}
+void text(const char*, int, int, int, int) {}
+void draw_band_label() {} void draw_match_button() {} void draw_idle_spectrum() {}
+void draw_waterfall_tuner_state(bool = false) {} void draw_frequency() {} void draw_mode_chip(const char*) {}
+void draw_tuning_controls() {} void draw_step_size_controls() {} void draw_filter_panel() {} void draw_gain_panel() {}
+void draw_gain_popup() {} void draw_filter_popup() {} void draw_mode_popup() {} void draw_bias_popup() {}
+void draw_match() {} void draw_footer() {}
+struct Action {};
 '''
-for name in ("draw_footer_receiver", "draw_footer_sample", "draw_footer_bandwidth", "draw_footer_level",
-             "repaint_around_match"):
-    code += function(name) + "\n"
+code += "".join(constants(name) for name in ("kMainX", "kPlotX", "kSpectrumY", "kWaterfallY", "kPopShift", "kPopX"))
+for signature in (r"void draw_footer_receiver\(", r"void draw_footer_sample\(", r"void draw_footer_bandwidth\(",
+                  r"void draw_footer_level\(", r"void repaint_around_match\(", r"void draw_receiver_chrome\(",
+                  r"bool popup_open\(", r"void close_popup\(", r"void update\("):
+    code += function(signature).replace("(bool keep_graphics = false)", "(bool keep_graphics = false)") + "\n"
+code += "Action tap_to_dismiss() {\n" + dismiss[1] + "  return {};\n}\n"
 code += r'''
+static_assert(kMainY + kMainH <= 654, "the report must not reach the footer");
 bool shows(const char* wanted) {
   return std::find(texts.begin(), texts.end(), wanted) != texts.end();
 }
@@ -86,7 +118,30 @@ int main() {
   repaint_around_match(true, false, false, false, false, true);
   CHECK(header_draws == 4 && gain_draws == 4 && bias_draws == 4);
   CHECK(only_footer() && write_depth == 0);
-  std::puts("PASS Home under MATCH: footer values follow the receiver, nothing over the report, zero full-screen clears");
+
+  // Through update(): the receiver is unplugged under the report, then the report is dismissed. The footer must
+  // already say so, with no further update and no screen clear. Both ways of closing it.
+  for (int way = 0; way < 2; ++way) {
+    current = Snapshot{};
+    footer.clear();
+    match_open = true;
+    Snapshot unplugged = current;
+    unplugged.revision = 1;
+    unplugged.driver_ready = false;
+    std::strcpy(unplugged.receiver, "NO SDR");
+    unplugged.effective_sps = 0;
+    areas.clear();
+    update(unplugged);
+    CHECK(match_open && only_footer());
+    CHECK(footer[98] == "NO SDR");
+    const std::string sample = footer[278];
+    areas.clear();
+    if (way == 0) tap_to_dismiss(); else close_popup();
+    CHECK(!match_open && footer[98] == "NO SDR" && footer[278] == sample);
+    for (const Area& a : areas) CHECK(a.y + a.h <= 654);   // dismissal does not clear the footer
+    CHECK(full_clears == 0 && write_depth == 0);
+  }
+  std::puts("PASS Home under MATCH: footer follows the receiver and is current after dismissal, zero full-screen clears");
 }
 '''
 (out / "test.cpp").write_text(code)
