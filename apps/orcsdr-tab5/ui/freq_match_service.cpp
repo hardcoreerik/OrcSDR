@@ -179,16 +179,17 @@ const freq_match::Report* run(uint32_t freq_hz, freq_match::Context context, uin
   const uint32_t lo_hz = freq_hz > window ? freq_hz - window : 0u, hi_hz = freq_hz + window;
   freq_match::Searched what{};
   what.located = location.state_fips != 0;
-  what.builtin = rf_db::for_each_listing(lo_hz, hi_hz, add_listing, nullptr);
-  // After the listings: a load that failed earlier and succeeded on this retry still names the nearby states.
-  if (g_work->have_point) {
-    uint8_t near[kMaxStates];
-    const size_t n = rf_db::states_near(g_work->lat_e4, g_work->lon_e4, freq_match::kNearKm, near, kMaxStates);
-    size_t used = 0;
-    for (size_t i = 0; i < n && used < sizeof(query.near_states); ++i)
-      if (near[i] != query.state_fips) query.near_states[used++] = near[i];
-    g_work->matcher.set_near_states(query.near_states);
-  }
+  what.builtin = freq_match::list_then_near(
+      [&] { return rf_db::for_each_listing(lo_hz, hi_hz, add_listing, nullptr); },
+      [&] {
+        if (!g_work->have_point) return;
+        uint8_t near[kMaxStates];
+        const size_t n = rf_db::states_near(g_work->lat_e4, g_work->lon_e4, freq_match::kNearKm, near, kMaxStates);
+        size_t used = 0;
+        for (size_t i = 0; i < n && used < sizeof(query.near_states); ++i)
+          if (near[i] != query.state_fips) query.near_states[used++] = near[i];
+        g_work->matcher.set_near_states(query.near_states);
+      });
   if (what.located) search_state_data(query, lo_hz, hi_hz, &what);
   const bool lists = search_lists();
   what.card = lists || rf_db::sd_user_record_count() != 0 || rf_db::sd_pack_has_names();

@@ -257,6 +257,19 @@ static void picked_names_table() {
   CHECK(u.size() == pn::kEntries);
 }
 
+// The built-in list fails to load once and loads on a retry, whichever step makes the retry.
+static void load_retry_order() {
+  for (int first_good : {1, 2, 3, 99}) {   // the load attempt that succeeds
+    int attempts = 0, listings = 0, nears = 0;
+    bool loaded = false;
+    const auto load = [&] { if (!loaded) loaded = ++attempts >= first_good; return loaded; };
+    const bool ok = fm::list_then_near([&] { if (!load()) return false; ++listings; return true; },
+                                       [&] { if (load()) ++nears; });
+    CHECK(ok == (first_good <= 3) && listings == (first_good <= 3 ? 1 : 0));
+    CHECK(nears == (first_good <= 2 ? 1 : 0));
+  }
+}
+
 static void sd_lists() {
   fm::Entry e{};
   CHECK(!fm::parse_list_row("freq_hz,freq_mhz,label,mode", false, &e));
@@ -415,6 +428,7 @@ int main(int argc, char** argv) {
   }
   ranking();
   state_channels();
+  load_retry_order();
   picked_names_table();
   sd_lists();
   state_data(slurp(argv[2]));

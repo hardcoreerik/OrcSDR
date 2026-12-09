@@ -81,6 +81,16 @@ bool state_700mhz_channel(uint32_t freq_hz);
 // Call sign of the state's active licence (radio service SL), or null when it holds none.
 const char* state_700mhz_licence(uint8_t state_fips, const char** state_abbr);
 
+// Searches the built-in list and then names the nearby states. Either step can be the one whose retry loads the list,
+// so a listing pass that found nothing to read runs again afterwards (it reports no matches when it fails).
+template <class List, class Near>
+bool list_then_near(List list, Near near_states) {
+  bool listed = list();
+  near_states();
+  if (!listed) listed = list();
+  return listed;
+}
+
 class Matcher {
  public:
   void reset(const Query& query);
