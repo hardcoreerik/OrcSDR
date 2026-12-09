@@ -69,6 +69,13 @@ int main(){
     const size_t drawn=host_stub::calls.size();
     for(uint32_t r=22;r<40;++r) {ms.revision=r;assert(ui.update(display,ms,false));}
     assert(host_stub::calls.size()==drawn);                                  // nothing repaints while the report is unchanged
+    // USE keeps the report open, reaches the app with the row, and only the button changes.
+    const Action use=ui.touch(1180,285,ms,false);
+    assert(use.kind==ActionKind::use_match&&use.value==0&&ui.state().match_open);
+    assert(ui.touch(1180,340,ms,false).kind==ActionKind::none);             // no second row, no second button
+    ui.set_match_used(1);
+    host_stub::reset();assert(ui.update(display,ms,false));
+    assert(host_stub::contains("USED")&&!host_stub::contains("EXAMPLE FIRE")&&!host_stub::contains("CLOSE"));
     assert(ui.touch(1100,590,ms,false).kind==ActionKind::none&&!ui.state().match_open);   // CLOSE
     assert(ui.touch(1190,130,ms,false).kind==ActionKind::toggle_match);
     assert(ui.touch(30,675,ms,false).kind==ActionKind::none&&!ui.state().match_open);     // a tab leaves the report

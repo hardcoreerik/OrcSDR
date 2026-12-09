@@ -209,6 +209,11 @@ Learned entries (a later step): on user confirmation, store frequency, decoded
 identity and chosen name in an SD file. IDs only, never audio or traffic. This
 is the route for 700 MHz systems that FCC data does not list per frequency.
 
+**Picked names (built 2026-12-08).** The learned entries above, as built: USE
+in the Digital Voice report stores frequency, P25 WACN and System ID when
+identified, and the chosen name in `/orcsdr/dv_picked.csv` (64 channels,
+`core/picked_names.cpp`). Home's report has no USE.
+
 **Statewide 700 MHz systems (added 2026-12-08).** A state's own licence (radio
 service SL) covers the channels of 47 CFR 90.531(b)(5) and lists no
 frequencies. When nothing is listed on one of those channels, MATCH offers the

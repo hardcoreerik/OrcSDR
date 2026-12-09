@@ -11,6 +11,7 @@
 #include "freq_match.hpp"
 #include "orcsdr_storage.hpp"
 #include "p25_decoder_core.hpp"
+#include "picked_names.hpp"
 #include "rf_database.hpp"
 
 // rf_database.cpp links against the storage layer; this test never touches an SD card.
@@ -214,6 +215,48 @@ static void state_channels() {
   CHECK(r.row_count == 0);
 }
 
+// Names picked from a report: one P25 pick covers the system's channels, and survives the file round trip.
+static void picked_names_table() {
+  namespace pn = orcsdr::picked_names;
+  static pn::Table t;
+  pn::Channel control{770206250, 0x9254A, 0x00A}, voice{774293750, 0x9254A, 0x00A};
+  CHECK(!t.find(control));
+  t.pick(control, "State radio");
+  CHECK(std::strcmp(t.find(voice), "State radio") == 0);                    // by system
+  CHECK(!t.find(pn::Channel{774293750}));                                   // frequency not seen yet
+  CHECK(t.note(voice) && !t.note(voice));
+  CHECK(std::strcmp(t.find(pn::Channel{774293750}), "State radio") == 0);   // by frequency, system unknown
+  CHECK(!t.find(pn::Channel{774293750, 0x12345, 0x001}));                   // another system on that channel
+  t.pick(voice, "Renamed,\nwith a comma");                                  // renames the whole system, one line
+  CHECK(std::strcmp(t.find(control), "Renamed,with a comma") == 0);
+  t.pick(pn::Channel{154205000}, "Fire");
+  CHECK(std::strcmp(t.find(pn::Channel{154205000}), "Fire") == 0 && t.size() == 3);
+  t.pick(pn::Channel{154205000}, "");                                       // an empty name changes nothing
+  CHECK(t.size() == 3);
+
+  // Picked before the identity was decoded: noting the identified channel spreads it to the system.
+  static pn::Table late;
+  late.pick(pn::Channel{770206250}, "Early pick");
+  CHECK(late.note(control) && !late.note(control) && std::strcmp(late.find(voice), "Early pick") == 0);
+
+  static char text[pn::kFileBytes];
+  const size_t n = t.serialize(text, sizeof(text));
+  static pn::Table u;
+  u.load(text, n);
+  CHECK(u.size() == 3 && std::strcmp(u.find(control), "Renamed,with a comma") == 0);
+  static const char junk[] = "freq_hz,wacn,sysid,name\nabc,,,x\n155000000,,,\n\n155100000,,,Hand written\r\n";
+  u.load(junk, sizeof(junk) - 1);
+  CHECK(u.size() == 1 && std::strcmp(u.find(pn::Channel{155100000}), "Hand written") == 0);
+
+  // Full: the oldest goes, and the whole table still fits the file buffer.
+  for (uint32_t i = 0; i < pn::kEntries + 5; ++i)
+    t.pick(pn::Channel{851000000 + i * 12500, 0xFFFFF, 0xFFF}, "A name that is as long as allowed..");
+  CHECK(t.size() == pn::kEntries);
+  const size_t full = t.serialize(text, sizeof(text));
+  u.load(text, full);
+  CHECK(u.size() == pn::kEntries);
+}
+
 static void sd_lists() {
   fm::Entry e{};
   CHECK(!fm::parse_list_row("freq_hz,freq_mhz,label,mode", false, &e));
@@ -372,6 +415,7 @@ int main(int argc, char** argv) {
   }
   ranking();
   state_channels();
+  picked_names_table();
   sd_lists();
   state_data(slurp(argv[2]));
   search_line();

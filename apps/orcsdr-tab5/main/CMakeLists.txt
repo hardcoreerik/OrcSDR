@@ -325,6 +325,7 @@ idf_component_register(
         "../core/rf_database.cpp"
         "../core/fcc_state_db.cpp"
         "../core/freq_match.cpp"
+        "../core/picked_names.cpp"
         "../ui/freq_match_service.cpp"
         "../ui/freq_match_view.cpp"
         "../core/pocsag_verifier.cpp"

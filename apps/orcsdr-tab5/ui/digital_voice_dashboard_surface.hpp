@@ -22,6 +22,8 @@ class Surface final {
   const UiState& state() const { return state_; }
   // The result of the search asked for by toggle_match; shown until closed.
   void set_match(const freq_match::Report* report) { state_.match_report = report; }
+  // The app saved this report row's name (use_match); 0 = none.
+  void set_match_used(uint8_t row_plus_one) { state_.match_used = row_plus_one; }
   void set_plot(const live_monitor::PlotData* plot) { dashboard_.set_plot(plot); }
   void set_keypad(const KeypadOps* ops) { dashboard_.set_keypad(ops); }
   bool active() const { return dashboard_.active(); }
