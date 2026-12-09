@@ -4,12 +4,6 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
-## v0.7.0
-
-[Release notes and M5Burner installation guidance](docs/releases/v0.7.0.md)
-
-The sections below shipped in v0.7.0. The dated "Unreleased" entries further down, as far as v0.5.0-beta.1, were also written before this release; their headings are kept as written.
-
 ### Pager: screen no longer freezes while saving
 
 - The page auto-log and the channel list are written to the SD card by a background task instead of the screen loop. On a Tab5 with a busy 5-channel watch, one log write held the screen and touch for about 3.5 s.
@@ -21,7 +15,13 @@ The sections below shipped in v0.7.0. The dated "Unreleased" entries further dow
 - The page's APP view shows the location, five days of high/low in degrees F, conditions and, when the page carries it, the current temperature. TEXT keeps the raw characters and adds a one-line hint; HEX and BITS are unchanged.
 - Unofficial format: the temperature scale and condition names follow a [community write-up](https://emergencyradio.org/blog/decoding-the-ghost-weather-network/) and have not been checked against observed weather. Condition characters without a known name show as `CODE x`.
 - Pages with decode errors are never read as weather.
-- Host-tested only; not yet flashed or seen on a Tab5.
+- Flashed on a Tab5 and receiving; no weather page seen on its screen yet.
+
+## v0.7.0
+
+[Release notes and M5Burner installation guidance](docs/releases/v0.7.0.md)
+
+The sections below shipped in v0.7.0. The dated "Unreleased" entries further down, as far as v0.5.0-beta.1, were also written before this release; their headings are kept as written.
 
 ### Overlapping screen text
 
