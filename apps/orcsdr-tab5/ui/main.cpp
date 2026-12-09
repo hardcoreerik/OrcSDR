@@ -2187,6 +2187,9 @@ static std::atomic<size_t> g_iq_rec_write{0};
 static std::atomic<bool> g_iq_rec_active{false};
 static std::atomic<uint32_t> g_iq_rec_last_append_ms{0};
 static std::atomic<bool> g_iq_rec_ready{false};
+// Set for the whole of iq_rec_finish(), including the hand-off to the decoder. The flags above are cleared by other tasks (a serial
+// transfer abort, for one), so they cannot mark the buffer in use alone; a buffer release checks this flag as well.
+static std::atomic<bool> g_iq_rec_finishing{false};
 static std::atomic<bool> g_iq_rec_export_pending{false};
 static std::atomic<bool> g_iq_rec_export_busy{false};
 static std::atomic<bool> g_iq_rec_auto_triggered{false};
@@ -6193,6 +6196,7 @@ size_t lora_iq_release_buffers() {
     return orcsdr::screens::owns(orcsdr::screens::Id::lora) ||
            g_iq_rec_active.load(std::memory_order_seq_cst) || g_iq_rec_ready.load(std::memory_order_acquire) ||
            g_iq_rec_export_pending.load(std::memory_order_acquire) || g_iq_rec_export_busy.load(std::memory_order_seq_cst) ||
+           g_iq_rec_finishing.load(std::memory_order_seq_cst) ||
            lora_native_decode_busy.load(std::memory_order_acquire) ||
            orcsdr::iq_transfer_engine::get_active() ||   // a serial download or replay upload is reading or filling the buffer
            orcsdr::iq_transfer_engine::replay_active();
@@ -6469,6 +6473,8 @@ bool queue_lora_auto_decode() {
 }
 
 void iq_rec_finish() {
+  g_iq_rec_finishing.store(true, std::memory_order_seq_cst);
+  struct FinishingGuard { ~FinishingGuard() { g_iq_rec_finishing.store(false, std::memory_order_seq_cst); } } finishing_guard;
   const size_t written = g_iq_rec_write.load(std::memory_order_acquire);
   // Publish ready before clearing active: a buffer release that sees neither flag set could free the buffer this completion is about to queue.
   g_iq_rec_ready.store(true, std::memory_order_release);
