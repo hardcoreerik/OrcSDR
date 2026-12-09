@@ -91,6 +91,31 @@ bool list_then_near(List list, Near near_states) {
   return listed;
 }
 
+// Splits a file read in blocks into lines; read(buffer, size) returns 0 at the end. A line longer than line[] is cut.
+// One pass over the file: asking the card "is there more?" per line seeks twice and drops the read buffer each time.
+template <class Read, class Line>
+void for_each_line(Read read, char* line, size_t line_size, unsigned max_lines, Line on_line) {
+  char block[256];
+  size_t used = 0;
+  unsigned lines = 0;
+  for (size_t n; lines < max_lines && (n = read(block, sizeof(block))) != 0;) {
+    for (size_t i = 0; i < n && lines < max_lines; ++i) {
+      if (block[i] == '\n') {
+        line[used] = '\0';
+        on_line(line);
+        used = 0;
+        ++lines;
+      } else if (used + 1 < line_size) {
+        line[used++] = block[i];
+      }
+    }
+  }
+  if (used && lines < max_lines) {
+    line[used] = '\0';
+    on_line(line);
+  }
+}
+
 class Matcher {
  public:
   void reset(const Query& query);

@@ -170,6 +170,10 @@ static void state_channels() {
   CHECK(!fm::state_700mhz_channel(769143750) && fm::state_700mhz_channel(769150000));
   CHECK(fm::state_700mhz_channel(769224999) && !fm::state_700mhz_channel(769225000));
   CHECK(fm::state_700mhz_channel(770206250) && fm::state_700mhz_channel(800206250));
+  // Channel centres: channel n is 769.003125 + (n-1) x 0.00625 MHz, so block 25-36 runs 769.153125 to 769.221875.
+  CHECK(!fm::state_700mhz_channel(769146875) && fm::state_700mhz_channel(769153125));
+  CHECK(fm::state_700mhz_channel(769221875) && !fm::state_700mhz_channel(769228125));
+  CHECK(!fm::state_700mhz_channel(769243750));   // channels 39-40, the 7CALL50 interoperability pair
   CHECK(!fm::state_700mhz_channel(771500000) && !fm::state_700mhz_channel(775000000) &&
         !fm::state_700mhz_channel(851012500));
   const char* abbr = "";
@@ -269,6 +273,36 @@ static void load_retry_order() {
     // Whenever the list loaded, the nearby states were named from it.
     CHECK((nears > 0) == (first_good <= 3));
   }
+}
+
+// Lines come out the same however the reads fall, with no newline needed at the end.
+static void block_lines() {
+  const std::string text = std::string("one\n\ntwo\r\n") + std::string(40, 'x') + "\nlast";
+  const std::string want = "[one][][two\r][" + std::string(15, 'x') + "][last]";
+  for (const size_t step : {size_t(1), size_t(3), size_t(256)}) {
+    size_t at = 0;
+    std::string got;
+    char line[16];
+    fm::for_each_line([&](char* data, size_t size) {
+      size_t n = text.size() - at;
+      if (n > step) n = step;
+      if (n > size) n = size;
+      std::memcpy(data, text.data() + at, n);
+      at += n;
+      return n;
+    }, line, sizeof(line), 100, [&](const char* l) { got += std::string("[") + l + "]"; });
+    CHECK(got == want);
+  }
+  unsigned seen = 0;
+  char line[16];
+  bool sent = false;
+  fm::for_each_line([&](char* data, size_t) -> size_t {
+    if (sent) return 0;
+    sent = true;
+    std::memcpy(data, "a\nb\nc\n", 6);
+    return 6;
+  }, line, sizeof(line), 2, [&](const char*) { ++seen; });
+  CHECK(seen == 2);
 }
 
 static void sd_lists() {
@@ -430,6 +464,7 @@ int main(int argc, char** argv) {
   ranking();
   state_channels();
   load_retry_order();
+  block_lines();
   picked_names_table();
   sd_lists();
   state_data(slurp(argv[2]));

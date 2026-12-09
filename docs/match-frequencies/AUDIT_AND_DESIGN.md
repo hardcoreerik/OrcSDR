@@ -40,8 +40,9 @@ from this section, this section is what the code does.
   partition table and 0x790000 as well as the app. The installers here do. The
   web flasher on theorc.dev does not yet; without the data MATCH still searches
   the built-in list and the SD card.
-- **Not yet checked on a Tab5:** the screens, search time, PSRAM and stack use,
-  and a C6 update from the compressed image.
+- **Checked on a Tab5:** the report screens, a search time of about 0.75 s, and
+  one C6 reinstall from the compressed image. **Not measured:** PSRAM and stack
+  use, and the search with large SD channel lists.
 
 ## 1. Audit
 

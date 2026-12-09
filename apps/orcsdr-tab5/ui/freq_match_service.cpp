@@ -137,12 +137,11 @@ bool search_lists() {
     if (!file) continue;
     found = true;
     char line[256];
-    for (unsigned n = 0; n < kMaxListLines && file.available(); ++n) {
-      const size_t length = file.readBytesUntil('\n', line, sizeof(line) - 1);
-      line[length] = '\0';
+    freq_match::for_each_line([&](char* data, size_t size) { return file.readBytes(data, size); }, line,
+                              sizeof(line), kMaxListLines, [&](const char* text) {
       Entry entry{};
-      if (freq_match::parse_list_row(line, list.pocsag, &entry)) g_work->matcher.add(entry);
-    }
+      if (freq_match::parse_list_row(text, list.pocsag, &entry)) g_work->matcher.add(entry);
+    });
     file.close();
   }
   return found;
