@@ -2,11 +2,13 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased
+
 ## v0.7.0
 
 [Release notes and M5Burner installation guidance](docs/releases/v0.7.0.md)
 
-## Unreleased
+The sections below shipped in v0.7.0. The dated "Unreleased" entries further down, as far as v0.5.0-beta.1, were also written before this release; their headings are kept as written.
 
 ### Overlapping screen text
 
