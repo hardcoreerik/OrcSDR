@@ -2138,9 +2138,11 @@ static std::atomic<bool> g_lora_iq_lifecycle{false};
 // Set by loop() while the LoRa dashboard is off screen and the receiver runs. service_lora_survey() on the receiver task ends the survey
 // (survey state is only touched there while the receiver runs), so a step in flight cannot race the cancel.
 static std::atomic<bool> lora_survey_leave_requested{false};
-// The frequency the survey last set, read back from rtl_requested_frequency_hz on the receiver task. If the requested frequency differs when
-// the survey ends, someone retuned meanwhile, and that newer request wins over the saved-channel restore.
-static uint32_t g_lora_survey_hop_hz = 0;
+// Every retune that is not the survey's own (request_hot_retune_for() with refresh_now) bumps the generation. The survey records it when it
+// starts and ends itself when it changes, so a newer user request always wins over a hop or the saved-channel restore. Both are read and
+// written under g_retune_lock.
+static std::atomic<uint32_t> g_retune_generation{0};
+static uint32_t g_lora_survey_seen_generation = 0;
 // Serialises retunes between the UI task and the receiver task, so a user retune cannot land between a survey hop and the readback of what
 // it set, or between the restore check and the restore. Recursive: request_hot_retune_for() takes it too. Created in setup().
 static SemaphoreHandle_t g_retune_lock = nullptr;
@@ -12345,17 +12347,16 @@ static bool p25_select_profile_hook(const char* id, char* error, size_t capacity
 
 void service_lora_survey(uint32_t now) {
   if (lora_survey_leave_requested.exchange(false, std::memory_order_acq_rel)) {
-    // The LoRa screen was left: end the survey here, on the task that steps it, and put the saved channel back unless the user
-    // has retuned since the survey last set a frequency (that newer request stays).
-    RetuneLock retune_lock;   // the check and the restore are one step: no user retune can land between them
+    // The survey was ended on the LoRa screen or by its stop control: end it here, on the task that steps it, and put the saved channel back
+    // unless someone has retuned since the survey started (that newer request stays).
+    RetuneLock retune_lock;   // the check and the restore are one step: no retune can land between them
     if (orcsdr::lora_channel::survey_active()) {
       const uint32_t restore_hz = orcsdr::lora_channel::cancel_survey();
-      const bool retuned_meanwhile = rtl_requested_frequency_hz.load(std::memory_order_acquire) != g_lora_survey_hop_hz;
+      const bool retuned_meanwhile = g_retune_generation.load(std::memory_order_acquire) != g_lora_survey_seen_generation;
       if (g_stream_band == RtlBand::lora && restore_hz != 0 && !retuned_meanwhile) {
         request_hot_retune_deferred_draw(restore_hz);
       }
     }
-    g_lora_survey_hop_hz = 0;
     return;
   }
   const auto step = orcsdr::lora_channel::service_survey(
@@ -12367,16 +12368,18 @@ void service_lora_survey(uint32_t now) {
                   step.span, step.sampled_frequency_hz,
                   static_cast<double>(step.sampled_level_dbfs));
   }
+  RetuneLock retune_lock;   // the generation check and the hop are one step: a retune that landed after this step was computed ends the survey
+  if (g_retune_generation.load(std::memory_order_acquire) != g_lora_survey_seen_generation) {
+    (void)orcsdr::lora_channel::cancel_survey();
+    Serial.println("RTL_LORA_SURVEY ended_by_retune");
+    return;
+  }
   if (step.restore) {
     request_hot_retune_deferred_draw(step.frequency_hz);
     Serial.printf("RTL_LORA_SURVEY restored_hz=%u\n", step.frequency_hz);
     return;
   }
-  {
-    RetuneLock retune_lock;   // a user retune cannot land between this hop and the readback of what it set
-    request_hot_retune_deferred_draw(step.frequency_hz);
-    g_lora_survey_hop_hz = rtl_requested_frequency_hz.load(std::memory_order_acquire);   // what the hop actually set
-  }
+  request_hot_retune_deferred_draw(step.frequency_hz);
 }
 
 void handle_lora_dashboard_action(const orcsdr::lora::Action& action) {
@@ -12415,8 +12418,17 @@ void handle_lora_dashboard_action(const orcsdr::lora::Action& action) {
       break;
     case ActionKind::scan_toggle:
       if (orcsdr::lora_channel::survey_active()) {
-        request_hot_retune(orcsdr::lora_channel::cancel_survey());
+        // While the receiver runs, its task ends the survey (a step in flight cannot race the stop); otherwise nothing steps it.
+        if (rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running) {
+          lora_survey_leave_requested.store(true, std::memory_order_release);
+        } else {
+          (void)orcsdr::lora_channel::cancel_survey();
+        }
       } else if (rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running) {
+        {
+          RetuneLock retune_lock;   // baseline for "retuned since the survey started"
+          g_lora_survey_seen_generation = g_retune_generation.load(std::memory_order_acquire);
+        }
         orcsdr::lora_channel::start_survey(lora_config_frequency_hz, millis());
         Serial.printf("RTL_LORA_SURVEY start region=%s spans=%u dwell_ms=750\n",
                       lora_region_name,
@@ -17482,6 +17494,7 @@ bool request_hot_retune_for(orcsdr::radio::Token token, uint32_t frequency_hz,
                        : (frequency_hz / ui_quant_hz) * ui_quant_hz;
   if (rtl_ui_band == RtlBand::fm) ui_hz = rtl_fm_sanitize_display_hz(ui_hz);
   if (!radio_session.retuned(token, ui_hz)) return false;
+  if (refresh_now) g_retune_generation.fetch_add(1, std::memory_order_acq_rel);   // not the survey's own hop or restore
   const bool ui_changed = (ui_hz != rtl_ui_frequency_hz);
   if (ui_changed && rtl_ui_band == RtlBand::am &&
       rtl_am_gain_auto_enabled.load(std::memory_order_relaxed))
