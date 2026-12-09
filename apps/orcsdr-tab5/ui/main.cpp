@@ -1624,8 +1624,9 @@ void push_pocsag_channel_list() {
 
 void load_pocsag_saved_channels() {
   if (pocsag_saved_channels_loaded || !ensure_tab5_sd() || !orcsdr::storage::mounted()) return;
+  // A backup that cannot be restored must not be overwritten: leave the list unloaded so this runs again, and saves wait.
+  if (!orcsdr::pager_sd::recover_file("/orcsdr/pocsag_channels.csv")) return;
   pocsag_saved_channels_loaded = true;
-  orcsdr::pager_sd::recover_file("/orcsdr/pocsag_channels.csv");
   File f = orcsdr::storage::filesystem().open("/orcsdr/pocsag_channels.csv", FILE_READ);
   if (!f) return;
   constexpr size_t kMaxBytes = 24576;
@@ -1640,6 +1641,8 @@ void load_pocsag_saved_channels() {
 }
 
 uint32_t save_pocsag_saved_channels() {
+  load_pocsag_saved_channels();
+  if (!pocsag_saved_channels_loaded && orcsdr::storage::mounted()) return 0;  // old list not recovered yet: do not replace it
   for (size_t i = 0; i < pocsag_discovery_channel_count; ++i) {
     const auto& src = pocsag_channels[i];
     if (!src.custom_label && !src.hidden && src.notes[0] == '\0' && src.passes == 0 &&
