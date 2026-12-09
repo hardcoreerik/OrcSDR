@@ -65,6 +65,9 @@ add_custom_target(orcsdr_ft8_scratch_placement ALL
     DEPENDS "${CMAKE_BINARY_DIR}/${CMAKE_PROJECT_NAME}.elf"
     VERBATIM)
 
+# Per-state public safety licences (tools/fcc_database/build_state_db.py), always flashed with the app.
+esptool_py_flash_to_partition(flash "fccdb" "${CMAKE_CURRENT_LIST_DIR}/data/fcc_states.bin")
+
 # Optional, verified data artifact. An empty value never writes a world map.
 set(ORCSDR_WORLD_MAP "" CACHE FILEPATH "Natural Earth z0-z4 PMTiles archive to provision")
 if(ORCSDR_WORLD_MAP)

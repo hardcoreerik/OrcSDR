@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools" / "fcc_database"))
 import build_firmware_db as db  # noqa: E402
+import build_state_db as sdb  # noqa: E402
 
 
 class FirmwareDbPrivacyTests(unittest.TestCase):
@@ -106,6 +107,38 @@ class FirmwareDbPrivacyTests(unittest.TestCase):
                     tokens & db.INSTITUTION_WORDS,
                     f"Non-institutional entity in ORDB cat={cat}: {ent}",
                 )
+
+    def test_state_names_drop_contacts_and_individuals(self):
+        self.assertEqual(sdb.public_name("L.S.U. AgCenter c/o Jane Doe"), "L.S.U. AgCenter")
+        self.assertEqual(sdb.public_name("JACKSON, COUNTY OF Attn: Hwy Dept"), "JACKSON, COUNTY OF")
+        for person in ("Richard Roe", "JANE Q PUBLICA", "JANE ROE DVM"):
+            self.assertEqual(sdb.public_name(person), "", person)
+        for agency in ("Rome PD", "JOHN KELLY GRAND BAYOU RESERVOIR DISTRIC", "Kaiser Permanente", "WDFW"):
+            self.assertEqual(sdb.public_name(agency), agency)
+
+    def test_committed_state_data_clean_and_fits(self):
+        app = ROOT / "apps" / "orcsdr-tab5"
+        data = (app / "data" / "fcc_states.bin").read_bytes()
+        magic, version, states, date, _ = struct.unpack_from("<4sHHII", data, 0)
+        self.assertEqual((magic, version), (b"OFDB", 2))
+        self.assertGreaterEqual(states, 51)
+        self.assertGreater(date, 20260000)
+        partition = re.search(r"^fccdb,\s*data,\s*0x41,\s*0x790000,\s*(\d+)K", (app / "partitions.csv").read_text(), re.M)
+        self.assertIsNotNone(partition)
+        self.assertEqual(int(partition.group(1)) * 1024, sdb.PARTITION_BYTES)
+        self.assertLessEqual(len(data), sdb.PARTITION_BYTES)
+        names = set()
+        for i in range(states):
+            _fips, offset, zlen, raw_len, crc = struct.unpack_from("<B3xIIII", data, 16 + 20 * i)
+            raw = zlib.decompress(data[offset:offset + zlen])
+            self.assertEqual((len(raw), zlib.crc32(raw) & 0xFFFFFFFF), (raw_len, crc))
+            pool_len = struct.unpack_from("<I", raw, 0)[0]
+            names.update(s.decode("ascii") for s in raw[8:8 + pool_len].split(b"\0") if s)
+        self.assertGreater(len(names), 20000)
+        for name in names:
+            self.assertTrue(db.is_safe_string(name), name)
+            self.assertIsNone(sdb.CARE_OF_RE.search(name), name)
+            self.assertEqual(sdb.public_name(name), name)
 
 
 if __name__ == "__main__":

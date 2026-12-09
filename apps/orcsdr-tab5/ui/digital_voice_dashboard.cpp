@@ -1,4 +1,5 @@
 #include "digital_voice_dashboard.hpp"
+#include "../core/freq_match.hpp"
 #include "digital_voice_dashboard_paint.hpp"
 #include "digital_voice_live_common.hpp"
 #include "dashboard_info_button.hpp"
@@ -102,9 +103,10 @@ void protocol_facts(Paint& p,const Snapshot& s,Rect card,int x,int y) {
   }
 }
 constexpr Rect kInfoButton{info_button::kX,info_button::kY,info_button::kW,info_button::kH};   // in the header, the same place on every dashboard
+constexpr Rect kMatchButton{1130,114,126,34};        // context strip: look this frequency up
 constexpr Rect kStripFreq{380,114,520,34};           // SIGNAL: the tuned frequency in the context strip; tapping it opens the direct-tune number pad
-void context(Paint& p,const Snapshot& s,Density mode,bool info,View view) {
-  const Rect r=layout::kContext;
+void context(Paint& p,const Snapshot& s,Density mode,bool info,View view,bool match) {
+  const Rect r{layout::kContext.x,layout::kContext.y,kMatchButton.x-10-layout::kContext.x,layout::kContext.h};   // the strip ends before MATCH
   p.fillRoundRect(r.x,r.y,r.w,r.h,6,kPanel);
   p.drawRoundRect(r.x,r.y,r.w,r.h,6,kEdge);
   p.text("DIGITAL VOICE  /  RECEIVE ONLY",r.x+14,r.y+r.h/2,kCyan,2,r);
@@ -120,6 +122,7 @@ void context(Paint& p,const Snapshot& s,Density mode,bool info,View view) {
   }
   p.text(origin_name(s.origin),r.x+864,r.y+r.h/2,
          s.origin==Origin::live?kWhite:kAmber,2,r);
+  p.button("MATCH",kMatchButton,true,match);
   info_button::draw(p.g,info);              // the help card for this screen: the standard header (i)
 }
 void nav(Paint& p,const UiState& state) {
@@ -275,6 +278,7 @@ void last_heard(Paint& p,const Snapshot& s,Density mode,uint8_t offset,uint8_t s
       else std::snprintf(slot,sizeof(slot),"%s",area);
       p.fact(h.protocol==Protocol::dmr?"COLOUR":"AREA",slot,b.x+18,b.y+352,b,kGreen);
     }
+    if(h.picked[0]){char mine[48];std::snprintf(mine,sizeof(mine),"MY: %s",h.picked);p.text(mine,b.x+18,b.y+389,kCyan,2,b);}   // one line: a labelled fact cut the name short
   }
   if(s.history_count>6 && s.last_heard_available) {
     p.button("PREV",{a.x+18,a.y+418,94,42},offset>0);
@@ -296,6 +300,7 @@ uint32_t sys_row_sig(const ObservedSystem& y,bool selected) {
   uint32_t h=2166136261u;
   h=fnv_val(h,y.protocol);h=fnv_val(h,y.evidence);h=fnv_val(h,y.colour_code);h=fnv_val(h,y.colour_code_valid);
   h=fnv_val(h,y.ran);h=fnv_val(h,y.ran_valid);h=fnv_val(h,y.topology);h=fnv_val(h,y.topology_valid);
+  for(const char c:y.picked)h=fnv_val(h,c);
   h=fnv_val(h,y.has_frequency);h=fnv_val(h,y.frequency_hz);h=fnv_val(h,y.talkgroup_count);
   h=fnv_val(h,y.subscriber_count);h=fnv_val(h,y.heard_count);h=fnv_bytes(h,y.last_time,sizeof(y.last_time));
   h=fnv_val(h,y.role_flags);h=fnv_val(h,y.has_sys);h=fnv_val(h,y.net_id);h=fnv_val(h,y.site_id);
@@ -328,7 +333,10 @@ void systems_row(Paint& p,const Snapshot& s,const UiState& u,Rect a,unsigned i) 
   const bool verified=sys.evidence>=Evidence::integrity_valid;
   char area[16];area_text(area,sys.protocol,sys.colour_code,sys.colour_code_valid,sys.ran,sys.ran_valid);
   if(area[0]&&verified)p.text(area,a.x+210,yy,kWhite,2,a);
-  if(sys.has_sys&&verified) {
+  if(sys.picked[0]) {
+    char mine[48];std::snprintf(mine,sizeof(mine),"MY: %s",sys.picked);
+    p.text(mine,a.x+(area[0]&&verified?320:210),yy,kCyan,2,Rect{a.x,a.y,a.w-108,a.h});
+  } else if(sys.has_sys&&verified) {
     char net[36];
     if(sys.network_sites>1) std::snprintf(net,sizeof(net),"NET %u (%u SITES)",static_cast<unsigned>(sys.net_id),static_cast<unsigned>(sys.network_sites));
     else std::snprintf(net,sizeof(net),"NET %u S%u",static_cast<unsigned>(sys.net_id),static_cast<unsigned>(sys.site_id));
@@ -874,6 +882,8 @@ const InfoText& info_text(View v) {
   }
 }
 constexpr Rect kInfoClose{1050,570,170,44};
+// USE beside each MATCH result: keeps that row's name for this channel and its system.
+constexpr Rect use_button(int row) {return {layout::kContent.x+layout::kContent.w-130,layout::kContent.y+106+row*54,106,44};}
 void info_page(Paint& p,const UiState& u) {
   const Rect a=layout::kContent;
   const InfoText& t=info_text(u.view);
@@ -884,8 +894,32 @@ void info_page(Paint& p,const UiState& u) {
   for(int i=0;i<10&&t.lines[i];++i) p.text(t.lines[i],a.x+24,a.y+92+i*38,kWhite,2,a);
   p.button("CLOSE",kInfoClose,true);
 }
+void match_page(Paint& p,const UiState& u) {
+  const Rect a=layout::kContent;
+  p.card(a);
+  const freq_match::Report* r=u.match_report;
+  if(!r) {
+    p.text("Not enough memory to search.",a.x+24,a.y+34,kAmber,3,a);
+  } else {
+    const bool good=r->confidence==freq_match::Confidence::confirmed||r->confidence==freq_match::Confidence::likely;
+    p.text(r->title,a.x+24,a.y+28,good?kGreen:kAmber,3,a);
+    p.text(r->summary,a.x+24,a.y+62,kMuted,2,a);
+    p.hr(a.x+24,a.y+84,a.w-48);
+    for(int i=0;i<r->row_count;++i) {
+      const Rect text{a.x,a.y,use_button(i).x-a.x-12,a.h};     // keep clear of USE
+      p.text(r->rows[i].name,a.x+24,a.y+110+i*54,kWhite,3,text);
+      p.text(r->rows[i].detail,a.x+24,a.y+136+i*54,kMuted,2,text);
+      p.button(u.match_used==i+1?"USED":"USE",use_button(i),true,u.match_used==i+1);
+    }
+    const Rect left{a.x,a.y,kInfoClose.x-a.x-12,a.h};        // keep clear of CLOSE
+    for(int i=0;i<r->adjacent_count;++i) p.text(r->adjacent[i],a.x+24,a.y+392+i*24,kMuted,2,left);
+    p.text(r->searched,a.x+24,a.y+450,kCyan,2,left);
+  }
+  p.button("CLOSE",kInfoClose,true);
+}
 void page(Paint& p,const Snapshot& s,const UiState& u) {
   if(u.info_open) {info_page(p,u);return;}
+  if(u.match_open) {match_page(p,u);return;}
   switch(u.view) {
     case View::explore:break;   // the SCAN view is retained widgets (ScanView), never repainted as a page
     case View::live:
@@ -1075,10 +1109,10 @@ void Dashboard::present_page(lgfx::LovyanGFX& display,const Snapshot& s,const Ui
 
 bool Dashboard::present(lgfx::LovyanGFX& display,const Snapshot& s,
                         const UiState& state,bool owns_screen,bool overlay_open) {
-  const bool entry=!ready_||last_state_.view!=state.view||last_state_.density!=state.density||last_state_.info_open!=state.info_open||last_state_.keypad_open!=state.keypad_open;
+  const bool entry=!ready_||last_state_.view!=state.view||last_state_.density!=state.density||last_state_.info_open!=state.info_open||last_state_.keypad_open!=state.keypad_open||last_state_.match_open!=state.match_open||last_state_.match_report!=state.match_report;
   const bool drew=present_main(display,s,state,owns_screen,overlay_open);
-  if(drew&&ready_&&state.view==View::live&&state.density==Density::discovery_first&&!state.info_open&&!state.keypad_open)live_service(display,s,state,entry);
-  if(drew&&ready_&&state.view==View::signal&&!state.info_open&&!state.keypad_open)signal_service(display,s,state,entry);
+  if(drew&&ready_&&state.view==View::live&&state.density==Density::discovery_first&&!state.info_open&&!state.match_open&&!state.keypad_open)live_service(display,s,state,entry);
+  if(drew&&ready_&&state.view==View::signal&&!state.info_open&&!state.match_open&&!state.keypad_open)signal_service(display,s,state,entry);
   return drew;
 }
 bool Dashboard::present_main(lgfx::LovyanGFX& display,const Snapshot& s,
@@ -1094,15 +1128,15 @@ bool Dashboard::present_main(lgfx::LovyanGFX& display,const Snapshot& s,
   }
   keypad_drawn_=false;
   const bool monitor=(state.view==View::live&&state.density==Density::discovery_first)||state.view==View::signal;   // drawn by live_service() / signal_service(), not as a page
-  const bool entry = !ready_ || last_state_.view!=state.view || last_state_.density!=state.density || last_state_.info_open!=state.info_open || last_state_.keypad_open!=state.keypad_open;
+  const bool entry = !ready_ || last_state_.view!=state.view || last_state_.density!=state.density || last_state_.info_open!=state.info_open || last_state_.keypad_open!=state.keypad_open || last_state_.match_open!=state.match_open || last_state_.match_report!=state.match_report;
   // A page other than SCAN whose only news is a faster-than-readable value change (a heard counter, a level) repaints at most every 250 ms.
   // Anything the user did (a view, a selection, a page) changes the UI state and is drawn at once.
-  if(!entry && state.view!=View::explore && old_.revision!=s.revision &&
+  if(!entry && state.view!=View::explore && old_.revision!=s.revision && last_state_.match_used==state.match_used &&
      last_state_.history_offset==state.history_offset && last_state_.selected_history==state.selected_history &&
      last_state_.selected_scan_hit==state.selected_scan_hit && last_state_.selected_system==state.selected_system &&
      last_state_.system_offset==state.system_offset && last_state_.discover_pick_mode==state.discover_pick_mode &&
      static_cast<uint32_t>(millis()-last_paint_ms_)<(state.view==View::follow?60u:250u)) return true;   // FOLLOW animates: about 16 a second
-  if(!entry && old_.revision==s.revision &&
+  if(!entry && old_.revision==s.revision && last_state_.match_used==state.match_used &&
      last_state_.history_offset==state.history_offset && last_state_.selected_history==state.selected_history &&
      last_state_.selected_scan_hit==state.selected_scan_hit && last_state_.selected_system==state.selected_system &&
      last_state_.system_offset==state.system_offset && last_state_.discover_pick_mode==state.discover_pick_mode) {
@@ -1128,11 +1162,11 @@ bool Dashboard::present_main(lgfx::LovyanGFX& display,const Snapshot& s,
     pb_.diff.reset();               // ... and nothing that was drawn before is on it any more
   }
   // The context strip shows only the origin and the density: repaint it when one of those changed, not on every revision.
-  uint32_t ctx=static_cast<uint32_t>(s.origin)|(static_cast<uint32_t>(state.density)<<8)|0x10000u|(state.info_open?0x20000u:0u);
+  uint32_t ctx=static_cast<uint32_t>(s.origin)|(static_cast<uint32_t>(state.density)<<8)|0x10000u|(state.info_open?0x20000u:0u)|(state.match_open?0x80000u:0u);
   if(state.view==View::signal) {uint32_t hz=0;live_common::tuned_frequency(s,&hz);ctx=(ctx^(hz*2654435761u))|0x40000u;}   // the strip shows the frequency on SIGNAL
-  if(entry||ctx!=ctx_sig_) {context(p,s,state.density,state.info_open,state.view);ctx_sig_=ctx;}
-  if(state.info_open) {
-    present_page(display,s,state);                         // the help card: one static page, diff painted like the others
+  if(entry||ctx!=ctx_sig_) {context(p,s,state.density,state.info_open,state.view,state.match_open);ctx_sig_=ctx;}
+  if(state.info_open||state.match_open) {
+    present_page(display,s,state);                         // help card or match report: one static page, diff painted like the others
   } else if(state.view==View::explore) {
     if(entry)scan_.enter(display,s,state);
     else scan_.update(display,s,state);          // changed widgets only, each inside its own rectangle
@@ -1162,6 +1196,12 @@ Action Dashboard::handle_touch(int32_t x,int32_t y,const Snapshot& s,
   if(kInfoButton.contains(x,y))return {ActionKind::toggle_info,0};
   if(state.info_open)return kInfoClose.contains(x,y)?Action{ActionKind::toggle_info,0}:Action{};     // while the help card is open only it, the tabs and (i) react
   if(state.keypad_open)return {};                                                                    // the number pad is handled by the Surface
+  if(kMatchButton.contains(x,y))return {ActionKind::toggle_match,0};
+  if(state.match_open) {
+    const int rows=state.match_report?state.match_report->row_count:0;
+    for(int i=0;i<rows;++i) if(use_button(i).contains(x,y))return {ActionKind::use_match,static_cast<uint8_t>(i)};
+    return kInfoClose.contains(x,y)?Action{ActionKind::toggle_match,0}:Action{};
+  }
   if(state.view==View::signal&&kStripFreq.contains(x,y))return {ActionKind::open_keypad,0};          // tap the frequency: direct tune
   if(state.view==View::explore)return scan_.touch(x,y,s,state);
   if(state.view==View::live&&state.density==Density::discovery_first)return live_monitor::touch(x,y,s,state.popup);

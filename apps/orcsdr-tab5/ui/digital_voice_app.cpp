@@ -13,6 +13,10 @@
 #include <new>
 
 #include "digital_voice_dashboard_surface.hpp"
+#include "freq_match_service.hpp"
+#include "freq_match_view.hpp"
+#include "../core/picked_names.hpp"
+#include "digital_voice_live_common.hpp"
 #include "dv_auto_rotation.hpp"
 #include "dv_bandplan.hpp"
 #include "dv_discovery_bridge.hpp"
@@ -94,6 +98,17 @@ struct State {
   Surface surface;
   Snapshot snapshot;
   live_monitor::PlotData plot{};
+  // Who is licensed on the tuned frequency (FCC or SD list): a suggestion, shown apart from what was received.
+  uint32_t licence_hz = 0, licence_county = 0;
+  char licence[36]{};
+  char licence_source[24]{};
+  // Names the user picked from MATCH reports, and the P25 system last identified (so a pick covers its voice channels).
+  picked_names::Table picks;
+  picked_names::Channel match_channel{};       // what the open report was searched for
+  uint32_t sys_hz = 0, sys_wacn = 0;
+  uint16_t sys_id = 0;
+  bool picks_dirty = false, picks_saving = false;
+  uint32_t picks_next_ms = 0;
   dv_spectrum::Frame spec{};                   // the newest spectrum frame (PSRAM, with the rest of State)
   dv::Scanner scanner;
   uint32_t last_loss_events = 0;
@@ -163,6 +178,7 @@ struct State {
   bool show_replay_db = false;       // the newest event came from a replay (and is not being learned)
   bool learn_replay = false;         // RTL_DV DB LEARN_REPLAY ON: the owner chose to let recorded captures feed the persistent database
   uint32_t db_saved_revision = 0, db_saved_structure = 0, db_last_save_ms = 0, db_saves = 0, db_save_failures = 0;
+  bool persist_blocked = false;      // a save from the last visit never finished: leave its buffers and files alone
   bool db_saving = false;
   bool rec_saving = false;           // a speech recording or IQ capture is being written by the shared SD writer
   // Data log (SETUP > LOG DATA): verified events as JSON lines, in numbered segments through the shared writer. Two 32 KiB PSRAM buffers.
@@ -185,6 +201,8 @@ char* g_heard_buf = nullptr;
 void service_last_heard(State& st, bool final_flush);
 void service_candidates(State& st, bool final_flush);
 char* g_persist = nullptr;           // SD write buffer: allocated once in PSRAM and never freed (the writer may still read it)
+char* g_picks_buf = nullptr;         // the same for the picked names
+constexpr char kPicksPath[] = "/orcsdr/dv_picked.csv";
 State* g_state = nullptr;
 Hooks g_hooks{};
 uint32_t g_open_failed = 0, g_unapplied_actions = 0, g_repaints = 0, g_painted_revision = 0;
@@ -272,6 +290,68 @@ void refresh_voice(Snapshot& s, const dv_voice_service::Published& p) {
   }
 }
 
+picked_names::Channel channel_of(const State& st, uint32_t hz) {
+  picked_names::Channel c;
+  c.freq_hz = hz;
+  const bool followed = st.p25f.phase() == dv_p25_follow::Phase::voice && st.p25f.control_hz() == st.sys_hz &&
+                        st.p25f.voice_hz() == hz;
+  if (hz && (hz == st.sys_hz || followed)) { c.wacn = st.sys_wacn; c.sysid = st.sys_id; }
+  return c;
+}
+
+// Puts the picked names on the Systems and Last Heard rows, and remembers new channels of a picked system.
+void apply_picks(State& st) {
+  if (st.p25f.phase() == dv_p25_follow::Phase::voice && st.picks.note(channel_of(st, st.p25f.voice_hz()))) st.picks_dirty = true;
+  if (st.sys_hz && st.picks.note(channel_of(st, st.sys_hz))) st.picks_dirty = true;
+  Snapshot& s = st.snapshot;
+  bool changed = false;
+  auto set = [&](char (&out)[36], uint32_t hz) {
+    const char* name = hz ? st.picks.find(channel_of(st, hz)) : nullptr;
+    if (std::strcmp(out, name ? name : "") != 0) { std::snprintf(out, sizeof(out), "%s", name ? name : ""); changed = true; }
+  };
+  for (size_t i = 0; i < s.history_count && i < kHistory; ++i) set(s.history[i].picked, s.history[i].frequency_hz);
+  for (size_t i = 0; i < s.observed_system_count && i < kObservedSystems; ++i)
+    set(s.observed_systems[i].picked, s.observed_systems[i].has_frequency ? s.observed_systems[i].frequency_hz : 0u);
+  if (changed) ++s.revision;
+}
+
+// The picked names go to the card through the shared background writer, one job at a time like every other file here.
+void service_picks(State& st) {
+  if (!g_hooks.file_save || !g_hooks.file_save_result) return;
+  if (st.picks_saving) {
+    const int r = g_hooks.file_save_result();
+    if (r == 0) return;
+    st.picks_saving = false;
+    if (r != 1) { st.picks_dirty = true; st.picks_next_ms = now() + 10000u; }
+    return;
+  }
+  if (!st.picks_dirty || st.persist_blocked || static_cast<int32_t>(now() - st.picks_next_ms) < 0) return;
+  if (st.db_saving || st.rec_saving || st.cand_saving || st.heard_saving || st.log_saving || st.cap_saving || st.cap_phase) return;
+  if (!g_picks_buf) g_picks_buf = static_cast<char*>(heap_caps_malloc(picked_names::kFileBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!g_picks_buf) return;
+  const size_t n = st.picks.serialize(g_picks_buf, picked_names::kFileBytes);
+  if (n && g_hooks.file_save(kPicksPath, nullptr, 0, g_picks_buf, n)) { st.picks_saving = true; st.picks_dirty = false; }
+  else st.picks_next_ms = now() + 10000u;       // no card, or the writer is busy: not asked again on every tick
+}
+
+// Looks the licence up only when the frequency or the receiver's county changes. The window is the tight
+// match tolerance, so a neighbouring channel is never named.
+void refresh_licence(State& st, uint32_t hz) {
+  const auto loc = orcsdr::receiver_location::snapshot();
+  if (hz == st.licence_hz && loc.county_fips == st.licence_county) return;
+  st.licence_hz = 0;
+  st.licence[0] = st.licence_source[0] = '\0';
+  if (!orcsdr::rf_db::ensure_builtin_loaded()) return;   // not remembered: a later event asks again
+  st.licence_hz = hz;
+  st.licence_county = loc.county_fips;
+  orcsdr::rf_db::Match m{};
+  if (!orcsdr::rf_db::lookup_by_freq(hz, loc.state_fips, loc.county_fips,
+                                     orcsdr::freq_match::exact_tolerance_hz(orcsdr::freq_match::Context::land_mobile, hz), &m))
+    return;
+  std::snprintf(st.licence, sizeof(st.licence), "%.35s", m.entity_name[0] ? m.entity_name : m.callsign);
+  std::snprintf(st.licence_source, sizeof(st.licence_source), "%s", orcsdr::rf_db::source_label(m.source));
+}
+
 void refresh_plot(State& st, const dv_radio::Status& rs, const dv_radio::SignalDiag& sd,
                   const dv_voice_service::Published& vp) {
   live_monitor::PlotData& pd = st.plot;
@@ -284,6 +364,24 @@ void refresh_plot(State& st, const dv_radio::Status& rs, const dv_radio::SignalD
   pd.directory_valid = false;
 
   const bool run = rs.running && (st.scanner.active() || st.follow_on || st.disc_running || st.replaying);
+  uint32_t tuned = 0;
+  if (run && live_common::tuned_frequency(st.snapshot, &tuned) && tuned) {
+    refresh_licence(st, tuned);
+    const char* picked = st.picks.find(channel_of(st, tuned));
+    if (picked) {
+      pd.directory_valid = true;
+      pd.directory_epoch = pd.epoch;
+      pd.directory_hz = tuned;
+      std::snprintf(pd.directory_hint, sizeof(pd.directory_hint), "%s", picked);
+      std::snprintf(pd.directory_source, sizeof(pd.directory_source), "YOUR PICK");
+    } else if (st.licence[0]) {
+      pd.directory_valid = true;
+      pd.directory_epoch = pd.epoch;
+      pd.directory_hz = tuned;
+      std::snprintf(pd.directory_hint, sizeof(pd.directory_hint), "%s", st.licence);
+      std::snprintf(pd.directory_source, sizeof(pd.directory_source), "%s", st.licence_source);
+    }
+  }
   const bool diag_fresh = run && sd.epoch == rs.epoch && sd.updated_ms != 0 &&
                           static_cast<uint32_t>(t - sd.updated_ms) <= 500u;
   const bool dmr_fresh = diag_fresh && (sd.dmr_locked || sd.dev_valid || sd.snr_valid);
@@ -662,8 +760,8 @@ void record_confirmed_voice(State& st, bool allow_upgrade) {
   h.frequency_hz = hz;
   h.source_id = s.source_id; h.destination_id = s.destination_id;
   h.has_source = s.has_source; h.has_destination = s.has_destination;
-  std::snprintf(h.label, sizeof(h.label), "%s",
-                s.protocol == Protocol::ysf ? s.ysf_source : s.protocol == Protocol::dstar ? s.dstar_my : s.destination_label);
+  const char* label = s.protocol == Protocol::ysf ? s.ysf_source : s.protocol == Protocol::dstar ? s.dstar_my : s.destination_label;
+  std::snprintf(h.label, sizeof(h.label), "%.31s", label);
   h.ran = s.ran; h.ran_valid = s.ran_valid;
   h.colour_code = s.colour_code; h.colour_code_valid = s.colour_code_valid;
   h.timeslot = s.timeslot; h.timeslot_valid = s.timeslot_valid;
@@ -986,6 +1084,7 @@ void p25_apply(State& st, const dv_p25_follow::Action& act) {
 void p25_on_event(State& st, const dv_radio::Event& e) {
   if (e.protocol != Protocol::p25_phase1 && e.protocol != Protocol::p25_phase2) return;
   if (st.p25f.phase() == dv_p25_follow::Phase::voice) return;
+  if (e.p25_identity && e.wacn && !e.replay) { st.sys_wacn = e.wacn; st.sys_id = e.sysid; st.sys_hz = e.frequency_hz; }
   if (st.p25f.phase() == dv_p25_follow::Phase::off && (st.scanner.active() || st.follow_on) && !e.replay) {
     st.p25f.start(e.frequency_hz);
     st.p25_visit_ms = now();
@@ -1094,14 +1193,6 @@ void note_event(State& st, const dv_radio::Event& e) {
     const char* nm = (e.protocol == Protocol::p25_phase1 || e.protocol == Protocol::p25_phase2) && e.has_destination ? dv_names::find(e.destination_id) : nullptr;
     if (nm && nm[0]) {
       std::snprintf(s.destination_label, sizeof(s.destination_label), "%s", nm);
-    } else if (e.frequency_hz > 0 && orcsdr::rf_db::ensure_builtin_loaded()) {
-      const auto loc = orcsdr::receiver_location::snapshot();
-      orcsdr::rf_db::Match m{};
-      if (orcsdr::rf_db::lookup_by_freq(e.frequency_hz, loc.state_fips, loc.county_fips, 12500u, &m)) {
-        std::snprintf(s.destination_label, sizeof(s.destination_label), "%.10s %.19s", m.callsign, m.entity_name);
-      } else {
-        s.destination_label[0] = '\0';
-      }
     } else {
       s.destination_label[0] = '\0';
     }
@@ -1931,8 +2022,42 @@ void service_follow(State& st) {
   if (follow_arm(st)) { st.follow_lost = false; ++st.snapshot.revision; }
 }
 
+// MATCH: look the tuned frequency up, using what the decoder has verified (mode and NAC).
+void run_match(State& st) {
+  Snapshot& s = st.snapshot;
+  // The channel being received (a followed P25 call is not where the snapshot's identity came from).
+  const auto radio = dv_radio::status();
+  const uint32_t hz = radio.running && radio.channel_hz ? radio.channel_hz
+                      : s.has_frequency && s.frequency_hz ? s.frequency_hz : st.scanner.status().frequency_hz;
+  // What was decoded counts only for the channel it came from.
+  const bool verified = s.evidence >= Evidence::integrity_valid && s.has_frequency && s.frequency_hz == hz;
+  uint8_t emission = 0;
+  if (verified && (s.protocol == Protocol::p25_phase1 || s.protocol == Protocol::p25_phase2)) emission = freq_match::kEmissionP25;
+  else if (verified && s.protocol == Protocol::dmr) emission = freq_match::kEmissionDmr;
+  else if (verified && (s.protocol == Protocol::nxdn48 || s.protocol == Protocol::nxdn96)) emission = freq_match::kEmissionNxdn;
+  freq_match_view::draw_searching(M5.Display, layout::kContent.x, layout::kContent.y, layout::kContent.w, layout::kContent.h);
+  st.match_channel = channel_of(st, hz);       // USE names this channel, wherever the receiver has gone by then
+  st.surface.set_match_used(0);
+  st.surface.set_match(freq_match_service::run(hz, freq_match::Context::land_mobile, emission,
+                                               verified && s.nac_valid ? s.nac : 0));
+  ++s.revision;
+}
+
 void apply_radio_action(State& st, const Action& a) {
   switch (a.kind) {
+    case ActionKind::toggle_match: run_match(st); return;
+    case ActionKind::use_match: {
+      const freq_match::Report* r = st.surface.state().match_report;
+      // Not while an abandoned save blocks the card: the pick would replace names that are not loaded yet.
+      if (!r || a.value >= r->row_count || !st.match_channel.freq_hz || st.persist_blocked) { ++g_unapplied_actions; return; }
+      st.picks.pick(st.match_channel, r->rows[a.value].name);
+      st.picks_dirty = true;
+      st.picks_next_ms = now();
+      st.surface.set_match_used(static_cast<uint8_t>(a.value + 1));
+      apply_picks(st);
+      ++st.snapshot.revision;
+      return;
+    }
     case ActionKind::follow_system: {
       const Snapshot& s = st.snapshot;
       if (a.value >= s.observed_system_count || a.value >= kObservedSystems || !s.observed_systems[a.value].has_frequency) { ++g_unapplied_actions; return; }
@@ -2118,6 +2243,33 @@ void apply_radio_action(State& st, const Action& a) {
   ++st.actions_applied;
   ++st.snapshot.revision;
 }
+// The discovery database and Last Heard from the card.
+void load_saved(State& st) {
+  if (g_hooks.db_load) {
+    if (!g_persist) g_persist = static_cast<char*>(heap_caps_malloc(dv::kMaxSerializedBytes + 64, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (g_persist) {
+      const size_t n = g_hooks.db_load(g_persist, dv::kMaxSerializedBytes);
+      if (n && n <= dv::kMaxSerializedBytes) (void)st.db.parse(g_persist, n);     // a corrupt file leaves the table empty
+    }
+  }
+  st.db_saved_revision = st.db.revision();
+  st.db_saved_structure = st.db.structure_revision();
+  if (g_hooks.file_load) {
+    if (!g_heard_buf) g_heard_buf = static_cast<char*>(heap_caps_malloc(dv_last_heard::kMaxSerializedBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (g_heard_buf) {
+      const size_t n = g_hooks.file_load(dv_last_heard::kStoragePath, g_heard_buf, dv_last_heard::kMaxSerializedBytes);
+      if (n && n <= dv_last_heard::kMaxSerializedBytes)
+        st.snapshot.history_count = static_cast<uint8_t>(dv_last_heard::deserialize(g_heard_buf, n, st.snapshot.history, kHistory));
+    }
+  }
+  if (g_hooks.file_load) {
+    if (!g_picks_buf) g_picks_buf = static_cast<char*>(heap_caps_malloc(picked_names::kFileBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (g_picks_buf) {
+      const size_t n = g_hooks.file_load(kPicksPath, g_picks_buf, picked_names::kFileBytes);
+      if (n && n <= picked_names::kFileBytes) st.picks.load(g_picks_buf, n);
+    }
+  }
+}
 }  // namespace
 
 void install(const Hooks& hooks) { g_hooks = hooks; }
@@ -2153,25 +2305,11 @@ void open() {
   apply_p25_settings(*g_state);
   (void)names_reload();                         // talkgroup names from the SD card (empty when there are none: nothing is invented)
   g_state->db.clear();
-  if (g_hooks.db_load) {
-    if (!g_persist) g_persist = static_cast<char*>(heap_caps_malloc(dv::kMaxSerializedBytes + 64, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (g_persist) {
-      const size_t n = g_hooks.db_load(g_persist, dv::kMaxSerializedBytes);
-      if (n && n <= dv::kMaxSerializedBytes) (void)g_state->db.parse(g_persist, n);     // a corrupt file leaves the table empty
-    }
-  }
-  g_state->db_saved_revision = g_state->db.revision();
-  g_state->db_saved_structure = g_state->db.structure_revision();
-  if (g_hooks.file_load) {
-    if (!g_heard_buf) g_heard_buf = static_cast<char*>(heap_caps_malloc(dv_last_heard::kMaxSerializedBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (g_heard_buf) {
-      const size_t n = g_hooks.file_load(dv_last_heard::kStoragePath, g_heard_buf, dv_last_heard::kMaxSerializedBytes);
-      if (n && n <= dv_last_heard::kMaxSerializedBytes) {
-        g_state->snapshot.history_count = static_cast<uint8_t>(
-            dv_last_heard::deserialize(g_heard_buf, n, g_state->snapshot.history, kHistory));
-      }
-    }
-  }
+  // A save abandoned by the last visit may still be reading the load buffers and writing the files: tick() loads once it
+  // has finished, so opening never waits on the card.
+  g_state->persist_blocked = g_hooks.save_orphaned && g_hooks.save_orphaned();
+  if (!g_state->persist_blocked) load_saved(*g_state);
+  else { g_state->db_saved_revision = g_state->db.revision(); g_state->db_saved_structure = g_state->db.structure_revision(); }
   fill_systems(*g_state);
   g_state->surface.set_plot(&g_state->plot);
   g_state->surface.set_keypad(&g_keypad_ops);
@@ -2208,6 +2346,11 @@ void close() {
     if (g_state->cand_saving && g_hooks.file_save_result && g_hooks.file_save_result() != 0) g_state->cand_saving = false;
   }
   service_last_heard(*g_state, true);          // flushes confirmed-voice Last Heard to SD; the buffer is global and outlives the screen
+  // The writer is shared: a finished job nobody takes blocks every later card save until a reboot.
+  for (uint32_t t0 = now(); g_state->heard_saving && now() - t0 < 2500u;) service_last_heard(*g_state, false);
+  g_state->picks_next_ms = now();
+  service_picks(*g_state);
+  for (uint32_t t0 = now(); g_state->picks_saving && now() - t0 < 1500u;) service_picks(*g_state);
   g_state->survey.stop();
   dv_survey::install(nullptr);
   if (g_state->cap_phase) capture_end(*g_state);
@@ -2233,12 +2376,16 @@ void close() {
   dv_radio::stop();
   survey_release(*g_state);                   // the survey's wide rate, if it still holds one
   g_state->surface.leave();
+  // A save that outlasted its wait above has nobody left to collect it, which would block every later card save.
+  if ((g_state->db_saving || g_state->cand_saving || g_state->heard_saving || g_state->log_saving ||
+       g_state->rec_saving || g_state->cap_saving || g_state->picks_saving) && g_hooks.save_abandon)
+    g_hooks.save_abandon();
   free_state();
 }
 
 namespace {
 void service_persistence(State& st, bool final_flush) {
-  if (!g_hooks.db_save || !g_hooks.db_save_result) return;
+  if (st.persist_blocked || !g_hooks.db_save || !g_hooks.db_save_result) return;
   if (st.db_saving) {
     const int r = g_hooks.db_save_result();
     if (r == 0) return;
@@ -2342,6 +2489,7 @@ void service_candidates(State& st, bool final_flush) {
   if (!st.cand_dirty || st.led_n == 0) return;
   if (!final_flush && now() - st.cand_last_ms < 30000u) return;
   if (st.db_saving || st.rec_saving || st.cap_saving || st.cap_phase || st.heard_saving) return;   // the writer is shared: never two jobs at once
+  if (st.persist_blocked) return;
   if (!g_cand_buf) g_cand_buf = static_cast<char*>(heap_caps_malloc(kCandBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (!g_cand_buf) return;
   if (st.cand_session_utc == 0) st.cand_session_utc = g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0;
@@ -2359,7 +2507,7 @@ void service_last_heard(State& st, bool final_flush) {
     if (r == 1) ++st.heard_saves; else { ++st.heard_save_failures; st.heard_dirty = true; }
     return;
   }
-  if (!st.heard_dirty || st.snapshot.history_count == 0) return;
+  if (st.persist_blocked || !st.heard_dirty || st.snapshot.history_count == 0) return;
   if (!final_flush && now() - st.heard_last_save_ms < 10000u) return;
   if (st.db_saving || st.rec_saving || st.cap_saving || st.cap_phase || st.log_saving || st.cand_saving) return;
   if (!g_heard_buf) g_heard_buf = static_cast<char*>(heap_caps_malloc(dv_last_heard::kMaxSerializedBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -2382,6 +2530,15 @@ void tick() {
     }
     g_state->tick_last_ms = t_now; ++g_state->tick_n;
   }
+  // The abandoned save has finished: load now, unless this visit has already heard something (then stay blocked, so the
+  // files are never replaced by less than they hold).
+  if (g_state->persist_blocked && !g_hooks.save_orphaned() && g_state->db.revision() == g_state->db_saved_revision &&
+      !g_state->heard_dirty && g_state->snapshot.history_count == 0) {
+    load_saved(*g_state);
+    g_state->persist_blocked = false;
+    fill_systems(*g_state);
+    ++g_state->snapshot.revision;
+  }
   const uint32_t t_tick0 = g_hooks.micros ? g_hooks.micros() : 0;
   uint32_t cur_us[6]{};
   auto lap = [&](int k, uint32_t& t0) {
@@ -2394,11 +2551,11 @@ void tick() {
   uint32_t t_lap = t_tick0;
   service_speech_save(*g_state); service_event_log(*g_state, false); lap(0, t_lap);
   service_candidates(*g_state, false); service_last_heard(*g_state, false); lap(1, t_lap);
-  service_persistence(*g_state, false); lap(2, t_lap);
+  service_persistence(*g_state, false); service_picks(*g_state); lap(2, t_lap);
   service_follow(*g_state);
   service_p25_trunk(*g_state);
   run_scanner(*g_state); lap(3, t_lap);
-  refresh(*g_state); lap(4, t_lap);
+  refresh(*g_state); apply_picks(*g_state); lap(4, t_lap);
   // update() also returns true when it correctly drew nothing; count only real model changes as repaints.
   const uint32_t t_render = g_hooks.micros ? g_hooks.micros() : 0;
   const bool drew = g_state->snapshot.revision != g_painted_revision;

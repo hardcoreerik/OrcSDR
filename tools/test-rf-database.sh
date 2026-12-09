@@ -33,6 +33,13 @@ g++ -std=c++17 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-om
   -pthread -o "$tmp/rf_database_tests_san"
 "$tmp/rf_database_tests_san" "$app/main/orcsdr_us_fcc.ordb.z"
 
+for flags in "-O2" "-g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer"; do
+  echo "Building and running freq_match_tests ($flags)..."
+  # shellcheck disable=SC2086
+  g++ -std=c++17 $flags -Wall -Wextra -Werror     "${common_inc[@]}"     "$root/tests/freq_match_tests.cpp"     "$app/core/freq_match.cpp"     "$app/core/picked_names.cpp"     "$app/core/fcc_state_db.cpp"     "$app/core/rf_database.cpp"     "$app/ui/p25_config.cpp"     -pthread -o "$tmp/freq_match_tests"
+  "$tmp/freq_match_tests" "$app/main/orcsdr_us_fcc.ordb.z" "$app/data/fcc_states.bin"
+done
+
 echo "Building and running wizard_autopop_tests (-O2)..."
 g++ -std=c++17 -O2 -Wall -Wextra -Werror \
   "${common_inc[@]}" \

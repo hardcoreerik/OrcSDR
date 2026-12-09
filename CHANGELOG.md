@@ -4,6 +4,31 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Card saves stopped working after Digital Voice
+
+- Fixed: leaving Digital Voice after hearing a call could leave the SD writer blocked until a reboot, so audio recordings and other background saves never finished. This also covers a save slower than the screen's wait.
+
+### Match frequencies
+
+- New MATCH button on Home and Digital Voice: ranks who is licensed on the tuned frequency near your location, from the built-in FCC list, added public safety data and your SD card, with a confidence word. A licence is not proof of who is talking.
+- Public safety licences for all states (from the website database builder) now ship in their own flash area. An update has to write the partition table and that area; the theorc.dev web flasher does not yet.
+- Digital Voice no longer puts a licensee name in the talkgroup field; it shows as a directory suggestion. Frequency labels no longer name a neighbouring channel.
+- Where a frequency has both a named listing and an SD `by_area` row, the name now wins. Those rows carry no name and showed as "SD AREA PACK"; they still answer where nothing named does.
+- Fixed: SD `by_area` files stopped loading after 4096 entries, so counties late in a state were missing.
+- MATCH says what it could really read: it names a built-in list that failed to load, and public safety data that is missing, damaged or skipped for lack of memory.
+- On the 700 MHz channels the FCC reserves for each state (47 CFR 90.531(b)(5)), a frequency with nothing listed now suggests the state's own licence where that state holds an active one (41 states and territories do; Alaska, for example, does not), marked WEAK and "not a frequency match": statewide systems file no frequencies under it.
+- Digital Voice: USE beside a MATCH result keeps that name for the channel, and for a P25 system its other channels. It shows on Live, Systems and Last Heard marked as your pick, and is saved to `/orcsdr/dv_picked.csv`, which can be edited by hand. Last Heard no longer puts an unmarked licensee name beside a talkgroup number. Checked on a Tab5: the pick showed on all three screens, during followed calls, and after a reflash and restart.
+- Review fixes: an out-of-memory or unreadable data area is reported as such, the NAC heard survives merging SD systems, an unconfigured location is not read as 0,0, the Home footer stays current under the report, FM labels keep their window below 87.5 MHz, and a C6 update that could not get memory can be tried again.
+- A failed load of the built-in list is tried up to three times instead of being given up on after one, which also covers a moment without free PSRAM.
+- The new public safety data drops contact lines ("c/o ...", "Attn ...") and names that look like one person, and has its own privacy and integrity test.
+- See [the design and what was built](docs/match-frequencies/AUDIT_AND_DESIGN.md). Checked on a Tab5: Home and Digital Voice reports, an FM station, a VHF fire channel and a 700 MHz P25 channel; a search held the UI about 0.75 s. Later at 940d28b5: MATCH showed the voice channel in 6 followed P25 calls, Digital Voice reopens kept saved data with no save failures (no slow save was forced), and the owner saw no flicker unplugging the receiver under the Home report. The 700 MHz state licence answer is host-tested only.
+
+### Smaller application image
+
+- The C6 update image is stored compressed and unpacked only during a C6 update (about 536 KB saved). Reinstalled once from the compressed image on a Tab5; Wi-Fi came back.
+- The SSTV self-test draws its picture (colour bars, ramp, checkerboard, diagonal) instead of storing one (230 KB saved).
+- `RTL_DISPLAY_BENCH` is left out unless built with `-D ORCSDR_DISPLAY_BENCH=1`.
+
 ### Pager: screen no longer freezes while saving
 
 - The page auto-log and the channel list are written to the SD card by a background task instead of the screen loop. On a Tab5 with a busy 5-channel watch, one log write held the screen and touch for about 3.5 s.
