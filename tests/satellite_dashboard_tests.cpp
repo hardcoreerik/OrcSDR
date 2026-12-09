@@ -97,6 +97,23 @@ void test_loading() {
   check(model.sats_with_elements() == 0, "clear_elements");
 }
 
+void test_import_boundaries() {
+  const std::string header = "NORAD_CAT_ID,EPOCH,MEAN_MOTION,ECCENTRICITY,INCLINATION,"
+                             "RA_OF_ASC_NODE,ARG_OF_PERICENTER,MEAN_ANOMALY,BSTAR";
+  const std::string row = "25544,2026-12-07T12:00:00,15,.001,51,10,20,30,0";
+  Model model;
+  auto load = [&](const std::string& input) {
+    return model.load_elements(input.data(), input.size(), ElementSource::test, kEpoch);
+  };
+  check(load("\xef\xbb\xbf" + header + "\n" + row) == 1, "UTF-8 BOM before catalog ID header");
+  model.clear_elements();
+  check(load(header + "\r" + row) == 1, "CR-only input without final newline");
+  model.clear_elements();
+  check(load(header + "\n" + row + std::string(512, ' ') + "x") == 0, "oversized row rejected whole");
+  check(load(header + "\n" + row + '\0' + "x") == 0, "embedded NUL cannot hide trailing data");
+  check(load(header + "\n" + row + '\0' + "x\n" + row) == 1, "valid row after corruption accepted");
+}
+
 void test_predictions_and_filters() {
   Model model;
   const std::string text = three_line_set();
@@ -308,6 +325,7 @@ int main() {
   check(Model::self_check(), "model self-check");
   check(orcsdr::satellite_ui::ui_self_check(), "layout self-check");
   test_loading();
+  test_import_boundaries();
   test_predictions_and_filters();
   test_listen_doppler_and_arm();
   test_controller();

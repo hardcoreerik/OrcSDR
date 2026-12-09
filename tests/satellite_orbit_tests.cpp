@@ -114,6 +114,41 @@ void test_parse_errors() {
   check(init_orbit(tle, orbit) == Status::deep_space, "GEO flagged deep space");
 }
 
+void test_element_boundaries() {
+  OmmColumns columns;
+  check(parse_omm_header("NORAD_CAT_ID,EPOCH,MEAN_MOTION,ECCENTRICITY,INCLINATION,"
+                         "RA_OF_ASC_NODE,ARG_OF_PERICENTER,MEAN_ANOMALY,BSTAR,OBJECT_NAME", columns),
+        "reordered boundary fixture");
+  auto decode = [&](const char* id, const char* motion, const char* inclination, const char* name) {
+    char row[160];
+    std::snprintf(row, sizeof(row), "%s,2024-02-29T12:00:00Z,%s,.001,%s,10,20,30,0,%s",
+                  id, motion, inclination, name);
+    Tle tle;
+    return parse_omm_row(columns, row, tle);
+  };
+  check(decode("4294967295 ", "15", "180", "ISS") == Status::ok, "largest supported catalog ID");
+  check(decode("4294992840", "15", "51", "ISS") == Status::bad_format, "ID cannot wrap to ISS");
+  check(decode("25544 x", "15", "51", "ISS") == Status::bad_format, "ID suffix rejected");
+  check(decode("25544", "nan", "51", "ISS") == Status::bad_format, "NaN motion rejected");
+  check(decode("25544", "1e999", "51", "ISS") == Status::bad_format, "infinite motion rejected");
+  check(decode("25544", "15", "181", "ISS") == Status::bad_format, "invalid inclination rejected");
+  check(decode("25544", "15", "51", "\"ISS") == Status::bad_format, "unterminated quote rejected");
+  check(decode("25544", "15", "51", "\"ISS\"x") == Status::bad_format, "suffix after quote rejected");
+  check(decode("25544", "15", "51", "\"ISS \"\"A\"\"\"") == Status::ok, "escaped quotes retained");
+  double epoch;
+  check(!parse_iso8601_utc("2100-02-29T00:00:00", epoch), "Gregorian century rule");
+  check(parse_iso8601_utc("2000-02-29T00:00:00", epoch), "leap century accepted");
+  check(!parse_iso8601_utc("2026-04-31T00:00:00", epoch), "April 31 rejected");
+  check(!parse_iso8601_utc("2026-01-01T-1:00:00", epoch), "negative hour rejected");
+  char first[80];
+  std::snprintf(first, sizeof(first), "%s", kIss1);
+  std::memcpy(first + 18, "26366", 5);
+  Tle tle;
+  check(parse_tle("ISS", first, kIss2, tle, false) == Status::bad_format, "non-leap day 366 rejected");
+  std::memcpy(first + 18, "24366", 5);
+  check(parse_tle("ISS", first, kIss2, tle, false) == Status::ok, "leap day 366 accepted");
+}
+
 void test_omm() {
   OmmColumns columns;
   const char* header =
@@ -256,6 +291,7 @@ int main() {
   test_reference_vectors();
   test_parse_errors();
   test_omm();
+  test_element_boundaries();
   test_geometry_and_passes();
   test_maidenhead_and_time();
   std::printf("satellite_orbit_tests: %d checks, %d failures\n", g_checks, g_failures);

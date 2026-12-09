@@ -29,3 +29,7 @@ The next hardware step is an experimental baseline flash only after the resource
 At feature commit `4deca74e`, the existing 6,422,880-byte application matched the SHA-256 above. The two documented host executables were rebuilt under Ubuntu with AddressSanitizer and UndefinedBehaviorSanitizer. The orbit suite passed 143 checks and the dashboard suite passed 145. The compiler commands and output are in the local evidence directory, `F:\Ai\OrcSDR-artifacts\satellite-dashboard-integration\host-20261208-195319.txt`.
 
 Windows enumerated COM17 as Espressif USB VID 303A/PID 1001. The MCP reservation remained expired and unreleased. A process snapshot detected two Python processes invoking idf.py with COM17, and a subsequent snapshot no longer showed them. Exclusive development-session ownership could not be confirmed. This run left the reservation in place and did not open the port or flash the device. The installed firmware, boot, dashboard pages and RF behavior still require device verification.
+
+## 2026-12-08 orbital-element import regressions
+
+The updated importer passed 159 orbit and 150 dashboard checks under ASan and UBSan. The 21 new checks cover catalog identifiers, numeric and calendar bounds, quoted CSV, UTF-8 BOMs, CR-only records, oversized records, embedded NULs, and recovery on the following record. Exact compiler commands and test output are in the local integration artifact `decoder-20261208-213807.txt`. Both changed firmware translation units passed ESP-IDF 5.5.4 target syntax checks. This checkpoint has host and compiler evidence only.

@@ -86,16 +86,22 @@ size_t Model::load_elements(const char* text, size_t length, ElementSource sourc
   bool have_line1 = false;
   char line[512];
 
-  size_t pos = 0;
+  size_t pos = length >= 3 && std::memcmp(text, "\xef\xbb\xbf", 3) == 0 ? 3 : 0;
   while (pos < length) {
     size_t end = pos;
-    while (end < length && text[end] != '\n') ++end;
+    while (end < length && text[end] != '\n' && text[end] != '\r') ++end;
+    const char* start = text + pos;
     size_t n = end - pos;
-    if (n >= sizeof(line)) n = sizeof(line) - 1;
-    std::memcpy(line, text + pos, n);
+    pos = end;
+    while (pos < length && (text[pos] == '\r' || text[pos] == '\n')) ++pos;
+    if (n >= sizeof(line) || std::memchr(start, '\0', n)) {
+      have_line1 = false;
+      name[0] = '\0';
+      continue;
+    }
+    std::memcpy(line, start, n);
     line[n] = '\0';
     while (n && (line[n - 1] == '\r' || line[n - 1] == ' ')) line[--n] = '\0';
-    pos = end + 1;
     if (n == 0) continue;
 
     if (!header_seen) {

@@ -64,18 +64,20 @@ bool parse_double(const char* text, double& value) {
   char* end = nullptr;
   value = std::strtod(text, &end);
   while (end && *end == ' ') ++end;
-  return end && *end == '\0';
+  return end && *end == '\0' && std::isfinite(value);
 }
 
 bool parse_uint(const char* text, uint32_t& value) {
   while (*text == ' ') ++text;
   if (!std::isdigit(static_cast<unsigned char>(*text))) return false;
   uint32_t result = 0;
-  for (; *text; ++text) {
-    if (*text == ' ') break;
-    if (!std::isdigit(static_cast<unsigned char>(*text))) return false;
-    result = result * 10 + static_cast<uint32_t>(*text - '0');
+  while (std::isdigit(static_cast<unsigned char>(*text))) {
+    const auto digit = static_cast<uint32_t>(*text++ - '0');
+    if (result > (UINT32_MAX - digit) / 10) return false;
+    result = result * 10 + digit;
   }
+  while (*text == ' ') ++text;
+  if (*text) return false;
   value = result;
   return true;
 }
@@ -235,6 +237,8 @@ Status parse_tle(const char* name, const char* line1, const char* line2, Tle& ou
       day < 1.0 || day >= 367.0)
     return Status::bad_format;
   const int year = static_cast<int>(year2 < 57 ? 2000 + year2 : 1900 + year2);
+  if (day >= 1 + days_from_civil(year + 1, 1, 1) - days_from_civil(year, 1, 1))
+    return Status::bad_format;
   tle.epoch_unix = static_cast<double>(days_from_civil(year, 1, 1)) * 86400.0 + (day - 1.0) * 86400.0;
 
   if (!column(line1, len1, 54, 61, field, sizeof(field)) || !parse_implied(field, tle.bstar))
@@ -255,7 +259,7 @@ Status parse_tle(const char* name, const char* line1, const char* line2, Tle& ou
   for (char* p = ecc_text; *p; ++p)
     if (*p == ' ') *p = '0';
   tle.eccentricity = std::strtod(ecc_text, nullptr);
-  if (motion <= 0.0 || tle.eccentricity >= 1.0) return Status::bad_format;
+  if (incl < 0 || incl > 180 || motion <= 0.0 || tle.eccentricity >= 1.0) return Status::bad_format;
 
   tle.inclination_rad = incl * kDeg;
   tle.raan_rad = raan * kDeg;
@@ -285,15 +289,16 @@ bool parse_iso8601_utc(const char* text, double& unix_time) {
   int consumed = 0;
   if (std::sscanf(text, "%4d-%2d-%2dT%2d:%2d:%lf%n", &y, &mo, &d, &h, &mi, &s, &consumed) != 6)
     return false;
-  if (y < 1957 || mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s < 0.0 ||
+  if (y < 1957 || mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 || mi < 0 || mi > 59 || !std::isfinite(s) || s < 0.0 ||
       s >= 61.0)
     return false;
+  const auto date = days_from_civil(y, mo, d);
+  if (date >= days_from_civil(y + (mo == 12), mo % 12 + 1, 1)) return false;
   const char* rest = text + consumed;
   if (*rest == 'Z') ++rest;
   while (*rest == ' ' || *rest == '"' || *rest == '\r' || *rest == '\n') ++rest;
   if (*rest != '\0') return false;
-  unix_time = static_cast<double>(days_from_civil(y, static_cast<unsigned>(mo),
-                                                  static_cast<unsigned>(d))) * 86400.0 +
+  unix_time = static_cast<double>(date) * 86400.0 +
               h * 3600.0 + mi * 60.0 + s;
   return true;
 }
@@ -320,11 +325,14 @@ size_t split_csv(char* line, char** fields, size_t max_fields) {
         }
         quoted = false;
         ++p;
-        continue;
+        if (*p && *p != ',' && *p != '\r' && *p != '\n') return 0;
+        break;
       }
       if (!quoted && (*p == ',' || *p == '\r' || *p == '\n')) break;
+      if (*p == '"') return 0;
       *out++ = *p++;
     }
+    if (quoted) return 0;
     const bool more = *p == ',';
     *out = '\0';
     if (!more) break;
@@ -344,7 +352,9 @@ bool parse_omm_header(const char* header_line, OmmColumns& columns) {
   columns = OmmColumns{};
   if (!header_line) return false;
   char buffer[512];
-  std::snprintf(buffer, sizeof(buffer), "%.*s", static_cast<int>(sizeof(buffer) - 1), header_line);
+  const size_t length = std::strlen(header_line);
+  if (length >= sizeof(buffer)) return false;
+  std::memcpy(buffer, header_line, length + 1);
   char* fields[40];
   const size_t count = split_csv(buffer, fields, 40);
   for (size_t i = 0; i < count && i < 127; ++i) {
@@ -367,7 +377,9 @@ bool parse_omm_header(const char* header_line, OmmColumns& columns) {
 Status parse_omm_row(const OmmColumns& columns, const char* row, Tle& out) {
   if (!row || !columns.complete()) return Status::bad_format;
   char buffer[512];
-  std::snprintf(buffer, sizeof(buffer), "%.*s", static_cast<int>(sizeof(buffer) - 1), row);
+  const size_t length = std::strlen(row);
+  if (length >= sizeof(buffer)) return Status::bad_format;
+  std::memcpy(buffer, row, length + 1);
   char* fields[40];
   const size_t count = split_csv(buffer, fields, 40);
   auto field = [&](int8_t index) -> const char* {
@@ -387,7 +399,7 @@ Status parse_omm_row(const OmmColumns& columns, const char* row, Tle& out) {
     if (!values[i] || !parse_double(values[i], *targets[i])) return Status::bad_format;
   const char* norad_text = field(columns.norad);
   if (!norad_text || !parse_uint(norad_text, norad) || norad == 0) return Status::bad_format;
-  if (motion <= 0.0 || ecc < 0.0 || ecc >= 1.0) return Status::bad_format;
+  if (incl < 0 || incl > 180 || motion <= 0.0 || ecc < 0.0 || ecc >= 1.0) return Status::bad_format;
   tle.norad_id = norad;
   tle.mean_motion_rev_day = motion;
   tle.eccentricity = ecc;
