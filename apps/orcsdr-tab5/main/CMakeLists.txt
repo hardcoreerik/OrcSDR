@@ -308,6 +308,7 @@ idf_component_register(
         "../core/rf_database.cpp"
         "../core/pocsag_verifier.cpp"
         "../core/pager_app_layer.cpp"
+        "../core/pager_forecast.cpp"
         "../core/rf_autopop.cpp"
         "../ui/rf_analysis.cpp"
         "../ui/rf_lab.cpp"

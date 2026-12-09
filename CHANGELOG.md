@@ -10,6 +10,14 @@ This is the **project-level release and current-source index**. It links the aut
 
 The sections below shipped in v0.7.0. The dated "Unreleased" entries further down, as far as v0.5.0-beta.1, were also written before this release; their headings are kept as written.
 
+### Pager: weather station pages
+
+- FLEX pages carrying Ambient Devices forecast records are labelled `WEATHER` in the pager lists and page details.
+- The page's APP view shows the location, five days of high/low in degrees F, conditions and, when the page carries it, the current temperature. TEXT keeps the raw characters and adds a one-line hint; HEX and BITS are unchanged.
+- Unofficial format: the temperature scale and condition names follow a [community write-up](https://emergencyradio.org/blog/decoding-the-ghost-weather-network/) and have not been checked against observed weather. Condition characters without a known name show as `CODE x`.
+- Pages with decode errors are never read as weather.
+- Host-tested only; not yet flashed or seen on a Tab5.
+
 ### Overlapping screen text
 
 - Digital Voice SETUP uses one layout in both densities; in ANALYSIS its two button columns and the band picker covered each other.

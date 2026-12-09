@@ -884,6 +884,48 @@ int main() {
     leave();
   }
 
+  // Weather station page (made-up record): labelled WEATHER, raw text kept in TEXT, forecast lines in APP.
+  {
+    Settings settings{};
+    settings.frequency_hz = 929662500;
+    reset_inspector();
+    enter(settings);
+    Snapshot s = make(71);
+    s.message_count = 1;
+    DisplayMessage& m = s.messages[0];
+    m = DisplayMessage{};
+    m.capcode = 1234567;
+    m.is_flex = true;
+    m.baud = 6400;
+    m.type = MessageType::alpha;
+    m.vector_type = orcsdr::pager_app::VectorType::flex_alpha;
+    std::snprintf(m.text, sizeof(m.text), "~ab=%%PAbadabaebfb!\"#$?SAMPLE TOWN [07]");
+    m.text_length = static_cast<uint16_t>(std::strlen(m.text));
+    set_live_snapshot(s);
+    set_page_history(&m, 1, 71);
+    set_page_filter(0);
+    CHECK(handle_touch((1 * 1280) / 5 + 100, 683) == Action::none);
+    CHECK(content_shows("WEATHER"));
+    CHECK(content_shows("Weather station page - tap APP to read"));
+    CHECK(content_shows("~ab=%PA"));
+
+    host::reset();
+    CHECK(handle_touch(790 + 4 * 92 + 10, 350) == Action::none);  // APP tab
+    CHECK(host::direct.empty() && host::full_clears == 0);
+    CHECK(content_shows("Weather station - Ambient Devices format"));
+    CHECK(content_shows("NOW 45 F"));
+    CHECK(content_shows("FRI  HI 67  LO 62  CLEAR"));
+    CHECK(content_shows("TUE  HI 75  LO 64  CODE ?"));
+
+    // A page with decode errors is not read as weather.
+    m.uncorrectable_words = 1;
+    set_live_snapshot(s);
+    set_page_history(&m, 1, 72);
+    reset_inspector();
+    CHECK(!content_shows("Weather station page - tap APP to read"));
+    leave();
+  }
+
   std::puts("pocsag dashboard render and Home VFO save tests passed");
   return 0;
 }
