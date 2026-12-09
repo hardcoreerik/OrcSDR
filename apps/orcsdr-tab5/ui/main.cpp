@@ -2186,6 +2186,17 @@ struct RetuneLock {
  private:
   bool held_;
 };
+// Serialises the hand-off of a finished automatic capture to the decoder: completion (iq_rec_finish) and the decoder task's
+// queue_lora_auto_decode() both swap the capture buffers and move the flags, so each decides and hands over under this lock.
+static SemaphoreHandle_t g_lora_handoff_lock = nullptr;
+struct HandoffLock {
+  HandoffLock() : held_(g_lora_handoff_lock != nullptr) { if (held_) xSemaphoreTakeRecursive(g_lora_handoff_lock, portMAX_DELAY); }
+  ~HandoffLock() { if (held_) xSemaphoreGiveRecursive(g_lora_handoff_lock); }
+  HandoffLock(const HandoffLock&) = delete;
+  HandoffLock& operator=(const HandoffLock&) = delete;
+ private:
+  bool held_;
+};
 static std::atomic<size_t> g_iq_rec_write{0};
 static std::atomic<bool> g_iq_rec_active{false};
 static std::atomic<uint32_t> g_iq_rec_last_append_ms{0};
@@ -6434,6 +6445,7 @@ bool p25_iq_rec_start() {
 }
 
 bool queue_lora_auto_decode() {
+  HandoffLock handoff_lock;   // completion may be deciding the same hand-off right now (see iq_rec_finish)
   if (!g_iq_rec_ready.load(std::memory_order_acquire) ||
       !g_iq_rec_auto_triggered.load(std::memory_order_acquire)) return false;
   if (!lora_native_decoder_ready.load(std::memory_order_acquire) ||
@@ -6495,24 +6507,36 @@ void iq_rec_finish() {
                 static_cast<unsigned>(g_iq_rec_trigger_offset_samples),
                 static_cast<unsigned long>(lora_capture_drops.load(std::memory_order_relaxed)));
   if (g_iq_rec_kind.load(std::memory_order_acquire) != IqCaptureKind::lora) return;
+  // Decide and hand over under the hand-off lock. The decoder task may have taken this capture already (it clears ready and
+  // auto_triggered when it queues it), in which case there is nothing left to hand over here.
+  HandoffLock handoff_lock;
+  if (!g_iq_rec_ready.load(std::memory_order_acquire)) return;
   if (g_iq_rec_auto_triggered.load(std::memory_order_acquire)) {
-    (void)queue_lora_auto_decode();
-  } else if (lora_native_decoder_ready.load(std::memory_order_acquire) &&
-             lora_native_decode_queue != nullptr) {
-    const LoraNativeDecodeWork work{g_iq_rec_buf, written, g_iq_rec_sf,
-                                    g_iq_rec_bandwidth_hz, g_iq_rec_frequency_hz, false,
-                                    0, g_iq_rec_started_ms, millis(), 0};
-    lora_native_decode_busy.store(true, std::memory_order_release);
-    if (xQueueSend(lora_native_decode_queue, &work, 0) != pdTRUE) {
-      lora_native_decode_busy.store(false, std::memory_order_release);
-      lora_native_failures.fetch_add(1, std::memory_order_relaxed);
-      g_iq_rec_ready.store(false, std::memory_order_release);
-      g_iq_rec_write.store(0, std::memory_order_release);
-    }
-  } else {
+    (void)queue_lora_auto_decode();   // an automatic capture waits for the decoder: it is retried after each decode
+    return;
+  }
+  const auto drop_manual = [&] {
     lora_native_failures.fetch_add(1, std::memory_order_relaxed);
     g_iq_rec_ready.store(false, std::memory_order_release);
     g_iq_rec_write.store(0, std::memory_order_release);
+  };
+  if (!lora_native_decoder_ready.load(std::memory_order_acquire) || lora_native_decode_queue == nullptr) {
+    drop_manual();
+    return;
+  }
+  // Claim the decoder for this capture. If another decode holds it, this capture is dropped rather than queued alongside it;
+  // the flag is only released by the path that set it.
+  bool expected = false;
+  if (!lora_native_decode_busy.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+    drop_manual();
+    return;
+  }
+  const LoraNativeDecodeWork work{g_iq_rec_buf, written, g_iq_rec_sf,
+                                  g_iq_rec_bandwidth_hz, g_iq_rec_frequency_hz, false,
+                                  0, g_iq_rec_started_ms, millis(), 0};
+  if (xQueueSend(lora_native_decode_queue, &work, 0) != pdTRUE) {
+    lora_native_decode_busy.store(false, std::memory_order_release);
+    drop_manual();
   }
 }
 
@@ -23629,6 +23653,7 @@ __attribute__((noinline)) static void setup_boot_to_home() {
 
 void setup() {
   g_retune_lock = xSemaphoreCreateRecursiveMutex();
+  g_lora_handoff_lock = xSemaphoreCreateRecursiveMutex();
 #if ORCSDR_ORCDIAL
   // Seed before any ADC/audio initialization; P4's radio is on the remote C6.
   if(!orcdial_secure.prepare_entropy())Serial.println("ORCDIAL_ENTROPY_INIT_FAILED");
