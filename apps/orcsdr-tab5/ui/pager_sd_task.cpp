@@ -60,7 +60,8 @@ bool write_now(const char* path, char* data, size_t size) {
     // file under `path` or `path.bak`; recover_file() restores the backup on the next boot.
     char bak[kPathMax + 8];
     std::snprintf(bak, sizeof(bak), "%s.bak", path);
-    (void)storage::filesystem().remove(bak);
+    recover_file(path);  // a backup left by a failed swap is the only copy if `path` is missing: never delete it then
+    if (storage::filesystem().exists(path)) (void)storage::filesystem().remove(bak);
     const bool had_old = storage::filesystem().exists(path);
     if (had_old) (void)storage::filesystem().rename(path, bak);
     ok = storage::filesystem().rename(tmp, path);
