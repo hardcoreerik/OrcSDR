@@ -2138,6 +2138,9 @@ static std::atomic<bool> g_lora_iq_lifecycle{false};
 // Set by loop() while the LoRa dashboard is off screen and the receiver runs. service_lora_survey() on the receiver task ends the survey
 // (survey state is only touched there while the receiver runs), so a step in flight cannot race the cancel.
 static std::atomic<bool> lora_survey_leave_requested{false};
+// The frequency the survey last set, read back from rtl_requested_frequency_hz on the receiver task. If the requested frequency differs when
+// the survey ends, someone retuned meanwhile, and that newer request wins over the saved-channel restore.
+static uint32_t g_lora_survey_hop_hz = 0;
 static std::atomic<size_t> g_iq_rec_write{0};
 static std::atomic<bool> g_iq_rec_active{false};
 static std::atomic<uint32_t> g_iq_rec_last_append_ms{0};
@@ -12331,11 +12334,16 @@ static bool p25_select_profile_hook(const char* id, char* error, size_t capacity
 
 void service_lora_survey(uint32_t now) {
   if (lora_survey_leave_requested.exchange(false, std::memory_order_acq_rel)) {
-    // The LoRa screen was left: end the survey here, on the task that steps it, and put the saved channel back.
+    // The LoRa screen was left: end the survey here, on the task that steps it, and put the saved channel back unless the user
+    // has retuned since the survey last set a frequency (that newer request stays).
     if (orcsdr::lora_channel::survey_active()) {
       const uint32_t restore_hz = orcsdr::lora_channel::cancel_survey();
-      if (g_stream_band == RtlBand::lora && restore_hz != 0) request_hot_retune_deferred_draw(restore_hz);
+      const bool retuned_meanwhile = rtl_requested_frequency_hz.load(std::memory_order_acquire) != g_lora_survey_hop_hz;
+      if (g_stream_band == RtlBand::lora && restore_hz != 0 && !retuned_meanwhile) {
+        request_hot_retune_deferred_draw(restore_hz);
+      }
     }
+    g_lora_survey_hop_hz = 0;
     return;
   }
   const auto step = orcsdr::lora_channel::service_survey(
@@ -12353,6 +12361,7 @@ void service_lora_survey(uint32_t now) {
     return;
   }
   request_hot_retune_deferred_draw(step.frequency_hz);
+  g_lora_survey_hop_hz = rtl_requested_frequency_hz.load(std::memory_order_acquire);   // what the hop actually set
 }
 
 void handle_lora_dashboard_action(const orcsdr::lora::Action& action) {
