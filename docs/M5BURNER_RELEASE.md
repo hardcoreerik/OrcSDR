@@ -20,16 +20,16 @@ other preferences and the local event journal are reset, even without an erase o
 uploaded image is one contiguous file from address 0, and the NVS partition (0x9000 to 0xF000) is blank
 padding inside it. Earlier documentation that said otherwise was wrong.
 
-To **keep** settings, flash only the regions that hold code: bootloader at 0x2000, partition table at
-0x8000 and the application at 0x10000. Nothing is written to NVS (0x9000) or the C6. The bundle's
-`local-m5burner/firmware/` folder has those three files and a `flash.sh`; `install-orcsdr.ps1` does the same
+To **keep** settings, flash only the regions OrcSDR ships: bootloader at 0x2000, partition table at
+0x8000, the application at 0x10000 and the public safety data at 0x790000. Nothing is written to NVS (0x9000) or the C6. The bundle's
+`local-m5burner/firmware/` folder has those four files and a `flash.sh`; `install-orcsdr.ps1` does the same
 from a source checkout.
 
 ### Settings-safe installer (recommended for updates)
 
 Each release can ship a small installer zip that does exactly the safe flash for users, with no Python
 and no setup: `OrcSDR-Tab5-<tag>-installer-windows-amd64.zip` (Linux and macOS variants are built the same
-way but are **untested on real hardware**). It contains the three images, a pinned Espressif `esptool`
+way but are **untested on real hardware**). It contains the four images, a pinned Espressif `esptool`
 executable (GPL-2.0-or-later; license included) and `install.bat` / `install.ps1` (or `install.sh`).
 
 Unzip, plug in the Tab5, double-click `install.bat`. The script:
@@ -37,7 +37,7 @@ Unzip, plug in the Tab5, double-click `install.bat`. The script:
 1. checks the size and SHA-256 of every file before touching the device;
 2. lists Espressif serial devices and never guesses when there is more than one;
 3. asks the chip to identify itself and refuses anything that is not an ESP32-P4;
-4. writes only 0x2000, 0x8000 and 0x10000 (no erase, no NVS at 0x9000, no C6), then lets `esptool` verify.
+4. writes only 0x2000, 0x8000, 0x10000 and 0x790000 (no erase, no NVS at 0x9000, no C6), then lets `esptool` verify.
 
 Verified on a real Tab5 (2026-09-28): after the installer ran, the saved Wi-Fi profile, the connection and
 the event journal count were all unchanged.

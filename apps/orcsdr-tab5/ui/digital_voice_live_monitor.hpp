@@ -215,8 +215,10 @@ inline void panel(Paint& p,const Snapshot& s,const PlotData& d,const UiState& u,
     p.fact("SOURCE",a,32,282,listening,have?kWhite:kMuted,90);p.fact(grp?"TG":"DEST",b,330,282,listening,have?kWhite:kMuted,66);
     // Directory hint: a suggestion from a local or imported list, never over-air evidence. Shown only for the tuned frequency in this epoch.
     const bool hint=d.directory_valid&&d.directory_epoch==d.epoch&&hz&&d.directory_hz==hz&&d.directory_source[0];
-    p.text(hint?"LIKELY SYSTEM (DIRECTORY)":"REPEATER UNKNOWN",32,308,kAmber,2,listening);
-    if(hint)std::snprintf(a,sizeof(a),"%.35s [%.23s]",d.directory_hint,d.directory_source);else a[0]=0;
+    const bool mine=hint&&std::strcmp(d.directory_source,"YOUR PICK")==0;
+    p.text(mine?"SYSTEM (YOUR PICK)":hint?"LIKELY SYSTEM (DIRECTORY)":"REPEATER UNKNOWN",32,308,mine?kCyan:kAmber,2,listening);
+    if(mine)std::snprintf(a,sizeof(a),"%.35s",d.directory_hint);
+    else if(hint)std::snprintf(a,sizeof(a),"%.35s [%.23s]",d.directory_hint,d.directory_source);else a[0]=0;
     p.text(a,32,330,kMuted,2,listening);
     p.text(phase(s),32,356,s.voice.available&&s.voice.phase==VoicePhase::decoding?kGreen:kCyan,2,listening);
     p.text(mode.state,330,356,mode.color,2,listening);

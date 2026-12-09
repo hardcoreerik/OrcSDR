@@ -142,6 +142,7 @@
 #include "serial_p25.hpp"
 #include "serial_rtc.hpp"
 #include "rf_database.hpp"
+#include "../core/freq_match.hpp"
 #include "pocsag_verifier.hpp"
 #include "rf_autopop.hpp"
 #include "serial_wifi.hpp"
@@ -809,7 +810,8 @@ constexpr size_t kPocsagDiscoveryMaxChannels = 256;
 EXT_RAM_BSS_ATTR static uint32_t pocsag_discovery_channels_hz[kPocsagDiscoveryMaxChannels];
 static uint32_t pocsag_discovery_dwell_ms = orcsdr::pocsag_scan_list::kDefaultDwellMs;
 static size_t pocsag_discovery_channel_count = 0;
-void format_rf_db_match(uint32_t freq_hz, uint32_t tol_hz, char* out, size_t cap);
+void format_rf_db_match(uint32_t freq_hz, uint32_t tol_hz, char* out, size_t cap,
+                        orcsdr::freq_match::Context context = orcsdr::freq_match::Context::any);
 static char rf_db_status_text[64]{};
 constexpr uint32_t kP25MinHz = ESP_RTL_SDR_FREQ_MIN_HZ;
 constexpr uint32_t kP25MaxHz = ESP_RTL_SDR_FREQ_MAX_HZ;
@@ -11574,7 +11576,8 @@ void poll_wifi() {
 orcsdr::fm::Snapshot fm_dashboard_snapshot() {
   orcsdr::fm::Snapshot snapshot;
   snapshot.frequency_hz = rtl_ui_frequency_hz;
-  format_rf_db_match(snapshot.frequency_hz, 100000u, snapshot.db_match, sizeof(snapshot.db_match));
+  format_rf_db_match(snapshot.frequency_hz, 100000u, snapshot.db_match, sizeof(snapshot.db_match),
+                     orcsdr::freq_match::Context::broadcast_fm);
   snapshot.step_hz = rtl_fm_step_hz;
   snapshot.filter_bandwidth_hz =
       rtl_filter_bandwidth_hz.load(std::memory_order_relaxed);
@@ -13849,11 +13852,14 @@ void navigation_restore_screen(orcsdr::screens::Id restore) {
 
 // rf_db_status_text is declared near the top of main.cpp
 
-void format_rf_db_match(uint32_t freq_hz, uint32_t tol_hz, char* out, size_t cap) {
+void format_rf_db_match(uint32_t freq_hz, uint32_t tol_hz, char* out, size_t cap,
+                        orcsdr::freq_match::Context context) {
   if (!out || cap == 0) return;
   out[0] = '\0';
   if (freq_hz == 0 || !orcsdr::rf_db::ensure_builtin_loaded()) return;
   const auto loc = orcsdr::receiver_location::snapshot();
+  // A label must not name a neighbouring channel: cap the caller's window at the match tolerance.
+  tol_hz = std::min(tol_hz, orcsdr::freq_match::exact_tolerance_hz(context, freq_hz));
   orcsdr::rf_db::Match match{};
   if (!orcsdr::rf_db::lookup_by_freq(freq_hz, loc.state_fips, loc.county_fips, tol_hz, &match)) return;
   char tmp[96]{};
@@ -15487,6 +15493,8 @@ void open_digital_voice_dashboard() {
     if (st == orcsdr::sd_writer::State::failed) { w.acknowledge(); return 2; }
     return 0;
   };
+  app.save_abandon = [] { orcsdr::sd_writer::shared().abandon(); };
+  app.save_orphaned = [] { return orcsdr::sd_writer::shared().orphaned(); };
   app.flag_load = [](const char* key) { return preferences.getBool(key, false); };
   app.flag_store = [](const char* key, bool value) { preferences.putBool(key, value); };
   app.u32_load = [](const char* key, uint32_t fallback) { return preferences.getUInt(key, fallback); };

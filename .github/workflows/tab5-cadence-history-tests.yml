@@ -18,6 +18,7 @@ on:
       - 'tests/map_download_task_lifetime_test.py'
       - 'tools/test-tab5-cadence-history.sh'
       - 'tools/test_home_receiver_header.py'
+      - 'tools/test_home_match_footer.py'
       - 'tools/test_iq_diagnostic_rate_gate.py'
       - 'tools/test_e4000_gain_serial.py'
       - 'tools/tab5_exact_response.py'
@@ -106,6 +107,8 @@ jobs:
       - run: bash tools/test-tab5-cadence-history.sh
       - name: Verify connected receiver label and bounded Home redraw
         run: python3 tools/test_home_receiver_header.py "$RUNNER_TEMP/home-receiver-header"
+      - name: Verify the Home footer stays current under the MATCH report
+        run: python3 tools/test_home_match_footer.py "$RUNNER_TEMP/home-match-footer"
       - name: Verify diagnostic rate and serial parsers (no hardware)
         run: |
           python3 tools/test_iq_diagnostic_rate_gate.py

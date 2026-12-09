@@ -24,16 +24,20 @@ enum class Scenario : uint8_t { none, robot36, robot36_novis, pd120 };
 constexpr double kPi = 3.14159265358979323846;
 constexpr uint32_t kRate = 48000;
 
-// The ORC SSTV test pattern (320x240, 24-bit RGB), embedded from main/sstv_testpattern_320x240.rgb.
-// It is the same picture the host colour test uses; its gray version drives the host fidelity test.
-extern const uint8_t kPattern[] asm("_binary_sstv_testpattern_320x240_rgb_start");
+// The self-test picture (320x240) is drawn from rules so no bitmap has to be stored in the firmware:
+// eight colour bars, a grey ramp, a checkerboard for sharpness and a white diagonal that shows line slant.
 constexpr uint32_t kPatternW = 320, kPatternH = 240;
 
 // Y, R-Y and B-Y of the pattern as the receiver's colour decoder expects them (see sstv_receiver.cpp).
 struct Rgb { double r, g, b; };
 Rgb pattern_at(uint32_t x, uint32_t y) {
-  const uint8_t* p = kPattern + (static_cast<size_t>(y) * kPatternW + x) * 3u;
-  return {static_cast<double>(p[0]), static_cast<double>(p[1]), static_cast<double>(p[2])};
+  if (x * kPatternH / kPatternW == y) return {255, 255, 255};
+  if (y < 160) {   // white, yellow, cyan, green, magenta, red, blue, black
+    const uint32_t bar = 7u - x / 40u;
+    return {(bar & 2u) ? 255.0 : 0.0, (bar & 4u) ? 255.0 : 0.0, (bar & 1u) ? 255.0 : 0.0};
+  }
+  const double v = y < 200 ? x * 255.0 / (kPatternW - 1u) : (((x / 8u) + (y / 8u)) & 1u) ? 255.0 : 0.0;
+  return {v, v, v};
 }
 double clamp255(double v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 double luma_of(Rgb c) { return clamp255(0.299 * c.r + 0.587 * c.g + 0.114 * c.b); }
