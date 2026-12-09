@@ -906,31 +906,48 @@ int main() {
     set_page_filter(0);
     CHECK(handle_touch((1 * 1280) / 5 + 100, 683) == Action::none);
     CHECK(content_shows("WEATHER"));
-    CHECK(content_shows("Weather station page - tap APP to read"));
+    CHECK(content_shows("WEATHER  SAMPLE TOWN   HI 67  LO 62 F"));   // the list row says what it is
+    // A weather page opens on its forecast picture without a tap.
+    CHECK(content_shows("Ghost Weather Network (Ambient Devices)"));
+    CHECK(content_shows("SAMPLE TOWN"));
+    CHECK(content_shows("NOW 45 F"));
+    CHECK(content_shows("FRI"));
+    CHECK(content_shows("67") && content_shows("62"));
+    CHECK(content_shows("75") && content_shows("64"));
+    CHECK(!content_shows("~ab=%PA"));
+
+    // TEXT shows the raw page; the choice sticks until RST.
+    host::reset();
+    CHECK(handle_touch(790 + 10, 350) == Action::none);   // TEXT tab
+    CHECK(host::direct.empty() && host::full_clears == 0);
     CHECK(content_shows("~ab=%PA"));
+    CHECK(content_shows("Raw weather page (tap APP for forecast)"));
+    CHECK(!content_shows("Ghost Weather Network (Ambient Devices)"));
 
     host::reset();
     CHECK(handle_touch(790 + 4 * 92 + 10, 350) == Action::none);  // APP tab
     CHECK(host::direct.empty() && host::full_clears == 0);
-    CHECK(content_shows("Weather station - Ambient Devices format"));
-    CHECK(content_shows("NOW 45 F"));
-    CHECK(content_shows("FRI  HI 67  LO 62  CLEAR"));
-    CHECK(content_shows("TUE  HI 75  LO 64  CODE ?"));
+    CHECK(content_shows("Ghost Weather Network (Ambient Devices)"));
 
     // The same text on a POCSAG page is just an alphanumeric page.
     m.is_flex = false;
     set_live_snapshot(s);
     set_page_history(&m, 1, 73);
+    host::reset();
     reset_inspector();
-    CHECK(!content_shows("Weather station page - tap APP to read"));
+    CHECK(!content_shows("Ghost Weather Network"));
+    CHECK(!content_shows("WEATHER"));
+    CHECK(content_shows("~ab=%PA"));
     m.is_flex = true;
 
     // A page with decode errors is not read as weather.
     m.uncorrectable_words = 1;
     set_live_snapshot(s);
     set_page_history(&m, 1, 72);
+    host::reset();
     reset_inspector();
-    CHECK(!content_shows("Weather station page - tap APP to read"));
+    CHECK(!content_shows("Ghost Weather Network"));
+    CHECK(content_shows("~ab=%PA"));
     leave();
   }
 

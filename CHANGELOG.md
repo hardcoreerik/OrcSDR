@@ -4,6 +4,11 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Pager: weather pages show a forecast picture
+
+- A Ghost Weather Network page (the Ambient Devices forecast broadcast) opens on a forecast picture: town, current temperature, and five day columns with an icon, high and low. TEXT still shows the raw page, and a tab you choose stays chosen until RST.
+- The pages list marks these rows `WEATHER` and shows the town with today's high and low.
+
 ### Card saves stopped working after Digital Voice
 
 - Fixed: leaving Digital Voice after hearing a call could leave the SD writer blocked until a reboot, so audio recordings and other background saves never finished. This also covers a save slower than the screen's wait.

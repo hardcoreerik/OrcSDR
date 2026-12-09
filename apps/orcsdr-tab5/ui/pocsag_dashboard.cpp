@@ -138,6 +138,8 @@ struct InspectorState {
 };
 InspectorState* g_inspector = nullptr;
 InspectView g_inspect_view = InspectView::text;
+// True once the user taps a view tab; until then a weather page opens on its forecast.
+bool g_inspect_view_explicit = false;
 pager_app::InspectProfile g_inspect_profile = pager_app::InspectProfile::auto_detect;
 
 bool ensure_inspector() {
@@ -300,6 +302,22 @@ bool weather_forecast(const DisplayMessage& m, pager_app::Forecast* out) {
 bool is_weather_page(const DisplayMessage& m) {
   pager_app::Forecast forecast;
   return weather_forecast(m, &forecast);
+}
+
+// A weather page opens on its forecast (APP) unless the user chose a view; every other page uses the chosen view.
+InspectView effective_view(const DisplayMessage& m) {
+  if (!g_inspect_view_explicit && g_inspect_view == InspectView::text &&
+      g_inspect_profile == pager_app::InspectProfile::auto_detect && is_weather_page(m))
+    return InspectView::app;
+  return g_inspect_view;
+}
+
+// One line for the page list: town, today's high/low.
+bool weather_row_summary(const DisplayMessage& m, char* out, size_t cap) {
+  pager_app::Forecast f;
+  if (!weather_forecast(m, &f)) return false;
+  snprintf(out, cap, "WEATHER  %s   HI %d  LO %d F", f.location, static_cast<int>(f.high[0]), static_cast<int>(f.low[0]));
+  return true;
 }
 
 const char* message_type_label(const DisplayMessage& m) {
@@ -1548,12 +1566,12 @@ bool find_paired_association(const DisplayMessage& target, bool* out_has_partner
   return true;
 }
 
-void draw_inspector_controls(int tab_x0, int tab_y, int tab_w, int tab_gap, int tab_h,
+void draw_inspector_controls(InspectView shown, int tab_x0, int tab_y, int tab_w, int tab_gap, int tab_h,
                              int prev_x, int prof_x, int prof_w, int next_x, int rst_x,
                              int rst_w, int prof_y, int prof_h) {
   for (int i = 0; i < static_cast<int>(InspectView::count); ++i) {
     const int bx = tab_x0 + i * (tab_w + tab_gap);
-    const bool sel = (g_inspect_view == static_cast<InspectView>(i));
+    const bool sel = (shown == static_cast<InspectView>(i));
     ink.fillRoundRect(bx, tab_y, tab_w, tab_h, 5, sel ? 0x0928 : 0x1082);
     ink.drawRoundRect(bx, tab_y, tab_w, tab_h, 5, sel ? kCyan : kBorder);
     text(inspect_view_label(static_cast<InspectView>(i)), bx + tab_w / 2, tab_y + tab_h / 2,
@@ -1579,6 +1597,74 @@ void draw_inspector_controls(int tab_x0, int tab_y, int tab_w, int tab_gap, int 
   text("RST", rst_x + rst_w / 2, prof_y + prof_h / 2, kYellow, 1);
 }
 
+// Simple condition icons from the same primitives as the tab icons (no bitmap assets).
+void draw_cloud_icon(int cx, int cy, uint16_t color) {
+  ink.fillCircle(cx - 11, cy + 2, 9, color);
+  ink.fillCircle(cx + 1, cy - 5, 12, color);
+  ink.fillCircle(cx + 13, cy + 2, 8, color);
+  ink.fillRect(cx - 11, cy + 2, 25, 9, color);
+}
+
+void draw_condition_icon(char condition, int cx, int cy) {
+  constexpr uint16_t kCloud = 0xC618, kSun = kYellow, kDrop = 0x04ff;
+  const auto sun = [&](int sx, int sy, int r) {
+    ink.fillCircle(sx, sy, r, kSun);
+    for (int i = 0; i < 8; ++i) {
+      static constexpr int dx[8] = {1, 1, 0, -1, -1, -1, 0, 1}, dy[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+      ink.drawLine(sx + dx[i] * (r + 3), sy + dy[i] * (r + 3), sx + dx[i] * (r + 8), sy + dy[i] * (r + 8), kSun);
+    }
+  };
+  const auto drops = [&](int n) {
+    for (int i = 0; i < n; ++i) {
+      const int x = cx - 12 + i * 12;
+      ink.drawLine(x, cy + 14, x - 3, cy + 24, kDrop);
+    }
+  };
+  switch (condition) {
+    case '!': sun(cx, cy, 11); break;
+    case '"': sun(cx - 8, cy - 8, 9); draw_cloud_icon(cx + 4, cy + 4, kCloud); break;
+    case '#': draw_cloud_icon(cx, cy - 4, kCloud); drops(3); break;
+    case '$': draw_cloud_icon(cx, cy, kCloud); break;
+    case '&': draw_cloud_icon(cx, cy - 4, kCloud); drops(2); break;
+    case '\'': draw_cloud_icon(cx, cy - 6, kCloud); drops(3); drops(3); break;
+    default: {
+      char unknown[8];
+      snprintf(unknown, sizeof(unknown), "(%c)", condition);
+      text(unknown, cx, cy, kMuted, 1);
+      break;
+    }
+  }
+}
+
+// The forecast as a picture: town and current temperature on top, five day columns below. Draws nothing and
+// returns false when the page is not a readable weather page.
+bool draw_forecast_card(const DisplayMessage& m, int x, int y, int w, int h) {
+  static constexpr const char* kDays[7] = {"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"};
+  pager_app::Forecast f;
+  if (!weather_forecast(m, &f)) return false;
+  ink.fillRoundRect(x, y, w, h, 8, 0x0861);
+  ink.drawRoundRect(x, y, w, h, 8, kBorder);
+  text(f.location, x + 14, y + 20, TFT_WHITE, 1, middle_left);
+  if (f.has_now) {
+    char now[16];
+    snprintf(now, sizeof(now), "NOW %d F", static_cast<int>(f.now));
+    text(now, x + w - 14, y + 20, kCyan, 1, middle_right);
+  }
+  ink.drawFastHLine(x + 10, y + 38, w - 20, kBorder);
+  const int col_w = w / static_cast<int>(pager_app::kForecastDays);
+  for (size_t d = 0; d < pager_app::kForecastDays; ++d) {
+    const int cx = x + static_cast<int>(d) * col_w + col_w / 2;
+    text(kDays[(f.first_weekday + d) % 7], cx, y + 58, kMuted, 1);
+    draw_condition_icon(f.condition[d], cx, y + 104);
+    char hi[8], lo[8];
+    snprintf(hi, sizeof(hi), "%d", static_cast<int>(f.high[d]));
+    snprintf(lo, sizeof(lo), "%d", static_cast<int>(f.low[d]));
+    text(hi, cx, y + h - 50, TFT_WHITE, 2);
+    text(lo, cx, y + h - 20, kMuted, 1);
+  }
+  return true;
+}
+
 void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
                           char* notice, size_t notice_cap, uint16_t* notice_col) {
   if (!out || out_cap == 0) return;
@@ -1588,8 +1674,9 @@ void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
 
   const char* orig = m.original_text();
   const size_t orig_len = m.original_length();
+  const InspectView view = effective_view(m);
 
-  if (g_inspect_view == InspectView::text) {
+  if (view == InspectView::text) {
     if (g_inspect_profile == pager_app::InspectProfile::auto_detect) {
       if (m.type == MessageType::tone_only && m.text_length == 0) {
         snprintf(out, out_cap, "TONE ONLY - no message body");
@@ -1602,7 +1689,7 @@ void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
       bool unrenderable = false;
       pager_app::format_lcd_utf8(m.text, m.text_length, out, out_cap, &unrenderable);
       if (notice && notice_cap > 0 && is_weather_page(m)) {
-        snprintf(notice, notice_cap, "Weather station page - tap APP to read");
+        snprintf(notice, notice_cap, "Raw weather page (tap APP for forecast)");
         if (notice_col) *notice_col = kCyan;
       } else if (m.decrypted && notice && notice_cap > 0) {
         snprintf(notice, notice_cap, "Decrypted preview (raw payload preserved)");
@@ -1653,7 +1740,7 @@ void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
     return;
   }
 
-  if (g_inspect_view == InspectView::hex) {
+  if (view == InspectView::hex) {
     if (orig_len == 0) {
       snprintf(out, out_cap, "(empty payload, 0 bits)");
       return;
@@ -1691,7 +1778,7 @@ void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
     return;
   }
 
-  if (g_inspect_view == InspectView::bits) {
+  if (view == InspectView::bits) {
     if (orig_len == 0) {
       snprintf(out, out_cap, "(0 bits)");
       return;
@@ -1730,7 +1817,7 @@ void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
     return;
   }
 
-  if (g_inspect_view == InspectView::header) {
+  if (view == InspectView::header) {
     if (!m.flex_binary_header.has_first()) {
       snprintf(out, out_cap, "Vector: %s | %s %u bps | No FLEX binary header",
                pager_app::vector_type_name(m.vector_type),
@@ -1780,7 +1867,7 @@ void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
   if (weather_forecast(m, &forecast)) {
     pager_app::format_forecast(forecast, out, out_cap);
     if (notice && notice_cap > 0) {
-      snprintf(notice, notice_cap, "Weather station - Ambient Devices format");
+      snprintf(notice, notice_cap, "Ghost Weather Network (Ambient Devices)");
       if (notice_col) *notice_col = kCyan;
     }
     return;
@@ -1860,12 +1947,15 @@ void draw_message_popup() {
       text(notice, kMsgPopX + 20, kMsgPopY + 100, notice_col, 1, middle_left);
     }
 
-    draw_inspector_controls(kMsgPopTabX0, kMsgPopTabY, kMsgPopTabW, kMsgPopTabGap, kMsgPopTabH,
+    draw_inspector_controls(effective_view(m), kMsgPopTabX0, kMsgPopTabY, kMsgPopTabW, kMsgPopTabGap, kMsgPopTabH,
                             kMsgPopPrevX, kMsgPopProfLblX, kMsgPopProfLblW,
                             kMsgPopNextX, kMsgPopRstX, kMsgPopRstW,
                             kMsgPopProfY, kMsgPopProfH);
 
     ink.drawFastHLine(kMsgPopX + 16, kMsgPopY + 178, kMsgPopW - 32, kBorder);
+    if (effective_view(m) == InspectView::app &&
+        draw_forecast_card(m, kMsgPopX + 20, kMsgPopY + 186, kMsgPopW - 40, 196))
+      return;
     ink.setFont(&fonts::DejaVu18);
     char lines[8][kWrapLineCap];
     const size_t line_count = g_inspector->lcd_text[0]
@@ -2477,7 +2567,9 @@ void draw_pages_list() {
         (void)message_quality(m, &qcol);
         ink.fillCircle(206, cy, 4, qcol);
 
-        preview(m.text_length ? m.text : "(no text)", 220, cy, 515);
+        char weather_row[96];
+        if (weather_row_summary(m, weather_row, sizeof(weather_row))) preview(weather_row, 220, cy, 515, kCyan);
+        else preview(m.text_length ? m.text : "(no text)", 220, cy, 515);
       }
     }
 
@@ -2569,7 +2661,7 @@ void draw_pages_detail() {
       text(pager_app::security_class_detail(m.app.security), 800, 328, kMuted, 1, middle_left);
     }
 
-    draw_inspector_controls(kDetTabX0, kDetTabY, kDetTabW, kDetTabGap, kDetTabH,
+    draw_inspector_controls(effective_view(m), kDetTabX0, kDetTabY, kDetTabW, kDetTabGap, kDetTabH,
                             kDetPrevX, kDetProfLblX, kDetProfLblW,
                             kDetNextX, kDetRstX, kDetRstW,
                             kDetProfY, kDetProfH);
@@ -2582,6 +2674,7 @@ void draw_pages_detail() {
       if (notice[0]) {
         text(notice, 800, 412, notice_col, 1, middle_left);
       }
+      if (effective_view(m) == InspectView::app && draw_forecast_card(m, 790, 428, 456, 196)) return;
       ink.setFont(&fonts::DejaVu18);
       char lines[9][kWrapLineCap];
       const size_t line_count = g_inspector->lcd_text[0]
@@ -2674,7 +2767,7 @@ CardKeys compute_card_keys() {
     for (size_t r = 0; r < kPagesRowsPerPage && start + r < total; ++r)
       k.first = mix(k.first, page_id(src[filtered[start + r]]));
     k.second = total ? mix(message_key(src[filtered[sel]]), page_id(src[filtered[sel]])) : 1u;
-    k.second = mix(mix(k.second, static_cast<uint32_t>(g_inspect_view)),
+    k.second = mix(mix(k.second, static_cast<uint32_t>(total ? effective_view(src[filtered[sel]]) : g_inspect_view)),
                    static_cast<uint32_t>(g_inspect_profile));
     k.second = mix_text(k.second, snapshot.save_status);
   }
@@ -3773,6 +3866,7 @@ Action handle_touch(int32_t x, int32_t y) {
         const int bx = kMsgPopTabX0 + i * (kMsgPopTabW + kMsgPopTabGap);
         if (hit(x, y, bx, kMsgPopTabY, kMsgPopTabW, kMsgPopTabH)) {
           g_inspect_view = static_cast<InspectView>(i);
+          g_inspect_view_explicit = true;
           handled = true;
           break;
         }
@@ -3788,6 +3882,7 @@ Action handle_touch(int32_t x, int32_t y) {
         handled = true;
       } else if (!handled && hit(x, y, kMsgPopRstX, kMsgPopProfY, kMsgPopRstW, kMsgPopProfH)) {
         g_inspect_view = InspectView::text;
+        g_inspect_view_explicit = false;
         g_inspect_profile = pager_app::InspectProfile::auto_detect;
         handled = true;
       }
@@ -4144,6 +4239,7 @@ Action handle_touch(int32_t x, int32_t y) {
         const int bx = kDetTabX0 + i * (kDetTabW + kDetTabGap);
         if (hit(x, y, bx, kDetTabY, kDetTabW, kDetTabH)) {
           g_inspect_view = static_cast<InspectView>(i);
+          g_inspect_view_explicit = true;
           update_cards();
           return Action::none;
         }
@@ -4163,6 +4259,7 @@ Action handle_touch(int32_t x, int32_t y) {
       }
       if (hit(x, y, kDetRstX, kDetProfY, kDetRstW, kDetProfH)) {
         g_inspect_view = InspectView::text;
+        g_inspect_view_explicit = false;
         g_inspect_profile = pager_app::InspectProfile::auto_detect;
         update_cards();
         return Action::none;
@@ -4386,6 +4483,7 @@ bool select_page(size_t index) {
 void set_inspect_view(InspectView v) {
   if (static_cast<uint8_t>(v) >= static_cast<uint8_t>(InspectView::count)) return;
   g_inspect_view = v;
+  g_inspect_view_explicit = true;
   if (!owns_display()) return;
   if (g_popup == PopupMode::message_detail) draw_message_popup();
   else if (g_view == View::pages) update_cards();
@@ -4405,6 +4503,7 @@ pager_app::InspectProfile inspect_profile() { return g_inspect_profile; }
 
 void reset_inspector() {
   g_inspect_view = InspectView::text;
+  g_inspect_view_explicit = false;
   g_inspect_profile = pager_app::InspectProfile::auto_detect;
   if (!owns_display()) return;
   if (g_popup == PopupMode::message_detail) draw_message_popup();
