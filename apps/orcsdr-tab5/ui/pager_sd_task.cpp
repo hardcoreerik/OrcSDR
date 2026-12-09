@@ -34,6 +34,14 @@ volatile bool g_writing = false;
 volatile uint32_t g_posted = 0, g_done = 0;
 volatile bool g_done_ok = false;
 
+// The id and its result are published together: a reader never pairs one write's id with another's result.
+void publish_done(uint32_t id, bool ok) {
+  portENTER_CRITICAL(&g_mux);
+  g_done = id;
+  g_done_ok = ok;
+  portEXIT_CRITICAL(&g_mux);
+}
+
 bool write_now(const char* path, char* data, size_t size) {
   bool ok = false;
   // open() does not create parent directories, and a card inserted after boot may not have /orcsdr yet.
@@ -57,8 +65,7 @@ void task(void*) {
     portEXIT_CRITICAL(&g_mux);
     if (job.data != nullptr) {
       const bool ok = write_now(job.path, job.data, job.size);
-      g_done_ok = ok;
-      g_done = job.id;
+      publish_done(job.id, ok);
       g_writing = false;
     }
     if (g_service_log != nullptr) g_service_log();
@@ -90,8 +97,13 @@ void drain(uint32_t timeout_ms) {
 }
 
 bool result(uint32_t id, bool* ok) {
-  if (id == 0 || g_done - id > 0x7fffffffu) return false;  // not yet (wrap-safe compare)
-  if (ok) *ok = g_done_ok;
+  if (id == 0) return false;
+  portENTER_CRITICAL(&g_mux);
+  const uint32_t done = g_done;
+  const bool done_ok = g_done_ok;
+  portEXIT_CRITICAL(&g_mux);
+  if (done - id > 0x7fffffffu) return false;  // not yet (wrap-safe compare)
+  if (ok) *ok = done_ok;
   return true;
 }
 
@@ -99,8 +111,7 @@ uint32_t post_file(const char* path, char* data, size_t size) {
   if (data == nullptr) return 0;
   const uint32_t id = ++g_posted == 0 ? ++g_posted : g_posted;
   if (g_task == nullptr || std::strlen(path) >= kPathMax) {
-    g_done_ok = write_now(path, data, size);
-    g_done = id;
+    publish_done(id, write_now(path, data, size));
     return id;
   }
   Pending job{};

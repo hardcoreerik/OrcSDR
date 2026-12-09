@@ -1679,6 +1679,7 @@ static uint32_t pocsag_label_save_started_ms = 0;
 
 static void begin_pocsag_label_save_status(uint32_t id) {
   if (id == 0) {
+    pocsag_label_save_id = 0;  // an earlier rename's result must not overwrite this failure
     strlcpy(pocsag_save_status_text, "Channel label NOT saved (no card)", sizeof(pocsag_save_status_text));
     pocsag_save_status_until_ms = millis() + 5000u;
   } else {
