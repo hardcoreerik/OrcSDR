@@ -19,7 +19,7 @@ This is the **project-level release and current-source index**. It links the aut
 - Review fixes: an out-of-memory or unreadable data area is reported as such, the NAC heard survives merging SD systems, an unconfigured location is not read as 0,0, the Home footer stays current under the report, FM labels keep their window below 87.5 MHz, and a C6 update that could not get memory can be tried again.
 - A failed load of the built-in list is tried up to three times instead of being given up on after one, which also covers a moment without free PSRAM.
 - The new public safety data drops contact lines ("c/o ...", "Attn ...") and names that look like one person, and has its own privacy and integrity test.
-- See [the design and what was built](docs/match-frequencies/AUDIT_AND_DESIGN.md). Checked on a Tab5: Home and Digital Voice reports, an FM station, a VHF fire channel and a 700 MHz P25 channel; a search held the UI about 0.75 s.
+- See [the design and what was built](docs/match-frequencies/AUDIT_AND_DESIGN.md). Checked on a Tab5: Home and Digital Voice reports, an FM station, a VHF fire channel and a 700 MHz P25 channel; a search held the UI about 0.75 s. Later at 940d28b5: MATCH showed the voice channel in 6 followed P25 calls, Digital Voice reopens kept saved data with no save failures (no slow save was forced), and the owner saw no flicker unplugging the receiver under the Home report. The 700 MHz state licence answer is host-tested only.
 
 ### Smaller application image
 
