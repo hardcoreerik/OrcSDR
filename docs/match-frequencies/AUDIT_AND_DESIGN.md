@@ -209,6 +209,14 @@ Learned entries (a later step): on user confirmation, store frequency, decoded
 identity and chosen name in an SD file. IDs only, never audio or traffic. This
 is the route for 700 MHz systems that FCC data does not list per frequency.
 
+**Statewide 700 MHz systems (added 2026-12-08).** A state's own licence (radio
+service SL) covers the channels of 47 CFR 90.531(b)(5) and lists no
+frequencies. When nothing is listed on one of those channels, MATCH offers the
+licence of the receiver's state, and of states within 80 km, as WEAK and "not a
+frequency match". The 41 active licences are a table in `core/freq_match.cpp`,
+taken from the ULS land mobile data of 2026-11-27. A state that did not meet the
+build-out terms of 90.529 may now cover less than the whole state.
+
 ### 2.6 Cost (estimates, not measured)
 
 | Resource | Cost |

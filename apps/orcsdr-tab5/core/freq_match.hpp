@@ -27,6 +27,7 @@ struct Query {
   uint16_t nac = 0;           // decoded P25 NAC, 0 = none
   uint8_t state_fips = 0;
   uint32_t county_fips = 0;
+  uint8_t near_states[7]{};   // other states within kNearKm, 0 = unused
 };
 
 struct Entry {
@@ -73,6 +74,12 @@ void describe_search(const Searched& searched, char* out, size_t cap);
 // Frequency windows: inside `exact` is a match, inside `adjacent` is only a neighbouring channel.
 uint32_t exact_tolerance_hz(Context context, uint32_t freq_hz);
 uint32_t adjacent_tolerance_hz(Context context, uint32_t freq_hz);
+
+// 700 MHz narrowband channels the FCC reserves for each state's own licence (47 CFR 90.531(b)(5)).
+// That licence lists no frequencies, so a frequency search alone cannot name statewide systems.
+bool state_700mhz_channel(uint32_t freq_hz);
+// Call sign of the state's active licence (radio service SL), or null when it holds none.
+const char* state_700mhz_licence(uint8_t state_fips, const char** state_abbr);
 
 class Matcher {
  public:

@@ -163,6 +163,57 @@ static void ranking() {
   CHECK(fm::distance_km(440000, -1230000, 450000, -1230000) == 111);
 }
 
+// Statewide 700 MHz systems: the state licence lists no frequencies, so it is only ever a WEAK suggestion.
+static void state_channels() {
+  // Block edges (47 CFR 90.531(b)(5)): channels 25-36 are state channels, 23/24 and 37/38 are not.
+  CHECK(!fm::state_700mhz_channel(769143750) && fm::state_700mhz_channel(769150000));
+  CHECK(fm::state_700mhz_channel(769224999) && !fm::state_700mhz_channel(769225000));
+  CHECK(fm::state_700mhz_channel(770206250) && fm::state_700mhz_channel(800206250));
+  CHECK(!fm::state_700mhz_channel(771500000) && !fm::state_700mhz_channel(775000000) &&
+        !fm::state_700mhz_channel(851012500));
+  const char* abbr = "";
+  CHECK(std::strcmp(fm::state_700mhz_licence(41, &abbr), "WPTZ796") == 0 && std::strcmp(abbr, "OR") == 0);
+  CHECK(fm::state_700mhz_licence(2, nullptr) == nullptr);
+
+  static fm::Matcher m;
+  fm::Report r{};
+  fm::Query q{};
+  q.freq_hz = 774293750;
+  q.context = fm::Context::land_mobile;
+  q.state_fips = 41;
+  q.county_fips = 41039;
+  q.near_states[0] = 2;    // holds no state licence
+  q.near_states[1] = 53;
+  m.reset(q);
+  m.report(&r, county_name, "x");
+  CHECK(r.confidence == fm::Confidence::weak && r.row_count == 2);
+  CHECK(std::strcmp(r.rows[0].name, "OR state 700 MHz licence") == 0);
+  CHECK(std::strcmp(r.rows[1].name, "WA state 700 MHz licence") == 0);
+  CHECK(std::strstr(r.summary, "Not a frequency match") != nullptr);
+
+  // A listed licence on the frequency is the answer instead.
+  m.reset(q);
+  m.add(entry("SPRINGFIELD FIRE", 774293750, 41039, 5));
+  m.report(&r, county_name, "x");
+  CHECK(r.row_count == 1 && std::strcmp(r.rows[0].name, "SPRINGFIELD FIRE") == 0);
+
+  // Not off the state channels, not for broadcast or paging, not without a location.
+  q.freq_hz = 771500000;
+  m.reset(q);
+  m.report(&r, county_name, "x");
+  CHECK(r.confidence == fm::Confidence::not_listed && r.row_count == 0);
+  q.freq_hz = 774293750;
+  q.context = fm::Context::paging;
+  m.reset(q);
+  m.report(&r, county_name, "x");
+  CHECK(r.row_count == 0);
+  q.context = fm::Context::land_mobile;
+  q.state_fips = 0;
+  m.reset(q);
+  m.report(&r, county_name, "x");
+  CHECK(r.row_count == 0);
+}
+
 static void sd_lists() {
   fm::Entry e{};
   CHECK(!fm::parse_list_row("freq_hz,freq_mhz,label,mode", false, &e));
@@ -320,6 +371,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   ranking();
+  state_channels();
   sd_lists();
   state_data(slurp(argv[2]));
   search_line();

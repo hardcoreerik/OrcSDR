@@ -99,7 +99,7 @@ freq_match::DataState data_state(fcc_state_db::Status status) {
 }
 
 // Adds the public safety records near the receiver and notes what could be read.
-void search_state_data(uint8_t own_state, uint32_t lo_hz, uint32_t hi_hz, freq_match::Searched* searched) {
+void search_state_data(const freq_match::Query& query, uint32_t lo_hz, uint32_t hi_hz, freq_match::Searched* searched) {
   const esp_partition_t* partition =
       esp_partition_find_first(ESP_PARTITION_TYPE_DATA, static_cast<esp_partition_subtype_t>(0x41), "fccdb");
   if (!partition) return;
@@ -113,14 +113,10 @@ void search_state_data(uint8_t own_state, uint32_t lo_hz, uint32_t hi_hz, freq_m
   searched->state_date =
       header[8] | (header[9] << 8) | (uint32_t(header[10]) << 16) | (uint32_t(header[11]) << 24);
 
-  uint8_t states[kMaxStates]{own_state};
+  uint8_t states[kMaxStates]{query.state_fips};
   size_t count = 1;
-  if (g_work->have_point) {
-    uint8_t near[kMaxStates];
-    const size_t n = rf_db::states_near(g_work->lat_e4, g_work->lon_e4, freq_match::kNearKm, near, kMaxStates);
-    for (size_t i = 0; i < n && count < kMaxStates; ++i)
-      if (near[i] != own_state) states[count++] = near[i];
-  }
+  for (const uint8_t near : query.near_states)
+    if (near && count < kMaxStates) states[count++] = near;
   for (size_t i = 0; i < count; ++i) {
     const auto status = fcc_state_db::scan_state(read_partition, context, states[i], lo_hz, hi_hz,
                                                  add_state_record, nullptr);
@@ -168,7 +164,6 @@ const freq_match::Report* run(uint32_t freq_hz, freq_match::Context context, uin
   query.nac = nac;
   query.state_fips = location.state_fips;
   query.county_fips = location.county_fips;
-  g_work->matcher.reset(query);
 
   g_work->have_point = location.configured &&
                        receiver_location::valid(true, location.latitude_e7, location.longitude_e7);
@@ -178,13 +173,21 @@ const freq_match::Report* run(uint32_t freq_hz, freq_match::Context context, uin
   } else if (location.county_fips) {
     g_work->have_point = rf_db::county_centroid(location.county_fips, &g_work->lat_e4, &g_work->lon_e4);
   }
+  if (g_work->have_point) {
+    uint8_t near[kMaxStates];
+    const size_t n = rf_db::states_near(g_work->lat_e4, g_work->lon_e4, freq_match::kNearKm, near, kMaxStates);
+    size_t used = 0;
+    for (size_t i = 0; i < n && used < sizeof(query.near_states); ++i)
+      if (near[i] != query.state_fips) query.near_states[used++] = near[i];
+  }
+  g_work->matcher.reset(query);
 
   const uint32_t window = freq_match::adjacent_tolerance_hz(context, freq_hz);
   const uint32_t lo_hz = freq_hz > window ? freq_hz - window : 0u, hi_hz = freq_hz + window;
   freq_match::Searched what{};
   what.located = location.state_fips != 0;
   what.builtin = rf_db::for_each_listing(lo_hz, hi_hz, add_listing, nullptr);
-  if (what.located) search_state_data(location.state_fips, lo_hz, hi_hz, &what);
+  if (what.located) search_state_data(query, lo_hz, hi_hz, &what);
   const bool lists = search_lists();
   what.card = lists || rf_db::sd_user_record_count() != 0 || rf_db::sd_pack_has_names();
 

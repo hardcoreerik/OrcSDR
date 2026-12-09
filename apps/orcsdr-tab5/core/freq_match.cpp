@@ -133,7 +133,65 @@ size_t split_csv(char* line, char** fields, size_t cap) {
   return n;
 }
 
+// Active State Licences in the FCC ULS land mobile data of 2026-11-27.
+struct StateLicence {
+  uint8_t fips;
+  char abbr[3];
+  char callsign[8];
+};
+constexpr StateLicence kStateLicences[] = {
+    {1, "AL", "WPTZ783"},  {4, "AZ", "WPTZ765"},  {5, "AR", "WPTZ801"},  {6, "CA", "WPTZ774"},
+    {8, "CO", "WPTZ761"},  {9, "CT", "WPTZ807"},  {10, "DE", "WPTZ791"}, {11, "DC", "WPTZ766"},
+    {12, "FL", "WPTZ787"}, {13, "GA", "WPTZ768"}, {15, "HI", "WPTZ784"}, {16, "ID", "WPTZ800"},
+    {17, "IL", "WPTZ798"}, {19, "IA", "WPTZ782"}, {20, "KS", "WPTZ799"}, {22, "LA", "WPTZ793"},
+    {24, "MD", "WPTZ805"}, {25, "MA", "WPTZ789"}, {26, "MI", "WPTZ773"}, {28, "MS", "WPTZ808"},
+    {29, "MO", "WPTZ785"}, {31, "NE", "WPTZ786"}, {32, "NV", "WPUC245"}, {33, "NH", "WPTZ790"},
+    {34, "NJ", "WPTZ794"}, {35, "NM", "WPTZ778"}, {36, "NY", "WPTZ779"}, {37, "NC", "WPTZ771"},
+    {38, "ND", "WPTZ763"}, {39, "OH", "WPTZ770"}, {41, "OR", "WPTZ796"}, {42, "PA", "WPTZ795"},
+    {44, "RI", "WPTZ792"}, {45, "SC", "WPTZ777"}, {47, "TN", "WPTZ797"}, {48, "TX", "WPTZ776"},
+    {49, "UT", "WPTZ788"}, {51, "VA", "WPTZ775"}, {53, "WA", "WPTZ781"}, {55, "WI", "WPTZ772"},
+    {72, "PR", "WPTZ852"}};
+
+// Rows for the state licences that could cover a state channel here, own state first.
+void add_state_licences(const Query& q, Report* out) {
+  if (q.context != Context::land_mobile && q.context != Context::any) return;
+  if (!q.state_fips || !state_700mhz_channel(q.freq_hz)) return;
+  uint8_t states[1 + sizeof(q.near_states)]{q.state_fips};
+  std::memcpy(states + 1, q.near_states, sizeof(q.near_states));
+  for (const uint8_t fips : states) {
+    const char* abbr = "";
+    const char* callsign = state_700mhz_licence(fips, &abbr);
+    if (!callsign || out->row_count >= kRows) continue;
+    Row& row = out->rows[out->row_count++];
+    std::snprintf(row.name, sizeof(row.name), "%s state 700 MHz licence", abbr);
+    std::snprintf(row.detail, sizeof(row.detail), "%s  statewide  no frequencies listed", callsign);
+  }
+}
+
 }  // namespace
+
+bool state_700mhz_channel(uint32_t freq_hz) {
+  // First 6.25 kHz channel of each 12-channel state block; the 799 MHz side repeats the pattern.
+  static constexpr uint16_t kBlocks[] = {25, 65, 105, 145, 185, 225, 265, 305,
+                                         645, 685, 725, 765, 805, 845, 885, 925};
+  uint32_t offset;
+  if (freq_hz >= 769000000u && freq_hz < 775000000u) offset = freq_hz - 769000000u;
+  else if (freq_hz >= 799000000u && freq_hz < 805000000u) offset = freq_hz - 799000000u;
+  else return false;
+  const uint32_t channel = offset / 6250u + 1u;
+  for (const uint16_t first : kBlocks)
+    if (channel >= first && channel < first + 12u) return true;
+  return false;
+}
+
+const char* state_700mhz_licence(uint8_t state_fips, const char** state_abbr) {
+  for (const StateLicence& licence : kStateLicences) {
+    if (licence.fips != state_fips) continue;
+    if (state_abbr) *state_abbr = licence.abbr;
+    return licence.callsign;
+  }
+  return nullptr;
+}
 
 uint32_t exact_tolerance_hz(Context context, uint32_t freq_hz) {
   if (context == Context::broadcast_fm || in_fm_band(freq_hz)) return 100000u;
@@ -228,11 +286,16 @@ void Matcher::report(Report* out, const char* (*county_name)(uint32_t), const ch
       out->confidence = Confidence::weak;
     else if (in_range == 1 && place_tier(query_, *top) == 3) out->confidence = Confidence::likely;
     else out->confidence = Confidence::possible;
+  } else {
+    add_state_licences(query_, out);   // never a frequency match, so WEAK at best
+    if (out->row_count) out->confidence = Confidence::weak;
   }
 
   std::snprintf(out->title, sizeof(out->title), "%.5f MHz   %s", query_.freq_hz / 1e6,
                 confidence_name(out->confidence));
-  if (!top) {
+  if (!top && out->row_count) {
+    std::snprintf(out->summary, sizeof(out->summary), "700 MHz state channel. Not a frequency match: the licence lists none.");
+  } else if (!top) {
     std::snprintf(out->summary, sizeof(out->summary), "Nothing listed within %.1f kHz of this frequency here.",
                   exact_tolerance_hz(query_.context, query_.freq_hz) / 1000.0);
   } else if (out->confidence == Confidence::confirmed) {
