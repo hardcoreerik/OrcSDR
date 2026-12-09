@@ -1638,7 +1638,7 @@ void load_pocsag_saved_channels() {
   f.close();
 }
 
-void save_pocsag_saved_channels() {
+uint32_t save_pocsag_saved_channels() {
   for (size_t i = 0; i < pocsag_discovery_channel_count; ++i) {
     const auto& src = pocsag_channels[i];
     if (!src.custom_label && !src.hidden && src.notes[0] == '\0' && src.passes == 0 &&
@@ -1662,14 +1662,43 @@ void save_pocsag_saved_channels() {
     }
     pocsag_saved_channels[match] = src;
   }
-  if (!ensure_tab5_sd() || !orcsdr::storage::mounted()) return;
+  if (!ensure_tab5_sd() || !orcsdr::storage::mounted()) return 0;
   constexpr size_t kOutCap = 24576;
   char* out = static_cast<char*>(heap_caps_malloc(kOutCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  if (!out) return;
+  if (!out) return 0;
   const size_t len = orcsdr::pocsag_verifier::format_channels_csv(
       pocsag_saved_channels, pocsag_saved_channel_count, out, kOutCap);
-  if (len > 0) orcsdr::pager_sd::post_file("/orcsdr/pocsag_channels.csv", out, len);  // takes `out`
-  else heap_caps_free(out);
+  if (len > 0) return orcsdr::pager_sd::post_file("/orcsdr/pocsag_channels.csv", out, len);  // takes `out`
+  heap_caps_free(out);
+  return 0;
+}
+
+// A rename is acknowledged only once the writer reports the file on the card.
+static uint32_t pocsag_label_save_id = 0;
+static uint32_t pocsag_label_save_started_ms = 0;
+
+static void begin_pocsag_label_save_status(uint32_t id) {
+  if (id == 0) {
+    strlcpy(pocsag_save_status_text, "Channel label NOT saved (no card)", sizeof(pocsag_save_status_text));
+    pocsag_save_status_until_ms = millis() + 5000u;
+  } else {
+    pocsag_label_save_id = id;
+    pocsag_label_save_started_ms = millis();
+    strlcpy(pocsag_save_status_text, "Saving channel label...", sizeof(pocsag_save_status_text));
+    pocsag_save_status_until_ms = millis() + 30000u;
+  }
+  pocsag_ui_force_publish.store(true, std::memory_order_release);
+}
+
+static void poll_pocsag_label_save_status() {
+  if (pocsag_label_save_id == 0) return;
+  bool ok = false;
+  const bool done = orcsdr::pager_sd::result(pocsag_label_save_id, &ok);
+  if (!done && millis() - pocsag_label_save_started_ms < 30000u) return;
+  pocsag_label_save_id = 0;
+  strlcpy(pocsag_save_status_text, done && ok ? "Saved channel label" : "Channel label NOT saved", sizeof(pocsag_save_status_text));
+  pocsag_save_status_until_ms = millis() + (done && ok ? 3000u : 5000u);
+  pocsag_ui_force_publish.store(true, std::memory_order_release);
 }
 
 size_t ensure_pocsag_channel_entry(uint32_t hz, bool mark_discovered) {
@@ -3573,6 +3602,7 @@ void service_pager_sd() {
     pocsag_channels_autosave_pending.store(false, std::memory_order_release);
     save_pocsag_saved_channels();
   }
+  poll_pocsag_label_save_status();
 }
 
 void print_pocsag_autolog_status() {
@@ -18884,11 +18914,9 @@ void handle_sdr_touch(int32_t x, int32_t y) {
           break;
         }
       }
-      save_pocsag_saved_channels();
+      const uint32_t save_id = save_pocsag_saved_channels();
       push_pocsag_channel_list();
-      strlcpy(pocsag_save_status_text, "Saved channel label", sizeof(pocsag_save_status_text));
-      pocsag_save_status_until_ms = millis() + 3000u;
-      pocsag_ui_force_publish.store(true, std::memory_order_release);
+      begin_pocsag_label_save_status(save_id);
     } else if (action == orcsdr::pocsag::Action::channel_notes_changed) {
       const uint32_t hz = orcsdr::pocsag::edited_channel_hz();
       const char* notes = orcsdr::pocsag::edited_text();
@@ -21302,11 +21330,9 @@ static bool pocsag_rename_channel_action(uint32_t hz, const char* lbl) {
     s.custom_label = true;
     strlcpy(s.label, lbl, sizeof(s.label));
   }
-  save_pocsag_saved_channels();
+  const uint32_t save_id = save_pocsag_saved_channels();
   push_pocsag_channel_list();
-  strlcpy(pocsag_save_status_text, "Saved channel label", sizeof(pocsag_save_status_text));
-  pocsag_save_status_until_ms = millis() + 3000u;
-  pocsag_ui_force_publish.store(true, std::memory_order_release);
+  begin_pocsag_label_save_status(save_id);
   return true;
 }
 

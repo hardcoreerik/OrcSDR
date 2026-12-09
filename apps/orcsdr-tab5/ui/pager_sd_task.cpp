@@ -19,6 +19,7 @@ constexpr UBaseType_t kTaskPriority = 1;
 constexpr size_t kPathMax = 64;
 
 struct Pending {
+  uint32_t id;
   char path[kPathMax];
   char* data;
   size_t size;
@@ -30,16 +31,20 @@ TaskHandle_t g_task = nullptr;
 void (*g_service_log)() = nullptr;
 
 volatile bool g_writing = false;
+volatile uint32_t g_posted = 0, g_done = 0;
+volatile bool g_done_ok = false;
 
-void write_now(const char* path, char* data, size_t size) {
+bool write_now(const char* path, char* data, size_t size) {
+  bool ok = false;
   // open() does not create parent directories, and a card inserted after boot may not have /orcsdr yet.
   (void)storage::filesystem().mkdir("/orcsdr");
   storage::File file = storage::filesystem().open(path, FILE_WRITE, true);
   if (file) {
-    (void)file.write(reinterpret_cast<const uint8_t*>(data), size);
-    (void)file.close();
+    ok = file.write(reinterpret_cast<const uint8_t*>(data), size) == size;
+    ok = file.close() && ok;
   }
   heap_caps_free(data);
+  return ok;
 }
 
 void task(void*) {
@@ -51,7 +56,9 @@ void task(void*) {
     g_writing = job.data != nullptr;
     portEXIT_CRITICAL(&g_mux);
     if (job.data != nullptr) {
-      write_now(job.path, job.data, job.size);
+      const bool ok = write_now(job.path, job.data, job.size);
+      g_done_ok = ok;
+      g_done = job.id;
       g_writing = false;
     }
     if (g_service_log != nullptr) g_service_log();
@@ -82,13 +89,22 @@ void drain(uint32_t timeout_ms) {
   }
 }
 
-void post_file(const char* path, char* data, size_t size) {
-  if (data == nullptr) return;
+bool result(uint32_t id, bool* ok) {
+  if (id == 0 || g_done - id > 0x7fffffffu) return false;  // not yet (wrap-safe compare)
+  if (ok) *ok = g_done_ok;
+  return true;
+}
+
+uint32_t post_file(const char* path, char* data, size_t size) {
+  if (data == nullptr) return 0;
+  const uint32_t id = ++g_posted == 0 ? ++g_posted : g_posted;
   if (g_task == nullptr || std::strlen(path) >= kPathMax) {
-    write_now(path, data, size);
-    return;
+    g_done_ok = write_now(path, data, size);
+    g_done = id;
+    return id;
   }
   Pending job{};
+  job.id = id;
   std::strcpy(job.path, path);
   job.data = data;
   job.size = size;
@@ -98,6 +114,7 @@ void post_file(const char* path, char* data, size_t size) {
   portEXIT_CRITICAL(&g_mux);
   heap_caps_free(replaced);
   xTaskNotifyGive(g_task);
+  return id;
 }
 
 }  // namespace orcsdr::pager_sd

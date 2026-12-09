@@ -16,7 +16,12 @@ bool start(void (*service_log)());
 
 // Replaces `path` with `data`, which must come from heap_caps_malloc and is freed here. A newer post replaces one that
 // has not been written yet. Writes inline if the task was never started. The card must already be mounted.
-void post_file(const char* path, char* data, size_t size);
+// Returns a number identifying this write (never 0), for result().
+uint32_t post_file(const char* path, char* data, size_t size);
+
+// True once the write numbered `id`, or a later one, has finished; *ok then says whether the latest finished write
+// reached the card intact (opened, every byte written, closed).
+bool result(uint32_t id, bool* ok);
 
 // Waits up to `timeout_ms` for a posted file to reach the card. Call before a restart so an acknowledged save is not lost.
 void drain(uint32_t timeout_ms);
