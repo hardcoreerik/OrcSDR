@@ -80,6 +80,37 @@ std::vector<uint8_t> pattern(size_t n) {
   return v;
 }
 
+void test_abandon() {
+  const auto data = pattern(100);
+  const Platform p = make_platform(1000);
+  Writer w(p);
+  for (const bool before_the_write : {true, false}) {
+    for (const bool open_fails : {false, true}) {
+      reset_card();
+      card.open_fails = open_fails;
+      CHECK(w.submit("/orcsdr/a.bin", nullptr, 0, data.data(), data.size()));
+      if (before_the_write) w.abandon();
+      CHECK(w.run_once());
+      if (!before_the_write) w.abandon();
+      CHECK(w.result().state == State::idle);
+    }
+  }
+  // A delayed write: until it has run, the data stays claimed, and what reaches the card is the data as abandoned.
+  reset_card();
+  CHECK(w.submit("/orcsdr/slow.bin", nullptr, 0, data.data(), data.size()));
+  CHECK(!w.orphaned());
+  w.abandon();
+  CHECK(w.orphaned() && w.busy());
+  CHECK(!w.submit("/orcsdr/other.bin", nullptr, 0, data.data(), data.size()));
+  CHECK(w.run_once() && !w.orphaned());
+  CHECK(card.bytes == data);
+  // The flag belongs to one job: the next one waits for its owner as usual.
+  reset_card();
+  w.abandon();
+  CHECK(w.submit("/orcsdr/b.bin", nullptr, 0, data.data(), data.size()));
+  CHECK(w.run_once() && w.result().state == State::done);
+}
+
 void test_header_and_chunks() {
   reset_card();
   const Platform p = make_platform(1000);
@@ -212,6 +243,7 @@ void test_threads() {
 }  // namespace
 
 int main() {
+  test_abandon();
   test_header_and_chunks();
   test_without_staging();
   test_header_only();

@@ -462,7 +462,7 @@ int main(int argc, char** argv) {
   TunerRange r820t{24000000u, 1766000000u, false};
   CHECK(r820t.allows(1200000000u));
 
-  // 6. Missing-SD graceful fallback & SD precedence (sd_user_system > sd_db_pack > builtin_fcc)
+  // 6. Missing-SD graceful fallback & precedence: user systems, named listings, nameless by_area rows
   char root[] = "/tmp/orcsdr-rfdb-XXXXXX";
   CHECK(mkdtemp(root) != nullptr);
   test_root = root;
@@ -472,6 +472,18 @@ int main(int argc, char** argv) {
   CHECK(sd_user_record_count() == 0 && sd_pack_record_count() == 0);
 
   // Add an SD db pack overriding the same FM frequency, plus a unique SD user system on 460.500 MHz
+  // A county far down a state file must still load (Lane starts past entry 5,000 in the real Oregon file).
+  std::string big = "{\"41001\":[150000000";
+  for (unsigned i = 1; i < 6000; ++i) big += "," + std::to_string(150000000u + i * 1250u);
+  big += "],\"41039\":[160000000]}";
+  const auto big_gz = make_stored_gzip(big.c_str());
+  write_bytes("/orcsdr/db/us/by_area/OR.json.gz", big_gz.data(), big_gz.size());
+  CHECK(load_sd_overlay(fs, 41));
+  CHECK(sd_pack_record_count() == 6001);
+  Match far_m{};
+  CHECK(lookup_by_freq(160000000u, 41, 41039, 2500u, &far_m));
+  CHECK(far_m.source == Source::sd_db_pack && far_m.county_fips == 41039);
+
   char json_buf[256]{};
   std::snprintf(json_buf, sizeof(json_buf), "{\"41039\":[%u]}",
                 static_cast<unsigned>(fm_rows[0].freq_hz));
@@ -486,10 +498,13 @@ int main(int argc, char** argv) {
   CHECK(sd_pack_record_count() == 1);
   CHECK(sd_user_record_count() == 1);
 
+  // The by_area row for this FM station has no name: the built-in licensee wins, and with no location
+  // (built-in list hidden) the row still answers.
   Match sd_m{};
   CHECK(lookup_by_freq(fm_rows[0].freq_hz, 41, 41039, 100000u, &sd_m));
-  CHECK(sd_m.source == Source::sd_db_pack);
-  CHECK(std::strcmp(sd_m.callsign, "SD-DB") == 0);
+  CHECK(sd_m.source == Source::builtin_fcc);
+  CHECK(lookup_by_freq(fm_rows[0].freq_hz, 0, 0, 100000u, &sd_m));
+  CHECK(sd_m.source == Source::sd_db_pack && std::strcmp(sd_m.callsign, "SD-DB") == 0);
 
   Match usr_m{};
   CHECK(lookup_by_freq(460500000u, 41, 41039, 12500u, &usr_m));

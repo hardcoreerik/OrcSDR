@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # OrcSDR settings-safe installer for the M5Stack Tab5 (Linux / macOS). UNTESTED on real hardware.
-# Writes ONLY 0x2000 (bootloader), 0x8000 (partition table), 0x10000 (application).
+# Writes ONLY 0x2000 (bootloader), 0x8000 (partition table), 0x10000 (application), 0x790000 (public safety data).
 # Never erases flash, never writes NVS (0x9000), never touches the C6 radio.
 # Exit codes: 0 done, 2 file check failed, 3 no ESP32-P4 / wrong chip, 4 flashing failed, 5 cancelled.
 set -u
@@ -34,7 +34,7 @@ fi
 IMAGES=""
 n=0
 while IFS='|' read -r off file size sum; do
-  case "$off" in 0x2000|0x8000|0x10000) ;; *) fail 2 "Refusing unexpected flash offset $off.";; esac
+  case "$off" in 0x2000|0x8000|0x10000|0x790000) ;; *) fail 2 "Refusing unexpected flash offset $off.";; esac
   [ -f "$HERE/$file" ] || fail 2 "Missing $file. Unpack the whole folder first."
   [ "$(wc -c < "$HERE/$file" | tr -d ' ')" = "$size" ] || fail 2 "$file is the wrong size. Download the installer again."
   [ "$(sha256 "$HERE/$file")" = "$sum" ] || fail 2 "$file does not match its checksum. Download the installer again."

@@ -82,14 +82,18 @@ if (-not $Bridge -and (Get-Item -LiteralPath $imagePath).Length -le (Get-Item -L
   throw 'Final P4 image is too small to contain the declared C6 update image.'
 }
 if (-not $Bridge) {
+  # The app stores the C6 image zlib-compressed: find those bytes, then check what they unpack to.
   $imageBytes = [IO.File]::ReadAllBytes($imagePath)
-  $c6Bytes = [IO.File]::ReadAllBytes($c6Image)
-  $embeddedOffset = Find-ByteSequence $imageBytes $c6Bytes
-  if ($embeddedOffset -lt 0) { throw 'Final P4 image does not contain the declared C6 image.' }
-  $embedded = [byte[]]::new($c6Bytes.Length)
-  [Array]::Copy($imageBytes, $embeddedOffset, $embedded, 0, $embedded.Length)
+  $packedPath = "$c6Image.z"
+  if (-not (Test-Path -LiteralPath $packedPath)) { throw 'Final package is missing the compressed C6 image.' }
+  $packed = [IO.File]::ReadAllBytes($packedPath)
+  if ((Find-ByteSequence $imageBytes $packed) -lt 0) { throw 'Final P4 image does not contain the declared C6 image.' }
+  $unpacked = [IO.MemoryStream]::new()
+  $inflate = [IO.Compression.DeflateStream]::new([IO.MemoryStream]::new($packed, 2, $packed.Length - 6),
+    [IO.Compression.CompressionMode]::Decompress)
+  try { $inflate.CopyTo($unpacked) } finally { $inflate.Dispose() }
   $sha = [Security.Cryptography.SHA256]::Create()
-  try { $embeddedHash = [BitConverter]::ToString($sha.ComputeHash($embedded)).Replace('-', '').ToLowerInvariant() }
+  try { $embeddedHash = [BitConverter]::ToString($sha.ComputeHash($unpacked.ToArray())).Replace('-', '').ToLowerInvariant() }
   finally { $sha.Dispose() }
   if ($embeddedHash -ne $provenance.sha256) { throw 'Embedded C6 hash does not match provenance.' }
 }

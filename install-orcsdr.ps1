@@ -45,7 +45,7 @@ function Use-Idf {
 }
 function Flash-App([string]$App, [string]$Build, [string]$ComPort) {
   if ($DryRun) {
-    Write-Host "INSTALL_PLAN app=$App bootloader=0x2000 partition_table=0x8000 offset=0x10000 preserve_nvs=1"
+    Write-Host "INSTALL_PLAN app=$App bootloader=0x2000 partition_table=0x8000 offset=0x10000 public_safety_data=0x790000 preserve_nvs=1"
     return
   }
   Push-Location $App
@@ -54,10 +54,12 @@ function Flash-App([string]$App, [string]$Build, [string]$ComPort) {
     $bootloader = Join-Path $Build 'bootloader\bootloader.bin'
     $partitionTable = Join-Path $Build 'partition_table\partition-table.bin'
     $application = Join-Path $Build $name
-    foreach ($image in @($bootloader, $partitionTable, $application)) {
+    # The OrcSDR app also has its public safety data partition; the C6 bridge does not.
+    $extra = if ($name -eq 'orcsdr_tab5.bin') { @('0x790000', 'data\fcc_states.bin') } else { @() }
+    foreach ($image in @($bootloader, $partitionTable, $application) + @($extra | Select-Object -Skip 1)) {
       if (-not (Test-Path -LiteralPath $image -PathType Leaf)) { throw "Missing flash image: $image" }
     }
-    & "$env:IDF_PYTHON_ENV_PATH\Scripts\python.exe" -m esptool --chip esp32p4 --port $ComPort --baud 460800 --before default_reset --after hard_reset write_flash 0x2000 $bootloader 0x8000 $partitionTable 0x10000 $application
+    & "$env:IDF_PYTHON_ENV_PATH\Scripts\python.exe" -m esptool --chip esp32p4 --port $ComPort --baud 460800 --before default_reset --after hard_reset write_flash 0x2000 $bootloader 0x8000 $partitionTable 0x10000 $application @extra
     if ($LASTEXITCODE) { throw 'P4 boot-layout flash failed.' }
   } finally { Pop-Location }
 }

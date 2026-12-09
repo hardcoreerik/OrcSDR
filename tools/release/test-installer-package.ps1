@@ -45,7 +45,7 @@ try {
   Check 'dry run on an ESP32-P4 exits 0' ($r.Code -eq 0) $r.Text
   Check 'dry run prints preserve_nvs=1' ($r.Text -match 'INSTALL_PLAN preserve_nvs=1')
   $offsets = @([regex]::Matches($r.Text, '(?m)^\s+(0x[0-9a-f]+)\s+\S+\.bin') | ForEach-Object { $_.Groups[1].Value })
-  Check 'plan writes exactly 0x2000, 0x8000, 0x10000' (($offsets -join ',') -eq '0x2000,0x8000,0x10000') ($offsets -join ',')
+  Check 'plan writes exactly 0x2000, 0x8000, 0x10000, 0x790000' (($offsets -join ',') -eq '0x2000,0x8000,0x10000,0x790000') ($offsets -join ',')
   Check 'plan never lists NVS 0x9000 or address 0' (($offsets -notcontains '0x9000') -and ($offsets -notcontains '0x0'))
 
   # 2. Some other Espressif chip on the port: refuse, exit 3.

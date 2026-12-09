@@ -8,3 +8,5 @@ factory,  app,  factory, ,        6400K,
 orcmaps_world, data, 0x40, 0x650000, 1M, readonly
 # Crash data follows the map (0x750000); it moved from 0x610000 when the application grew.
 coredump, data, coredump, ,       256K,
+# Per-state public safety licences for MATCH (data/fcc_states.bin), after the crash data (0x790000).
+fccdb,    data, 0x41,    0x790000, 1536K, readonly

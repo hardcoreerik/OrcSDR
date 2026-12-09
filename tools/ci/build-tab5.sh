@@ -105,6 +105,9 @@ off = 0x650000
 assert merged[off:off + 8] == b'PMTiles\x03', 'merged image has no PMTiles v3 header at 0x650000'
 assert merged[off:off + len(world)] == world, 'merged image world region differs from the archive'
 print(f'world map ok at 0x{off:x} ({len(world)} bytes)')
+fccdb = open('data/fcc_states.bin', 'rb').read()
+assert merged[0x790000:0x790000 + len(fccdb)] == fccdb, 'merged image has no public safety data at 0x790000'
+print(f'fccdb ok at 0x790000 ({len(fccdb)} bytes)')
 PY
 cp "$build/merged-binary.bin" "$out/merged-binary.bin"
 cp "$build/orcsdr_tab5.elf" "$out/orcsdr_tab5.elf"
