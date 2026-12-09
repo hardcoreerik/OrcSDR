@@ -2166,7 +2166,10 @@ static std::atomic<bool> g_lora_iq_in_use{false};
 static std::atomic<bool> g_lora_iq_lifecycle{false};
 // Set by loop() while the LoRa dashboard is off screen and the receiver runs. service_lora_survey() on the receiver task ends the survey
 // (survey state is only touched there while the receiver runs), so a step in flight cannot race the cancel.
-static std::atomic<bool> lora_survey_leave_requested{false};
+// A request to end the survey, tagged with the survey's start epoch (0 = none). A start bumps lora_survey_epoch under g_retune_lock, so a
+// request left by an earlier survey cannot cancel a later one.
+static std::atomic<uint32_t> lora_survey_leave_requested{0};
+static std::atomic<uint32_t> lora_survey_epoch{0};
 // Every retune that is not the survey's own (request_hot_retune_for() with refresh_now) bumps the generation. The survey records it when it
 // starts and ends itself when it changes, so a newer user request always wins over a hop or the saved-channel restore. Both are read and
 // written under g_retune_lock.
@@ -6928,12 +6931,12 @@ bool iq_rec_stop_and_export() {
     return result;
   };
   if (g_lora_iq_lifecycle.load(std::memory_order_seq_cst)) {   // a buffer release or allocation is running: try again shortly
-    // A band-change export is queued by its request flag, which the caller has already cleared. Set it again before export protection is
-    // dropped, so the next release sees a pending export and keeps the capture; the caller retries on its next pass.
-    g_iq_rec_export_pending.store(true, std::memory_order_release);
+    // A band-change export stays queued (its request flag is cleared only once the export has claimed the buffers), so the next pass retries.
     Serial.println("RTL_IQ_ERROR buffers_busy");
     return finish(false);
   }
+  // Claimed: the buffers are protected by export_busy from here, so the queued request is done.
+  g_iq_rec_export_pending.store(false, std::memory_order_release);
   g_iq_rec_active.store(false, std::memory_order_release);
   const size_t bytes = g_iq_rec_write.load(std::memory_order_acquire);
   if (g_iq_rec_buf == nullptr || bytes == 0 || !ensure_tab5_sd()) {
@@ -10792,7 +10795,8 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
     }
     if (g_stream_band == RtlBand::fm) rds_log_status();
     /* A full audio recording is saved by orcsdr::audio_rec::service() on the main loop, not here. */
-    if (g_iq_rec_export_pending.exchange(false, std::memory_order_acq_rel)) {
+    // The request stays set until the export has claimed the buffers (iq_rec_stop_and_export clears it), so a buffer release sees it meanwhile.
+    if (g_iq_rec_export_pending.load(std::memory_order_acquire)) {
       (void)iq_rec_stop_and_export();
       if (!orcsdr::settings::active())
         rtl_stream_ui_refresh_pending.store(true, std::memory_order_release);
@@ -12404,11 +12408,12 @@ static bool p25_select_profile_hook(const char* id, char* error, size_t capacity
 }
 
 void service_lora_survey(uint32_t now) {
-  if (lora_survey_leave_requested.exchange(false, std::memory_order_acq_rel)) {
+  const uint32_t leave_for_epoch = lora_survey_leave_requested.exchange(0, std::memory_order_acq_rel);
+  if (leave_for_epoch != 0) {
     // The survey was ended on the LoRa screen or by its stop control: end it here, on the task that steps it, and put the saved channel back
-    // unless someone has retuned since the survey started (that newer request stays).
+    // unless someone has retuned since the survey started (that newer request stays). A request for an earlier survey is dropped.
     RetuneLock retune_lock;   // the check and the restore are one step: no retune can land between them
-    if (orcsdr::lora_channel::survey_active()) {
+    if (leave_for_epoch == lora_survey_epoch.load(std::memory_order_acquire) && orcsdr::lora_channel::survey_active()) {
       const uint32_t restore_hz = orcsdr::lora_channel::cancel_survey();
       const bool retuned_meanwhile = g_retune_generation.load(std::memory_order_acquire) != g_lora_survey_seen_generation;
       if (g_stream_band == RtlBand::lora && restore_hz != 0 && !retuned_meanwhile) {
@@ -12478,7 +12483,7 @@ void handle_lora_dashboard_action(const orcsdr::lora::Action& action) {
       if (orcsdr::lora_channel::survey_active()) {
         // While the receiver runs, its task ends the survey (a step in flight cannot race the stop); otherwise nothing steps it.
         if (rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running) {
-          lora_survey_leave_requested.store(true, std::memory_order_release);
+          lora_survey_leave_requested.store(lora_survey_epoch.load(std::memory_order_acquire), std::memory_order_release);
         } else {
           (void)orcsdr::lora_channel::cancel_survey();
         }
@@ -12486,7 +12491,7 @@ void handle_lora_dashboard_action(const orcsdr::lora::Action& action) {
         {
           RetuneLock retune_lock;   // baseline for "retuned since the survey started"
           g_lora_survey_seen_generation = g_retune_generation.load(std::memory_order_acquire);
-          lora_survey_leave_requested.store(false, std::memory_order_release);   // a request left by an earlier survey must not cancel this one
+          lora_survey_epoch.fetch_add(1, std::memory_order_acq_rel);   // a request for an earlier survey no longer matches
         }
         orcsdr::lora_channel::start_survey(lora_config_frequency_hz, millis());
         Serial.printf("RTL_LORA_SURVEY start region=%s spans=%u dwell_ms=750\n",
@@ -23745,7 +23750,7 @@ void service_lora_screen_leave(uint32_t now) {
   // Only a survey that is running needs ending. A leave request left pending with no survey would cancel a later start.
   if (orcsdr::lora_channel::survey_active()) {
     if (rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running) {
-      lora_survey_leave_requested.store(true, std::memory_order_release);   // service_lora_survey() ends the survey on its own task
+      lora_survey_leave_requested.store(lora_survey_epoch.load(std::memory_order_acquire), std::memory_order_release);   // service_lora_survey() ends it on its task
     } else {
       (void)orcsdr::lora_channel::cancel_survey();   // no receiver task is stepping the survey, so end it here
     }
