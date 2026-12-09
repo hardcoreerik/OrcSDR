@@ -6470,8 +6470,9 @@ bool queue_lora_auto_decode() {
 
 void iq_rec_finish() {
   const size_t written = g_iq_rec_write.load(std::memory_order_acquire);
-  g_iq_rec_active.store(false, std::memory_order_release);
+  // Publish ready before clearing active: a buffer release that sees neither flag set could free the buffer this completion is about to queue.
   g_iq_rec_ready.store(true, std::memory_order_release);
+  g_iq_rec_active.store(false, std::memory_order_release);
   orcsdr::realtime_log::log("RTL_IQ_DONE storage=psram source=%s bytes=%u samples=%u rate=%u frequency_hz=%u sf=%u bw=%u mode=%s sequence=%lu capture_ms=%lu trigger_offset_samples=%u drops=%lu\n",
                 iq_capture_kind_name(g_iq_rec_kind.load(std::memory_order_acquire)),
                 static_cast<unsigned>(written), static_cast<unsigned>(written / 2),
@@ -6921,6 +6922,9 @@ bool iq_rec_stop_and_export() {
     return result;
   };
   if (g_lora_iq_lifecycle.load(std::memory_order_seq_cst)) {   // a buffer release or allocation is running: try again shortly
+    // A band-change export is queued by its request flag, which the caller has already cleared. Set it again before export protection is
+    // dropped, so the next release sees a pending export and keeps the capture; the caller retries on its next pass.
+    g_iq_rec_export_pending.store(true, std::memory_order_release);
     Serial.println("RTL_IQ_ERROR buffers_busy");
     return finish(false);
   }
@@ -12476,6 +12480,7 @@ void handle_lora_dashboard_action(const orcsdr::lora::Action& action) {
         {
           RetuneLock retune_lock;   // baseline for "retuned since the survey started"
           g_lora_survey_seen_generation = g_retune_generation.load(std::memory_order_acquire);
+          lora_survey_leave_requested.store(false, std::memory_order_release);   // a request left by an earlier survey must not cancel this one
         }
         orcsdr::lora_channel::start_survey(lora_config_frequency_hz, millis());
         Serial.printf("RTL_LORA_SURVEY start region=%s spans=%u dwell_ms=750\n",
@@ -23731,10 +23736,13 @@ static void service_rtl_tcp_header_tag(uint32_t now) {
 // and gives the LoRa IQ buffers back once nothing uses them. A busy release is retried about once a second.
 void service_lora_screen_leave(uint32_t now) {
   if (lora_dashboard_on_screen()) return;
-  if (rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running) {
-    lora_survey_leave_requested.store(true, std::memory_order_release);   // service_lora_survey() ends the survey on its own task
-  } else {
-    (void)orcsdr::lora_channel::cancel_survey();   // no receiver task is stepping the survey, so end it here
+  // Only a survey that is running needs ending. A leave request left pending with no survey would cancel a later start.
+  if (orcsdr::lora_channel::survey_active()) {
+    if (rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running) {
+      lora_survey_leave_requested.store(true, std::memory_order_release);   // service_lora_survey() ends the survey on its own task
+    } else {
+      (void)orcsdr::lora_channel::cancel_survey();   // no receiver task is stepping the survey, so end it here
+    }
   }
   // With the receiver running, the DSP task closes the capture on its next block. Without it, no block ever comes, so close it here.
   if (rtl_capture_state.load(std::memory_order_acquire) != RtlCaptureState::running &&
