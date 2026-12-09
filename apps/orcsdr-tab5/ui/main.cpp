@@ -2135,6 +2135,9 @@ static std::atomic<bool> g_lora_iq_in_use{false};
 // Taken by lora_iq_release_buffers() and lora_iq_ensure_buffers() (main task, UI task and DSP task can all call them). Whoever holds it
 // owns the buffer pointers and the releasing flag; the other side gets "busy" and does nothing.
 static std::atomic<bool> g_lora_iq_lifecycle{false};
+// Set by loop() while the LoRa dashboard is off screen and the receiver runs. service_lora_survey() on the receiver task ends the survey
+// (survey state is only touched there while the receiver runs), so a step in flight cannot race the cancel.
+static std::atomic<bool> lora_survey_leave_requested{false};
 static std::atomic<size_t> g_iq_rec_write{0};
 static std::atomic<bool> g_iq_rec_active{false};
 static std::atomic<uint32_t> g_iq_rec_last_append_ms{0};
@@ -12327,6 +12330,14 @@ static bool p25_select_profile_hook(const char* id, char* error, size_t capacity
 }
 
 void service_lora_survey(uint32_t now) {
+  if (lora_survey_leave_requested.exchange(false, std::memory_order_acq_rel)) {
+    // The LoRa screen was left: end the survey here, on the task that steps it, and put the saved channel back.
+    if (orcsdr::lora_channel::survey_active()) {
+      const uint32_t restore_hz = orcsdr::lora_channel::cancel_survey();
+      if (g_stream_band == RtlBand::lora && restore_hz != 0) request_hot_retune_deferred_draw(restore_hz);
+    }
+    return;
+  }
   const auto step = orcsdr::lora_channel::service_survey(
       now, g_stream_band == RtlBand::lora && lora_dashboard_on_screen(),
       rtl_signal_dbfs.load(std::memory_order_relaxed));
@@ -23632,12 +23643,10 @@ static void service_rtl_tcp_header_tag(uint32_t now) {
 // and gives the LoRa IQ buffers back once nothing uses them. A busy release is retried about once a second.
 void service_lora_screen_leave(uint32_t now) {
   if (lora_dashboard_on_screen()) return;
-  if (orcsdr::lora_channel::survey_active()) {
-    const uint32_t restore_hz = orcsdr::lora_channel::cancel_survey();
-    if (g_stream_band == RtlBand::lora && restore_hz != 0 &&
-        rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running) {
-      request_hot_retune(restore_hz);
-    }
+  if (rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running) {
+    lora_survey_leave_requested.store(true, std::memory_order_release);   // service_lora_survey() ends the survey on its own task
+  } else {
+    (void)orcsdr::lora_channel::cancel_survey();   // no receiver task is stepping the survey, so end it here
   }
   // With the receiver running, the DSP task closes the capture on its next block. Without it, no block ever comes, so close it here.
   if (rtl_capture_state.load(std::memory_order_acquire) != RtlCaptureState::running &&
