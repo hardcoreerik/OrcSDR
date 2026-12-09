@@ -29,6 +29,12 @@ This is the **project-level release and current-source index**. It links the aut
 - The SSTV self-test draws its picture (colour bars, ramp, checkerboard, diagonal) instead of storing one (230 KB saved).
 - `RTL_DISPLAY_BENCH` is left out unless built with `-D ORCSDR_DISPLAY_BENCH=1`.
 
+## v0.7.0
+
+[Release notes and M5Burner installation guidance](docs/releases/v0.7.0.md)
+
+The sections below shipped in v0.7.0. The dated "Unreleased" entries further down, as far as v0.5.0-beta.1, were also written before this release; their headings are kept as written.
+
 ### Overlapping screen text
 
 - Digital Voice SETUP uses one layout in both densities; in ANALYSIS its two button columns and the band picker covered each other.
