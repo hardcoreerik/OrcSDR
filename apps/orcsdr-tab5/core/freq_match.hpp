@@ -85,6 +85,10 @@ class Matcher {
  public:
   void reset(const Query& query);
   void add(const Entry& entry);
+  // The built-in list names the nearby states, and it can finish loading after reset().
+  void set_near_states(const uint8_t (&states)[sizeof(Query::near_states)]) {
+    for (size_t i = 0; i < sizeof(states); ++i) query_.near_states[i] = states[i];
+  }
   // county_name may be null; it returns "" for an unknown county.
   void report(Report* out, const char* (*county_name)(uint32_t county_fips), const char* searched);
   const Query& query() const { return query_; }
