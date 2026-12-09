@@ -1,5 +1,7 @@
 #include "orcsdr_restart.hpp"
 
+#include "pager_sd_task.hpp"
+
 #include <cstdint>
 #include <cstdio>
 
@@ -17,6 +19,7 @@ RTC_NOINIT_ATTR uint32_t g_original_reason;
 }  // namespace
 
 [[noreturn]] void orcsdr_restart_clean() {
+  orcsdr::pager_sd::drain(3000);  // a rename acknowledged a moment ago may still be queued for the card
   fflush(stdout);
   vTaskDelay(pdMS_TO_TICKS(25));  // let queued serial output drain
   portDISABLE_INTERRUPTS();

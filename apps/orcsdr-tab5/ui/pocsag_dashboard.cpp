@@ -1,4 +1,5 @@
 #include "pocsag_dashboard.hpp"
+#include "pager_forecast.hpp"
 #include "pocsag_canvas.hpp"
 #include "pocsag_signal_anim.hpp"
 #include "screen_controller.hpp"
@@ -288,8 +289,22 @@ bool is_flex_binary_msg(const DisplayMessage& m) {
          (m.is_flex && m.type == MessageType::raw);
 }
 
+// Only a complete page with no decode errors is read as a weather record.
+bool weather_forecast(const DisplayMessage& m, pager_app::Forecast* out) {
+  if (!m.is_flex || m.type != MessageType::alpha || m.encrypted || m.decrypted || m.uncorrectable_words || m.truncated ||
+      m.incomplete || m.frag_gap)
+    return false;
+  return pager_app::parse_forecast(m.original_text(), m.original_length(), out);
+}
+
+bool is_weather_page(const DisplayMessage& m) {
+  pager_app::Forecast forecast;
+  return weather_forecast(m, &forecast);
+}
+
 const char* message_type_label(const DisplayMessage& m) {
   if (is_flex_binary_msg(m)) return "BINARY";
+  if (is_weather_page(m)) return "WEATHER";
   return message_type_label(m.type);
 }
 
@@ -572,7 +587,8 @@ void age_label(uint64_t timestamp_ms, char* out, size_t size) {
 
 // Greedy word wrap of a page's text into at most max_lines lines of the given pixel width (the font must be set).
 // Control characters become spaces; text that does not fit ends in "...".
-size_t wrap_text(const char* source, int width, size_t max_lines, char (*lines)[kWrapLineCap]) {
+size_t wrap_text(const char* source, int width, size_t max_lines, char (*lines)[kWrapLineCap],
+                 bool hard_newlines = false) {
   size_t line_count = 0;
   size_t length = std::strlen(source);
   size_t pos = 0;
@@ -582,6 +598,10 @@ size_t wrap_text(const char* source, int width, size_t max_lines, char (*lines)[
     char* line = lines[line_count];
     while (pos + n < length && n + 1 < kWrapLineCap) {
       char c = source[pos + n];
+      if (hard_newlines && c == '\n') {
+        ++pos;   // consume the break
+        break;
+      }
       if (c < ' ') c = ' ';
       line[n] = c;
       line[n + 1] = '\0';
@@ -1581,7 +1601,10 @@ void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
       }
       bool unrenderable = false;
       pager_app::format_lcd_utf8(m.text, m.text_length, out, out_cap, &unrenderable);
-      if (m.decrypted && notice && notice_cap > 0) {
+      if (notice && notice_cap > 0 && is_weather_page(m)) {
+        snprintf(notice, notice_cap, "Weather station page - tap APP to read");
+        if (notice_col) *notice_col = kCyan;
+      } else if (m.decrypted && notice && notice_cap > 0) {
         snprintf(notice, notice_cap, "Decrypted preview (raw payload preserved)");
         if (notice_col) *notice_col = kGreen;
       } else if (unrenderable && notice && notice_cap > 0) {
@@ -1753,6 +1776,15 @@ void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
   }
 
   // InspectView::app
+  pager_app::Forecast forecast;
+  if (weather_forecast(m, &forecast)) {
+    pager_app::format_forecast(forecast, out, out_cap);
+    if (notice && notice_cap > 0) {
+      snprintf(notice, notice_cap, "Weather station - Ambient Devices format");
+      if (notice_col) *notice_col = kCyan;
+    }
+    return;
+  }
   snprintf(out, out_cap,
            "Vec:%s Trans:%s Fmt:%s Sec:%s Err:%s Bytes:%u Bits:%u Align16:%u Dec:%u Status:%u Wild:%u RawLen:%u",
            pager_app::vector_type_name(m.vector_type),
@@ -1837,7 +1869,7 @@ void draw_message_popup() {
     ink.setFont(&fonts::DejaVu18);
     char lines[8][kWrapLineCap];
     const size_t line_count = g_inspector->lcd_text[0]
-                                  ? wrap_text(g_inspector->lcd_text, kMsgPopW - 40, 8, lines)
+                                  ? wrap_text(g_inspector->lcd_text, kMsgPopW - 40, 8, lines, true)
                                   : 0;
     for (size_t i = 0; i < line_count; ++i)
       text(lines[i], kMsgPopX + 20, kMsgPopBodyY + static_cast<int>(i) * 23, TFT_WHITE, 1, middle_left);
@@ -2553,7 +2585,7 @@ void draw_pages_detail() {
       ink.setFont(&fonts::DejaVu18);
       char lines[9][kWrapLineCap];
       const size_t line_count = g_inspector->lcd_text[0]
-                                    ? wrap_text(g_inspector->lcd_text, 444, 9, lines)
+                                    ? wrap_text(g_inspector->lcd_text, 444, 9, lines, true)
                                     : 0;
       const int y0 = notice[0] ? 436 : 422;
       const int max_lines = notice[0] ? 8 : 9;

@@ -101,15 +101,7 @@ $manifest = [ordered]@{
   erase_policy = 'An M5Burner install rewrites flash from address 0 and resets saved settings (NVS): Wi-Fi profiles, location, rotation. To keep settings, flash the P4 application manually (see docs/M5BURNER_RELEASE.md).'
 }
 $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dist 'm5burner-upload.json')
-@(
-  "OrcSDR for M5Stack Tab5 $Version",
-  '',
-  'This package contains the P4 application and a pinned C6 Hosted 3.0.6 update image.',
-  'If the reachable C6 version differs, open Settings > Firmware & Updates and confirm the in-app update.',
-  'Saved settings WILL BE RESET by an M5Burner install (Wi-Fi profiles, location, screen rotation).',
-  'Write them down first. To keep settings, flash the application manually (docs/M5BURNER_RELEASE.md).',
-  "SHA-256: $hash"
-) | Set-Content -LiteralPath (Join-Path $dist 'README.txt')
+Copy-Item -LiteralPath $releaseNotesSource -Destination (Join-Path $dist 'README.txt') -Force
 Copy-Item -LiteralPath $releaseNotesSource `
   -Destination (Join-Path $dist 'RELEASE_NOTES.txt') -Force
 Copy-Item -LiteralPath (Join-Path $repo 'docs\images\OrcSDR-Main.png') `

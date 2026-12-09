@@ -6,7 +6,8 @@ cd "$repo_root"
 build_dir="$(mktemp -d)"
 trap 'rm -rf "$build_dir"' EXIT
 
-sources=(tests/pager_app_layer_tests.cpp apps/orcsdr-tab5/core/pager_app_layer.cpp)
+sources=(tests/pager_app_layer_tests.cpp apps/orcsdr-tab5/core/pager_app_layer.cpp
+         apps/orcsdr-tab5/core/pager_forecast.cpp)
 common=(-std=c++17 -Wall -Wextra -Werror -pedantic -ffunction-sections -fdata-sections -Iapps/orcsdr-tab5/core -Iapps/orcsdr-tab5/ui -Itests)
 
 g++ "${common[@]}" -O2 "${sources[@]}" -Wl,--gc-sections -lm -o "$build_dir/pager_app_layer_tests"

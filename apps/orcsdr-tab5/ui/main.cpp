@@ -219,6 +219,8 @@
 #include "pocsag_home_vfo.hpp"
 #include "pocsag_scan_list.hpp"
 #include "pocsag_store.hpp"
+#include "pager_save_policy.hpp"
+#include "pager_sd_task.hpp"
 #include "radio_session.hpp"
 #include "receiver_source_policy.hpp"
 #include "rtl_source_routing.hpp"
@@ -1622,6 +1624,8 @@ void push_pocsag_channel_list() {
 
 void load_pocsag_saved_channels() {
   if (pocsag_saved_channels_loaded || !ensure_tab5_sd() || !orcsdr::storage::mounted()) return;
+  // A backup that cannot be restored must not be overwritten: leave the list unloaded so this runs again, and saves wait.
+  if (!orcsdr::pager_sd::recover_file("/orcsdr/pocsag_channels.csv")) return;
   pocsag_saved_channels_loaded = true;
   File f = orcsdr::storage::filesystem().open("/orcsdr/pocsag_channels.csv", FILE_READ);
   if (!f) return;
@@ -1636,7 +1640,9 @@ void load_pocsag_saved_channels() {
   f.close();
 }
 
-void save_pocsag_saved_channels() {
+uint32_t save_pocsag_saved_channels() {
+  load_pocsag_saved_channels();
+  if (!pocsag_saved_channels_loaded && orcsdr::storage::mounted()) return 0;  // old list not recovered yet: do not replace it
   for (size_t i = 0; i < pocsag_discovery_channel_count; ++i) {
     const auto& src = pocsag_channels[i];
     if (!src.custom_label && !src.hidden && src.notes[0] == '\0' && src.passes == 0 &&
@@ -1660,23 +1666,44 @@ void save_pocsag_saved_channels() {
     }
     pocsag_saved_channels[match] = src;
   }
-  if (!ensure_tab5_sd() || !orcsdr::storage::mounted()) return;
-  auto& fs = orcsdr::storage::filesystem();
-  (void)fs.mkdir("/orcsdr");
+  if (!ensure_tab5_sd() || !orcsdr::storage::mounted()) return 0;
   constexpr size_t kOutCap = 24576;
   char* out = static_cast<char*>(heap_caps_malloc(kOutCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  if (!out) return;
+  if (!out) return 0;
   const size_t len = orcsdr::pocsag_verifier::format_channels_csv(
       pocsag_saved_channels, pocsag_saved_channel_count, out, kOutCap);
-  if (len > 0) {
-    File f = fs.open("/orcsdr/pocsag_channels.csv", FILE_WRITE);
-    if (f) {
-      f.write(reinterpret_cast<const uint8_t*>(out), len);
-      f.flush();
-      f.close();
-    }
-  }
+  if (len > 0) return orcsdr::pager_sd::post_file("/orcsdr/pocsag_channels.csv", out, len);  // takes `out`
   heap_caps_free(out);
+  return 0;
+}
+
+// A rename is acknowledged only once the writer reports the file on the card.
+static uint32_t pocsag_label_save_id = 0;
+static uint32_t pocsag_label_save_started_ms = 0;
+
+static void begin_pocsag_label_save_status(uint32_t id) {
+  if (id == 0) {
+    pocsag_label_save_id = 0;  // an earlier rename's result must not overwrite this failure
+    strlcpy(pocsag_save_status_text, "Channel label NOT saved (no card)", sizeof(pocsag_save_status_text));
+    pocsag_save_status_until_ms = millis() + 5000u;
+  } else {
+    pocsag_label_save_id = id;
+    pocsag_label_save_started_ms = millis();
+    strlcpy(pocsag_save_status_text, "Saving channel label...", sizeof(pocsag_save_status_text));
+    pocsag_save_status_until_ms = millis() + 30000u;
+  }
+  pocsag_ui_force_publish.store(true, std::memory_order_release);
+}
+
+static void poll_pocsag_label_save_status() {
+  if (pocsag_label_save_id == 0) return;
+  bool ok = false;
+  const bool done = orcsdr::pager_sd::result(pocsag_label_save_id, &ok);
+  if (!done && millis() - pocsag_label_save_started_ms < 30000u) return;
+  pocsag_label_save_id = 0;
+  strlcpy(pocsag_save_status_text, done && ok ? "Saved channel label" : "Channel label NOT saved", sizeof(pocsag_save_status_text));
+  pocsag_save_status_until_ms = millis() + (done && ok ? 3000u : 5000u);
+  pocsag_ui_force_publish.store(true, std::memory_order_release);
 }
 
 size_t ensure_pocsag_channel_entry(uint32_t hz, bool mark_discovered) {
@@ -3414,7 +3441,8 @@ __attribute__((noinline)) bool pocsag_autolog_write_chunk(bool force) {
   if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) < kPocsagAutoLogMinDmaBlock) {
     return false;
   }
-  if (!ensure_tab5_sd() || !orcsdr::storage::mounted()) {
+  // Unforced writes run on the pager_sd task, which must not mount the card (service_pager_sd does that).
+  if (force ? (!ensure_tab5_sd() || !orcsdr::storage::mounted()) : !orcsdr::storage::mounted()) {
     ++pocsag_autolog_errors;
     return false;
   }
@@ -3564,23 +3592,44 @@ __attribute__((noinline)) bool pocsag_autolog_write_chunk(bool force) {
   } else {
     ++pocsag_autolog_errors;
   }
-  Serial.printf("RTL_POCSAG_AUTOLOG_FLUSH written=%u queued=%u total=%lu dropped=%lu errors=%lu path=\"%s\" ok=%d\n",
+  Serial.printf("RTL_POCSAG_AUTOLOG_FLUSH written=%u queued=%u total=%lu dropped=%lu errors=%lu path=\"%s\" ok=%d ms=%lu\n",
                 ok && !day_full ? static_cast<unsigned>(take) : 0u,
                 static_cast<unsigned>(remaining),
                 static_cast<unsigned long>(pocsag_autolog_written),
                 static_cast<unsigned long>(pocsag_autolog_dropped),
                 static_cast<unsigned long>(pocsag_autolog_errors),
-                path, ok ? 1 : 0);
+                path, ok ? 1 : 0, static_cast<unsigned long>(millis() - now));
   return ok;
 }
 
-// Background calls (force=false) write at most one chunk per loop pass; an explicit flush drains the queue.
+// Background calls (force=false) write at most one chunk each; an explicit flush waits for the one in progress and
+// drains the queue.
 bool flush_pocsag_autolog_to_sd(bool force) {
+  for (int i = 0; force && i < 1000 && pocsag_autolog_busy.load(std::memory_order_acquire); ++i) vTaskDelay(pdMS_TO_TICKS(10));
   if (pocsag_autolog_busy.exchange(true, std::memory_order_acq_rel)) return false;
   bool ok = pocsag_autolog_write_chunk(force);
   for (size_t i = 1; force && ok && i < kPocsagAutoLogQueueCap; ++i) ok = pocsag_autolog_write_chunk(true);
   pocsag_autolog_busy.store(false, std::memory_order_release);
   return ok;
+}
+
+// Main loop: keep the pager's background SD task running and mount the card for it.
+void service_pager_sd() {
+  static const bool background = orcsdr::pager_sd::start([] { (void)flush_pocsag_autolog_to_sd(false); });
+  static uint32_t last_mount_try_ms = 0;
+  if (pocsag_autolog_queued > 0 && !orcsdr::storage::mounted() && millis() - last_mount_try_ms >= kPocsagAutoLogRetryMs) {
+    last_mount_try_ms = millis();
+    (void)ensure_tab5_sd();
+  }
+  if (!background) (void)flush_pocsag_autolog_to_sd(false);
+  // Channel list autosave runs here, on every loop pass, so a change held back by the interval is still written once it
+  // elapses even when no page arrives and the pager screen is closed.
+  static orcsdr::pager_app::AutosaveThrottle channel_autosave;
+  if (channel_autosave.due(pocsag_channels_autosave_pending.load(std::memory_order_acquire), millis())) {
+    pocsag_channels_autosave_pending.store(false, std::memory_order_release);
+    save_pocsag_saved_channels();
+  }
+  poll_pocsag_label_save_status();
 }
 
 void print_pocsag_autolog_status() {
@@ -3745,10 +3794,6 @@ void publish_pocsag_snapshot(uint32_t now) {
   if (pocsag_channels_dirty.exchange(false, std::memory_order_acq_rel)) {
     push_pocsag_channel_list();
   }
-  if (pocsag_channels_autosave_pending.exchange(false, std::memory_order_acq_rel)) {
-    save_pocsag_saved_channels();
-  }
-
   new (pocsag_snapshot_scratch) orcsdr::pocsag::Snapshot();
   auto& snapshot = *pocsag_snapshot_scratch;
   size_t history_count = 0;
@@ -18978,11 +19023,9 @@ void handle_sdr_touch(int32_t x, int32_t y) {
           break;
         }
       }
-      save_pocsag_saved_channels();
+      const uint32_t save_id = save_pocsag_saved_channels();
       push_pocsag_channel_list();
-      strlcpy(pocsag_save_status_text, "Saved channel label", sizeof(pocsag_save_status_text));
-      pocsag_save_status_until_ms = millis() + 3000u;
-      pocsag_ui_force_publish.store(true, std::memory_order_release);
+      begin_pocsag_label_save_status(save_id);
     } else if (action == orcsdr::pocsag::Action::channel_notes_changed) {
       const uint32_t hz = orcsdr::pocsag::edited_channel_hz();
       const char* notes = orcsdr::pocsag::edited_text();
@@ -21396,11 +21439,9 @@ static bool pocsag_rename_channel_action(uint32_t hz, const char* lbl) {
     s.custom_label = true;
     strlcpy(s.label, lbl, sizeof(s.label));
   }
-  save_pocsag_saved_channels();
+  const uint32_t save_id = save_pocsag_saved_channels();
   push_pocsag_channel_list();
-  strlcpy(pocsag_save_status_text, "Saved channel label", sizeof(pocsag_save_status_text));
-  pocsag_save_status_until_ms = millis() + 3000u;
-  pocsag_ui_force_publish.store(true, std::memory_order_release);
+  begin_pocsag_label_save_status(save_id);
   return true;
 }
 
@@ -23732,7 +23773,7 @@ void loop() {
 #endif
   ft8_native_service();
   service_lora_screen_leave(loop_started_ms);
-  (void)flush_pocsag_autolog_to_sd(false);  // serviced on every screen, not only the POCSAG dashboard
+  service_pager_sd();  // serviced on every screen, not only the POCSAG dashboard
   // Finished WithCaps workers park themselves; delete them here, from another task (a self-delete can abort on low internal RAM).
   orcsdr::ft8_runtime::reap();
   orcsdr::catalog::reap();

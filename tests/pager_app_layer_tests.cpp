@@ -1,4 +1,6 @@
 #include "pager_app_layer.hpp"
+#include "pager_forecast.hpp"
+#include "pager_save_policy.hpp"
 #include "pocsag_keys.hpp"
 
 #include <cstdio>
@@ -445,7 +447,77 @@ void test_base64_auto_classification() {
 
 }  // namespace
 
+void test_weather_forecast() {
+  Forecast f;
+  const auto parse = [&](const char* s) { return parse_forecast(s, std::strlen(s), &f); };
+
+  // Framing with a two-character current temperature.
+  CHECK(parse("~ab=\"PAbadabaebfb!\"#$?SAMPLE TOWN . [07]"));
+  CHECK(f.has_now && f.now == 3 * 'P' - 196 + 1);
+  CHECK(f.first_weekday == 1);
+  CHECK(f.high[0] == 2 * 'b' - 129 && f.low[0] == 2 * 'a' - 132);
+  CHECK(f.high[4] == 2 * 'f' - 129 && f.low[4] == 2 * 'b' - 132);
+  CHECK(f.condition[4] == '?');
+  CHECK(std::strcmp(f.location, "SAMPLE TOWN") == 0);
+
+  // Framing with the weekday one place later: no current temperature.
+  CHECK(parse("~abcd'abadabaebfb!!!!!SAMPLE TOWN [99]  "));
+  CHECK(!f.has_now && f.first_weekday == 6);
+
+  // Longer form: 8 characters of extra header, then the same record.
+  CHECK(parse("~abcdefg~ab=!KAbadabaebfb!!!!!SAMPLE TOWN [00]"));
+  CHECK(f.has_now && f.first_weekday == 0);
+
+  // Longer form with no town name: the city code comes from the extra header, trailing data is ignored.
+  CHECK(parse("~abcdXYZ~ab=!KAbadabaebfb!!!!!][[_]$$#'$ . [38]"));
+  CHECK(std::strcmp(f.location, "XYZ") == 0 && f.has_now);
+  CHECK(!parse("~abcd123~ab=!KAbadabaebfb!!!!!][[_]$$#'$ . [38]"));
+
+  // A fine digit outside @..B leaves the current temperature unknown.
+  CHECK(parse("~ab=\"KDbadabaebfb!!!!!SAMPLE TOWN [01]"));
+  CHECK(!f.has_now);
+
+  char out[512];
+  CHECK(parse("~ab=%PAbadabaebfb!\"#$?SAMPLE TOWN [07]"));
+  CHECK(format_forecast(f, out, sizeof(out)) == std::strlen(out));
+  CHECK(std::strstr(out, "SAMPLE TOWN\nNOW 45 F\nFRI  HI 67  LO 62  CLEAR") != nullptr);
+  CHECK(std::strstr(out, "TUE  HI 75  LO 64  CODE ?") != nullptr);
+  char tiny[8];
+  CHECK(format_forecast(f, tiny, sizeof(tiny)) == 7 && std::strlen(tiny) == 7);
+
+  // Rejections leave the output alone.
+  CHECK(parse("~ab=\"PAbadabaebfb!!!!!SAMPLE TOWN [07]"));
+  CHECK(!parse("ab=\"PAbadabaebfb!!!!!SAMPLE TOWN [07]"));    // no '~'
+  CHECK(!parse("~ab=\"PAbadabaebfb!!!!!SAMPLE TOWN"));        // no sequence number
+  CHECK(!parse("~ab=\"PAbaadbaebfb!!!!!SAMPLE TOWN [07]"));   // a low above its high
+  CHECK(parse("~ab=!KAabdabaebfb!!!!!SAMPLE TOWN [07]"));     // one degree apart: high 65 F, low 64 F
+  CHECK(f.high[0] == 65 && f.low[0] == 64);
+  // A '~' in byte 8 is the first low temperature of the short form, not a wrapped-record marker.
+  CHECK(parse("~ab=!KA~~dabaebfb!!!!!SAMPLE TOWN [07]"));
+  CHECK(f.high[0] == 123 && f.low[0] == 120);
+  CHECK(!parse("~abcdefbadabaebfb!!!!!SAMPLE TOWN [07]"));    // no weekday character
+  CHECK(!parse("~ab=\"PAbadabaebfb!!!!!12345 [07]"));         // no location name
+  CHECK(!parse("~ab=\"PAbada [07]"));                         // too short
+  CHECK(!parse("~ab=\"PAbadabaebfb!!!!!SAMPLE\x01TOWN [07]"));
+  CHECK(!parse("~ please call the office about the order [07]"));
+  CHECK(std::strcmp(f.location, "SAMPLE TOWN") == 0);
+}
+
+static void test_channel_autosave_throttle() {
+  orcsdr::pager_app::AutosaveThrottle t;
+  const uint32_t step = orcsdr::pager_app::kChannelAutosaveIntervalMs;
+  CHECK(!t.due(false, 10));
+  CHECK(t.due(true, 10));             // first change is written at once
+  CHECK(!t.due(true, 11));            // pages keep arriving: no rewrite
+  CHECK(!t.due(true, 10 + step - 1));
+  CHECK(t.due(true, 10 + step));
+  CHECK(!t.due(false, 10 + 3 * step));
+  CHECK(t.due(true, 5));              // millis() wrapped
+}
+
 int main() {
+  test_channel_autosave_throttle();
+  test_weather_forecast();
   test_inspect_profiles_and_lcd_formatter();
   test_explicit_profiles();
   test_readable_flex_alpha();
