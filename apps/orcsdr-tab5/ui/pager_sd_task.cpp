@@ -56,8 +56,16 @@ bool write_now(const char* path, char* data, size_t size) {
     ok = file.close() && ok;
   }
   if (ok) {
-    (void)storage::filesystem().remove(path);  // FAT rename does not replace an existing file
+    // FAT rename does not replace a file. Move the old copy aside first so a reset at any point leaves one complete
+    // file under `path` or `path.bak`; recover_file() restores the backup on the next boot.
+    char bak[kPathMax + 8];
+    std::snprintf(bak, sizeof(bak), "%s.bak", path);
+    (void)storage::filesystem().remove(bak);
+    const bool had_old = storage::filesystem().exists(path);
+    if (had_old) (void)storage::filesystem().rename(path, bak);
     ok = storage::filesystem().rename(tmp, path);
+    if (!ok && had_old) (void)storage::filesystem().rename(bak, path);
+    if (ok && had_old) (void)storage::filesystem().remove(bak);
   } else {
     (void)storage::filesystem().remove(tmp);
   }
@@ -115,6 +123,13 @@ bool result(uint32_t id, bool* ok) {
   if (done - id > 0x7fffffffu) return false;  // not yet (wrap-safe compare)
   if (ok) *ok = done_ok;
   return true;
+}
+
+void recover_file(const char* path) {
+  char bak[kPathMax + 8];
+  std::snprintf(bak, sizeof(bak), "%s.bak", path);
+  if (!storage::filesystem().exists(path) && storage::filesystem().exists(bak))
+    (void)storage::filesystem().rename(bak, path);
 }
 
 uint32_t post_file(const char* path, char* data, size_t size) {

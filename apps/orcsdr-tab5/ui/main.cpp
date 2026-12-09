@@ -1625,6 +1625,7 @@ void push_pocsag_channel_list() {
 void load_pocsag_saved_channels() {
   if (pocsag_saved_channels_loaded || !ensure_tab5_sd() || !orcsdr::storage::mounted()) return;
   pocsag_saved_channels_loaded = true;
+  orcsdr::pager_sd::recover_file("/orcsdr/pocsag_channels.csv");
   File f = orcsdr::storage::filesystem().open("/orcsdr/pocsag_channels.csv", FILE_READ);
   if (!f) return;
   constexpr size_t kMaxBytes = 24576;

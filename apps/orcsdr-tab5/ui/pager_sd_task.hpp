@@ -23,6 +23,9 @@ uint32_t post_file(const char* path, char* data, size_t size);
 // reached the card intact (opened, every byte written, closed).
 bool result(uint32_t id, bool* ok);
 
+// Restores `path` from the backup a reset left behind mid-replacement. Call before reading a file written by post_file().
+void recover_file(const char* path);
+
 // Waits up to `timeout_ms` for a posted file to reach the card. Call before a restart so an acknowledged save is not lost.
 void drain(uint32_t timeout_ms);
 
