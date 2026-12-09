@@ -304,7 +304,7 @@ int main(){
     Dashboard id;lgfx::LovyanGFX idisp;UiState iu{};iu.density=Density::discovery_first;
     Snapshot is{};is.revision=1;is.receiver=Receiver::receiving;is.can_scan=true;is.systems_available=true;is.last_heard_available=true;
     const View views[]={View::explore,View::live,View::last_heard,View::systems,View::signal,View::setup,View::discover,View::follow};
-    const char* words[]={"The scanner steps through channels","what you are listening to right now","Persistent list of confirmed voice calls","Every system the receiver has found",
+    const char* words[]={"The scanner steps through channels","what you are listening to right now","Persistent list of confirmed voice calls","Systems found and verified",
                          "Health numbers for the receiver","Choose the bands to scan","Discovery looks for digital voice systems","FOLLOW stays on one channel"};
     for(size_t k=0;k<sizeof(views)/sizeof(views[0]);++k) {
       iu.view=views[k];iu.info_open=false;++is.revision;
@@ -596,6 +596,31 @@ int main(){
   assert(apply_ui_action(ui,page,many) && ui.history_offset==2);
   host_stub::reset();assert(dashboard.present(display,many,ui,true,false));
   assert(host_stub::contains("PREV"));
+  // A long list pages six at a time: the entries between the first and last page stay reachable.
+  {
+    Snapshot full=many;full.history_count=20;UiState pg=ui;pg.history_offset=0;
+    assert(apply_ui_action(pg,{ActionKind::page_history,1},full) && pg.history_offset==6);
+    assert(apply_ui_action(pg,{ActionKind::page_history,1},full) && pg.history_offset==12);
+    assert(apply_ui_action(pg,{ActionKind::page_history,1},full) && pg.history_offset==14);
+    assert(apply_ui_action(pg,{ActionKind::page_history,0},full) && pg.history_offset==8);
+  }
+  // LISTEN on the selected event goes to the receiver owner with that row, and shows it on LIVE.
+  {
+    Snapshot ls=many;ls.can_scan=true;ls.revision+=1;
+    ls.history[1].frequency_hz=152157500;ls.history[1].protocol=Protocol::dmr;
+    UiState lu=ui;lu.selected_history=1;
+    host_stub::reset();assert(dashboard.present(display,ls,lu,true,false));
+    assert(host_stub::contains("LISTEN 152.1575 MHz"));
+    const auto bf=layout::kBasicFacts;
+    const Action go=dashboard.handle_touch(bf.x+60,bf.y+430,ls,lu);
+    assert(go.kind==ActionKind::follow_history && go.value==1);
+    assert(!apply_ui_action(lu,go,ls) && lu.view==View::live);
+    // No receiver, or a row with no frequency: the tap does nothing.
+    lu.view=View::last_heard;ls.can_scan=false;
+    assert(dashboard.handle_touch(bf.x+60,bf.y+430,ls,lu).kind==ActionKind::none);
+    ls.can_scan=true;ls.history[1].frequency_hz=0;
+    assert(dashboard.handle_touch(bf.x+60,bf.y+430,ls,lu).kind==ActionKind::none);
+  }
   // Tier III NET/SITE, role badges (CTRL/VOICE), single-TG display, and CONTROL CH banner render cleanly with zero full clears.
   {
     Snapshot cs=nx;

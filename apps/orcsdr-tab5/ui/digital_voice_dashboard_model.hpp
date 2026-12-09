@@ -142,6 +142,8 @@ struct Heard {
   char label[32]{};    // name of destination_id when a file on the SD card has one
   char picked[36]{};   // the user's name for the system heard on this channel (MATCH pick); not persisted here
 };
+// A Last Heard row can be listened to again when it says where it was heard and what it was.
+inline bool can_listen(const Heard& h) { return h.frequency_hz != 0 && h.protocol != Protocol::unknown; }
 struct Snapshot {
   uint32_t revision = 0;
   Receiver receiver = Receiver::disconnected;
@@ -180,6 +182,8 @@ struct Snapshot {
   // Discovery database totals for the table shown in Systems (live database, or the replay's own RAM-only one).
   bool db_available = false;
   uint16_t db_systems = 0, db_talkgroups = 0, db_subscribers = 0;
+  uint16_t systems_hidden = 0;      // of db_systems, how many the Systems filter leaves out of the listed rows
+  bool discover_paused = false;     // discovery is running but holding where it is
   VoiceAudioView voice{};
   bool save_speech = false;               // SETUP: record decoded DMR speech to the SD card
   bool can_save_speech = false;           // the app has storage and a settings store for it
@@ -230,6 +234,9 @@ struct Snapshot {
 struct UiState {
   View view = View::explore;
   Density density = Density::discovery_first;
+  uint8_t system_filter = 0;   // Systems page: SystemFilter
+  uint8_t system_sort = 0;     // Systems page: 0 best, 1 newest, 2 most heard, 3 frequency (dv::GroupOrder values)
+  uint8_t disc_offset = 0;     // DISCOVER: first of the newest systems shown
   uint8_t history_offset = 0;
   uint8_t selected_history = 0;
   uint8_t selected_scan_hit = 0;
@@ -249,7 +256,28 @@ enum class ActionKind : uint8_t { none, switch_view, selected_history, save_chan
                                   toggle_hold, skip_frequency, toggle_density, select_scan_hit,
                                   select_system, page_history, plan_prev, plan_next, set_listen, toggle_save_speech, toggle_band, toggle_save_iq, page_systems,
                                   open_discover, close_discover, discover_start, discover_stop, discover_save, monitor_filter,
-                                  follow_system, follow_stop, toggle_log_data, toggle_info, toggle_p25_follow, toggle_p25_skip_encrypted, import_p25_channels, next_p25_system, import_p25_profile, delete_p25_profile, cycle_p25_dwell, cycle_p25_modulation, toggle_popup, toggle_discover_picker, toggle_plan, open_keypad, tune_frequency, toggle_match, use_match };
+                                  follow_system, follow_stop, toggle_log_data, toggle_info, toggle_p25_follow, toggle_p25_skip_encrypted, import_p25_channels, next_p25_system, import_p25_profile, delete_p25_profile, cycle_p25_dwell, cycle_p25_modulation, toggle_popup, toggle_discover_picker, toggle_plan, open_keypad, tune_frequency, toggle_match, use_match,
+                                  cycle_system_filter, cycle_system_sort, page_discover, discover_pause, follow_history };
+// The Systems page filter. The mask has bit n set for Protocol value n.
+constexpr uint8_t kSystemFilterCount = 5, kSystemSortCount = 4;
+inline const char* system_filter_name(uint8_t f) {
+  constexpr const char* names[kSystemFilterCount] = {"ALL", "DMR", "P25", "NXDN", "OTHER"};
+  return names[f < kSystemFilterCount ? f : 0];
+}
+inline const char* system_sort_name(uint8_t v) {
+  constexpr const char* names[kSystemSortCount] = {"BEST", "NEWEST", "HEARD", "FREQ"};
+  return names[v < kSystemSortCount ? v : 0];
+}
+inline uint32_t system_filter_mask(uint8_t f) {
+  const auto bit = [](Protocol p) { return 1u << static_cast<unsigned>(p); };
+  switch (f) {
+    case 1: return bit(Protocol::dmr);
+    case 2: return bit(Protocol::p25_phase1) | bit(Protocol::p25_phase2);
+    case 3: return bit(Protocol::nxdn48) | bit(Protocol::nxdn96);
+    case 4: return bit(Protocol::dstar) | bit(Protocol::ysf);
+    default: return 0xFFFFFFFFu;
+  }
+}
 inline constexpr uint8_t kBandToggleAll = 0xFE;
 inline constexpr uint8_t kBandToggleNone = 0xFF;
 // Why a control is unavailable, in words the screen can show. `none` = the control is usable.

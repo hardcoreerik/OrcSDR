@@ -215,6 +215,7 @@ void live_analysis(Paint& p,const Snapshot& s) {
          trusted_identity(s)?kGreen:kAmber);
   voice_panel(p,s,Density::analysis_first);
 }
+Rect heard_listen_button(const Rect& b) {return {b.x+18,b.y+414,b.w-36,44};}
 void last_heard(Paint& p,const Snapshot& s,Density mode,uint8_t offset,uint8_t selected) {
   const auto a=mode==Density::discovery_first?layout::kBasicHero:layout::kAdvancedMain;
   const auto b=mode==Density::discovery_first?layout::kBasicFacts:layout::kAdvancedFacts;
@@ -279,6 +280,12 @@ void last_heard(Paint& p,const Snapshot& s,Density mode,uint8_t offset,uint8_t s
       p.fact(h.protocol==Protocol::dmr?"COLOUR":"AREA",slot,b.x+18,b.y+352,b,kGreen);
     }
     if(h.picked[0]){char mine[48];std::snprintf(mine,sizeof(mine),"MY: %s",h.picked);p.text(mine,b.x+18,b.y+389,kCyan,2,b);}   // one line: a labelled fact cut the name short
+    if(can_listen(h)) {
+      char go[32];
+      std::snprintf(go,sizeof(go),"LISTEN %lu.%04lu MHz",static_cast<unsigned long>(h.frequency_hz/1000000u),
+                    static_cast<unsigned long>((h.frequency_hz%1000000u)/100u));
+      p.button(go,heard_listen_button(b),s.can_scan);
+    }
   }
   if(s.history_count>6 && s.last_heard_available) {
     p.button("PREV",{a.x+18,a.y+418,94,42},offset>0);
@@ -286,6 +293,9 @@ void last_heard(Paint& p,const Snapshot& s,Density mode,uint8_t offset,uint8_t s
   }
   p.label("No guessed times / aliases / IDs",b.x+18,b.y+421,b);
 }
+unsigned list_total(const Snapshot& s) {return s.db_systems>s.systems_hidden?s.db_systems-s.systems_hidden:0u;}
+Rect sys_filter_btn(const Rect& a) {return {a.x+a.w-390,a.y+10,184,42};}
+Rect sys_sort_btn(const Rect& a) {return {a.x+a.w-198,a.y+10,184,42};}
 unsigned sys_count(const Snapshot& s) {
   return s.systems_available?std::min<unsigned>(s.observed_system_count,kObservedSystems):0;
 }
@@ -428,8 +438,11 @@ void systems(Paint& p,const Snapshot& s,const UiState& u) {
   widget(p,kSlotSysFrame,kBg,[&]{
     p.card(a);p.card(b);
     p.title("OBSERVED SYSTEMS",a.x+18,a.y+32,a);
-    if (!s.systems_available) p.text("SYSTEM LEARNING NOT INTEGRATED",a.x+18,a.y+117,kAmber,2,a);
-    else if (count==0) p.text("NO SYSTEMS OBSERVED",a.x+18,a.y+117,kMuted,2,a);
+    char f[24],o[24];
+    std::snprintf(f,sizeof(f),"SHOW: %s",system_filter_name(u.system_filter));
+    std::snprintf(o,sizeof(o),"SORT: %s",system_sort_name(u.system_sort));
+    p.button(f,sys_filter_btn(a),s.systems_available,u.system_filter!=0);
+    p.button(o,sys_sort_btn(a),s.systems_available);
   });
   for(unsigned i=0;i<kObservedSystems;++i) {
     if(i<count) widget(p,kSlotSysRow+i,kPanel,[&]{systems_row(p,s,u,a,i);});
@@ -438,11 +451,14 @@ void systems(Paint& p,const Snapshot& s,const UiState& u) {
     }
   }
   widget(p,kSlotSysTail,kPanel,[&]{
+  // After the rows, because clearing a row that went away covers this line. Always drawn, empty when there are rows.
+  p.text(!s.systems_available?"SYSTEM LEARNING NOT INTEGRATED":count?"":s.systems_hidden?"NO SYSTEMS MATCH THIS FILTER":"NO SYSTEMS OBSERVED",
+         a.x+18,a.y+117,s.systems_available?kMuted:kAmber,2,a);
   if(s.systems_available && s.db_systems>kObservedSystems) {
     const unsigned first=u.system_offset;
     p.button("PREV",{a.x+18,a.y+384,94,40},first>0);
-    p.button("NEXT",{a.x+124,a.y+384,94,40},static_cast<size_t>(first)+kObservedSystems<s.db_systems);
-    char r[40];std::snprintf(r,sizeof(r),"%u-%u OF %u",first+1,first+count,static_cast<unsigned>(s.db_systems));
+    p.button("NEXT",{a.x+124,a.y+384,94,40},static_cast<size_t>(first)+kObservedSystems<list_total(s));
+    char r[40];std::snprintf(r,sizeof(r),"%u-%u OF %u",count?first+1:0u,first+count,list_total(s));
     p.label(r,a.x+236,a.y+404,a);
   }
   p.label("Directory matches never become RF evidence",a.x+18,a.y+432,a);
@@ -452,8 +468,10 @@ void systems(Paint& p,const Snapshot& s,const UiState& u) {
   widget(p,kSlotSysFacts,kPanel,[&]{systems_facts(p,s,u,b,count);});
 }
 uint32_t sys_shape(const Snapshot& s,const UiState& u,unsigned n) {
-  return static_cast<uint32_t>(n)|(s.systems_available?0x10u:0u)|(static_cast<uint32_t>(u.system_offset)<<8)|
-         (static_cast<uint32_t>(s.db_systems)<<16);
+  uint32_t h=2166136261u;
+  h=fnv_val(h,n);h=fnv_val(h,s.systems_available);h=fnv_val(h,u.system_offset);h=fnv_val(h,s.db_systems);
+  h=fnv_val(h,s.systems_hidden);h=fnv_val(h,u.system_filter);h=fnv_val(h,u.system_sort);
+  return h;
 }
 void systems_sigs(const Snapshot& s,const UiState& u,uint32_t* rows,uint32_t& facts,uint32_t& shape) {
   const unsigned n=sys_count(s);
@@ -480,7 +498,7 @@ void systems_update(Paint& p,const Snapshot& s,const UiState& u,uint32_t* rows,u
   if(fs!=facts) {widget(p,kSlotSysFacts,kPanel,[&]{systems_facts(p,s,u,b,n);});facts=fs;}
 }
 // ---- DISCOVER page (reached from SCAN): direct band toggles, progress, newest systems, SAVE TO LIST ----
-struct DiscGeom {Rect a,b,all_btn,none_btn,prog,result,start,save,back;};
+struct DiscGeom {Rect a,b,all_btn,none_btn,prog,result,start,save,back,up,down;};
 DiscGeom disc_geom(Density d) {
   DiscGeom g{};
   g.a=d==Density::discovery_first?layout::kBasicHero:layout::kAdvancedMain;
@@ -492,6 +510,8 @@ DiscGeom disc_geom(Density d) {
   g.start={g.a.x+14,g.a.y+414,240,50};
   g.save={g.a.x+264,g.a.y+414,200,50};
   g.back={g.a.x+474,g.a.y+414,122,50};
+  g.up={g.b.x+g.b.w-146,g.b.y+8,66,40};
+  g.down={g.b.x+g.b.w-74,g.b.y+8,66,40};
   return g;
 }
 Rect disc_band_btn(const DiscGeom& g,unsigned idx) {
@@ -535,7 +555,8 @@ void disc_progress(Paint& p,const Snapshot& s,const UiState& u,const DiscGeom& g
   const bool dec=run&&s.discover_phase==2;
   const char* mtag=s.discover_mode==1?"FAST":s.discover_mode==2?"DEEP":s.discover_mode==3?"FULL":"";
   char hdr[40];
-  if(sv&&mtag[0]) std::snprintf(hdr,sizeof(hdr),"SURVEYING (%s)",mtag);
+  if(run&&s.discover_paused) std::snprintf(hdr,sizeof(hdr),"PAUSED (%s)",mtag);
+  else if(sv&&mtag[0]) std::snprintf(hdr,sizeof(hdr),"SURVEYING (%s)",mtag);
   else if(dec&&mtag[0]) std::snprintf(hdr,sizeof(hdr),"DECODING (%s)",mtag);
   else if(run&&mtag[0]) std::snprintf(hdr,sizeof(hdr),"DISCOVERING (%s)",mtag);
   else std::snprintf(hdr,sizeof(hdr),"%s",sv?"SURVEYING":dec?"DECODING":run?"DISCOVERING":"READY");
@@ -547,13 +568,12 @@ void disc_progress(Paint& p,const Snapshot& s,const UiState& u,const DiscGeom& g
   p.text(f,r.x+6,r.y+54,kWhite,3,r);
   const Rect bar{r.x+6,r.y+80,r.w-12,18};
   p.fillRect(bar.x,bar.y,bar.w,bar.h,kEdge);
-  p.fillRect(bar.x+1,bar.y+1,bar.w-2,bar.h-2,kBg);
   const long num=sv?static_cast<long>(s.survey_done):(run&&s.scan.planned)?static_cast<long>(s.scan.channel_index):0;
   const long den=sv?static_cast<long>(s.survey_total):static_cast<long>(s.scan.planned);
-  if(num>0&&den>0) {
-    const long w=num*(bar.w-2)/den;
-    if(w>0)p.fillRect(bar.x+1,bar.y+1,static_cast<int>(std::min<long>(w,bar.w-2)),bar.h-2,kCyan);
-  }
+  // Done part and rest are both painted, so a bar that goes back (a new stage or pass) does not keep its old length.
+  const int done=num>0&&den>0?static_cast<int>(std::min<long>(num*(bar.w-2)/den,bar.w-2)):0;
+  p.fillRect(bar.x+1,bar.y+1,done,bar.h-2,kCyan);
+  p.fillRect(bar.x+1+done,bar.y+1,bar.w-2-done,bar.h-2,kBg);
   char t[96];
   if(sv)std::snprintf(t,sizeof(t),"WINDOW %u / %u   %u.%02u MS/S   PASS %u",static_cast<unsigned>(s.survey_done),static_cast<unsigned>(s.survey_total),
                       static_cast<unsigned>(s.survey_rate_khz/1000u),static_cast<unsigned>((s.survey_rate_khz%1000u)/10u),static_cast<unsigned>(s.survey_passes+1));
@@ -583,7 +603,8 @@ void disc_buttons(Paint& p,const Snapshot& s,const UiState& u,const DiscGeom& g)
   const bool run=s.discover_running;
   if(!run&&u.discover_pick_mode) p.button("CANCEL",g.start,true,false);
   else p.button(run?"STOP DISCOVERY":"START DISCOVERY",g.start,run||s.discover_can_start);
-  p.button("SAVE TO LIST",g.save,disc_can_save(s));
+  if(run) p.button(s.discover_paused?"RESUME":"PAUSE",g.save,true,s.discover_paused);
+  else p.button("SAVE TO LIST",g.save,disc_can_save(s));
   p.button("BACK",g.back,true);
 }
 void disc_row(Paint& p,const Snapshot& s,const DiscGeom& g,unsigned i) {
@@ -598,7 +619,8 @@ void disc_row(Paint& p,const Snapshot& s,const DiscGeom& g,unsigned i) {
   const bool verified=sys.evidence>=Evidence::integrity_valid;
   char area[16];area_text(area,sys.protocol,sys.colour_code,sys.colour_code_valid,sys.ran,sys.ran_valid);
   char t[64];
-  std::snprintf(t,sizeof(t),"%s  %s",protocol_name(sys.protocol),(area[0]&&verified)?area:"CC?");
+  const char* unknown=sys.protocol==Protocol::dmr?"CC?":(sys.protocol==Protocol::nxdn48||sys.protocol==Protocol::nxdn96)?"RAN?":"";
+  std::snprintf(t,sizeof(t),"%s  %s",protocol_name(sys.protocol),(area[0]&&verified)?area:unknown);
   p.text(t,rr.x+12,rr.y+22,verified?kGreen:kAmber,3,rr);
   if(sys.has_frequency){
     char m[32];disc_mhz_short(m,sys.frequency_hz);
@@ -609,15 +631,16 @@ void disc_row(Paint& p,const Snapshot& s,const DiscGeom& g,unsigned i) {
     p.text("FREQUENCY UNKNOWN",rr.x+12,rr.y+56,kMuted,2,rr);
   }
 }
-uint32_t disc_frame_sig(const Snapshot& s) {
+uint32_t disc_frame_sig(const Snapshot& s,const UiState& u) {
   uint32_t h=2166136261u;
   h=fnv_val(h,s.band_mask);h=fnv_val(h,s.band_channels);h=fnv_val(h,s.band_minutes);
-  h=fnv_val(h,s.discover_running);
+  h=fnv_val(h,s.discover_running);h=fnv_val(h,u.disc_offset>0);
+  h=fnv_val(h,static_cast<size_t>(u.disc_offset)+kObservedSystems<s.db_systems);
   return h;
 }
 uint32_t disc_progress_sig(const Snapshot& s,const UiState& u) {
   uint32_t h=2166136261u;
-  h=fnv_val(h,s.discover_running);h=fnv_val(h,s.discover_mode);h=fnv_val(h,u.discover_pick_mode);
+  h=fnv_val(h,s.discover_running);h=fnv_val(h,s.discover_mode);h=fnv_val(h,u.discover_pick_mode);h=fnv_val(h,s.discover_paused);
   h=fnv_val(h,s.scan.current_frequency_valid);h=fnv_val(h,s.scan.current_frequency_hz);
   h=fnv_val(h,s.scan.channel_index);h=fnv_val(h,s.scan.planned);h=fnv_val(h,s.scan.passes);
   h=fnv_val(h,s.discover_found);h=fnv_val(h,s.discover_candidates);
@@ -629,7 +652,7 @@ uint32_t disc_progress_sig(const Snapshot& s,const UiState& u) {
 uint32_t disc_button_sig(const Snapshot& s,const UiState& u) {
   uint32_t h=2166136261u;
   h=fnv_val(h,s.discover_running);h=fnv_val(h,s.discover_can_start);h=fnv_val(h,disc_can_save(s));
-  h=fnv_val(h,u.discover_pick_mode);
+  h=fnv_val(h,u.discover_pick_mode);h=fnv_val(h,s.discover_paused);
   h=fnv_val(h,s.discover_saved);h=fnv_val(h,s.discover_skipped);h=fnv_val(h,s.band_mask);
   return h;
 }
@@ -647,6 +670,8 @@ void discover(Paint& p,const Snapshot& s,const UiState& u) {
       p.button(dv::kBandPresets[i].label,disc_band_btn(g,i),can_pick,on);
     }
     p.text("NEWEST SYSTEMS",g.b.x+18,g.b.y+27,kCyan,3,g.b);
+    p.button("UP",g.up,u.disc_offset>0);
+    p.button("DOWN",g.down,static_cast<size_t>(u.disc_offset)+kObservedSystems<s.db_systems);
   });
   widget(p,kSlotDiscProgress,kPanel,[&]{disc_progress(p,s,u,g);});
   widget(p,kSlotDiscResult,kPanel,[&]{disc_result(p,s,g);});
@@ -654,7 +679,7 @@ void discover(Paint& p,const Snapshot& s,const UiState& u) {
   for(unsigned i=0;i<kObservedSystems;++i)widget(p,kSlotDiscRow+i,kPanel,[&]{disc_row(p,s,g,i);});
 }
 void discover_sigs(const Snapshot& s,const UiState& u,uint32_t* sig) {
-  sig[0]=disc_frame_sig(s);sig[1]=disc_progress_sig(s,u);sig[2]=disc_button_sig(s,u);
+  sig[0]=disc_frame_sig(s,u);sig[1]=disc_progress_sig(s,u);sig[2]=disc_button_sig(s,u);
   const unsigned n=sys_count(s);
   for(unsigned i=0;i<kObservedSystems;++i)sig[3+i]=i<n?sys_row_sig(s.observed_systems[i],false):0;
 }
@@ -838,9 +863,10 @@ const InfoText& info_text(View v) {
     "Control channels and data-only bursts are excluded; only decoded voice enters.",
     "CC is the DMR colour code and TS the time slot. Two numbers like 4106011>6011885",
     "are the sending radio and the talkgroup or radio it called.",
-    "Tap a row to see its frequency and details. PREV and NEXT page older calls.",nullptr,nullptr,nullptr,nullptr}};
+    "Tap a row to see its frequency and details. PREV and NEXT page older calls.",
+    "LISTEN stays on that call's frequency and shows it on LIVE. You hear it when it next talks.",nullptr,nullptr,nullptr}};
   static const InfoText kSystems={"SYSTEMS",{
-    "Every system the receiver has found and verified, newest first, with how often it was heard.",
+    "Systems found and verified. SHOW filters by protocol; SORT orders best, newest, heard or frequency.",
     "TG and UNITS count the talkgroups and radios seen on it. The time is the last time it was heard.",
     "Tap a system to select it. SAVE CHANNEL adds it to your saved list.",
     "FOLLOW stays on that one channel and shows it on LIVE. UNFOLLOW there returns to the scan.",
@@ -863,7 +889,8 @@ const InfoText& info_text(View v) {
     "It first surveys your bands quickly to spot busy channels, then decodes those channels.",
     "A channel counts as found after 3 sightings. One or two are only candidates.",
     "SAVE TO LIST adds what was found to your saved list. MONITOR then visits it.",
-    "BACK returns to the scan.",nullptr,nullptr,nullptr,nullptr,nullptr}};
+    "PAUSE holds discovery where it is; RESUME carries on. UP and DOWN page the newest systems.",
+    "BACK returns to the scan.",nullptr,nullptr,nullptr,nullptr}};
   static const InfoText kFollow={"FOLLOW",{
     "FOLLOW stays on one channel so you can listen to it without the scan moving on.",
     "The frequency, system type and what is on the air are shown in plain words.",
@@ -1135,11 +1162,13 @@ bool Dashboard::present_main(lgfx::LovyanGFX& display,const Snapshot& s,
      last_state_.history_offset==state.history_offset && last_state_.selected_history==state.selected_history &&
      last_state_.selected_scan_hit==state.selected_scan_hit && last_state_.selected_system==state.selected_system &&
      last_state_.system_offset==state.system_offset && last_state_.discover_pick_mode==state.discover_pick_mode &&
+     last_state_.system_filter==state.system_filter && last_state_.system_sort==state.system_sort && last_state_.disc_offset==state.disc_offset &&
      static_cast<uint32_t>(millis()-last_paint_ms_)<(state.view==View::follow?60u:250u)) return true;   // FOLLOW animates: about 16 a second
   if(!entry && old_.revision==s.revision && last_state_.match_used==state.match_used &&
      last_state_.history_offset==state.history_offset && last_state_.selected_history==state.selected_history &&
      last_state_.selected_scan_hit==state.selected_scan_hit && last_state_.selected_system==state.selected_system &&
-     last_state_.system_offset==state.system_offset && last_state_.discover_pick_mode==state.discover_pick_mode) {
+     last_state_.system_offset==state.system_offset && last_state_.discover_pick_mode==state.discover_pick_mode &&
+     last_state_.system_filter==state.system_filter && last_state_.system_sort==state.system_sort && last_state_.disc_offset==state.disc_offset) {
     if(old_.audio_revision!=s.audio_revision) {
       if(static_cast<uint32_t>(millis()-last_paint_ms_)<120u) return true;   // a fast counter or level: at most about 8 repaints a second
       last_paint_ms_=millis();
@@ -1257,6 +1286,8 @@ Action Dashboard::handle_touch(int32_t x,int32_t y,const Snapshot& s,
       for(unsigned i=0;i<dv::kBandPresetCount;++i)
         if(disc_band_btn(g,i).contains(x,y)) return {ActionKind::toggle_band,static_cast<uint8_t>(i)};
     }
+    if(g.up.contains(x,y)&&state.disc_offset>0) return {ActionKind::page_discover,0};
+    if(g.down.contains(x,y)&&static_cast<size_t>(state.disc_offset)+kObservedSystems<s.db_systems) return {ActionKind::page_discover,1};
     if(!s.discover_running&&state.discover_pick_mode) {
       for(unsigned m=0;m<3;++m)
         if(disc_mode_btn(g,m).contains(x,y)&&s.discover_can_start)
@@ -1269,17 +1300,20 @@ Action Dashboard::handle_touch(int32_t x,int32_t y,const Snapshot& s,
       if(s.discover_running) return {ActionKind::discover_stop,0};
       return {ActionKind::toggle_discover_picker,1};
     }
+    if(g.save.contains(x,y)&&s.discover_running)return {ActionKind::discover_pause,0};
     if(g.save.contains(x,y)&&disc_can_save(s))return {ActionKind::discover_save,0};
     if(g.back.contains(x,y))return {ActionKind::close_discover,0};
     return {};
   }
   if(state.view==View::systems && s.systems_available) {
     const auto a=state.density==Density::discovery_first?layout::kBasicHero:layout::kAdvancedMain;
-    if(s.db_systems>kObservedSystems) {
+    if(sys_filter_btn(a).contains(x,y))return {ActionKind::cycle_system_filter,0};
+    if(sys_sort_btn(a).contains(x,y))return {ActionKind::cycle_system_sort,0};
+    if(list_total(s)>kObservedSystems) {
       if(Rect{a.x+18,a.y+384,94,40}.contains(x,y) && state.system_offset>0)
         return {ActionKind::page_systems,0};
       if(Rect{a.x+124,a.y+384,94,40}.contains(x,y) &&
-         static_cast<size_t>(state.system_offset)+kObservedSystems<s.db_systems)
+         static_cast<size_t>(state.system_offset)+kObservedSystems<list_total(s))
         return {ActionKind::page_systems,1};
     }
     const unsigned n=std::min<unsigned>(s.observed_system_count,kObservedSystems);
@@ -1289,6 +1323,10 @@ Action Dashboard::handle_touch(int32_t x,int32_t y,const Snapshot& s,
   }
   if(state.view==View::last_heard && s.last_heard_available) {
     const Rect a=state.density==Density::discovery_first?layout::kBasicHero:layout::kAdvancedMain;
+    const Rect b=state.density==Density::discovery_first?layout::kBasicFacts:layout::kAdvancedFacts;
+    if(heard_listen_button(b).contains(x,y) && s.can_scan && state.selected_history<s.history_count &&
+       state.selected_history<kHistory && can_listen(s.history[state.selected_history]))
+      return {ActionKind::follow_history,state.selected_history};
     if (s.history_count>6) {
       if(Rect{a.x+18,a.y+418,94,42}.contains(x,y) && state.history_offset>0)
         return {ActionKind::page_history,0};

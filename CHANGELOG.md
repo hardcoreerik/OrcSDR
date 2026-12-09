@@ -52,6 +52,17 @@ This is the **project-level release and current-source index**. It links the aut
 
 The sections below shipped in v0.7.0. The dated "Unreleased" entries further down, as far as v0.5.0-beta.1, were also written before this release; their headings are kept as written.
 
+### Digital Voice systems lists
+
+- SYSTEMS can be filtered by protocol (SHOW) and ordered by best, newest, most heard or frequency (SORT).
+- DISCOVER pages through the newest systems (UP and DOWN), and its list is now newest first.
+- DISCOVER has PAUSE and RESUME while discovery runs; `RTL_DV DISCOVER PAUSE` does the same.
+- An NXDN channel counts as a system only after three sightings; one voice frame is no longer enough.
+- Fixed the DISCOVER progress bar keeping its old length after a new stage or pass, and P25, D-STAR and System Fusion
+  entries there showing `CC?`.
+- LAST HEARD: the selected event has a LISTEN button that stays on its frequency and protocol and shows it on LIVE.
+- Fixed LAST HEARD paging, which jumped from the first page to the last and hid the entries between.
+
 ### Overlapping screen text
 
 - Digital Voice SETUP uses one layout in both densities; in ANALYSIS its two button columns and the band picker covered each other.
