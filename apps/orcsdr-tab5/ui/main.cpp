@@ -2141,6 +2141,17 @@ static std::atomic<bool> lora_survey_leave_requested{false};
 // The frequency the survey last set, read back from rtl_requested_frequency_hz on the receiver task. If the requested frequency differs when
 // the survey ends, someone retuned meanwhile, and that newer request wins over the saved-channel restore.
 static uint32_t g_lora_survey_hop_hz = 0;
+// Serialises retunes between the UI task and the receiver task, so a user retune cannot land between a survey hop and the readback of what
+// it set, or between the restore check and the restore. Recursive: request_hot_retune_for() takes it too. Created in setup().
+static SemaphoreHandle_t g_retune_lock = nullptr;
+struct RetuneLock {
+  RetuneLock() : held_(g_retune_lock != nullptr) { if (held_) xSemaphoreTakeRecursive(g_retune_lock, portMAX_DELAY); }
+  ~RetuneLock() { if (held_) xSemaphoreGiveRecursive(g_retune_lock); }
+  RetuneLock(const RetuneLock&) = delete;
+  RetuneLock& operator=(const RetuneLock&) = delete;
+ private:
+  bool held_;
+};
 static std::atomic<size_t> g_iq_rec_write{0};
 static std::atomic<bool> g_iq_rec_active{false};
 static std::atomic<uint32_t> g_iq_rec_last_append_ms{0};
@@ -12336,6 +12347,7 @@ void service_lora_survey(uint32_t now) {
   if (lora_survey_leave_requested.exchange(false, std::memory_order_acq_rel)) {
     // The LoRa screen was left: end the survey here, on the task that steps it, and put the saved channel back unless the user
     // has retuned since the survey last set a frequency (that newer request stays).
+    RetuneLock retune_lock;   // the check and the restore are one step: no user retune can land between them
     if (orcsdr::lora_channel::survey_active()) {
       const uint32_t restore_hz = orcsdr::lora_channel::cancel_survey();
       const bool retuned_meanwhile = rtl_requested_frequency_hz.load(std::memory_order_acquire) != g_lora_survey_hop_hz;
@@ -12360,8 +12372,11 @@ void service_lora_survey(uint32_t now) {
     Serial.printf("RTL_LORA_SURVEY restored_hz=%u\n", step.frequency_hz);
     return;
   }
-  request_hot_retune_deferred_draw(step.frequency_hz);
-  g_lora_survey_hop_hz = rtl_requested_frequency_hz.load(std::memory_order_acquire);   // what the hop actually set
+  {
+    RetuneLock retune_lock;   // a user retune cannot land between this hop and the readback of what it set
+    request_hot_retune_deferred_draw(step.frequency_hz);
+    g_lora_survey_hop_hz = rtl_requested_frequency_hz.load(std::memory_order_acquire);   // what the hop actually set
+  }
 }
 
 void handle_lora_dashboard_action(const orcsdr::lora::Action& action) {
@@ -17450,6 +17465,7 @@ uint32_t rtl_fm_command_lo_hz(uint32_t display_hz) {
 
 bool request_hot_retune_for(orcsdr::radio::Token token, uint32_t frequency_hz,
                             bool user_request, bool refresh_now) {
+  RetuneLock retune_lock;
   if (!radio_session.owns(token) || rtl_ui_band == RtlBand::wx ||
       rtl_ui_band == RtlBand::adsb)
     return false;
@@ -23534,6 +23550,7 @@ __attribute__((noinline)) static void setup_boot_to_home() {
 
 
 void setup() {
+  g_retune_lock = xSemaphoreCreateRecursiveMutex();
 #if ORCSDR_ORCDIAL
   // Seed before any ADC/audio initialization; P4's radio is on the remote C6.
   if(!orcdial_secure.prepare_entropy())Serial.println("ORCDIAL_ENTROPY_INIT_FAILED");
