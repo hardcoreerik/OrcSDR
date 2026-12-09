@@ -949,6 +949,7 @@ int main() {
     // New forecasts arrive: the changed values show, nothing clears the screen, an unchanged tick repaints nothing new,
     // and a long town is clipped without losing the temperatures.
     static const char* const kTowns[3] = {"SAMPLE TOWN", "SAMPLE TOWN", "ABCDEFGHIJ ABCDEFGHIJ ABCDEFGHIJ ABCDEFGH"};
+    std::string shapes_seen[3];
     for (int round = 0; round < 3; ++round) {
       const char hi = static_cast<char>('c' + round);   // 69, 71, 73 F
       static const char kFirstCondition[3] = {'!', '\'', '$'};   // clear, rain, overcast: today's icon changes too
@@ -964,13 +965,18 @@ int main() {
       CHECK(host::full_clears == 0);
       CHECK(panel_has(std::to_string(69 + 2 * round)));   // the forecast card itself repainted with the new high
       CHECK(panel_has("62"));
+      shapes_seen[round] = host::shapes;   // the icons are lines and circles, not text
+      CHECK(!shapes_seen[round].empty());
       CHECK(content_shows("HI " + std::to_string(69 + 2 * round) + "  LO 62 F"));   // and so did the list row
       host::now_ms += 1100;
       host::reset();
       update();   // unchanged: nothing is repainted
       CHECK(host::full_clears == 0);
       CHECK(panel_pictures() == 0);
+      CHECK(host::shapes.empty());
     }
+    // Only today's condition changed between these pages (clear, rain, overcast), so the icon shapes must differ.
+    CHECK(shapes_seen[0] != shapes_seen[1] && shapes_seen[1] != shapes_seen[2] && shapes_seen[0] != shapes_seen[2]);
 
     // An explicit TEXT choice survives updates and leaving and re-entering the screen.
     CHECK(handle_touch(790 + 10, 350) == Action::none);   // TEXT tab
