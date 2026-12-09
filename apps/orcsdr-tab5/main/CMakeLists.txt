@@ -80,6 +80,7 @@ idf_component_register(
         "../ui/memory_ledger.cpp"
         "../ui/sd_writer.cpp"
         "../ui/sd_writer_device.cpp"
+        "../ui/pager_sd_task.cpp"
         "../ui/rds_capture.cpp"
         "../ui/audio_rec.cpp"
         "../ui/serial_display_bench.cpp"

@@ -10,6 +10,11 @@ This is the **project-level release and current-source index**. It links the aut
 
 The sections below shipped in v0.7.0. The dated "Unreleased" entries further down, as far as v0.5.0-beta.1, were also written before this release; their headings are kept as written.
 
+### Pager: screen no longer freezes while saving
+
+- The page auto-log and the channel list are written to the SD card by a background task instead of the screen loop. On a Tab5 with a busy 5-channel watch, one log write held the screen and touch for about 3.5 s.
+- The channel list is saved on its own at most once a minute; rename, hide and SAVE SD still save at once.
+
 ### Pager: weather station pages
 
 - FLEX pages carrying Ambient Devices forecast records are labelled `WEATHER` in the pager lists and page details.

@@ -1,5 +1,6 @@
 #include "pager_app_layer.hpp"
 #include "pager_forecast.hpp"
+#include "pager_save_policy.hpp"
 #include "pocsag_keys.hpp"
 
 #include <cstdio>
@@ -497,7 +498,20 @@ void test_weather_forecast() {
   CHECK(std::strcmp(f.location, "SAMPLE TOWN") == 0);
 }
 
+static void test_channel_autosave_throttle() {
+  orcsdr::pager_app::AutosaveThrottle t;
+  const uint32_t step = orcsdr::pager_app::kChannelAutosaveIntervalMs;
+  CHECK(!t.due(false, 10));
+  CHECK(t.due(true, 10));             // first change is written at once
+  CHECK(!t.due(true, 11));            // pages keep arriving: no rewrite
+  CHECK(!t.due(true, 10 + step - 1));
+  CHECK(t.due(true, 10 + step));
+  CHECK(!t.due(false, 10 + 3 * step));
+  CHECK(t.due(true, 5));              // millis() wrapped
+}
+
 int main() {
+  test_channel_autosave_throttle();
   test_weather_forecast();
   test_inspect_profiles_and_lcd_formatter();
   test_explicit_profiles();

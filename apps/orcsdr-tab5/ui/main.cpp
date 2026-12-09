@@ -218,6 +218,8 @@
 #include "pocsag_home_vfo.hpp"
 #include "pocsag_scan_list.hpp"
 #include "pocsag_store.hpp"
+#include "pager_save_policy.hpp"
+#include "pager_sd_task.hpp"
 #include "radio_session.hpp"
 #include "receiver_source_policy.hpp"
 #include "rtl_source_routing.hpp"
@@ -1659,22 +1661,13 @@ void save_pocsag_saved_channels() {
     pocsag_saved_channels[match] = src;
   }
   if (!ensure_tab5_sd() || !orcsdr::storage::mounted()) return;
-  auto& fs = orcsdr::storage::filesystem();
-  (void)fs.mkdir("/orcsdr");
   constexpr size_t kOutCap = 24576;
   char* out = static_cast<char*>(heap_caps_malloc(kOutCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (!out) return;
   const size_t len = orcsdr::pocsag_verifier::format_channels_csv(
       pocsag_saved_channels, pocsag_saved_channel_count, out, kOutCap);
-  if (len > 0) {
-    File f = fs.open("/orcsdr/pocsag_channels.csv", FILE_WRITE);
-    if (f) {
-      f.write(reinterpret_cast<const uint8_t*>(out), len);
-      f.flush();
-      f.close();
-    }
-  }
-  heap_caps_free(out);
+  if (len > 0) orcsdr::pager_sd::post_file("/orcsdr/pocsag_channels.csv", out, len);  // takes `out`
+  else heap_caps_free(out);
 }
 
 size_t ensure_pocsag_channel_entry(uint32_t hz, bool mark_discovered) {
@@ -3390,7 +3383,8 @@ __attribute__((noinline)) bool pocsag_autolog_write_chunk(bool force) {
   if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) < kPocsagAutoLogMinDmaBlock) {
     return false;
   }
-  if (!ensure_tab5_sd() || !orcsdr::storage::mounted()) {
+  // Unforced writes run on the pager_sd task, which must not mount the card (service_pager_sd does that).
+  if (force ? (!ensure_tab5_sd() || !orcsdr::storage::mounted()) : !orcsdr::storage::mounted()) {
     ++pocsag_autolog_errors;
     return false;
   }
@@ -3540,23 +3534,36 @@ __attribute__((noinline)) bool pocsag_autolog_write_chunk(bool force) {
   } else {
     ++pocsag_autolog_errors;
   }
-  Serial.printf("RTL_POCSAG_AUTOLOG_FLUSH written=%u queued=%u total=%lu dropped=%lu errors=%lu path=\"%s\" ok=%d\n",
+  Serial.printf("RTL_POCSAG_AUTOLOG_FLUSH written=%u queued=%u total=%lu dropped=%lu errors=%lu path=\"%s\" ok=%d ms=%lu\n",
                 ok && !day_full ? static_cast<unsigned>(take) : 0u,
                 static_cast<unsigned>(remaining),
                 static_cast<unsigned long>(pocsag_autolog_written),
                 static_cast<unsigned long>(pocsag_autolog_dropped),
                 static_cast<unsigned long>(pocsag_autolog_errors),
-                path, ok ? 1 : 0);
+                path, ok ? 1 : 0, static_cast<unsigned long>(millis() - now));
   return ok;
 }
 
-// Background calls (force=false) write at most one chunk per loop pass; an explicit flush drains the queue.
+// Background calls (force=false) write at most one chunk each; an explicit flush waits for the one in progress and
+// drains the queue.
 bool flush_pocsag_autolog_to_sd(bool force) {
+  for (int i = 0; force && i < 1000 && pocsag_autolog_busy.load(std::memory_order_acquire); ++i) vTaskDelay(pdMS_TO_TICKS(10));
   if (pocsag_autolog_busy.exchange(true, std::memory_order_acq_rel)) return false;
   bool ok = pocsag_autolog_write_chunk(force);
   for (size_t i = 1; force && ok && i < kPocsagAutoLogQueueCap; ++i) ok = pocsag_autolog_write_chunk(true);
   pocsag_autolog_busy.store(false, std::memory_order_release);
   return ok;
+}
+
+// Main loop: keep the pager's background SD task running and mount the card for it.
+void service_pager_sd() {
+  static const bool background = orcsdr::pager_sd::start([] { (void)flush_pocsag_autolog_to_sd(false); });
+  static uint32_t last_mount_try_ms = 0;
+  if (pocsag_autolog_queued > 0 && !orcsdr::storage::mounted() && millis() - last_mount_try_ms >= kPocsagAutoLogRetryMs) {
+    last_mount_try_ms = millis();
+    (void)ensure_tab5_sd();
+  }
+  if (!background) (void)flush_pocsag_autolog_to_sd(false);
 }
 
 void print_pocsag_autolog_status() {
@@ -3721,7 +3728,9 @@ void publish_pocsag_snapshot(uint32_t now) {
   if (pocsag_channels_dirty.exchange(false, std::memory_order_acq_rel)) {
     push_pocsag_channel_list();
   }
-  if (pocsag_channels_autosave_pending.exchange(false, std::memory_order_acq_rel)) {
+  static orcsdr::pager_app::AutosaveThrottle channel_autosave;
+  if (channel_autosave.due(pocsag_channels_autosave_pending.load(std::memory_order_acquire), millis())) {
+    pocsag_channels_autosave_pending.store(false, std::memory_order_release);
     save_pocsag_saved_channels();
   }
 
@@ -23595,7 +23604,7 @@ void loop() {
   orcdial_poll();
 #endif
   ft8_native_service();
-  (void)flush_pocsag_autolog_to_sd(false);  // serviced on every screen, not only the POCSAG dashboard
+  service_pager_sd();  // serviced on every screen, not only the POCSAG dashboard
   // Finished WithCaps workers park themselves; delete them here, from another task (a self-delete can abort on low internal RAM).
   orcsdr::ft8_runtime::reap();
   orcsdr::catalog::reap();
