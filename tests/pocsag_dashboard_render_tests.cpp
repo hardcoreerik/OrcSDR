@@ -97,6 +97,22 @@ bool content_shows(const std::string& needle) {
   return false;
 }
 
+// The right-hand detail panel (where the forecast card lives), as opposed to the list rows.
+bool panel_has(const std::string& value) {
+  for (const auto& p : host::pictures) {
+    if (p.x < 776 || p.y < 158) continue;
+    for (const auto& t : p.texts)
+      if (t == value) return true;
+  }
+  return false;
+}
+
+int panel_pictures() {
+  int count = 0;
+  for (const auto& p : host::pictures) count += p.x >= 776 && p.y >= 158;
+  return count;
+}
+
 int content_pictures() {
   int count = 0;
   for (const auto& p : host::pictures) count += p.y >= 158;
@@ -935,7 +951,8 @@ int main() {
     static const char* const kTowns[3] = {"SAMPLE TOWN", "SAMPLE TOWN", "ABCDEFGHIJ ABCDEFGHIJ ABCDEFGHIJ ABCDEFGH"};
     for (int round = 0; round < 3; ++round) {
       const char hi = static_cast<char>('c' + round);   // 69, 71, 73 F
-      std::snprintf(m.text, sizeof(m.text), "~ab=%%PA%cadabaebfb!\"#$?%s [07]", hi, kTowns[round]);
+      static const char kFirstCondition[3] = {'!', '\'', '$'};   // clear, rain, overcast: today's icon changes too
+      std::snprintf(m.text, sizeof(m.text), "~ab=%%PA%cadabaebfb%c\"#$?%s [07]", hi, kFirstCondition[round], kTowns[round]);
       m.text_length = static_cast<uint16_t>(std::strlen(m.text));
       m.timestamp_ms = static_cast<uint32_t>(5000 * (round + 1));   // a new page, as on the air
       s.revision += 1;
@@ -945,11 +962,14 @@ int main() {
       host::reset();
       update();
       CHECK(host::full_clears == 0);
-      CHECK(content_shows(std::to_string(69 + 2 * round)));
-      CHECK(content_shows("HI " + std::to_string(69 + 2 * round) + "  LO 62 F"));
+      CHECK(panel_has(std::to_string(69 + 2 * round)));   // the forecast card itself repainted with the new high
+      CHECK(panel_has("62"));
+      CHECK(content_shows("HI " + std::to_string(69 + 2 * round) + "  LO 62 F"));   // and so did the list row
+      host::now_ms += 1100;
       host::reset();
-      update();   // unchanged
+      update();   // unchanged: nothing is repainted
       CHECK(host::full_clears == 0);
+      CHECK(panel_pictures() == 0);
     }
 
     // An explicit TEXT choice survives updates and leaving and re-entering the screen.
@@ -957,6 +977,18 @@ int main() {
     host::reset();
     update();
     CHECK(host::full_clears == 0 && !content_shows("Ghost Weather Network"));
+    // A newer forecast arrives while TEXT is selected: the raw text updates and the forecast card does not come back.
+    std::snprintf(m.text, sizeof(m.text), "~ab=%%PAfadabaebfb!\"#$?SAMPLE TOWN [07]");
+    m.text_length = static_cast<uint16_t>(std::strlen(m.text));
+    m.timestamp_ms = 20000;
+    s.revision += 1;
+    set_live_snapshot(s);
+    set_page_history(&m, 1, 85);
+    host::now_ms += 1100;
+    host::reset();
+    update();
+    CHECK(host::full_clears == 0);
+    CHECK(content_shows("~ab=%PAf") && !content_shows("Ghost Weather Network") && !panel_has("NOW"));
     leave();
     enter(settings);
     set_live_snapshot(s);
