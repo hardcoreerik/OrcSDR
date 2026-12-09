@@ -7,6 +7,7 @@
 // writes whole files handed to post_file().
 
 #include <cstddef>
+#include <cstdint>
 
 namespace orcsdr::pager_sd {
 
@@ -16,5 +17,8 @@ bool start(void (*service_log)());
 // Replaces `path` with `data`, which must come from heap_caps_malloc and is freed here. A newer post replaces one that
 // has not been written yet. Writes inline if the task was never started. The card must already be mounted.
 void post_file(const char* path, char* data, size_t size);
+
+// Waits up to `timeout_ms` for a posted file to reach the card. Call before a restart so an acknowledged save is not lost.
+void drain(uint32_t timeout_ms);
 
 }  // namespace orcsdr::pager_sd

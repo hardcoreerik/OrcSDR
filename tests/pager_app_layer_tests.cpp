@@ -489,7 +489,12 @@ void test_weather_forecast() {
   CHECK(parse("~ab=\"PAbadabaebfb!!!!!SAMPLE TOWN [07]"));
   CHECK(!parse("ab=\"PAbadabaebfb!!!!!SAMPLE TOWN [07]"));    // no '~'
   CHECK(!parse("~ab=\"PAbadabaebfb!!!!!SAMPLE TOWN"));        // no sequence number
-  CHECK(!parse("~ab=\"PAabadabaebfb!!!!SAMPLE TOWN [07]"));   // a low above its high
+  CHECK(!parse("~ab=\"PAbaadbaebfb!!!!!SAMPLE TOWN [07]"));   // a low above its high
+  CHECK(parse("~ab=!KAabdabaebfb!!!!!SAMPLE TOWN [07]"));     // one degree apart: high 65 F, low 64 F
+  CHECK(f.high[0] == 65 && f.low[0] == 64);
+  // A '~' in byte 8 is the first low temperature of the short form, not a wrapped-record marker.
+  CHECK(parse("~ab=!KA~~dabaebfb!!!!!SAMPLE TOWN [07]"));
+  CHECK(f.high[0] == 123 && f.low[0] == 120);
   CHECK(!parse("~abcdefbadabaebfb!!!!!SAMPLE TOWN [07]"));    // no weekday character
   CHECK(!parse("~ab=\"PAbadabaebfb!!!!!12345 [07]"));         // no location name
   CHECK(!parse("~ab=\"PAbada [07]"));                         // too short

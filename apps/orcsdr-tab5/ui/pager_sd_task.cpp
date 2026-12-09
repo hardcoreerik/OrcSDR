@@ -29,7 +29,11 @@ Pending g_pending{};
 TaskHandle_t g_task = nullptr;
 void (*g_service_log)() = nullptr;
 
+volatile bool g_writing = false;
+
 void write_now(const char* path, char* data, size_t size) {
+  // open() does not create parent directories, and a card inserted after boot may not have /orcsdr yet.
+  (void)storage::filesystem().mkdir("/orcsdr");
   storage::File file = storage::filesystem().open(path, FILE_WRITE, true);
   if (file) {
     (void)file.write(reinterpret_cast<const uint8_t*>(data), size);
@@ -44,8 +48,12 @@ void task(void*) {
     portENTER_CRITICAL(&g_mux);
     const Pending job = g_pending;
     g_pending.data = nullptr;
+    g_writing = job.data != nullptr;
     portEXIT_CRITICAL(&g_mux);
-    if (job.data != nullptr) write_now(job.path, job.data, job.size);
+    if (job.data != nullptr) {
+      write_now(job.path, job.data, job.size);
+      g_writing = false;
+    }
     if (g_service_log != nullptr) g_service_log();
   }
 }
@@ -60,6 +68,18 @@ bool start(void (*service_log)()) {
     g_task = nullptr;
   }
   return g_task != nullptr;
+}
+
+void drain(uint32_t timeout_ms) {
+  if (g_task == nullptr) return;
+  const TickType_t start = xTaskGetTickCount();
+  while (xTaskGetTickCount() - start < pdMS_TO_TICKS(timeout_ms)) {
+    portENTER_CRITICAL(&g_mux);
+    const bool busy = g_pending.data != nullptr || g_writing;
+    portEXIT_CRITICAL(&g_mux);
+    if (!busy) return;
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
 }
 
 void post_file(const char* path, char* data, size_t size) {

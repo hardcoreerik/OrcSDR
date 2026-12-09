@@ -18,20 +18,10 @@ bool digit(char c) { return c >= '0' && c <= '9'; }
 bool letter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
 bool weekday_char(char c) { return c >= '!' && c <= '\''; }
 
-}  // namespace
 
-bool parse_forecast(const char* text, size_t len, Forecast* out) {
-  if (!text || !out || len == 0 || text[0] != '~') return false;
-  while (len > 0 && text[len - 1] == ' ') --len;
-  // Trailing "[nn]".
-  if (len < 4 || text[len - 1] != ']' || !digit(text[len - 2]) || !digit(text[len - 3]) || text[len - 4] != '[')
-    return false;
-  size_t end = len - 4;
-
-  const size_t base = (end > kWrappedRecordAt && text[kWrappedRecordAt] == '~') ? kWrappedRecordAt : 0;
+// One framing of the record: `base` is 0 for the short form, kWrappedRecordAt for the longer one. Validates every field.
+bool parse_record(const char* text, size_t end, size_t base, Forecast* out) {
   if (end < base + kLocationAt) return false;
-  for (size_t i = 0; i < end; ++i)
-    if (!printable(text[i])) return false;
   const char* record = text + base;
 
   Forecast parsed;
@@ -50,9 +40,10 @@ bool parse_forecast(const char* text, size_t len, Forecast* out) {
   for (size_t day = 0; day < kForecastDays; ++day) {
     const char high = record[kPairsAt + 2 * day];
     const char low = record[kPairsAt + 2 * day + 1];
-    if (high < low || high - low > kMaxPairSpread) return false;
     parsed.high[day] = static_cast<int16_t>(2 * high - 129);
     parsed.low[day] = static_cast<int16_t>(2 * low - 132);
+    // Compare the decoded temperatures (the two scales differ by 3 F), then bound the spread separately.
+    if (parsed.high[day] < parsed.low[day] || high - low > kMaxPairSpread) return false;
     parsed.condition[day] = record[kConditionsAt + day];
   }
 
@@ -74,6 +65,25 @@ bool parse_forecast(const char* text, size_t len, Forecast* out) {
 
   *out = parsed;
   return true;
+}
+
+}  // namespace
+
+bool parse_forecast(const char* text, size_t len, Forecast* out) {
+  if (!text || !out || len == 0 || text[0] != '~') return false;
+  while (len > 0 && text[len - 1] == ' ') --len;
+  // Trailing "[nn]".
+  if (len < 4 || text[len - 1] != ']' || !digit(text[len - 2]) || !digit(text[len - 3]) || text[len - 4] != '[')
+    return false;
+  const size_t end = len - 4;
+  for (size_t i = 0; i < end; ++i)
+    if (!printable(text[i])) return false;
+
+  // Byte 8 is a '~' in the wrapped form, but it is also a legal first low-temperature character in the short form, so
+  // the marker alone does not decide the framing: try the wrapped one, then fall back to the short one.
+  if (end > kWrappedRecordAt && text[kWrappedRecordAt] == '~' && parse_record(text, end, kWrappedRecordAt, out))
+    return true;
+  return parse_record(text, end, 0, out);
 }
 
 const char* forecast_condition_name(char condition) {

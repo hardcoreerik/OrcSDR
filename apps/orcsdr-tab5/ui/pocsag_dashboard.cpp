@@ -291,7 +291,7 @@ bool is_flex_binary_msg(const DisplayMessage& m) {
 
 // Only a complete page with no decode errors is read as a weather record.
 bool weather_forecast(const DisplayMessage& m, pager_app::Forecast* out) {
-  if (m.type != MessageType::alpha || m.encrypted || m.decrypted || m.uncorrectable_words || m.truncated ||
+  if (!m.is_flex || m.type != MessageType::alpha || m.encrypted || m.decrypted || m.uncorrectable_words || m.truncated ||
       m.incomplete || m.frag_gap)
     return false;
   return pager_app::parse_forecast(m.original_text(), m.original_length(), out);

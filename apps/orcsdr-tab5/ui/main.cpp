@@ -3566,6 +3566,13 @@ void service_pager_sd() {
     (void)ensure_tab5_sd();
   }
   if (!background) (void)flush_pocsag_autolog_to_sd(false);
+  // Channel list autosave runs here, on every loop pass, so a change held back by the interval is still written once it
+  // elapses even when no page arrives and the pager screen is closed.
+  static orcsdr::pager_app::AutosaveThrottle channel_autosave;
+  if (channel_autosave.due(pocsag_channels_autosave_pending.load(std::memory_order_acquire), millis())) {
+    pocsag_channels_autosave_pending.store(false, std::memory_order_release);
+    save_pocsag_saved_channels();
+  }
 }
 
 void print_pocsag_autolog_status() {
@@ -3730,12 +3737,6 @@ void publish_pocsag_snapshot(uint32_t now) {
   if (pocsag_channels_dirty.exchange(false, std::memory_order_acq_rel)) {
     push_pocsag_channel_list();
   }
-  static orcsdr::pager_app::AutosaveThrottle channel_autosave;
-  if (channel_autosave.due(pocsag_channels_autosave_pending.load(std::memory_order_acquire), millis())) {
-    pocsag_channels_autosave_pending.store(false, std::memory_order_release);
-    save_pocsag_saved_channels();
-  }
-
   new (pocsag_snapshot_scratch) orcsdr::pocsag::Snapshot();
   auto& snapshot = *pocsag_snapshot_scratch;
   size_t history_count = 0;

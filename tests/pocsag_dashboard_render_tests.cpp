@@ -917,6 +917,14 @@ int main() {
     CHECK(content_shows("FRI  HI 67  LO 62  CLEAR"));
     CHECK(content_shows("TUE  HI 75  LO 64  CODE ?"));
 
+    // The same text on a POCSAG page is just an alphanumeric page.
+    m.is_flex = false;
+    set_live_snapshot(s);
+    set_page_history(&m, 1, 73);
+    reset_inspector();
+    CHECK(!content_shows("Weather station page - tap APP to read"));
+    m.is_flex = true;
+
     // A page with decode errors is not read as weather.
     m.uncorrectable_words = 1;
     set_live_snapshot(s);
