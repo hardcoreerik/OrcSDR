@@ -1,6 +1,7 @@
 // Core 0, priority 1, PSRAM stack: the same placement as sd_writer, away from the DSP.
 #include "pager_sd_task.hpp"
 
+#include <cstdio>
 #include <cstring>
 
 #include <esp_heap_caps.h>
@@ -46,10 +47,19 @@ bool write_now(const char* path, char* data, size_t size) {
   bool ok = false;
   // open() does not create parent directories, and a card inserted after boot may not have /orcsdr yet.
   (void)storage::filesystem().mkdir("/orcsdr");
-  storage::File file = storage::filesystem().open(path, FILE_WRITE, true);
+  // Write a temporary file and swap it in, so a reset during the (seconds-long) write leaves the last complete file.
+  char tmp[kPathMax + 8];
+  std::snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+  storage::File file = storage::filesystem().open(tmp, FILE_WRITE, true);
   if (file) {
     ok = file.write(reinterpret_cast<const uint8_t*>(data), size) == size;
     ok = file.close() && ok;
+  }
+  if (ok) {
+    (void)storage::filesystem().remove(path);  // FAT rename does not replace an existing file
+    ok = storage::filesystem().rename(tmp, path);
+  } else {
+    (void)storage::filesystem().remove(tmp);
   }
   heap_caps_free(data);
   return ok;
