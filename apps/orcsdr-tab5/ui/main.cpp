@@ -22877,11 +22877,15 @@ static constexpr orcsdr::serial_iq_transfer::Hooks kSerialIqTransferHooks{
       if (orcsdr::iq_transfer_engine::get_active())
         orcsdr::iq_transfer_engine::get_abort(kIqTransferEngineHooks, "host_end");
       {
-        // Clears the capture's flags, which the completion and the decoder hand-off also decide on: do it under the same lock.
+        // Clears a completed capture's flags, which completion and the decoder hand-off also decide on: do it under the same lock.
+        // A capture still recording is left alone: iq_rec_append() stores its byte count before completion takes the lock, and
+        // completion clears active only under that lock, so `active` covers the whole window.
         HandoffLock handoff_lock;
-        g_iq_rec_ready.store(false, std::memory_order_release);
-        g_iq_rec_write.store(0, std::memory_order_release);
-        g_iq_rec_auto_triggered.store(false, std::memory_order_release);
+        if (!g_iq_rec_active.load(std::memory_order_seq_cst)) {
+          g_iq_rec_ready.store(false, std::memory_order_release);
+          g_iq_rec_write.store(0, std::memory_order_release);
+          g_iq_rec_auto_triggered.store(false, std::memory_order_release);
+        }
       }
       if (g_iq_retrieve_resume.exchange(false, std::memory_order_acq_rel) && rtl_device_ready()) {
         queue_local_rtl_listen(RtlBand::lora, rtl_ui_frequency_hz);
