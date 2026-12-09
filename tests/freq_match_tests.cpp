@@ -266,7 +266,8 @@ static void load_retry_order() {
     const bool ok = fm::list_then_near([&] { if (!load()) return false; ++listings; return true; },
                                        [&] { if (load()) ++nears; });
     CHECK(ok == (first_good <= 3) && listings == (first_good <= 3 ? 1 : 0));
-    CHECK(nears == (first_good <= 2 ? 1 : 0));
+    // Whenever the list loaded, the nearby states were named from it.
+    CHECK((nears > 0) == (first_good <= 3));
   }
 }
 

@@ -87,7 +87,7 @@ template <class List, class Near>
 bool list_then_near(List list, Near near_states) {
   bool listed = list();
   near_states();
-  if (!listed) listed = list();
+  if (!listed && (listed = list())) near_states();
   return listed;
 }
 
