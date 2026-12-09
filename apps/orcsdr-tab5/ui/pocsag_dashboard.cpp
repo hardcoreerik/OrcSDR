@@ -312,11 +312,13 @@ InspectView effective_view(const DisplayMessage& m) {
   return g_inspect_view;
 }
 
-// One line for the page list: town, today's high/low.
-bool weather_row_summary(const DisplayMessage& m, char* out, size_t cap) {
+// The page list row: "WEATHER <town>" on the left and today's high/low on the right, so a long town is clipped
+// without taking the temperatures with it.
+bool weather_row_summary(const DisplayMessage& m, char* label, size_t label_cap, char* temps, size_t temps_cap) {
   pager_app::Forecast f;
   if (!weather_forecast(m, &f)) return false;
-  snprintf(out, cap, "WEATHER  %s   HI %d  LO %d F", f.location, static_cast<int>(f.high[0]), static_cast<int>(f.low[0]));
+  snprintf(label, label_cap, "WEATHER  %s", f.location);
+  snprintf(temps, temps_cap, "HI %d  LO %d F", static_cast<int>(f.high[0]), static_cast<int>(f.low[0]));
   return true;
 }
 
@@ -2567,9 +2569,14 @@ void draw_pages_list() {
         (void)message_quality(m, &qcol);
         ink.fillCircle(206, cy, 4, qcol);
 
-        char weather_row[96];
-        if (weather_row_summary(m, weather_row, sizeof(weather_row))) preview(weather_row, 220, cy, 515, kCyan);
-        else preview(m.text_length ? m.text : "(no text)", 220, cy, 515);
+        char weather_label[96], weather_temps[32];
+        if (weather_row_summary(m, weather_label, sizeof(weather_label), weather_temps, sizeof(weather_temps))) {
+          constexpr int kTempsW = 170;   // room for "HI -99  LO -99 F"
+          preview(weather_label, 220, cy, 515 - kTempsW - 10, kCyan);
+          text(weather_temps, 220 + 515, cy, kCyan, 1, middle_right);
+        } else {
+          preview(m.text_length ? m.text : "(no text)", 220, cy, 515);
+        }
       }
     }
 

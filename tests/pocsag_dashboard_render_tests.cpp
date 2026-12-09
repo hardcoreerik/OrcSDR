@@ -906,7 +906,8 @@ int main() {
     set_page_filter(0);
     CHECK(handle_touch((1 * 1280) / 5 + 100, 683) == Action::none);
     CHECK(content_shows("WEATHER"));
-    CHECK(content_shows("WEATHER  SAMPLE TOWN   HI 67  LO 62 F"));   // the list row says what it is
+    CHECK(content_shows("WEATHER  SAMPLE TOWN"));   // the list row says what it is...
+    CHECK(content_shows("HI 67  LO 62 F"));         // ...and today's high and low
     // A weather page opens on its forecast picture without a tap.
     CHECK(content_shows("Ghost Weather Network (Ambient Devices)"));
     CHECK(content_shows("SAMPLE TOWN"));
@@ -928,6 +929,41 @@ int main() {
     CHECK(handle_touch(790 + 4 * 92 + 10, 350) == Action::none);  // APP tab
     CHECK(host::direct.empty() && host::full_clears == 0);
     CHECK(content_shows("Ghost Weather Network (Ambient Devices)"));
+
+    // New forecasts arrive: the changed values show, nothing clears the screen, an unchanged tick repaints nothing new,
+    // and a long town is clipped without losing the temperatures.
+    static const char* const kTowns[3] = {"SAMPLE TOWN", "SAMPLE TOWN", "ABCDEFGHIJ ABCDEFGHIJ ABCDEFGHIJ ABCDEFGH"};
+    for (int round = 0; round < 3; ++round) {
+      const char hi = static_cast<char>('c' + round);   // 69, 71, 73 F
+      std::snprintf(m.text, sizeof(m.text), "~ab=%%PA%cadabaebfb!\"#$?%s [07]", hi, kTowns[round]);
+      m.text_length = static_cast<uint16_t>(std::strlen(m.text));
+      m.timestamp_ms = static_cast<uint32_t>(5000 * (round + 1));   // a new page, as on the air
+      s.revision += 1;
+      set_live_snapshot(s);
+      set_page_history(&m, 1, static_cast<uint32_t>(80 + round));
+      host::now_ms += 1100;
+      host::reset();
+      update();
+      CHECK(host::full_clears == 0);
+      CHECK(content_shows(std::to_string(69 + 2 * round)));
+      CHECK(content_shows("HI " + std::to_string(69 + 2 * round) + "  LO 62 F"));
+      host::reset();
+      update();   // unchanged
+      CHECK(host::full_clears == 0);
+    }
+
+    // An explicit TEXT choice survives updates and leaving and re-entering the screen.
+    CHECK(handle_touch(790 + 10, 350) == Action::none);   // TEXT tab
+    host::reset();
+    update();
+    CHECK(host::full_clears == 0 && !content_shows("Ghost Weather Network"));
+    leave();
+    enter(settings);
+    set_live_snapshot(s);
+    set_page_history(&m, 1, 90);
+    CHECK(handle_touch((1 * 1280) / 5 + 100, 683) == Action::none);
+    CHECK(content_shows("~ab=%PA") && !content_shows("Ghost Weather Network"));
+    reset_inspector();
 
     // The same text on a POCSAG page is just an alphanumeric page.
     m.is_flex = false;
