@@ -1614,10 +1614,10 @@ void draw_condition_icon(char condition, int cx, int cy) {
       ink.drawLine(sx + dx[i] * (r + 3), sy + dy[i] * (r + 3), sx + dx[i] * (r + 8), sy + dy[i] * (r + 8), kSun);
     }
   };
-  const auto drops = [&](int n) {
+  const auto drops = [&](int n, int dx = 0, int dy = 0) {
     for (int i = 0; i < n; ++i) {
-      const int x = cx - 12 + i * 12;
-      ink.drawLine(x, cy + 14, x - 3, cy + 24, kDrop);
+      const int x = cx - 12 + i * 12 + dx;
+      ink.drawLine(x, cy + 14 + dy, x - 3, cy + 24 + dy, kDrop);
     }
   };
   switch (condition) {
@@ -1626,7 +1626,7 @@ void draw_condition_icon(char condition, int cx, int cy) {
     case '#': draw_cloud_icon(cx, cy - 4, kCloud); drops(3); break;
     case '$': draw_cloud_icon(cx, cy, kCloud); break;
     case '&': draw_cloud_icon(cx, cy - 4, kCloud); drops(2); break;
-    case '\'': draw_cloud_icon(cx, cy - 6, kCloud); drops(3); drops(3); break;
+    case '\'': draw_cloud_icon(cx, cy - 6, kCloud); drops(3); drops(3, 6, 8); break;   // RAIN: a second, offset row
     default: {
       char unknown[8];
       snprintf(unknown, sizeof(unknown), "(%c)", condition);
@@ -1644,7 +1644,7 @@ bool draw_forecast_card(const DisplayMessage& m, int x, int y, int w, int h) {
   if (!weather_forecast(m, &f)) return false;
   ink.fillRoundRect(x, y, w, h, 8, 0x0861);
   ink.drawRoundRect(x, y, w, h, 8, kBorder);
-  text(f.location, x + 14, y + 20, TFT_WHITE, 1, middle_left);
+  preview(f.location, x + 14, y + 20, f.has_now ? w - 150 : w - 28);   // clipped so a long town cannot run into NOW
   if (f.has_now) {
     char now[16];
     snprintf(now, sizeof(now), "NOW %d F", static_cast<int>(f.now));
