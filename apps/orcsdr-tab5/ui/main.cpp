@@ -6488,6 +6488,9 @@ bool queue_lora_auto_decode() {
 }
 
 void iq_rec_finish() {
+  // The whole transition runs under the hand-off lock, so a serial abort (which clears the same flags under it) either runs before
+  // the capture is completed or after it has been handed over, never in between.
+  HandoffLock handoff_lock;
   g_iq_rec_finishing.store(true, std::memory_order_seq_cst);
   struct FinishingGuard { ~FinishingGuard() { g_iq_rec_finishing.store(false, std::memory_order_seq_cst); } } finishing_guard;
   const size_t written = g_iq_rec_write.load(std::memory_order_acquire);
@@ -6507,9 +6510,8 @@ void iq_rec_finish() {
                 static_cast<unsigned>(g_iq_rec_trigger_offset_samples),
                 static_cast<unsigned long>(lora_capture_drops.load(std::memory_order_relaxed)));
   if (g_iq_rec_kind.load(std::memory_order_acquire) != IqCaptureKind::lora) return;
-  // Decide and hand over under the hand-off lock. The decoder task may have taken this capture already (it clears ready and
-  // auto_triggered when it queues it), in which case there is nothing left to hand over here.
-  HandoffLock handoff_lock;
+  // The decoder task may have taken this capture already (it clears ready and auto_triggered when it queues it), in which case
+  // there is nothing left to hand over here. This runs under the hand-off lock taken at the top of the function.
   if (!g_iq_rec_ready.load(std::memory_order_acquire)) return;
   if (g_iq_rec_auto_triggered.load(std::memory_order_acquire)) {
     (void)queue_lora_auto_decode();   // an automatic capture waits for the decoder: it is retried after each decode
