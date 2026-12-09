@@ -324,6 +324,7 @@ idf_component_register(
         "../ui/radio_session.cpp"
         "../ui/radio_ui_service.cpp"
         "../core/rf_database.cpp"
+        "../core/rf_sd_pack.cpp"
         "../core/fcc_state_db.cpp"
         "../core/freq_match.cpp"
         "../core/picked_names.cpp"

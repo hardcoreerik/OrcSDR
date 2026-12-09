@@ -4,6 +4,8 @@ for embedding in OrcSDR Tab5 firmware.
 
 Outputs:
   apps/orcsdr-tab5/main/orcsdr_us_fcc.ordb.z  (zlib-compressed ORDB v1 binary, <= 850 KB)
+  --sd-pack: us_fcc.orpk for /orcsdr/db/ on the SD card (block format, read a block at a time;
+             see sd_pack_format.py). The old whole-file us_fcc.ordb.z SD pack is no longer loaded.
 
 Privacy hard rule:
   Zero personal names (including business-filed "LAST, FIRST M"), zero street addresses,
@@ -21,6 +23,9 @@ import zipfile
 import zlib
 from collections import defaultdict
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sd_pack_format import ordb_v1_to_orpk  # noqa: E402
 
 RAW_DEFAULT = Path(r"F:\Ai\OrcSDR-data\fcc-database\raw")
 OUT_DEFAULT = Path(__file__).resolve().parents[2] / "apps" / "orcsdr-tab5" / "main" / "orcsdr_us_fcc.ordb.z"
@@ -566,8 +571,10 @@ def main():
     ap.add_argument("--raw", type=Path, default=RAW_DEFAULT)
     ap.add_argument("--out", type=Path, default=OUT_DEFAULT)
     ap.add_argument("--max-bytes", type=int, default=MAX_Z_BYTES)
-    ap.add_argument("--sd-pack", action="store_true", help="Build full SD-card pack (/orcsdr/db/us_fcc.ordb.z) up to 3.8 MiB / 195k records")
+    ap.add_argument("--sd-pack", action="store_true", help="Build the full SD-card pack (/orcsdr/db/us_fcc.orpk, block format) of up to 195k records; needs --out")
     args = ap.parse_args()
+    if args.sd_pack and args.out == OUT_DEFAULT:
+        ap.error("--sd-pack needs --out, for example --out sd-pack/us_fcc.orpk")
 
     states, counties, abbr_to_sfips, name_to_cfips = load_geo_tables(args.raw)
     state_primary_cfips = {}
@@ -818,10 +825,18 @@ def main():
     assert len(z_ordb) <= args.max_bytes, f"Compressed ORDB too large: {len(z_ordb)} > {args.max_bytes}"
     assert len(raw_ordb) <= raw_cap, f"Raw ORDB too large: {len(raw_ordb)}"
 
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_bytes(z_ordb)
+    out_path, payload = args.out, z_ordb
+    if args.sd_pack:
+        # Same record selection (and caps) as the old whole-file pack, written in the block format
+        # the firmware reads a block at a time. Record order and content are unchanged.
+        out_path = args.out if args.out.suffix == ".orpk" else args.out.with_name("us_fcc.orpk")
+        payload = ordb_v1_to_orpk(raw_ordb)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(payload)
+    if args.sd_pack:
+        print(f"ORPK_OK out={out_path} bytes={len(payload)} (copy to /orcsdr/db/us_fcc.orpk on the SD card)")
     print(
-        f"ORDB_OK out={args.out} raw={len(raw_ordb)} B ({len(raw_ordb)/1024:.1f} KiB) "
+        f"ORDB_OK out={out_path} raw={len(raw_ordb)} B ({len(raw_ordb)/1024:.1f} KiB) "
         f"zlib={len(z_ordb)} B ({len(z_ordb)/1024:.1f} KiB) caps={chosen_caps} "
         f"counts={{fm:{len(fm_sel)}, am:{len(am_sel)}, pocsag:{len(pag_sel)}, "
         f"ps:{len(ps_sel)}, wx:{len(wx_records)}, total:{len(all_records)}}}"

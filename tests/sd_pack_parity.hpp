@@ -1,0 +1,287 @@
+#pragma once
+// SD pack parity: the block-format SD pack (/orcsdr/db/us_fcc.orpk, read a block at a time) must
+// give exactly the results the old whole-file pack gave. The old pack was searched with the same
+// in-PSRAM ORDB code that still serves the built-in database, so the reference is that code run
+// on the same data: load an ORDB as the built-in list, record every answer, then load the
+// converted .orpk of the same ORDB on a host "SD card" and ask again. Every SD answer must match
+// the reference field for field, with source sd_db_pack in place of builtin_fcc.
+// Needs host_stdio_storage.hpp linked in the same binary.
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "host_stdio_storage.hpp"
+#include "rf_database.hpp"
+
+namespace sd_pack_parity {
+
+namespace db = orcsdr::rf_db;
+
+struct Result {
+  size_t checks = 0;
+  size_t failures = 0;
+  size_t records = 0;
+  size_t lookups_found = 0;
+  size_t listings = 0;
+  size_t area_rows = 0;
+  size_t pocsag_rows = 0;
+  size_t ram_bytes = 0;
+};
+
+// from_pack: `sd` came from the SD pack, so a built-in reference row must read sd_db_pack.
+inline bool same_match(const db::Match& sd, const db::Match& ref, bool from_pack = true) {
+  return sd.freq_hz == ref.freq_hz && sd.county_fips == ref.county_fips && sd.state_fips == ref.state_fips &&
+         sd.category == ref.category && sd.mod_tag == ref.mod_tag && sd.out_of_range == ref.out_of_range &&
+         std::strcmp(sd.callsign, ref.callsign) == 0 && std::strcmp(sd.entity_name, ref.entity_name) == 0 &&
+         std::strcmp(sd.service_code, ref.service_code) == 0 && std::strcmp(sd.system_id, ref.system_id) == 0 &&
+         ((from_pack && ref.source == db::Source::builtin_fcc && sd.source == db::Source::sd_db_pack) ||
+          ((!from_pack || ref.source != db::Source::builtin_fcc) && sd.source == ref.source));
+}
+
+inline bool same_listing(const db::Listing& sd, const db::Listing& ref, bool from_pack = true) {
+  return same_match(sd.match, ref.match, from_pack) && sd.nac == ref.nac && sd.has_centroid == ref.has_centroid &&
+         sd.lat_e4 == ref.lat_e4 && sd.lon_e4 == ref.lon_e4;
+}
+
+struct Area {
+  uint8_t state;
+  uint32_t county;
+};
+
+inline std::vector<db::Listing> collect(uint32_t lo, uint32_t hi) {
+  std::vector<db::Listing> out;
+  db::for_each_listing(lo, hi, [](void* ctx, const db::Listing& item) {
+    static_cast<std::vector<db::Listing>*>(ctx)->push_back(item);
+  }, &out);
+  return out;
+}
+
+// ordb_z: a zlib ORDB v1 (the built-in list or the old SD pack). orpk_path: the same data
+// converted by tools/fcc_database/sd_pack_format.py.
+inline Result run(const std::vector<uint8_t>& ordb_z, const std::string& orpk_path, const char* label) {
+  Result res;
+  int shown = 0;
+  const auto check = [&](bool ok, const char* what, size_t index) {
+    ++res.checks;
+    if (ok) return;
+    ++res.failures;
+    if (shown++ < 12) std::fprintf(stderr, "SD_PACK_PARITY[%s] mismatch: %s #%zu\n", label, what, index);
+  };
+
+  db::shutdown();
+  host_storage_root().clear();
+  if (!db::init_builtin(ordb_z.data(), ordb_z.size())) {
+    check(false, "init_builtin reference", 0);
+    return res;
+  }
+  res.records = db::builtin_record_count();
+
+  // Sample frequencies and areas from the data itself.
+  const std::vector<db::Listing> all = collect(0, UINT32_MAX);
+  check(all.size() == res.records, "reference listing count", all.size());
+  std::vector<uint32_t> freqs;
+  const size_t fstep = std::max<size_t>(1, all.size() / 1200);
+  for (size_t i = 0; i < all.size(); i += fstep) freqs.push_back(all[i].match.freq_hz);
+  std::vector<Area> areas = {{41, 41039}, {41, 0}, {0, 41039}, {6, 6037}, {48, 48201}, {0, 0}};
+  const size_t astep = std::max<size_t>(1, all.size() / 6);
+  for (size_t i = astep / 2; i < all.size(); i += astep) {
+    areas.push_back({all[i].match.state_fips, all[i].match.county_fips});
+  }
+  const bool big = res.records > 20000;
+  const size_t area_queries = big ? 5 : areas.size();
+
+  // Reference answers from the in-PSRAM ORDB search.
+  const uint32_t offsets[] = {0u, 1000u, 0xFFFFFFFFu - 6249u};  // +0, +1 kHz, -6.25 kHz (wraps)
+  const uint32_t tolerances[] = {2500u, 12500u};
+  struct LookupRef {
+    bool found;
+    db::Match m;
+  };
+  std::vector<LookupRef> lookups;
+  for (uint32_t f : freqs)
+    for (uint32_t off : offsets)
+      for (uint32_t tol : tolerances)
+        for (size_t a = 0; a < 6; ++a) {
+          LookupRef r{};
+          r.found = db::lookup_by_freq(f + off, areas[a].state, areas[a].county, tol, &r.m);
+          lookups.push_back(r);
+        }
+
+  struct Window {
+    uint32_t lo, hi;
+  };
+  std::vector<Window> windows = {{88000000u, 108000000u}, {929000000u, 932000000u}, {150000000u, 151000000u}};
+  if (!big) windows.push_back({0u, UINT32_MAX});
+  for (size_t i = 0; i < freqs.size(); i += 4) windows.push_back({freqs[i] - 12500u, freqs[i] + 12500u});
+  std::vector<std::vector<db::Listing>> listing_refs;
+  for (const Window& w : windows) listing_refs.push_back(collect(w.lo, w.hi));
+
+  db::TunerRange gap{};
+  gap.has_e4000_gap = true;
+  gap.min_hz = 500000u;
+  struct AreaCfg {
+    size_t cap;
+    bool include_oor;
+    const db::TunerRange* tuner;
+  };
+  const db::TunerRange plain{};
+  const AreaCfg cfgs[] = {{48, true, &plain}, {600, false, &gap}};
+  const db::ServiceFilter filters[] = {
+      db::ServiceFilter::all, db::ServiceFilter::public_safety, db::ServiceFilter::pocsag,
+      db::ServiceFilter::fm_broadcast, db::ServiceFilter::am_broadcast, db::ServiceFilter::airband,
+      db::ServiceFilter::weather};
+  std::vector<std::vector<db::Match>> area_refs;
+  std::vector<db::Match> buf(600);
+  for (size_t a = 0; a < area_queries; ++a)
+    for (const db::ServiceFilter f : filters)
+      for (const AreaCfg& c : cfgs) {
+        const size_t n = db::query_by_area(areas[a].state, areas[a].county, f, *c.tuner, buf.data(), c.cap,
+                                           c.include_oor);
+        area_refs.emplace_back(buf.begin(), buf.begin() + n);
+      }
+  const float radii[] = {80.0f, 250.0f};
+  const size_t pocsag_caps[] = {32, 256};
+  std::vector<std::vector<db::Match>> pocsag_refs;
+  for (const Area& a : areas)
+    for (const float r : radii)
+      for (const size_t c : pocsag_caps) {
+        const size_t n = db::query_pocsag_nearby(a.state, a.county, r, plain, buf.data(), c);
+        pocsag_refs.emplace_back(buf.begin(), buf.begin() + n);
+      }
+
+  // Put the converted pack on a host "SD card" and load it next to the same built-in list.
+  namespace fs = std::filesystem;
+  const fs::path root = fs::temp_directory_path() /
+                        ("orcsdr-sdpack-" + std::string(label) + "-" +
+                         std::to_string(reinterpret_cast<uintptr_t>(&res) & 0xFFFFFu));
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  fs::create_directories(root / "orcsdr" / "db", ec);
+  fs::copy_file(orpk_path, root / "orcsdr" / "db" / "us_fcc.orpk", fs::copy_options::overwrite_existing, ec);
+  check(!ec, "copy pack", 0);
+  host_storage_root() = root.string();
+  orcsdr::storage::FileSystem sd;
+  check(db::load_sd_overlay(sd, 0), "load_sd_overlay", 0);
+  check(db::sd_pack_has_names(), "sd_pack_has_names", 0);
+  check(db::sd_pack_record_count() == res.records, "sd_pack_record_count", db::sd_pack_record_count());
+  res.ram_bytes = db::sd_pack_ram_bytes();
+  // Resident PSRAM: the index (9 bytes a block), service codes, status line and lookup memo.
+  check(res.ram_bytes > 0 && res.ram_bytes < 16u * 1024u, "pack PSRAM under 16 KB", res.ram_bytes);
+
+  char status[192]{};
+  db::sd_pack_status(status, sizeof(status));
+  check(std::strstr(status, "counties shared with the built-in list") != nullptr, "county table shared", 0);
+
+  // Pass 0: county centres from the built-in table (identical to the pack's, checked at load).
+  // Pass 1: the pack's own county table read from SD per query, as when the two differ.
+  for (int pass = 0; pass < 2; ++pass) {
+    db::set_sd_pack_county_sharing(pass == 0);
+    size_t k = 0;
+    for (uint32_t f : freqs)
+      for (uint32_t off : offsets)
+        for (uint32_t tol : tolerances)
+          for (size_t a = 0; a < 6; ++a, ++k) {
+            if (pass == 1 && k % 16 != 0) continue;
+            db::Match m{};
+            const bool found = db::lookup_by_freq(f + off, areas[a].state, areas[a].county, tol, &m);
+            const LookupRef& r = lookups[k];
+            check(found == r.found && (!found || same_match(m, r.m)), "lookup_by_freq", k);
+            if (pass == 0) res.lookups_found += found ? 1 : 0;
+          }
+
+    for (size_t w = 0; w < windows.size(); ++w) {
+      const auto got = collect(windows[w].lo, windows[w].hi);
+      const auto& ref = listing_refs[w];
+      // The pack's listings come first, then the built-in list's own.
+      bool ok = got.size() == 2 * ref.size();
+      for (size_t i = 0; ok && i < ref.size(); ++i) {
+        ok = same_listing(got[i], ref[i]) && same_listing(got[ref.size() + i], ref[i], false);
+      }
+      check(ok, "for_each_listing", w);
+      if (pass == 0) res.listings += ref.size();
+    }
+
+    k = 0;
+    for (size_t a = 0; a < area_queries; ++a)
+      for (const db::ServiceFilter f : filters)
+        for (const AreaCfg& c : cfgs) {
+          const size_t n = db::query_by_area(areas[a].state, areas[a].county, f, *c.tuner, buf.data(), c.cap,
+                                             c.include_oor);
+          const auto& ref = area_refs[k];
+          bool ok = n == ref.size();
+          for (size_t i = 0; ok && i < n; ++i) ok = same_match(buf[i], ref[i]);
+          check(ok, "query_by_area", k);
+          if (pass == 0) res.area_rows += ref.size();
+          ++k;
+        }
+
+    k = 0;
+    for (const Area& a : areas)
+      for (const float r : radii)
+        for (const size_t c : pocsag_caps) {
+          const size_t n = db::query_pocsag_nearby(a.state, a.county, r, plain, buf.data(), c);
+          const auto& ref = pocsag_refs[k];
+          bool ok = n == ref.size();
+          for (size_t i = 0; ok && i < n; ++i) ok = same_match(buf[i], ref[i]);
+          check(ok, "query_pocsag_nearby", k);
+          if (pass == 0) res.pocsag_rows += ref.size();
+          ++k;
+        }
+
+  }
+  db::set_sd_pack_county_sharing(true);
+
+  // A repeated lookup (a screen refreshing its label) is answered from the memo, identically.
+  if (!lookups.empty()) {
+    for (size_t i = 0; i < 3; ++i) {
+      db::Match m{};
+      const bool found = db::lookup_by_freq(freqs[0], areas[0].state, areas[0].county, tolerances[0], &m);
+      check(found == lookups[0].found && (!found || same_match(m, lookups[0].m)), "memo repeat", i);
+    }
+  }
+
+  // An old whole-file pack alone is never loaded, and the status line says why.
+  fs::remove(root / "orcsdr" / "db" / "us_fcc.orpk", ec);
+  fs::copy_file(orpk_path, root / "orcsdr" / "db" / "us_fcc.ordb.z", ec);
+  check(db::load_sd_overlay(sd, 0), "load_sd_overlay legacy", 0);
+  db::sd_pack_status(status, sizeof(status));
+  check(!db::sd_pack_has_names() && db::sd_pack_record_count() == 0 && db::sd_pack_ram_bytes() == 0,
+        "legacy pack not loaded", 0);
+  check(std::strstr(status, "old whole-file format") != nullptr, "legacy status line", 0);
+
+  // A damaged pack is rejected whole at load, never half-used.
+  {
+    std::vector<char> bytes;
+    if (FILE* f = std::fopen(orpk_path.c_str(), "rb")) {
+      char chunk[65536];
+      size_t got = 0;
+      while ((got = std::fread(chunk, 1, sizeof(chunk), f)) > 0) bytes.insert(bytes.end(), chunk, chunk + got);
+      std::fclose(f);
+    }
+    if (bytes.size() > 200) {
+      bytes[100] ^= 0x5A;  // inside the tables: the meta CRC no longer matches
+      if (FILE* f = std::fopen((root / "orcsdr" / "db" / "us_fcc.orpk").string().c_str(), "wb")) {
+        std::fwrite(bytes.data(), 1, bytes.size(), f);
+        std::fclose(f);
+      }
+      check(db::load_sd_overlay(sd, 0), "load_sd_overlay damaged", 0);
+      db::sd_pack_status(status, sizeof(status));
+      check(!db::sd_pack_has_names() && std::strstr(status, "rejected (crc)") != nullptr, "damaged pack rejected", 0);
+    }
+  }
+
+  db::shutdown();
+  host_storage_root().clear();
+  fs::remove_all(root, ec);
+  std::printf("SD_PACK_PARITY[%s] records=%zu checks=%zu failures=%zu lookups_found=%zu listings=%zu "
+              "area_rows=%zu pocsag_rows=%zu pack_psram=%zu B\n",
+              label, res.records, res.checks, res.failures, res.lookups_found, res.listings, res.area_rows,
+              res.pocsag_rows, res.ram_bytes);
+  return res;
+}
+
+}  // namespace sd_pack_parity

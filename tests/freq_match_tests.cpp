@@ -1,5 +1,7 @@
 // "Match frequencies": ranking, the website builder's SD lists, the shipped per-state data and the
-// database listing search. Usage: freq_match_tests <orcsdr_us_fcc.ordb.z> <fcc_states.bin>
+// database listing search. Usage:
+//   freq_match_tests <orcsdr_us_fcc.ordb.z> <fcc_states.bin> <orcsdr_us_fcc.orpk>
+// where the .orpk is the .ordb.z converted by tools/fcc_database/sd_pack_format.py.
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -14,24 +16,10 @@
 #include "picked_names.hpp"
 #include "rf_database.hpp"
 
-// rf_database.cpp links against the storage layer; this test never touches an SD card.
-namespace orcsdr::storage {
-File::operator bool() const { return false; }
-size_t File::read(uint8_t*, size_t) { return 0; }
-size_t File::size() const { return 0; }
-bool File::close() { return true; }
-bool File::isDirectory() const { return false; }
-const char* File::name() const { return ""; }
-File File::openNextFile() { return {}; }
-File FileSystem::open(const char*, const char*, bool) const { return {}; }
-bool FileSystem::exists(const char*) const { return false; }
-bool File::available() const { return false; }
-size_t File::printf(const char*, ...) { return 0; }
-size_t File::readBytes(char*, size_t) { return 0; }
-bool FileSystem::mkdir(const char*) const { return false; }
-bool FileSystem::remove(const char*) const { return false; }
-bool FileSystem::rename(const char*, const char*) const { return false; }
-}  // namespace orcsdr::storage
+// rf_database.cpp links against the storage layer: a host directory stands in for the SD card
+// so the SD pack (us_fcc.orpk) can be checked against the built-in search it replaces.
+#include "host_stdio_storage.hpp"
+#include "sd_pack_parity.hpp"
 namespace orcsdr::p25core {
 const char* modulation_name(Modulation) { return "auto"; }
 }  // namespace orcsdr::p25core
@@ -456,9 +444,24 @@ static void listings(const std::vector<uint8_t>& builtin) {
   CHECK(db::crc32(reinterpret_cast<const uint8_t*>("123456789"), 9) == 0xCBF43926u);
 }
 
+// The SD pack, read a block at a time, answers exactly as the old whole-file pack did.
+// RF_DB_SD_PARITY_ORDB / RF_DB_SD_PARITY_ORPK optionally add a second, larger data set (for
+// example the full 195k-record SD pack and its conversion).
+static void sd_pack(const std::vector<uint8_t>& builtin, const char* builtin_orpk) {
+  const auto r = sd_pack_parity::run(builtin, builtin_orpk, "builtin");
+  CHECK(r.failures == 0 && r.checks > 1000 && r.lookups_found > 0 && r.listings > 0 && r.area_rows > 0 &&
+        r.pocsag_rows > 0);
+  const char* big_ordb = std::getenv("RF_DB_SD_PARITY_ORDB");
+  const char* big_orpk = std::getenv("RF_DB_SD_PARITY_ORPK");
+  if (big_ordb && big_orpk && *big_ordb && *big_orpk) {
+    const auto big = sd_pack_parity::run(slurp(big_ordb), big_orpk, "full");
+    CHECK(big.failures == 0 && big.checks > 1000 && big.lookups_found > 0);
+  }
+}
+
 int main(int argc, char** argv) {
-  if (argc != 3) {
-    std::fprintf(stderr, "usage: %s <orcsdr_us_fcc.ordb.z> <fcc_states.bin>\n", argv[0]);
+  if (argc != 4) {
+    std::fprintf(stderr, "usage: %s <orcsdr_us_fcc.ordb.z> <fcc_states.bin> <orcsdr_us_fcc.orpk>\n", argv[0]);
     return 2;
   }
   ranking();
@@ -471,6 +474,7 @@ int main(int argc, char** argv) {
   search_line();
   mutated_blocks();
   listings(slurp(argv[1]));
+  sd_pack(slurp(argv[1]), argv[3]);
   if (failures) return 1;
   std::puts("freq_match_tests PASS");
   return 0;

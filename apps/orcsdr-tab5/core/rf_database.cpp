@@ -7,12 +7,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <vector>
 
 #include "dv_sites_csv.hpp"
 #include "orcsdr_storage.hpp"
 #include "p25_config.hpp"
+#include "rf_sd_pack.hpp"
 
 #if defined(ESP_PLATFORM)
 #include <esp_heap_caps.h>
@@ -91,6 +93,14 @@ struct PsramVec {
     }
     data[count++] = v;
     return true;
+  }
+
+  // Room for n elements, growing geometrically (never past limit) when the final size is unknown.
+  bool grow_to(size_t n, size_t limit) {
+    if (n <= cap) return true;
+    size_t doubled = cap == 0 ? 64 : (cap > limit / 2 ? limit : cap * 2);
+    if (doubled > limit) doubled = limit;
+    return reserve(n > doubled ? n : doubled);
   }
 
   void swap(PsramVec& o) {
@@ -229,13 +239,32 @@ struct InflateScratchOwner {
   ~InflateScratchOwner() { psram_free(s); }
 };
 
+// Given the first kSizeProbeBytes of output, returns the exact total output size, or 0 when it
+// cannot tell. Lets the decoder reserve its output once instead of growing it by doubling.
+using OutputSizer = uint64_t (*)(const uint8_t* head, size_t len);
+constexpr size_t kSizeProbeBytes = 32;
+
 bool inflate_raw(const uint8_t* src, size_t src_len, PsramVec<uint8_t>& out, size_t max_out,
-                 bool* out_of_memory = nullptr) {
+                 bool* out_of_memory = nullptr, OutputSizer sizer = nullptr) {
   const InflateScratchOwner scratch;
   if (!scratch.s) {
     if (out_of_memory) *out_of_memory = true;
     return false;
   }
+  bool sized = sizer == nullptr || out.cap >= max_out;
+  const auto probe_size = [&]() -> bool {
+    if (sized || out.count < kSizeProbeBytes) return true;
+    sized = true;
+    // A header that lies is left for the parser to reject with its precise reason: only a
+    // plausible size is reserved, and output past it still grows the buffer.
+    const uint64_t exact = sizer(out.data, out.count);
+    if (exact <= out.count || exact > max_out) return true;
+    if (!out.reserve(static_cast<size_t>(exact))) {
+      if (out_of_memory) *out_of_memory = true;
+      return false;
+    }
+    return true;
+  };
   HuffTable& lit_tab = scratch.s->lit_tab;
   HuffTable& dist_tab = scratch.s->dist_tab;
   HuffTable& cl_tab = scratch.s->cl_tab;
@@ -269,10 +298,11 @@ bool inflate_raw(const uint8_t* src, size_t src_len, PsramVec<uint8_t>& out, siz
       br.byte_pos += 4;
       if ((len ^ 0xFFFFu) != nlen) return false;
       if (br.byte_pos + len > br.len || out.count + len > max_out) return false;
-      if (!out.reserve(out.count + len)) return false;
+      if (!out.grow_to(out.count + len, max_out)) return false;
       std::memcpy(out.data + out.count, br.src + br.byte_pos, len);
       out.count += len;
       br.byte_pos += len;
+      if (!probe_size()) return false;
       continue;
     }
 
@@ -338,7 +368,9 @@ bool inflate_raw(const uint8_t* src, size_t src_len, PsramVec<uint8_t>& out, siz
       if (!lit_tab.decode(br, &sym)) return false;
       if (sym < 256) {
         if (out.count >= max_out) return false;
-        if (!out.push_back(static_cast<uint8_t>(sym))) return false;
+        if (!out.grow_to(out.count + 1, max_out)) return false;
+        out.data[out.count++] = static_cast<uint8_t>(sym);
+        if (!probe_size()) return false;
       } else if (sym == 256) {
         break;
       } else {
@@ -354,18 +386,20 @@ bool inflate_raw(const uint8_t* src, size_t src_len, PsramVec<uint8_t>& out, siz
         if (kDistExtra[dsym] > 0 && !br.read_bits(kDistExtra[dsym], &dextra)) return false;
         const size_t dist = static_cast<size_t>(kDistBase[dsym] + static_cast<int>(dextra));
         if (dist == 0 || dist > out.count || out.count + match_len > max_out) return false;
-        if (!out.reserve(out.count + match_len)) return false;
+        if (!out.grow_to(out.count + match_len, max_out)) return false;
         for (size_t k = 0; k < match_len; ++k) {
           out.data[out.count] = out.data[out.count - dist];
           out.count++;
         }
+        if (!probe_size()) return false;
       }
     }
   } while (!bfinal);
   return true;
 }
 
-bool decompress_zlib_or_gzip(const uint8_t* src, size_t len, PsramVec<uint8_t>& out, size_t max_out) {
+bool decompress_zlib_or_gzip(const uint8_t* src, size_t len, PsramVec<uint8_t>& out, size_t max_out,
+                             OutputSizer sizer = nullptr) {
   out.clear();
   if (!src || len < 6) return false;
   // GZIP (RFC 1952)
@@ -388,14 +422,18 @@ bool decompress_zlib_or_gzip(const uint8_t* src, size_t len, PsramVec<uint8_t>& 
     if (flg & 0x02) pos += 2;
     if (pos + 8 > len) return false;
     const size_t deflate_len = len - pos - 8;
-    return inflate_raw(src + pos, deflate_len, out, max_out);
+    // The trailer's ISIZE is the exact output size of a single-member stream: reserve it once.
+    // (A wrong ISIZE only costs a regrow; the stream itself decides the size.)
+    const size_t isize = rd_u32(src + len - 4);
+    if (isize > 0 && isize <= max_out && !out.reserve(isize)) return false;
+    return inflate_raw(src + pos, deflate_len, out, max_out, nullptr, sizer);
   }
   // ZLIB (RFC 1950)
   if ((src[0] & 0x0F) == 0x08 && (((static_cast<uint16_t>(src[0]) << 8) | src[1]) % 31) == 0) {
     size_t pos = 2;
     if (src[1] & 0x20) pos += 4;
     if (pos + 4 > len) return false;
-    return inflate_raw(src + pos, len - pos - 4, out, max_out);
+    return inflate_raw(src + pos, len - pos - 4, out, max_out, nullptr, sizer);
   }
   return false;
 }
@@ -492,20 +530,35 @@ struct AreaFreq {
 };
 constexpr size_t kMaxAreaFreqs = 65536;  // the largest state (TX) has about 53,000
 
+// Guards every table below. SD I/O never happens while it is held: the SD pack's blocks are
+// read with no lock and only then handed to code that takes it (see scan_pack).
 std::mutex g_db_mutex;
 OrdbStore g_builtin;
-OrdbStore g_sd_pack_ordb;
+using PackPtr = std::shared_ptr<sd_pack::Pack>;
+PackPtr g_sd_pack;  // block-format SD pack: index in PSRAM, records on the card
 std::vector<SdRecord> g_sd_user;
 PsramVec<AreaFreq> g_sd_area;
 uint8_t g_sd_area_state = 0;
 // A load can fail for lack of PSRAM as well as for bad data, so try a few times before giving up.
 constexpr uint8_t kBuiltinLoadAttempts = 3;
 uint8_t g_builtin_failures = 0;
+// Bumped on every successful built-in load: the SD pack may use the built-in county table only
+// while the list it was compared with is still the one loaded.
+uint32_t g_builtin_generation = 0;
+bool g_pack_county_sharing = true;  // tests switch it off to exercise the SD county table path
 std::atomic<const char*> g_ordb_error{"ok"};
 
 bool ordb_fail(const char* why) {
   g_ordb_error.store(why);
   return false;
+}
+
+// Exact unpacked size of an ORDB v1 buffer from its header counts (0 when not ORDB v1).
+uint64_t ordb_exact_size(const uint8_t* p, size_t n) {
+  if (n < 32 || std::memcmp(p, "ORDB", 4) != 0 || rd_u16(p + 4) != 1) return 0;
+  return 32ull + static_cast<uint64_t>(rd_u32(p + 24)) * 8ull +
+         static_cast<uint64_t>(rd_u16(p + 8)) * 8ull + static_cast<uint64_t>(rd_u16(p + 10)) * 16ull +
+         static_cast<uint64_t>(rd_u32(p + 12)) * 20ull + static_cast<uint64_t>(rd_u32(p + 16));
 }
 
 bool parse_ordb_buffer(OrdbStore& store) {
@@ -779,6 +832,209 @@ bool county_centroid_locked(uint32_t county_fips, int32_t* lat_e4, int32_t* lon_
   return false;
 }
 
+uint8_t filter_category_mask(ServiceFilter filter) {
+  const auto bit = [](Category c) { return sd_pack::category_bit(static_cast<uint8_t>(c)); };
+  switch (filter) {
+    case ServiceFilter::all: return 0xFF;
+    case ServiceFilter::public_safety:
+      return static_cast<uint8_t>(bit(Category::ps_trunked) | bit(Category::public_safety));
+    case ServiceFilter::pocsag: return bit(Category::pocsag);
+    case ServiceFilter::fm_broadcast: return bit(Category::fm_broadcast);
+    case ServiceFilter::am_broadcast: return bit(Category::am_broadcast);
+    case ServiceFilter::airband: return bit(Category::airband);
+    case ServiceFilter::weather: return bit(Category::weather);
+  }
+  return 0xFF;
+}
+
+void fill_match_from_pack(const sd_pack::Pack& pack, const sd_pack::Block& blk, const sd_pack::Record& r,
+                          Source src, Match* out) {
+  *out = {};
+  out->freq_hz = r.freq_hz;
+  out->county_fips = r.county_fips;
+  out->state_fips = r.state_fips;
+  out->category = static_cast<Category>(r.category);
+  out->mod_tag = static_cast<ModTag>(r.mod_tag);
+  out->source = src;
+  std::snprintf(out->callsign, sizeof(out->callsign), "%s", blk.str(r.callsign_off));
+  std::snprintf(out->entity_name, sizeof(out->entity_name), "%s", blk.str(r.entity_off));
+  if (r.service_idx < pack.service_count()) {
+    std::snprintf(out->service_code, sizeof(out->service_code), "%s", pack.service(r.service_idx));
+  }
+}
+
+// Visits the SD pack's blocks in file order from block `first` while a block's first frequency is
+// <= hi_hz, skipping blocks with no record in cat_mask's categories. Each block is read from SD
+// with no lock held; on_block then runs under g_db_mutex when lock_db is set, so the mutex is
+// never held across SD I/O. A block that fails its CRC or checks is skipped. Callers must not
+// hold g_db_mutex. on_block returns false to stop.
+template <typename Fn>
+void scan_pack(const PackPtr& pack, size_t first, uint32_t hi_hz, uint8_t cat_mask, bool lock_db,
+               Fn&& on_block) {
+  if (!pack) return;
+  sd_pack::BlockReader reader(pack);
+  for (size_t b = first; b < pack->block_count(); ++b) {
+    if (pack->first_freq(b) > hi_hz) break;
+    if ((pack->category_mask(b) & cat_mask) == 0) continue;
+    const sd_pack::Block* blk = reader.load(b);
+    if (!blk) continue;
+    if (lock_db) {
+      std::lock_guard<std::mutex> lock(g_db_mutex);
+      if (!on_block(*blk)) break;
+    } else if (!on_block(*blk)) {
+      break;
+    }
+  }
+}
+
+// County centres for one query on the SD pack. When the pack's county table was found identical
+// to the built-in list's at load, and that list is still the one loaded, the built-in table
+// answers: the pack keeps no copy. Otherwise the pack's own table is read from SD for this query
+// (about 39 KB of PSRAM, freed with the object). Construct without g_db_mutex held; find() needs
+// g_db_mutex held when shared().
+class PackCentroids {
+ public:
+  PackCentroids(const PackPtr& pack, bool needed) {
+    if (!pack || !needed) return;
+    {
+      std::lock_guard<std::mutex> lock(g_db_mutex);
+      shared_ = g_pack_county_sharing && g_builtin.loaded && pack->builtin_county_match() != 0 &&
+                pack->builtin_county_match() == g_builtin_generation;
+    }
+    if (!shared_) ok_ = pack->read_counties(table_);
+  }
+  bool shared() const { return shared_; }
+  // False when the SD table could not be read: the answer may then be incomplete.
+  bool ok() const { return ok_; }
+  bool find(uint32_t county_fips, int32_t* lat_e4, int32_t* lon_e4) const {
+    return shared_ ? find_county_centroid(g_builtin, county_fips, lat_e4, lon_e4)
+                   : table_.find(county_fips, lat_e4, lon_e4);
+  }
+
+ private:
+  bool shared_ = false;
+  bool ok_ = true;
+  sd_pack::CountyTable table_;
+};
+
+// The SD pack's PSRAM-side state besides its index: the status line and a memo of the last few
+// frequency lookups. Screens ask for the tuned frequency's label on every refresh; the memo
+// answers those repeats without touching the card. Allocated in PSRAM on first use (internal RAM
+// is kept free); guarded by g_db_mutex.
+struct PackLookupMemo {
+  uint32_t serial;  // 0 = empty
+  uint32_t freq_hz, tol_hz, county_fips;
+  uint8_t state_fips;
+  bool found;
+  Match match;
+};
+constexpr size_t kPackMemoSlots = 4;
+struct SdPackState {
+  char status[192];
+  PackLookupMemo memo[kPackMemoSlots];
+  size_t memo_next;
+};
+SdPackState* g_pack_state = nullptr;
+
+SdPackState* pack_state_locked() {
+  if (!g_pack_state) {
+    void* mem = psram_malloc(sizeof(SdPackState));
+    if (!mem) return nullptr;
+    std::memset(mem, 0, sizeof(SdPackState));
+    g_pack_state = static_cast<SdPackState*>(mem);
+    std::snprintf(g_pack_state->status, sizeof(g_pack_state->status), "none");
+  }
+  return g_pack_state;
+}
+
+void clear_pack_memo_locked() {
+  if (g_pack_state) {
+    for (auto& slot : g_pack_state->memo) slot.serial = 0;
+  }
+}
+
+// lookup_in_ordb over the SD pack: same filters, scores and first-best tie rule, in the same
+// record order. Reads the one or two blocks that hold [freq - tol, freq + tol] (none when the
+// same question was just asked).
+bool lookup_in_pack(const PackPtr& pack, Source src, uint32_t freq_hz, uint8_t state_fips,
+                    uint32_t county_fips, uint32_t tol_hz, Match* out) {
+  if (!pack || pack->record_count() == 0) return false;
+  {
+    std::lock_guard<std::mutex> lock(g_db_mutex);
+    if (g_pack_state) {
+      for (const auto& slot : g_pack_state->memo) {
+        if (slot.serial == pack->serial() && slot.freq_hz == freq_hz && slot.tol_hz == tol_hz &&
+            slot.county_fips == county_fips && slot.state_fips == state_fips) {
+          if (slot.found) {
+            *out = slot.match;
+            out->source = src;
+          }
+          return slot.found;
+        }
+      }
+    }
+  }
+  const uint32_t lo_f = freq_hz > tol_hz ? freq_hz - tol_hz : 0u;
+  const uint32_t hi_f = freq_hz <= UINT32_MAX - tol_hz ? freq_hz + tol_hz : UINT32_MAX;
+  const PackCentroids centroids(pack, county_fips != 0);
+  const bool lock_db = centroids.shared();
+  int32_t user_lat_e4 = 0, user_lon_e4 = 0;
+  bool have_user_pos = false;
+  if (county_fips != 0) {
+    if (lock_db) {
+      std::lock_guard<std::mutex> lock(g_db_mutex);
+      have_user_pos = centroids.find(county_fips, &user_lat_e4, &user_lon_e4);
+    } else {
+      have_user_pos = centroids.find(county_fips, &user_lat_e4, &user_lon_e4);
+    }
+  }
+  bool found = false;
+  int best_score = -1000000;
+  scan_pack(pack, pack->first_block_at_or_after(lo_f), hi_f, 0xFF, lock_db, [&](const sd_pack::Block& blk) {
+    for (size_t i = blk.lower_bound(lo_f); i < blk.count; ++i) {
+      const sd_pack::Record r = blk.record(i);
+      if (r.freq_hz > hi_f) return false;
+      if (state_fips != 0 && r.state_fips != 0 && r.state_fips != state_fips) continue;
+      if (have_user_pos && r.county_fips != 0 && r.county_fips != county_fips) {
+        int32_t rec_lat_e4 = 0, rec_lon_e4 = 0;
+        if (centroids.find(r.county_fips, &rec_lat_e4, &rec_lon_e4) &&
+            !within_local_radius_km(user_lat_e4, user_lon_e4, rec_lat_e4, rec_lon_e4, 80.0f)) {
+          continue;
+        }
+      }
+      const int sc = score_candidate(r.freq_hz, r.state_fips, r.county_fips, freq_hz, state_fips, county_fips);
+      if (!found || sc > best_score) {
+        found = true;
+        best_score = sc;
+        fill_match_from_pack(*pack, blk, r, src, out);
+      }
+    }
+    return true;
+  });
+  if (centroids.ok()) {
+    std::lock_guard<std::mutex> lock(g_db_mutex);
+    if (SdPackState* st = pack_state_locked()) {
+      PackLookupMemo& slot = st->memo[st->memo_next++ % kPackMemoSlots];
+      slot.serial = pack->serial();
+      slot.freq_hz = freq_hz;
+      slot.tol_hz = tol_hz;
+      slot.county_fips = county_fips;
+      slot.state_fips = state_fips;
+      slot.found = found;
+      if (found) slot.match = *out;
+    }
+  }
+  return found;
+}
+
+void log_sd_pack_status(const char* text) {
+#if defined(ESP_PLATFORM)
+  std::printf("[rf_db] SD pack: %s\n", text);
+#else
+  (void)text;
+#endif
+}
+
 bool read_file_to_vec(orcsdr::storage::FileSystem& fs, const char* path,
                       PsramVec<uint8_t>& out, size_t max_bytes) {
   out.clear();
@@ -811,7 +1067,8 @@ bool ensure_builtin_loaded_locked() {
 #if defined(ESP_PLATFORM)
   const size_t len = static_cast<size_t>(_binary_orcsdr_us_fcc_ordb_z_end - _binary_orcsdr_us_fcc_ordb_z_start);
   g_builtin.clear();
-  if (!decompress_zlib_or_gzip(_binary_orcsdr_us_fcc_ordb_z_start, len, g_builtin.raw, 4u * 1024u * 1024u)) {
+  if (!decompress_zlib_or_gzip(_binary_orcsdr_us_fcc_ordb_z_start, len, g_builtin.raw, 4u * 1024u * 1024u,
+                               ordb_exact_size)) {
     g_builtin.clear();
     ++g_builtin_failures;
     ordb_fail("decompress");
@@ -822,6 +1079,7 @@ bool ensure_builtin_loaded_locked() {
     ++g_builtin_failures;
     return false;
   }
+  ++g_builtin_generation;
   return true;
 #else
   return false;
@@ -883,7 +1141,9 @@ uint32_t crc32(const uint8_t* data, size_t len) { return crc32_ieee(data, len); 
 
 bool init_builtin(const uint8_t* compressed_data, size_t compressed_len) {
   OrdbStore next;
-  if (!decompress_zlib_or_gzip(compressed_data, compressed_len, next.raw, 4u * 1024u * 1024u)) {
+  // 8 MB so host tests can load a full SD-size ORDB as the reference for SD pack parity checks.
+  if (!decompress_zlib_or_gzip(compressed_data, compressed_len, next.raw, 8u * 1024u * 1024u,
+                               ordb_exact_size)) {
     ordb_fail("decompress");
     return false;
   }
@@ -893,6 +1153,7 @@ bool init_builtin(const uint8_t* compressed_data, size_t compressed_len) {
   std::lock_guard<std::mutex> lock(g_db_mutex);
   g_builtin.swap(next);
   g_builtin_failures = 0;
+  ++g_builtin_generation;
   return true;
 }
 
@@ -907,7 +1168,11 @@ void shutdown() {
   std::lock_guard<std::mutex> lock(g_db_mutex);
   g_builtin.clear();
   g_builtin_failures = 0;
-  g_sd_pack_ordb.clear();
+  g_sd_pack.reset();
+  if (g_pack_state) {
+    psram_free(g_pack_state);
+    g_pack_state = nullptr;
+  }
   g_sd_user.clear();
   g_sd_area.clear();
   g_sd_area_state = 0;
@@ -915,7 +1180,7 @@ void shutdown() {
 
 bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips) {
   std::vector<SdRecord> next_user;
-  OrdbStore next_pack_ordb;
+  PackPtr next_pack;
   PsramVec<AreaFreq> next_area;
 
   // Snapshot active state abbreviation under brief lock before SD I/O
@@ -991,19 +1256,39 @@ bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips)
   std::sort(next_user.begin(), next_user.end(),
             [](const SdRecord& a, const SdRecord& b) { return a.freq_hz < b.freq_hz; });
 
-  // 2. Check optional /orcsdr/db/us_fcc.ordb.z override pack on SD
-  PsramVec<uint8_t> sd_z;
-  if (read_file_to_vec(fs, "/orcsdr/db/us_fcc.ordb.z", sd_z, 4u * 1024u * 1024u)) {
-    if (decompress_zlib_or_gzip(sd_z.data, sd_z.count, next_pack_ordb.raw, 8u * 1024u * 1024u)) {
-      if (!parse_ordb_buffer(next_pack_ordb)) {
-        next_pack_ordb.clear();
-      }
+  // 2. Optional block-format FCC pack /orcsdr/db/us_fcc.orpk. Only a compact block index (9 bytes a
+  //    block, about 8 KB for the full US pack) is kept in PSRAM; records stay on the card.
+  //    The old whole-file us_fcc.ordb.z needed about 13 MB of PSRAM and is never loaded.
+  char pack_status[160]{};
+  sd_pack::CountyTable pack_counties;  // compared with the built-in table below, then dropped
+  const bool have_legacy = fs.exists(sd_pack::kLegacyPath);
+  if (fs.exists(sd_pack::kPath)) {
+    const char* why = "ok";
+    next_pack = sd_pack::Pack::open(fs, sd_pack::kPath, &why);
+    if (next_pack && !next_pack->read_counties(pack_counties)) {
+      next_pack.reset();
+      why = "read";
     }
-    sd_z.clear();
+    if (next_pack) {
+      std::snprintf(pack_status, sizeof(pack_status), "%s: %u records in %u blocks, %u bytes PSRAM%s",
+                    sd_pack::kPath, static_cast<unsigned>(next_pack->record_count()),
+                    static_cast<unsigned>(next_pack->block_count()),
+                    static_cast<unsigned>(next_pack->ram_bytes()),
+                    have_legacy ? "; old us_fcc.ordb.z ignored" : "");
+    } else {
+      std::snprintf(pack_status, sizeof(pack_status), "%s rejected (%s), not used", sd_pack::kPath, why);
+    }
+  } else if (have_legacy) {
+    std::snprintf(pack_status, sizeof(pack_status),
+                  "%s is the old whole-file format and is ignored; convert it to us_fcc.orpk with "
+                  "tools/fcc_database/sd_pack_format.py",
+                  sd_pack::kLegacyPath);
+  } else {
+    std::snprintf(pack_status, sizeof(pack_status), "none");
   }
 
   // 3. Optional /orcsdr/db/us/by_area/<ST>.json.gz presence check (for future per-state SD expansion)
-  if (!next_pack_ordb.loaded && active_state_fips != 0 && state_abbr[0] != '\0') {
+  if (!next_pack && active_state_fips != 0 && state_abbr[0] != '\0') {
     char area_path[96]{};
     std::snprintf(area_path, sizeof(area_path), "/orcsdr/db/us/by_area/%s.json.gz", state_abbr);
     PsramVec<uint8_t> area_gz, area_raw;
@@ -1053,16 +1338,36 @@ bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips)
   {
     std::lock_guard<std::mutex> lock(g_db_mutex);
     g_sd_user.swap(next_user);
-    g_sd_pack_ordb.swap(next_pack_ordb);
+    if (next_pack) {
+      // Same county table as the built-in list (count, order, every centre)? Then queries use
+      // the built-in table and the pack holds none; else they read the pack's table from SD.
+      ensure_builtin_loaded_locked();
+      bool same = g_builtin.loaded && g_builtin.counties.count == pack_counties.count();
+      for (size_t i = 0; same && i < pack_counties.count(); ++i) {
+        const OrdbCounty& c = g_builtin.counties[i];
+        same = c.county_fips == pack_counties.fips(i) && c.lat_e4 == pack_counties.lat_e4(i) &&
+               c.lon_e4 == pack_counties.lon_e4(i);
+      }
+      if (same) next_pack->set_builtin_county_match(g_builtin_generation);
+      const size_t used = std::strlen(pack_status);
+      std::snprintf(pack_status + used, sizeof(pack_status) - used, "; counties %s",
+                    same ? "shared with the built-in list" : "read from SD per query");
+    }
+    g_sd_pack.swap(next_pack);  // the old pack is freed after the lock is released
+    clear_pack_memo_locked();
+    if (SdPackState* st = pack_state_locked()) {
+      std::snprintf(st->status, sizeof(st->status), "%s", pack_status);
+    }
     g_sd_area.swap(next_area);
     g_sd_area_state = active_state_fips;
   }
+  if (std::strcmp(pack_status, "none") != 0) log_sd_pack_status(pack_status);
   return true;
 }
 
 bool is_ready() {
   std::lock_guard<std::mutex> lock(g_db_mutex);
-  return g_builtin.loaded || g_sd_pack_ordb.loaded || !g_sd_user.empty();
+  return g_builtin.loaded || g_sd_pack != nullptr || !g_sd_user.empty();
 }
 size_t builtin_record_count() {
   std::lock_guard<std::mutex> lock(g_db_mutex);
@@ -1074,29 +1379,67 @@ size_t sd_user_record_count() {
 }
 size_t sd_pack_record_count() {
   std::lock_guard<std::mutex> lock(g_db_mutex);
-  return g_sd_pack_ordb.loaded ? g_sd_pack_ordb.records.count : g_sd_area.count;
+  return g_sd_pack ? g_sd_pack->record_count() : g_sd_area.count;
 }
 
 bool sd_pack_has_names() {
   std::lock_guard<std::mutex> lock(g_db_mutex);
-  return g_sd_pack_ordb.loaded;
+  return g_sd_pack != nullptr;
+}
+
+size_t sd_pack_status(char* out, size_t cap) {
+  if (!out || cap == 0) return 0;
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  std::snprintf(out, cap, "%s", g_pack_state ? g_pack_state->status : "none");
+  return std::strlen(out);
+}
+
+size_t sd_pack_ram_bytes() {
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  return g_sd_pack ? g_sd_pack->ram_bytes() + sizeof(SdPackState) : 0;
+}
+
+void set_sd_pack_county_sharing(bool enabled) {
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  g_pack_county_sharing = enabled;
+  clear_pack_memo_locked();
 }
 
 bool for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, const Listing&), void* context) {
   if (!on_listing || lo_hz > hi_hz) return false;
-  std::lock_guard<std::mutex> lock(g_db_mutex);
-  ensure_builtin_loaded_locked();
+  // Called with g_db_mutex held.
   const auto place = [](Listing& item) {
     item.has_centroid = item.match.county_fips != 0 &&
                         county_centroid_locked(item.match.county_fips, &item.lat_e4, &item.lon_e4);
   };
-  for (const SdRecord& r : g_sd_user) {
-    if (r.freq_hz < lo_hz || r.freq_hz > hi_hz) continue;
-    Listing item{};
-    fill_match_from_sd(r, Source::sd_user_system, &item.match);
-    item.nac = r.nac;
-    on_listing(context, item);
+  PackPtr pack;
+  {
+    std::lock_guard<std::mutex> lock(g_db_mutex);
+    ensure_builtin_loaded_locked();
+    for (const SdRecord& r : g_sd_user) {
+      if (r.freq_hz < lo_hz || r.freq_hz > hi_hz) continue;
+      Listing item{};
+      fill_match_from_sd(r, Source::sd_user_system, &item.match);
+      item.nac = r.nac;
+      on_listing(context, item);
+    }
+    pack = g_sd_pack;
   }
+  // SD pack blocks are read unlocked; each block's listings are then delivered under the lock.
+  if (pack) {
+    scan_pack(pack, pack->first_block_at_or_after(lo_hz), hi_hz, 0xFF, true, [&](const sd_pack::Block& blk) {
+      for (size_t i = blk.lower_bound(lo_hz); i < blk.count; ++i) {
+        const sd_pack::Record r = blk.record(i);
+        if (r.freq_hz > hi_hz) return false;
+        Listing item{};
+        fill_match_from_pack(*pack, blk, r, Source::sd_db_pack, &item.match);
+        place(item);
+        on_listing(context, item);
+      }
+      return true;
+    });
+  }
+  std::lock_guard<std::mutex> lock(g_db_mutex);
   const auto scan = [&](const OrdbStore& store, Source source) {
     if (!store.loaded) return;
     const OrdbRecord* const end = store.records.data + store.records.count;
@@ -1109,7 +1452,6 @@ bool for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, 
       on_listing(context, item);
     }
   };
-  scan(g_sd_pack_ordb, Source::sd_db_pack);
   scan(g_builtin, Source::builtin_fcc);
   return g_builtin.loaded;
 }
@@ -1141,17 +1483,22 @@ size_t states_near(int32_t lat_e4, int32_t lon_e4, float radius_km, uint8_t* out
 bool lookup_by_freq(uint32_t freq_hz, uint8_t state_fips, uint32_t county_fips,
                     uint32_t tolerance_hz, Match* out) {
   if (!out || freq_hz == 0) return false;
-  std::lock_guard<std::mutex> lock(g_db_mutex);
-  ensure_builtin_loaded_locked();
-
-  if (lookup_in_sd_vec(g_sd_user, Source::sd_user_system, freq_hz, 0, 0, tolerance_hz, out)) {
-    return true;
-  }
-  if (state_fips != 0 || county_fips != 0) {
-    if (g_sd_pack_ordb.loaded &&
-        lookup_in_ordb(g_sd_pack_ordb, Source::sd_db_pack, freq_hz, state_fips, county_fips, tolerance_hz, out)) {
+  PackPtr pack;
+  {
+    std::lock_guard<std::mutex> lock(g_db_mutex);
+    ensure_builtin_loaded_locked();
+    if (lookup_in_sd_vec(g_sd_user, Source::sd_user_system, freq_hz, 0, 0, tolerance_hz, out)) {
       return true;
     }
+    pack = g_sd_pack;
+  }
+  // The SD pack lookup reads one or two blocks with no lock held.
+  if ((state_fips != 0 || county_fips != 0) &&
+      lookup_in_pack(pack, Source::sd_db_pack, freq_hz, state_fips, county_fips, tolerance_hz, out)) {
+    return true;
+  }
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  if (state_fips != 0 || county_fips != 0) {
     if (lookup_in_ordb(g_builtin, Source::builtin_fcc, freq_hz, state_fips, county_fips, tolerance_hz, out)) {
       return true;
     }
@@ -1164,8 +1511,6 @@ size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter fil
                      const TunerRange& tuner, Match* out, size_t cap,
                      bool include_out_of_range) {
   if (!out || cap == 0) return 0;
-  std::lock_guard<std::mutex> lock(g_db_mutex);
-  ensure_builtin_loaded_locked();
   size_t n = 0;
 
   auto push_unique = [&](const Match& m) {
@@ -1178,26 +1523,51 @@ size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter fil
   };
 
   // 1. SD user systems first
-  for (const auto& r : g_sd_user) {
-    if (!category_matches_filter(r.category, filter)) continue;
-    Match m{};
-    fill_match_from_sd(r, Source::sd_user_system, &m);
-    m.out_of_range = !tuner.allows(m.freq_hz);
-    push_unique(m);
+  PackPtr pack;
+  {
+    std::lock_guard<std::mutex> lock(g_db_mutex);
+    ensure_builtin_loaded_locked();
+    for (const auto& r : g_sd_user) {
+      if (!category_matches_filter(r.category, filter)) continue;
+      Match m{};
+      fill_match_from_sd(r, Source::sd_user_system, &m);
+      m.out_of_range = !tuner.allows(m.freq_hz);
+      push_unique(m);
+    }
+    pack = g_sd_pack;
   }
 
-  // 2. SD DB pack (ORDB or area) + Built-in FCC DB
+  const auto record_in_area = [&](uint8_t rec_state, uint32_t rec_county, bool county_only) {
+    if (county_only) return county_fips != 0 && rec_county == county_fips;
+    return (state_fips == 0) || (rec_state == state_fips) || (rec_state == 0);
+  };
+
+  // 2. SD DB pack, block by block with no lock held; blocks without the filter's categories are
+  //    not read at all.
+  const auto scan_sd = [&](bool county_only) {
+    if (n >= cap) return;
+    scan_pack(pack, 0, UINT32_MAX, filter_category_mask(filter), false, [&](const sd_pack::Block& blk) {
+      for (size_t i = 0; i < blk.count && n < cap; ++i) {
+        const sd_pack::Record r = blk.record(i);
+        if (!category_matches_filter(static_cast<Category>(r.category), filter)) continue;
+        if (!record_in_area(r.state_fips, r.county_fips, county_only)) continue;
+        Match m{};
+        fill_match_from_pack(*pack, blk, r, Source::sd_db_pack, &m);
+        m.out_of_range = !tuner.allows(m.freq_hz);
+        push_unique(m);
+      }
+      return n < cap;
+    });
+  };
+
+  // 3. Built-in FCC DB
   auto scan_ordb = [&](const OrdbStore& store, Source src, bool county_only) {
+    std::lock_guard<std::mutex> lock(g_db_mutex);
     if (!store.loaded) return;
     for (size_t i = 0; i < store.records.count && n < cap; ++i) {
       const OrdbRecord& r = store.records[i];
       if (!category_matches_filter(static_cast<Category>(r.category), filter)) continue;
-      if (county_only) {
-        if (county_fips == 0 || r.county_fips != county_fips) continue;
-      } else {
-        const bool match_state = (state_fips == 0) || (r.state_fips == state_fips) || (r.state_fips == 0);
-        if (!match_state) continue;
-      }
+      if (!record_in_area(r.state_fips, r.county_fips, county_only)) continue;
       Match m{};
       fill_match_from_ordb(store, r, src, &m);
       m.out_of_range = !tuner.allows(m.freq_hz);
@@ -1210,10 +1580,10 @@ size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter fil
   }
 
   if (county_fips != 0) {
-    if (g_sd_pack_ordb.loaded) scan_ordb(g_sd_pack_ordb, Source::sd_db_pack, true);
+    scan_sd(true);
     scan_ordb(g_builtin, Source::builtin_fcc, true);
   }
-  if (g_sd_pack_ordb.loaded) scan_ordb(g_sd_pack_ordb, Source::sd_db_pack, false);
+  scan_sd(false);
   scan_ordb(g_builtin, Source::builtin_fcc, false);
 
   return n;
@@ -1222,8 +1592,6 @@ size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter fil
 size_t query_pocsag_nearby(uint8_t state_fips, uint32_t county_fips, float radius_km,
                            const TunerRange& tuner, Match* out, size_t cap) {
   if (!out || cap == 0) return 0;
-  std::lock_guard<std::mutex> lock(g_db_mutex);
-  ensure_builtin_loaded_locked();
   size_t n = 0;
 
   auto push_unique = [&](const Match& m) {
@@ -1236,45 +1604,79 @@ size_t query_pocsag_nearby(uint8_t state_fips, uint32_t county_fips, float radiu
     out[n++] = m;
   };
 
-  for (const auto& r : g_sd_user) {
-    if (r.category != Category::pocsag) continue;
-    Match m{};
-    fill_match_from_sd(r, Source::sd_user_system, &m);
-    m.out_of_range = !tuner.allows(m.freq_hz);
-    push_unique(m);
+  PackPtr pack;
+  int32_t user_lat_e4 = 0, user_lon_e4 = 0;
+  bool have_user_pos = false;
+  {
+    std::lock_guard<std::mutex> lock(g_db_mutex);
+    ensure_builtin_loaded_locked();
+    for (const auto& r : g_sd_user) {
+      if (r.category != Category::pocsag) continue;
+      Match m{};
+      fill_match_from_sd(r, Source::sd_user_system, &m);
+      m.out_of_range = !tuner.allows(m.freq_hz);
+      push_unique(m);
+    }
+    if (state_fips == 0 && county_fips == 0) return n;
+    pack = g_sd_pack;
+  }
+  // Pass 1 (the only user of record centres) needs county_fips; read no table without it.
+  const PackCentroids centroids(pack, county_fips != 0);
+  {
+    std::lock_guard<std::mutex> lock(g_db_mutex);
+    have_user_pos =
+        (county_fips != 0) &&
+        ((pack && centroids.find(county_fips, &user_lat_e4, &user_lon_e4)) ||
+         find_county_centroid(g_builtin, county_fips, &user_lat_e4, &user_lon_e4));
   }
 
-  if (state_fips == 0 && county_fips == 0) return n;
+  // Pass 0: exact county, Pass 1: nearby counties (<= radius_km), Pass 2: statewide.
+  // `centroid` finds a record's county centre: the record's own database first, then the
+  // built-in one. Runs with g_db_mutex held.
+  const auto keep = [&](int pass, uint8_t category, uint8_t rec_state, uint32_t rec_county,
+                        auto&& centroid) {
+    if (static_cast<Category>(category) != Category::pocsag) return false;
+    if (pass == 0) return county_fips != 0 && rec_county == county_fips;
+    if (pass == 1) {
+      if (!have_user_pos || rec_county == 0 || rec_county == county_fips) return false;
+      int32_t rec_lat_e4 = 0, rec_lon_e4 = 0;
+      const bool found_c = centroid(rec_county, &rec_lat_e4, &rec_lon_e4) ||
+                           find_county_centroid(g_builtin, rec_county, &rec_lat_e4, &rec_lon_e4);
+      return found_c && within_local_radius_km(user_lat_e4, user_lon_e4, rec_lat_e4, rec_lon_e4, radius_km);
+    }
+    return rec_state == state_fips;
+  };
+  const auto pack_centroid = [&](uint32_t c, int32_t* lat, int32_t* lon) {
+    return centroids.find(c, lat, lon);
+  };
+  const auto builtin_centroid = [&](uint32_t c, int32_t* lat, int32_t* lon) {
+    return find_county_centroid(g_builtin, c, lat, lon);
+  };
 
-  int32_t user_lat_e4 = 0, user_lon_e4 = 0;
-  const bool have_user_pos =
-      (county_fips != 0) &&
-      ((g_sd_pack_ordb.loaded &&
-        find_county_centroid(g_sd_pack_ordb, county_fips, &user_lat_e4, &user_lon_e4)) ||
-       find_county_centroid(g_builtin, county_fips, &user_lat_e4, &user_lon_e4));
-
-  // Pass 0: exact county, Pass 1: nearby counties (<= radius_km), Pass 2: statewide
-  auto scan_pass = [&](const OrdbStore& store, Source src, int pass) {
-    if (!store.loaded) return;
-    for (size_t i = 0; i < store.records.count && n < cap; ++i) {
-      const OrdbRecord& r = store.records[i];
-      if (static_cast<Category>(r.category) != Category::pocsag) continue;
-      if (pass == 0) {
-        if (county_fips == 0 || r.county_fips != county_fips) continue;
-      } else if (pass == 1) {
-        if (!have_user_pos || r.county_fips == 0 || r.county_fips == county_fips) continue;
-        int32_t rec_lat_e4 = 0, rec_lon_e4 = 0;
-        const bool found_c =
-            find_county_centroid(store, r.county_fips, &rec_lat_e4, &rec_lon_e4) ||
-            find_county_centroid(g_builtin, r.county_fips, &rec_lat_e4, &rec_lon_e4);
-        if (!found_c || !within_local_radius_km(user_lat_e4, user_lon_e4, rec_lat_e4, rec_lon_e4, radius_km)) {
-          continue;
-        }
-      } else {
-        if (r.state_fips != state_fips) continue;
-      }
+  // SD pack: only blocks holding POCSAG records are read, each with no lock held.
+  const auto scan_sd = [&](int pass) {
+    if (n >= cap) return;
+    scan_pack(pack, 0, UINT32_MAX, sd_pack::category_bit(static_cast<uint8_t>(Category::pocsag)), true,
+              [&](const sd_pack::Block& blk) {
+                for (size_t i = 0; i < blk.count && n < cap; ++i) {
+                  const sd_pack::Record r = blk.record(i);
+                  if (!keep(pass, r.category, r.state_fips, r.county_fips, pack_centroid)) continue;
+                  Match m{};
+                  fill_match_from_pack(*pack, blk, r, Source::sd_db_pack, &m);
+                  m.out_of_range = !tuner.allows(m.freq_hz);
+                  push_unique(m);
+                }
+                return n < cap;
+              });
+  };
+  const auto scan_builtin = [&](int pass) {
+    std::lock_guard<std::mutex> lock(g_db_mutex);
+    if (!g_builtin.loaded) return;
+    for (size_t i = 0; i < g_builtin.records.count && n < cap; ++i) {
+      const OrdbRecord& r = g_builtin.records[i];
+      if (!keep(pass, r.category, r.state_fips, r.county_fips, builtin_centroid)) continue;
       Match m{};
-      fill_match_from_ordb(store, r, src, &m);
+      fill_match_from_ordb(g_builtin, r, Source::builtin_fcc, &m);
       m.out_of_range = !tuner.allows(m.freq_hz);
       push_unique(m);
     }
@@ -1282,8 +1684,8 @@ size_t query_pocsag_nearby(uint8_t state_fips, uint32_t county_fips, float radiu
 
   for (int pass = 0; pass < 3 && n < cap; ++pass) {
     if (pass == 1 && !have_user_pos) continue;
-    if (g_sd_pack_ordb.loaded) scan_pass(g_sd_pack_ordb, Source::sd_db_pack, pass);
-    scan_pass(g_builtin, Source::builtin_fcc, pass);
+    scan_sd(pass);
+    scan_builtin(pass);
   }
   return n;
 }
