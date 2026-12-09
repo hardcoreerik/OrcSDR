@@ -1147,17 +1147,17 @@ bool lookup_by_freq(uint32_t freq_hz, uint8_t state_fips, uint32_t county_fips,
   if (lookup_in_sd_vec(g_sd_user, Source::sd_user_system, freq_hz, 0, 0, tolerance_hz, out)) {
     return true;
   }
-  if (lookup_in_area(freq_hz, state_fips, county_fips, tolerance_hz, out)) {
-    return true;
+  if (state_fips != 0 || county_fips != 0) {
+    if (g_sd_pack_ordb.loaded &&
+        lookup_in_ordb(g_sd_pack_ordb, Source::sd_db_pack, freq_hz, state_fips, county_fips, tolerance_hz, out)) {
+      return true;
+    }
+    if (lookup_in_ordb(g_builtin, Source::builtin_fcc, freq_hz, state_fips, county_fips, tolerance_hz, out)) {
+      return true;
+    }
   }
-  if (state_fips == 0 && county_fips == 0) {
-    return false;
-  }
-  if (g_sd_pack_ordb.loaded &&
-      lookup_in_ordb(g_sd_pack_ordb, Source::sd_db_pack, freq_hz, state_fips, county_fips, tolerance_hz, out)) {
-    return true;
-  }
-  return lookup_in_ordb(g_builtin, Source::builtin_fcc, freq_hz, state_fips, county_fips, tolerance_hz, out);
+  // A by_area row holds a county and a frequency but no name, so any named listing comes first.
+  return lookup_in_area(freq_hz, state_fips, county_fips, tolerance_hz, out);
 }
 
 size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter filter,

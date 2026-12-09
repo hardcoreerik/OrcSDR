@@ -462,7 +462,7 @@ int main(int argc, char** argv) {
   TunerRange r820t{24000000u, 1766000000u, false};
   CHECK(r820t.allows(1200000000u));
 
-  // 6. Missing-SD graceful fallback & SD precedence (sd_user_system > sd_db_pack > builtin_fcc)
+  // 6. Missing-SD graceful fallback & precedence: user systems, named listings, nameless by_area rows
   char root[] = "/tmp/orcsdr-rfdb-XXXXXX";
   CHECK(mkdtemp(root) != nullptr);
   test_root = root;
@@ -498,10 +498,13 @@ int main(int argc, char** argv) {
   CHECK(sd_pack_record_count() == 1);
   CHECK(sd_user_record_count() == 1);
 
+  // The by_area row for this FM station has no name: the built-in licensee wins, and with no location
+  // (built-in list hidden) the row still answers.
   Match sd_m{};
   CHECK(lookup_by_freq(fm_rows[0].freq_hz, 41, 41039, 100000u, &sd_m));
-  CHECK(sd_m.source == Source::sd_db_pack);
-  CHECK(std::strcmp(sd_m.callsign, "SD-DB") == 0);
+  CHECK(sd_m.source == Source::builtin_fcc);
+  CHECK(lookup_by_freq(fm_rows[0].freq_hz, 0, 0, 100000u, &sd_m));
+  CHECK(sd_m.source == Source::sd_db_pack && std::strcmp(sd_m.callsign, "SD-DB") == 0);
 
   Match usr_m{};
   CHECK(lookup_by_freq(460500000u, 41, 41039, 12500u, &usr_m));

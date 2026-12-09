@@ -13,6 +13,7 @@ This is the **project-level release and current-source index**. It links the aut
 - New MATCH button on Home and Digital Voice: ranks who is licensed on the tuned frequency near your location, from the built-in FCC list, added public safety data and your SD card, with a confidence word. A licence is not proof of who is talking.
 - Public safety licences for all states (from the website database builder) now ship in their own flash area. An update has to write the partition table and that area; the theorc.dev web flasher does not yet.
 - Digital Voice no longer puts a licensee name in the talkgroup field; it shows as a directory suggestion. Frequency labels no longer name a neighbouring channel.
+- Where a frequency has both a named listing and an SD `by_area` row, the name now wins. Those rows carry no name and showed as "SD AREA PACK"; they still answer where nothing named does.
 - Fixed: SD `by_area` files stopped loading after 4096 entries, so counties late in a state were missing.
 - MATCH says what it could really read: it names a built-in list that failed to load, and public safety data that is missing, damaged or skipped for lack of memory.
 - On the 700 MHz channels the FCC reserves for each state (47 CFR 90.531(b)(5)), a frequency with nothing listed now suggests the state's own licence where that state holds an active one (41 states and territories do; Alaska, for example, does not), marked WEAK and "not a frequency match": statewide systems file no frequencies under it.

@@ -142,7 +142,7 @@ bool county_centroid(uint32_t county_fips, int32_t* lat_e4, int32_t* lon_e4);
 // States that have a county centre within radius_km of the point.
 size_t states_near(int32_t lat_e4, int32_t lon_e4, float radius_km, uint8_t* out, size_t cap);
 
-// O(log N) frequency lookup with precedence: sd_user_system > sd_db_pack > builtin_fcc.
+// O(log N) frequency lookup with precedence: sd_user_system > named sd_db_pack > builtin_fcc > nameless SD by_area rows.
 bool lookup_by_freq(uint32_t freq_hz, uint8_t state_fips, uint32_t county_fips,
                     uint32_t tolerance_hz, Match* out);
 
