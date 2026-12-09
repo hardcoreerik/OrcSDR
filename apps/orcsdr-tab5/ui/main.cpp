@@ -2161,10 +2161,49 @@ static uint8_t* g_lora_pre_roll_buf = nullptr;
 // while a release is pending or done (until lora_iq_ensure_buffers() has allocated them again) and flags when it is inside the call.
 static std::atomic<bool> g_lora_iq_releasing{false};
 static std::atomic<bool> g_lora_iq_in_use{false};
+// Taken by lora_iq_release_buffers() and lora_iq_ensure_buffers() (main task, UI task and DSP task can all call them). Whoever holds it
+// owns the buffer pointers and the releasing flag; the other side gets "busy" and does nothing.
+static std::atomic<bool> g_lora_iq_lifecycle{false};
+// Set by loop() while the LoRa dashboard is off screen and the receiver runs. service_lora_survey() on the receiver task ends the survey
+// (survey state is only touched there while the receiver runs), so a step in flight cannot race the cancel.
+// A request to end the survey, tagged with the survey's start epoch (0 = none). A start bumps lora_survey_epoch under g_retune_lock, so a
+// request left by an earlier survey cannot cancel a later one.
+static std::atomic<uint32_t> lora_survey_leave_requested{0};
+static std::atomic<uint32_t> lora_survey_epoch{0};
+// Every retune that is not the survey's own (request_hot_retune_for() with refresh_now) bumps the generation. The survey records it when it
+// starts and ends itself when it changes, so a newer user request always wins over a hop or the saved-channel restore. Both are read and
+// written under g_retune_lock.
+static std::atomic<uint32_t> g_retune_generation{0};
+static uint32_t g_lora_survey_seen_generation = 0;
+// Serialises retunes between the UI task and the receiver task, so a user retune cannot land between a survey hop and the readback of what
+// it set, or between the restore check and the restore. Recursive: request_hot_retune_for() takes it too. Created in setup().
+static SemaphoreHandle_t g_retune_lock = nullptr;
+struct RetuneLock {
+  RetuneLock() : held_(g_retune_lock != nullptr) { if (held_) xSemaphoreTakeRecursive(g_retune_lock, portMAX_DELAY); }
+  ~RetuneLock() { if (held_) xSemaphoreGiveRecursive(g_retune_lock); }
+  RetuneLock(const RetuneLock&) = delete;
+  RetuneLock& operator=(const RetuneLock&) = delete;
+ private:
+  bool held_;
+};
+// Serialises the hand-off of a finished automatic capture to the decoder: completion (iq_rec_finish) and the decoder task's
+// queue_lora_auto_decode() both swap the capture buffers and move the flags, so each decides and hands over under this lock.
+static SemaphoreHandle_t g_lora_handoff_lock = nullptr;
+struct HandoffLock {
+  HandoffLock() : held_(g_lora_handoff_lock != nullptr) { if (held_) xSemaphoreTakeRecursive(g_lora_handoff_lock, portMAX_DELAY); }
+  ~HandoffLock() { if (held_) xSemaphoreGiveRecursive(g_lora_handoff_lock); }
+  HandoffLock(const HandoffLock&) = delete;
+  HandoffLock& operator=(const HandoffLock&) = delete;
+ private:
+  bool held_;
+};
 static std::atomic<size_t> g_iq_rec_write{0};
 static std::atomic<bool> g_iq_rec_active{false};
 static std::atomic<uint32_t> g_iq_rec_last_append_ms{0};
 static std::atomic<bool> g_iq_rec_ready{false};
+// Set for the whole of iq_rec_finish(), including the hand-off to the decoder. The flags above are cleared by other tasks (a serial
+// transfer abort, for one), so they cannot mark the buffer in use alone; a buffer release checks this flag as well.
+static std::atomic<bool> g_iq_rec_finishing{false};
 static std::atomic<bool> g_iq_rec_export_pending{false};
 static std::atomic<bool> g_iq_rec_export_busy{false};
 static std::atomic<bool> g_iq_rec_auto_triggered{false};
@@ -4106,8 +4145,11 @@ void draw_sdr_controls(RtlBand band, bool running);
 void handle_sdr_touch(int32_t x, int32_t y);
 void poll_sdr_touch(bool from_stream);
 bool request_hot_retune(uint32_t frequency_hz, bool user_request = true);
+// Same retune, but the screen refresh is left to the UI task (rtl_stream_ui_refresh_pending) instead of drawn by the caller.
+// For retunes issued from the receiver task.
+bool request_hot_retune_deferred_draw(uint32_t frequency_hz);
 bool request_hot_retune_for(orcsdr::radio::Token token, uint32_t frequency_hz,
-                            bool user_request = false);
+                            bool user_request = false, bool refresh_now = true);
 void set_radio_session_state(orcsdr::radio::ReceiverState state);
 void ft8_native_release_rate();
 uint32_t rtl_fm_command_lo_hz(uint32_t display_hz);
@@ -6157,12 +6199,19 @@ size_t lora_iq_held_bytes() {
 }
 
 size_t lora_iq_release_buffers() {
-  // Never while LoRa is on screen or is still the receiver's band, a capture is running or waiting to be read or exported, or the
-  // decoder task is working on one of the buffers.
+  // One caller at a time: a second caller would free the same pointers again.
+  bool expected_lifecycle = false;
+  if (!g_lora_iq_lifecycle.compare_exchange_strong(expected_lifecycle, true, std::memory_order_seq_cst)) return 0;
+  struct LifecycleUnlock { ~LifecycleUnlock() { g_lora_iq_lifecycle.store(false, std::memory_order_seq_cst); } } lifecycle_unlock;
+  // Never while the LoRa dashboard is on screen, a capture is running or waiting to be read or exported, or the decoder task is
+  // working on one of the buffers. The radio band may still be LoRa: lora_iq_offer() drops blocks while another dashboard is shown,
+  // so the buffers are not touched then and can be given back.
   const auto in_use_elsewhere = [] {
-    return orcsdr::screens::owns(orcsdr::screens::Id::lora) || rtl_ui_band == RtlBand::lora ||
-           g_iq_rec_active.load(std::memory_order_acquire) || g_iq_rec_ready.load(std::memory_order_acquire) ||
-           g_iq_rec_export_pending.load(std::memory_order_acquire) || lora_native_decode_busy.load(std::memory_order_acquire) ||
+    return orcsdr::screens::owns(orcsdr::screens::Id::lora) ||
+           g_iq_rec_active.load(std::memory_order_seq_cst) || g_iq_rec_ready.load(std::memory_order_acquire) ||
+           g_iq_rec_export_pending.load(std::memory_order_acquire) || g_iq_rec_export_busy.load(std::memory_order_seq_cst) ||
+           g_iq_rec_finishing.load(std::memory_order_seq_cst) ||
+           lora_native_decode_busy.load(std::memory_order_acquire) ||
            orcsdr::iq_transfer_engine::get_active() ||   // a serial download or replay upload is reading or filling the buffer
            orcsdr::iq_transfer_engine::replay_active();
   };
@@ -6181,6 +6230,8 @@ size_t lora_iq_release_buffers() {
   g_iq_rec_buf = nullptr;   // clear first: every user of these checks for null and the next LoRa visit allocates them again
   g_lora_decode_buf = nullptr;
   g_lora_pre_roll_buf = nullptr;
+  g_lora_pre_roll_write = 0;   // the ring is gone: the next allocation starts empty (lora_iq_ensure_buffers() zeroes it too)
+  g_lora_pre_roll_fill = 0;
   heap_caps_free(capture);
   heap_caps_free(decode);
   heap_caps_free(pre_roll);
@@ -6190,6 +6241,10 @@ size_t lora_iq_release_buffers() {
 
 bool lora_iq_ensure_buffers() {
   (void)orcsdr::memory_reclaim::register_holder({"LoRa IQ buffers", lora_iq_held_bytes, lora_iq_release_buffers});
+  // Busy with a release: the buffers are being freed, so report not ready and let the caller drop the block.
+  bool expected_lifecycle = false;
+  if (!g_lora_iq_lifecycle.compare_exchange_strong(expected_lifecycle, true, std::memory_order_seq_cst)) return false;
+  struct LifecycleUnlock { ~LifecycleUnlock() { g_lora_iq_lifecycle.store(false, std::memory_order_seq_cst); } } lifecycle_unlock;
   if (!iq_rec_ensure_buffer()) return false;
   if (g_lora_decode_buf == nullptr) {
     g_lora_decode_buf = static_cast<uint8_t*>(
@@ -6198,6 +6253,9 @@ bool lora_iq_ensure_buffers() {
   if (g_lora_pre_roll_buf == nullptr) {
     g_lora_pre_roll_buf = static_cast<uint8_t*>(
         heap_caps_malloc(kLoraPreRollBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    // A new buffer is not initialised: forget the indices left from the last visit, or the next trigger copies garbage.
+    g_lora_pre_roll_write = 0;
+    g_lora_pre_roll_fill = 0;
   }
   // Best effort: without the preamble detector the energy trigger still works.
   (void)orcsdr::lora_preamble::configure(lora_sf.load(std::memory_order_relaxed));
@@ -6340,6 +6398,10 @@ bool iq_rec_start() {
     Serial.println("RTL_IQ_ERROR lora_mode_required");
     return false;
   }
+  if (!orcsdr::screens::owns(orcsdr::screens::Id::lora)) {   // blocks are dropped off the LoRa screen, so a capture started here would stay empty
+    Serial.println("RTL_IQ_ERROR lora_screen_required");
+    return false;
+  }
   if (!lora_native_decoder_start()) {
     Serial.println("RTL_IQ_ERROR native_decoder_unavailable");
     return false;
@@ -6383,6 +6445,7 @@ bool p25_iq_rec_start() {
 }
 
 bool queue_lora_auto_decode() {
+  HandoffLock handoff_lock;   // completion may be deciding the same hand-off right now (see iq_rec_finish)
   if (!g_iq_rec_ready.load(std::memory_order_acquire) ||
       !g_iq_rec_auto_triggered.load(std::memory_order_acquire)) return false;
   if (!lora_native_decoder_ready.load(std::memory_order_acquire) ||
@@ -6425,9 +6488,15 @@ bool queue_lora_auto_decode() {
 }
 
 void iq_rec_finish() {
+  // The whole transition runs under the hand-off lock, so a serial abort (which clears the same flags under it) either runs before
+  // the capture is completed or after it has been handed over, never in between.
+  HandoffLock handoff_lock;
+  g_iq_rec_finishing.store(true, std::memory_order_seq_cst);
+  struct FinishingGuard { ~FinishingGuard() { g_iq_rec_finishing.store(false, std::memory_order_seq_cst); } } finishing_guard;
   const size_t written = g_iq_rec_write.load(std::memory_order_acquire);
-  g_iq_rec_active.store(false, std::memory_order_release);
+  // Publish ready before clearing active: a buffer release that sees neither flag set could free the buffer this completion is about to queue.
   g_iq_rec_ready.store(true, std::memory_order_release);
+  g_iq_rec_active.store(false, std::memory_order_release);
   orcsdr::realtime_log::log("RTL_IQ_DONE storage=psram source=%s bytes=%u samples=%u rate=%u frequency_hz=%u sf=%u bw=%u mode=%s sequence=%lu capture_ms=%lu trigger_offset_samples=%u drops=%lu\n",
                 iq_capture_kind_name(g_iq_rec_kind.load(std::memory_order_acquire)),
                 static_cast<unsigned>(written), static_cast<unsigned>(written / 2),
@@ -6441,24 +6510,35 @@ void iq_rec_finish() {
                 static_cast<unsigned>(g_iq_rec_trigger_offset_samples),
                 static_cast<unsigned long>(lora_capture_drops.load(std::memory_order_relaxed)));
   if (g_iq_rec_kind.load(std::memory_order_acquire) != IqCaptureKind::lora) return;
+  // The decoder task may have taken this capture already (it clears ready and auto_triggered when it queues it), in which case
+  // there is nothing left to hand over here. This runs under the hand-off lock taken at the top of the function.
+  if (!g_iq_rec_ready.load(std::memory_order_acquire)) return;
   if (g_iq_rec_auto_triggered.load(std::memory_order_acquire)) {
-    (void)queue_lora_auto_decode();
-  } else if (lora_native_decoder_ready.load(std::memory_order_acquire) &&
-             lora_native_decode_queue != nullptr) {
-    const LoraNativeDecodeWork work{g_iq_rec_buf, written, g_iq_rec_sf,
-                                    g_iq_rec_bandwidth_hz, g_iq_rec_frequency_hz, false,
-                                    0, g_iq_rec_started_ms, millis(), 0};
-    lora_native_decode_busy.store(true, std::memory_order_release);
-    if (xQueueSend(lora_native_decode_queue, &work, 0) != pdTRUE) {
-      lora_native_decode_busy.store(false, std::memory_order_release);
-      lora_native_failures.fetch_add(1, std::memory_order_relaxed);
-      g_iq_rec_ready.store(false, std::memory_order_release);
-      g_iq_rec_write.store(0, std::memory_order_release);
-    }
-  } else {
+    (void)queue_lora_auto_decode();   // an automatic capture waits for the decoder: it is retried after each decode
+    return;
+  }
+  const auto drop_manual = [&] {
     lora_native_failures.fetch_add(1, std::memory_order_relaxed);
     g_iq_rec_ready.store(false, std::memory_order_release);
     g_iq_rec_write.store(0, std::memory_order_release);
+  };
+  if (!lora_native_decoder_ready.load(std::memory_order_acquire) || lora_native_decode_queue == nullptr) {
+    drop_manual();
+    return;
+  }
+  // Claim the decoder for this capture. If another decode holds it, this capture is dropped rather than queued alongside it;
+  // the flag is only released by the path that set it.
+  bool expected = false;
+  if (!lora_native_decode_busy.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+    drop_manual();
+    return;
+  }
+  const LoraNativeDecodeWork work{g_iq_rec_buf, written, g_iq_rec_sf,
+                                  g_iq_rec_bandwidth_hz, g_iq_rec_frequency_hz, false,
+                                  0, g_iq_rec_started_ms, millis(), 0};
+  if (xQueueSend(lora_native_decode_queue, &work, 0) != pdTRUE) {
+    lora_native_decode_busy.store(false, std::memory_order_release);
+    drop_manual();
   }
 }
 
@@ -6719,8 +6799,23 @@ bool lora_native_decoder_start() {
   return true;
 }
 
+// LoRa IQ is collected only while the LoRa dashboard is on screen. The radio band can stay on LoRa while another
+// dashboard (Home, Digital Voice, ...) is shown, and collecting then costs memory and can starve other receivers.
+bool lora_dashboard_on_screen() {
+  return orcsdr::screens::owns(orcsdr::screens::Id::lora);
+}
+
 void lora_iq_offer(const uint8_t* iq, size_t bytes) {
   if (iq == nullptr || bytes == 0) return;
+  if (!lora_dashboard_on_screen()) {
+    // Left the LoRa screen mid-capture: close a LoRa capture here, on the DSP task that owns it, so it does not pin memory. Other kinds
+    // (diagnostic, P25, POCSAG) keep running to their own limit.
+    if (g_iq_rec_active.load(std::memory_order_acquire) &&
+        g_iq_rec_kind.load(std::memory_order_acquire) == IqCaptureKind::lora) {
+      iq_rec_finish();
+    }
+    return;
+  }
   if (g_lora_iq_releasing.load(std::memory_order_seq_cst)) {
     // The buffers are being, or have been, given back. A block that arrives after the band moved away is stale: drop it. When LoRa
     // is the band again, allocate them here (the same call this function makes below) and carry on; that also clears the flag.
@@ -6854,11 +6949,20 @@ void lora_iq_offer(const uint8_t* iq, size_t bytes) {
 }
 
 bool iq_rec_stop_and_export() {
-  if (g_iq_rec_export_busy.exchange(true, std::memory_order_acq_rel)) return false;
+  // Handshake with lora_iq_release_buffers(): this side sets export_busy and then checks the lifecycle lock; the release takes the lock
+  // and then checks export_busy. Both are sequentially consistent, so at least one of them sees the other and backs off.
+  if (g_iq_rec_export_busy.exchange(true, std::memory_order_seq_cst)) return false;
   const auto finish = [](bool result) {
     g_iq_rec_export_busy.store(false, std::memory_order_release);
     return result;
   };
+  if (g_lora_iq_lifecycle.load(std::memory_order_seq_cst)) {   // a buffer release or allocation is running: try again shortly
+    // A band-change export stays queued (its request flag is cleared only once the export has claimed the buffers), so the next pass retries.
+    Serial.println("RTL_IQ_ERROR buffers_busy");
+    return finish(false);
+  }
+  // Claimed: the buffers are protected by export_busy from here, so the queued request is done.
+  g_iq_rec_export_pending.store(false, std::memory_order_release);
   g_iq_rec_active.store(false, std::memory_order_release);
   const size_t bytes = g_iq_rec_write.load(std::memory_order_acquire);
   if (g_iq_rec_buf == nullptr || bytes == 0 || !ensure_tab5_sd()) {
@@ -10717,7 +10821,8 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
     }
     if (g_stream_band == RtlBand::fm) rds_log_status();
     /* A full audio recording is saved by orcsdr::audio_rec::service() on the main loop, not here. */
-    if (g_iq_rec_export_pending.exchange(false, std::memory_order_acq_rel)) {
+    // The request stays set until the export has claimed the buffers (iq_rec_stop_and_export clears it), so a buffer release sees it meanwhile.
+    if (g_iq_rec_export_pending.load(std::memory_order_acquire)) {
       (void)iq_rec_stop_and_export();
       if (!orcsdr::settings::active())
         rtl_stream_ui_refresh_pending.store(true, std::memory_order_release);
@@ -12329,8 +12434,22 @@ static bool p25_select_profile_hook(const char* id, char* error, size_t capacity
 }
 
 void service_lora_survey(uint32_t now) {
+  const uint32_t leave_for_epoch = lora_survey_leave_requested.exchange(0, std::memory_order_acq_rel);
+  if (leave_for_epoch != 0) {
+    // The survey was ended on the LoRa screen or by its stop control: end it here, on the task that steps it, and put the saved channel back
+    // unless someone has retuned since the survey started (that newer request stays). A request for an earlier survey is dropped.
+    RetuneLock retune_lock;   // the check and the restore are one step: no retune can land between them
+    if (leave_for_epoch == lora_survey_epoch.load(std::memory_order_acquire) && orcsdr::lora_channel::survey_active()) {
+      const uint32_t restore_hz = orcsdr::lora_channel::cancel_survey();
+      const bool retuned_meanwhile = g_retune_generation.load(std::memory_order_acquire) != g_lora_survey_seen_generation;
+      if (g_stream_band == RtlBand::lora && restore_hz != 0 && !retuned_meanwhile) {
+        request_hot_retune_deferred_draw(restore_hz);
+      }
+    }
+    return;
+  }
   const auto step = orcsdr::lora_channel::service_survey(
-      now, g_stream_band == RtlBand::lora,
+      now, g_stream_band == RtlBand::lora && lora_dashboard_on_screen(),
       rtl_signal_dbfs.load(std::memory_order_relaxed));
   if (step.frequency_hz == 0) return;
   if (step.sampled) {
@@ -12338,12 +12457,18 @@ void service_lora_survey(uint32_t now) {
                   step.span, step.sampled_frequency_hz,
                   static_cast<double>(step.sampled_level_dbfs));
   }
+  RetuneLock retune_lock;   // the generation check and the hop are one step: a retune that landed after this step was computed ends the survey
+  if (g_retune_generation.load(std::memory_order_acquire) != g_lora_survey_seen_generation) {
+    (void)orcsdr::lora_channel::cancel_survey();
+    Serial.println("RTL_LORA_SURVEY ended_by_retune");
+    return;
+  }
   if (step.restore) {
-    request_hot_retune(step.frequency_hz);
+    request_hot_retune_deferred_draw(step.frequency_hz);
     Serial.printf("RTL_LORA_SURVEY restored_hz=%u\n", step.frequency_hz);
     return;
   }
-  request_hot_retune(step.frequency_hz);
+  request_hot_retune_deferred_draw(step.frequency_hz);
 }
 
 void handle_lora_dashboard_action(const orcsdr::lora::Action& action) {
@@ -12382,8 +12507,18 @@ void handle_lora_dashboard_action(const orcsdr::lora::Action& action) {
       break;
     case ActionKind::scan_toggle:
       if (orcsdr::lora_channel::survey_active()) {
-        request_hot_retune(orcsdr::lora_channel::cancel_survey());
+        // While the receiver runs, its task ends the survey (a step in flight cannot race the stop); otherwise nothing steps it.
+        if (rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running) {
+          lora_survey_leave_requested.store(lora_survey_epoch.load(std::memory_order_acquire), std::memory_order_release);
+        } else {
+          (void)orcsdr::lora_channel::cancel_survey();
+        }
       } else if (rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running) {
+        {
+          RetuneLock retune_lock;   // baseline for "retuned since the survey started"
+          g_lora_survey_seen_generation = g_retune_generation.load(std::memory_order_acquire);
+          lora_survey_epoch.fetch_add(1, std::memory_order_acq_rel);   // a request for an earlier survey no longer matches
+        }
         orcsdr::lora_channel::start_survey(lora_config_frequency_hz, millis());
         Serial.printf("RTL_LORA_SURVEY start region=%s spans=%u dwell_ms=750\n",
                       lora_region_name,
@@ -17436,7 +17571,8 @@ uint32_t rtl_fm_command_lo_hz(uint32_t display_hz) {
 }
 
 bool request_hot_retune_for(orcsdr::radio::Token token, uint32_t frequency_hz,
-                            bool user_request) {
+                            bool user_request, bool refresh_now) {
+  RetuneLock retune_lock;
   if (!radio_session.owns(token) || rtl_ui_band == RtlBand::wx ||
       rtl_ui_band == RtlBand::adsb)
     return false;
@@ -17453,6 +17589,7 @@ bool request_hot_retune_for(orcsdr::radio::Token token, uint32_t frequency_hz,
                        : (frequency_hz / ui_quant_hz) * ui_quant_hz;
   if (rtl_ui_band == RtlBand::fm) ui_hz = rtl_fm_sanitize_display_hz(ui_hz);
   if (!radio_session.retuned(token, ui_hz)) return false;
+  if (refresh_now) g_retune_generation.fetch_add(1, std::memory_order_acq_rel);   // not the survey's own hop or restore
   const bool ui_changed = (ui_hz != rtl_ui_frequency_hz);
   if (ui_changed && rtl_ui_band == RtlBand::am &&
       rtl_am_gain_auto_enabled.load(std::memory_order_relaxed))
@@ -17478,7 +17615,10 @@ bool request_hot_retune_for(orcsdr::radio::Token token, uint32_t frequency_hz,
   }
   // The active owner decides whether and where a frequency change is visible.
   // Never paint retired generic header chrome over Settings or another dashboard.
-  if (ui_changed) refresh_active_screen();
+  if (ui_changed) {
+    if (refresh_now) refresh_active_screen();
+    else rtl_stream_ui_refresh_pending.store(true, std::memory_order_release);   // the UI task draws it in loop()
+  }
   return true;
 }
 
@@ -17486,6 +17626,12 @@ bool request_hot_retune(uint32_t frequency_hz, bool user_request) {
   dv_background_yield();
   const auto session = radio_session.snapshot();
   return request_hot_retune_for({session.owner, session.generation}, frequency_hz, user_request);
+}
+
+bool request_hot_retune_deferred_draw(uint32_t frequency_hz) {
+  dv_background_yield();
+  const auto session = radio_session.snapshot();
+  return request_hot_retune_for({session.owner, session.generation}, frequency_hz, true, false);
 }
 
 // The C6 only relays bytes. Pairing, packet validation, and dashboard authority
@@ -22730,9 +22876,17 @@ static constexpr orcsdr::serial_iq_transfer::Hooks kSerialIqTransferHooks{
     [] {
       if (orcsdr::iq_transfer_engine::get_active())
         orcsdr::iq_transfer_engine::get_abort(kIqTransferEngineHooks, "host_end");
-      g_iq_rec_ready.store(false, std::memory_order_release);
-      g_iq_rec_write.store(0, std::memory_order_release);
-      g_iq_rec_auto_triggered.store(false, std::memory_order_release);
+      {
+        // Clears a completed capture's flags, which completion and the decoder hand-off also decide on: do it under the same lock.
+        // A capture still recording is left alone: iq_rec_append() stores its byte count before completion takes the lock, and
+        // completion clears active only under that lock, so `active` covers the whole window.
+        HandoffLock handoff_lock;
+        if (!g_iq_rec_active.load(std::memory_order_seq_cst)) {
+          g_iq_rec_ready.store(false, std::memory_order_release);
+          g_iq_rec_write.store(0, std::memory_order_release);
+          g_iq_rec_auto_triggered.store(false, std::memory_order_release);
+        }
+      }
       if (g_iq_retrieve_resume.exchange(false, std::memory_order_acq_rel) && rtl_device_ready()) {
         queue_local_rtl_listen(RtlBand::lora, rtl_ui_frequency_hz);
         return true;
@@ -23508,6 +23662,8 @@ __attribute__((noinline)) static void setup_boot_to_home() {
 
 
 void setup() {
+  g_retune_lock = xSemaphoreCreateRecursiveMutex();
+  g_lora_handoff_lock = xSemaphoreCreateRecursiveMutex();
 #if ORCSDR_ORCDIAL
   // Seed before any ADC/audio initialization; P4's radio is on the remote C6.
   if(!orcdial_secure.prepare_entropy())Serial.println("ORCDIAL_ENTROPY_INIT_FAILED");
@@ -23621,6 +23777,32 @@ static void service_rtl_tcp_header_tag(uint32_t now) {
   orcsdr::rtl_tcp_header_tag::update(tag, tag_screen, now, tag_blocked);
 }
 
+// Runs on every pass of loop(), so it also works while the receiver is stopped or Settings is open. Leaving the LoRa dashboard stops
+// a channel survey (the saved channel comes back if the receiver is still on LoRa), closes a manual capture that was left running,
+// and gives the LoRa IQ buffers back once nothing uses them. A busy release is retried about once a second.
+void service_lora_screen_leave(uint32_t now) {
+  if (lora_dashboard_on_screen()) return;
+  // Only a survey that is running needs ending. A leave request left pending with no survey would cancel a later start.
+  if (orcsdr::lora_channel::survey_active()) {
+    if (rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running) {
+      lora_survey_leave_requested.store(lora_survey_epoch.load(std::memory_order_acquire), std::memory_order_release);   // service_lora_survey() ends it on its task
+    } else {
+      (void)orcsdr::lora_channel::cancel_survey();   // no receiver task is stepping the survey, so end it here
+    }
+  }
+  // With the receiver running, the DSP task closes the capture on its next block. Without it, no block ever comes, so close it here.
+  if (rtl_capture_state.load(std::memory_order_acquire) != RtlCaptureState::running &&
+      g_iq_rec_active.load(std::memory_order_acquire) &&
+      g_iq_rec_kind.load(std::memory_order_acquire) == IqCaptureKind::lora) {
+    iq_rec_finish();
+  }
+  static uint32_t last_release_try_ms = 0;
+  if (lora_iq_held_bytes() > 0 && now - last_release_try_ms >= 1000) {
+    last_release_try_ms = now;
+    (void)lora_iq_release_buffers();
+  }
+}
+
 void loop() {
   static uint32_t previous_loop_ms = 0;
   const uint32_t loop_started_ms = millis();
@@ -23644,6 +23826,7 @@ void loop() {
   orcdial_poll();
 #endif
   ft8_native_service();
+  service_lora_screen_leave(loop_started_ms);
   service_pager_sd();  // serviced on every screen, not only the POCSAG dashboard
   // Finished WithCaps workers park themselves; delete them here, from another task (a self-delete can abort on low internal RAM).
   orcsdr::ft8_runtime::reap();
