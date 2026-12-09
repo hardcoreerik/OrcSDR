@@ -75,6 +75,9 @@ try {
 } finally { Pop-Location }
 if (-not (Test-Path -LiteralPath $binary)) { throw "Missing merged P4 image: $binary" }
 
+Copy-Item -LiteralPath (Join-Path $app "$build\esp_hosted_tab5_c6.bin.z") `
+  -Destination (Join-Path $c6Dir 'esp_hosted_tab5_c6.bin.z') -Force
+
 $image = Join-Path $dist "OrcSDR-Tab5-$Version.bin"
 Copy-Item -LiteralPath $binary -Destination $image -Force
 $hash = Get-Sha256 $image
@@ -121,6 +124,8 @@ Copy-Item -LiteralPath (Join-Path $appBuild 'partition_table\partition-table.bin
   -Destination (Join-Path $localFirmware 'partition-table_0x8000.bin') -Force
 Copy-Item -LiteralPath (Join-Path $appBuild 'orcsdr_tab5.bin') `
   -Destination (Join-Path $localFirmware 'orcsdr_tab5_0x10000.bin') -Force
+Copy-Item -LiteralPath (Join-Path $app 'data\fcc_states.bin') `
+  -Destination (Join-Path $localFirmware 'fcc_states_0x790000.bin') -Force
 Copy-Item -LiteralPath (Join-Path $c6Dir 'c6-provenance.json') `
   -Destination (Join-Path $localRoot 'c6-provenance.json') -Force
 Copy-Item -LiteralPath $releaseNotesSource `
@@ -151,7 +156,8 @@ esptool.py --chip esp32p4 --port /dev/${port} --baud 921600 --before default_res
 --flash_mode dio --flash_freq 80m --flash_size 16MB \
 0x2000 bootloader_0x2000.bin \
 0x8000 partition-table_0x8000.bin \
-0x10000 orcsdr_tab5_0x10000.bin
+0x10000 orcsdr_tab5_0x10000.bin \
+0x790000 fcc_states_0x790000.bin
 '@
 $flashScript = $flashScript.Replace("`r", '')
 [IO.File]::WriteAllText(

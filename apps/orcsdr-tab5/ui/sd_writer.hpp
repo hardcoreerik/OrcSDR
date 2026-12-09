@@ -51,6 +51,11 @@ class Writer {
   Result result() const;
   bool busy() const;    // queued or writing
   void acknowledge();   // after done or failed: ready for the next job
+  // The caller will not collect the result: the job still runs (its data must stay alive) and the writer frees
+  // itself when it ends.
+  void abandon();
+  // True while an abandoned job is still queued or writing: its data and file are not free to reuse yet.
+  bool orphaned() const;
 
   // Worker side. Performs a queued job, if any. Returns true when it ran one.
   bool run_once();
@@ -58,6 +63,7 @@ class Writer {
  private:
   const Platform& platform_;
   std::atomic<State> state_{State::idle};
+  std::atomic<bool> abandoned_{false};
   char path_[kPathMax] = {};
   uint8_t header_[kHeaderMax] = {};
   size_t header_len_ = 0;

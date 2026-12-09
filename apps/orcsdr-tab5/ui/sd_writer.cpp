@@ -18,6 +18,7 @@ bool Writer::submit(const char* path, const void* header, size_t header_len, con
   data_len_ = data_len;
   failure_ = Failure::none;
   written_ = 0;
+  abandoned_.store(false);
   state_.store(State::queued, std::memory_order_release);  // publishes the job to the worker
   if (platform_.wake) platform_.wake();
   return true;
@@ -41,10 +42,18 @@ bool Writer::busy() const {
 
 void Writer::acknowledge() {
   State expected = State::done;
-  if (!state_.compare_exchange_strong(expected, State::idle, std::memory_order_acq_rel)) {
+  if (!state_.compare_exchange_strong(expected, State::idle)) {
     expected = State::failed;
-    (void)state_.compare_exchange_strong(expected, State::idle, std::memory_order_acq_rel);
+    (void)state_.compare_exchange_strong(expected, State::idle);
   }
+}
+
+bool Writer::orphaned() const { return abandoned_.load() && state_.load() != State::idle; }
+
+// Sequentially consistent on both sides: either this sees the finished job or the worker sees the flag.
+void Writer::abandon() {
+  abandoned_.store(true);
+  acknowledge();
 }
 
 bool Writer::run_once() {
@@ -54,7 +63,8 @@ bool Writer::run_once() {
   void* file = platform_.open(path_);
   if (file == nullptr) {
     failure_ = Failure::open;
-    state_.store(State::failed, std::memory_order_release);
+    state_.store(State::failed);
+    if (abandoned_.load()) acknowledge();
     return true;
   }
   size_t written = 0;
@@ -85,7 +95,8 @@ bool Writer::run_once() {
   (void)platform_.close(file);  // like the inline writers it replaces, a failed close is not reported separately
   written_ = written;
   failure_ = short_write ? Failure::write : Failure::none;
-  state_.store(short_write ? State::failed : State::done, std::memory_order_release);
+  state_.store(short_write ? State::failed : State::done);
+  if (abandoned_.load()) acknowledge();
   return true;
 }
 

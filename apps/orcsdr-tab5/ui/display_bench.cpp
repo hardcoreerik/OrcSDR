@@ -1,5 +1,7 @@
 #include "display_bench.hpp"
 
+#if ORCSDR_DISPLAY_BENCH
+
 #include <M5Unified.h>
 #include <driver/ppa.h>
 #include <esp_cache.h>
@@ -386,3 +388,13 @@ void run(unsigned seconds, bool visualizer_active, Emit emit) {
 }
 
 }  // namespace orcsdr::display_bench
+
+#else  // release builds leave the benchmark out
+
+namespace orcsdr::display_bench {
+
+void run(unsigned, bool, Emit emit) { emit("RTL_DISPLAY_BENCH_ERROR unavailable=build"); }
+
+}  // namespace orcsdr::display_bench
+
+#endif

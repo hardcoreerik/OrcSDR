@@ -95,6 +95,13 @@ struct Match {
   char system_id[32]{};  // populated for sd_user_system (/orcsdr/systems/<id>/)
 };
 
+// Unpacks a zlib stream whose unpacked size is already known. `out` must hold out_len bytes;
+// false unless the stream produces exactly that many. Uses a temporary PSRAM buffer of out_len.
+bool inflate_exact(const uint8_t* src, size_t src_len, uint8_t* out, size_t out_len,
+                   bool* out_of_memory = nullptr);
+// CRC-32 (IEEE, as zlib.crc32).
+uint32_t crc32(const uint8_t* data, size_t len);
+
 // Initialize built-in DB from compressed ORDB buffer (for host tests or explicit init).
 bool init_builtin(const uint8_t* compressed_data, size_t compressed_len);
 
@@ -110,13 +117,32 @@ bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips)
 
 bool is_ready();
 // Reason the most recent ORDB parse/init failed ("ok", "magic", "version", "size", "cap",
-// "crc", "strings", "bounds", "order", "decompress"). For diagnostics and tests.
+// "crc", "strings", "bounds", "order", "decompress", "memory"). For diagnostics and tests.
 const char* last_ordb_error();
 size_t builtin_record_count();
 size_t sd_user_record_count();
 size_t sd_pack_record_count();
+// True when a named SD database pack is loaded (area files hold no names and are not counted).
+bool sd_pack_has_names();
 
-// O(log N) frequency lookup with precedence: sd_user_system > sd_db_pack > builtin_fcc.
+// A named record with what is needed to rank it by place: used by "match frequencies".
+struct Listing {
+  Match match;
+  uint16_t nac = 0;            // sd_user_system only
+  bool has_centroid = false;   // county centre below is valid
+  int32_t lat_e4 = 0;
+  int32_t lon_e4 = 0;
+};
+// Every SD system, SD pack and built-in record with lo_hz <= frequency <= hi_hz, in all states.
+// SD area files hold no names and are left out. The database is locked during the call:
+// on_listing must not call back into rf_db.
+// Returns true when the built-in list was loaded and part of the search.
+bool for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, const Listing&), void* context);
+bool county_centroid(uint32_t county_fips, int32_t* lat_e4, int32_t* lon_e4);
+// States that have a county centre within radius_km of the point.
+size_t states_near(int32_t lat_e4, int32_t lon_e4, float radius_km, uint8_t* out, size_t cap);
+
+// O(log N) frequency lookup with precedence: sd_user_system > named sd_db_pack > builtin_fcc > nameless SD by_area rows.
 bool lookup_by_freq(uint32_t freq_hz, uint8_t state_fips, uint32_t county_fips,
                     uint32_t tolerance_hz, Match* out);
 

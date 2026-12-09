@@ -5,6 +5,10 @@ on:
     paths:
       - "apps/orcsdr-tab5/core/rf_database.*"
       - "apps/orcsdr-tab5/core/rf_autopop.*"
+      - "apps/orcsdr-tab5/core/freq_match.*"
+      - "apps/orcsdr-tab5/core/fcc_state_db.*"
+      - "apps/orcsdr-tab5/data/fcc_states.bin"
+      - "tests/freq_match_tests.cpp"
       - "apps/orcsdr-tab5/main/orcsdr_us_fcc.ordb.z"
       - "apps/orcsdr-tab5/ui/p25_config.*"
       - "apps/orcsdr-tab5/ui/location_store.*"

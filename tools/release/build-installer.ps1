@@ -38,7 +38,8 @@ $fw = Join-Path $BundlePath 'local-m5burner\firmware'
 $imageSpec = @(
   @{ offset = '0x2000';  file = 'bootloader_0x2000.bin' },
   @{ offset = '0x8000';  file = 'partition-table_0x8000.bin' },
-  @{ offset = '0x10000'; file = 'orcsdr_tab5_0x10000.bin' }
+  @{ offset = '0x10000'; file = 'orcsdr_tab5_0x10000.bin' },
+  @{ offset = '0x790000'; file = 'fcc_states_0x790000.bin' }
 )
 foreach ($spec in $imageSpec) {
   $path = Join-Path $fw $spec.file
@@ -101,7 +102,7 @@ foreach ($platform in $Platforms) {
     '',
     'WHAT THIS DOES',
     '  Installs OrcSDR and KEEPS your saved settings (Wi-Fi, location, screen rotation).',
-    '  It writes only the bootloader (0x2000), partition table (0x8000) and application (0x10000).',
+    '  It writes only the bootloader (0x2000), partition table (0x8000), application (0x10000) and public safety data (0x790000).',
     '  It never erases anything, never writes the settings area (0x9000), and never touches the C6 Wi-Fi radio.',
     '  It refuses to write to anything that is not an ESP32-P4 (your Tab5).',
     '',
