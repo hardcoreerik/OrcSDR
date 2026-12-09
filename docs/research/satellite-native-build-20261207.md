@@ -23,3 +23,9 @@ Build exited 0; 1,833 steps completed; all six satellite C++ translation units c
 Owner authorized P4 flashing on COM17. Espressif USB serial was detected. The cooperative MCP reservation was `expired_unreleased`; acquisition was explicitly rejected (resource held or expired without release). No port opened, no flash attempted, no C6 update, and no device validation claimed. The prior reservation owner must release it, or the operator must resolve it using the supported MCP administrative recovery procedure after checking for active tests.
 
 The next hardware step is an experimental baseline flash only after the resource is safely acquired, followed by boot and authenticated `RTL_UI OPEN SATELLITE` / `RTL_UI STATUS` checks. SD writer, receiver ownership, rendering and physical RF acceptance remain open from the intake. Do not merge or release from build evidence alone.
+
+## 2026-12-08 baseline recheck
+
+At feature commit `4deca74e`, the existing 6,422,880-byte application matched the SHA-256 above. The two documented host executables were rebuilt under Ubuntu with AddressSanitizer and UndefinedBehaviorSanitizer. The orbit suite passed 143 checks and the dashboard suite passed 145. The compiler commands and output are in the local evidence directory, `F:\Ai\OrcSDR-artifacts\satellite-dashboard-integration\host-20261208-195319.txt`.
+
+Windows enumerated COM17 as Espressif USB VID 303A/PID 1001. The MCP reservation remained expired and unreleased. A process snapshot detected two Python processes invoking idf.py with COM17, and a subsequent snapshot no longer showed them. Exclusive development-session ownership could not be confirmed. This run left the reservation in place and did not open the port or flash the device. The installed firmware, boot, dashboard pages and RF behavior still require device verification.
