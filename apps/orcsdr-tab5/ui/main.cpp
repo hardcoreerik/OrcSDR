@@ -4062,8 +4062,11 @@ void draw_sdr_controls(RtlBand band, bool running);
 void handle_sdr_touch(int32_t x, int32_t y);
 void poll_sdr_touch(bool from_stream);
 bool request_hot_retune(uint32_t frequency_hz, bool user_request = true);
+// Same retune, but the screen refresh is left to the UI task (rtl_stream_ui_refresh_pending) instead of drawn by the caller.
+// For retunes issued from the receiver task.
+bool request_hot_retune_deferred_draw(uint32_t frequency_hz);
 bool request_hot_retune_for(orcsdr::radio::Token token, uint32_t frequency_hz,
-                            bool user_request = false);
+                            bool user_request = false, bool refresh_now = true);
 void set_radio_session_state(orcsdr::radio::ReceiverState state);
 void ft8_native_release_rate();
 uint32_t rtl_fm_command_lo_hz(uint32_t display_hz);
@@ -12334,11 +12337,11 @@ void service_lora_survey(uint32_t now) {
                   static_cast<double>(step.sampled_level_dbfs));
   }
   if (step.restore) {
-    request_hot_retune(step.frequency_hz);
+    request_hot_retune_deferred_draw(step.frequency_hz);
     Serial.printf("RTL_LORA_SURVEY restored_hz=%u\n", step.frequency_hz);
     return;
   }
-  request_hot_retune(step.frequency_hz);
+  request_hot_retune_deferred_draw(step.frequency_hz);
 }
 
 void handle_lora_dashboard_action(const orcsdr::lora::Action& action) {
@@ -17426,7 +17429,7 @@ uint32_t rtl_fm_command_lo_hz(uint32_t display_hz) {
 }
 
 bool request_hot_retune_for(orcsdr::radio::Token token, uint32_t frequency_hz,
-                            bool user_request) {
+                            bool user_request, bool refresh_now) {
   if (!radio_session.owns(token) || rtl_ui_band == RtlBand::wx ||
       rtl_ui_band == RtlBand::adsb)
     return false;
@@ -17468,7 +17471,10 @@ bool request_hot_retune_for(orcsdr::radio::Token token, uint32_t frequency_hz,
   }
   // The active owner decides whether and where a frequency change is visible.
   // Never paint retired generic header chrome over Settings or another dashboard.
-  if (ui_changed) refresh_active_screen();
+  if (ui_changed) {
+    if (refresh_now) refresh_active_screen();
+    else rtl_stream_ui_refresh_pending.store(true, std::memory_order_release);   // the UI task draws it in loop()
+  }
   return true;
 }
 
@@ -17476,6 +17482,12 @@ bool request_hot_retune(uint32_t frequency_hz, bool user_request) {
   dv_background_yield();
   const auto session = radio_session.snapshot();
   return request_hot_retune_for({session.owner, session.generation}, frequency_hz, user_request);
+}
+
+bool request_hot_retune_deferred_draw(uint32_t frequency_hz) {
+  dv_background_yield();
+  const auto session = radio_session.snapshot();
+  return request_hot_retune_for({session.owner, session.generation}, frequency_hz, true, false);
 }
 
 // The C6 only relays bytes. Pairing, packet validation, and dashboard authority
