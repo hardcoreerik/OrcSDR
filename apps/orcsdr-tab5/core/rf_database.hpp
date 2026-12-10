@@ -114,8 +114,8 @@ void shutdown();
 // Load optional SD user systems (/orcsdr/systems/<id>/) and optional SD DB packs (/orcsdr/db/).
 // The named FCC pack /orcsdr/db/us_fcc.orpk stays on the card: only its block index is held in
 // PSRAM (about 11 KB for the full US pack) and lookups read one or two 8 KB blocks, keeping the last
-// one in an 8 KB cache. If the file is replaced while loaded (sent over USB, card swapped), the next
-// read notices and opens the new file. The old whole-file /orcsdr/db/us_fcc.ordb.z is never loaded
+// one in an 8 KB cache. If the file is replaced while loaded (sent over USB), the next read opens the
+// new file; changing the card itself needs a reboot. The old whole-file /orcsdr/db/us_fcc.ordb.z is never loaded
 // (it needed about 13 MB of PSRAM); a log line says so.
 // Safe to call when SD is absent or unmounted (clears SD overlay and returns true).
 // defer_pack (boot): leave the named pack for load_deferred_sd_pack(), so startup does not wait for

@@ -171,7 +171,6 @@ inline Result run(const std::vector<uint8_t>& ordb_z, const std::string& orpk_pa
     root = fs::temp_directory_path() / ("orcsdr-sdpack-" + std::string(label) + "-" + std::to_string(std::random_device{}()));
   } while (!fs::create_directory(root));
   std::error_code ec;
-  fs::remove_all(root, ec);
   fs::create_directories(root / "orcsdr" / "db", ec);
   fs::copy_file(orpk_path, root / "orcsdr" / "db" / "us_fcc.orpk", fs::copy_options::overwrite_existing, ec);
   check(!ec, "copy pack", 0);
@@ -256,17 +255,6 @@ inline Result run(const std::vector<uint8_t>& ordb_z, const std::string& orpk_pa
     }
   }
 
-  // The pack file is opened once and kept: asking about new frequencies looks nothing up by name.
-  if (queries.size() > 8) {
-    const size_t opens_before = orcsdr::storage::host_detail::opens;
-    for (size_t i = 0; i < 8; ++i) {
-      db::Match m{};
-      (void)db::lookup_by_freq(queries[i].freq + 1, queries[i].area.state, 0, queries[i].tol, &m);
-    }
-    check(orcsdr::storage::host_detail::opens == opens_before, "lookups reuse the open pack",
-          orcsdr::storage::host_detail::opens - opens_before);
-  }
-
   // The card going away, a file replaced under a loaded pack, and the block cache. Two found
   // lookups far apart in frequency, so they sit in different blocks; `near` has a county.
   size_t near = SIZE_MAX, far = SIZE_MAX;
@@ -285,6 +273,13 @@ inline Result run(const std::vector<uint8_t>& ordb_z, const std::string& orpk_pa
     check(found && same_match(m, lookups[k].m), what, k);
   };
   if (near != SIZE_MAX && far != SIZE_MAX && queries[far].freq - queries[near].freq > 50000000u) {
+    // The pack file is opened once and kept. Alternating two blocks misses the one-block cache
+    // every time, so each lookup reads the card, and none of them looks the file up by name.
+    ask(far, "lookup that leaves far's block cached");
+    const size_t opens_before = orcsdr::storage::host_detail::opens;
+    for (size_t i = 0; i < 4; ++i) ask(i % 2 ? far : near, "uncached lookup on the open pack");
+    check(orcsdr::storage::host_detail::opens == opens_before, "uncached lookups reuse the open pack",
+          orcsdr::storage::host_detail::opens - opens_before);
     // A lookup whose block cannot be read is not remembered: once the card is back, the pack
     // answers (a remembered miss would leave the built-in list answering instead).
     ask(far, "lookup before card loss");  // the block cache now holds far's block

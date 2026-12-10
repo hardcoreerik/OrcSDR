@@ -160,7 +160,6 @@ int main(int argc, char** argv) {
       root = fs::temp_directory_path() / ("orcsdr-pocsag-sdpack-" + std::to_string(std::random_device{}()));
     } while (!fs::create_directory(root));
     std::error_code ec;
-    fs::remove_all(root, ec);
     fs::create_directories(root / "orcsdr" / "db", ec);
     fs::copy_file(orpk_path, root / "orcsdr" / "db" / "us_fcc.orpk", ec);
     host_storage_root() = root.string();
