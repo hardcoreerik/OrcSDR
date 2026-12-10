@@ -1,42 +1,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <random>
+#include <string>
 #include <vector>
 
 #include "pocsag_verifier.hpp"
 #include "pocsag_store.hpp"
 #include "rf_database.hpp"
 
-// Stub storage symbols required when linking rf_database.cpp without full SD stack
-#include "orcsdr_storage.hpp"
-namespace orcsdr::storage {
-struct File::State {};
-File::File(std::shared_ptr<State> state) : state_(std::move(state)) {}
-File::operator bool() const { return false; }
-size_t File::read(uint8_t*, size_t) { return 0; }
-size_t File::read(char*, size_t) { return 0; }
-size_t File::readBytes(char*, size_t) { return 0; }
-size_t File::readBytesUntil(char, char*, size_t) { return 0; }
-size_t File::write(const uint8_t*, size_t) { return 0; }
-size_t File::printf(const char*, ...) { return 0; }
-size_t File::print(const char*) { return 0; }
-bool File::available() const { return false; }
-size_t File::size() const { return 0; }
-size_t File::position() const { return 0; }
-bool File::seek(size_t) { return false; }
-bool File::flush() { return false; }
-bool File::close() { return true; }
-bool File::isDirectory() const { return false; }
-const char* File::name() const { return ""; }
-uint64_t File::getLastWrite() const { return 0; }
-File File::openNextFile() { return {}; }
-File FileSystem::open(const char*, const char*, bool) const { return {}; }
-bool FileSystem::exists(const char*) const { return false; }
-EntryStatus FileSystem::status(const char*) const { return EntryStatus::missing; }
-bool FileSystem::mkdir(const char*) const { return false; }
-bool FileSystem::remove(const char*) const { return false; }
-bool FileSystem::rename(const char*, const char*) const { return false; }
-}  // namespace orcsdr::storage
+// A host directory stands in for the SD card, so the block-format SD pack can be checked.
+#include "host_stdio_storage.hpp"
+#include "sd_pack_parity.hpp"
 
 #include "p25_decoder_core.hpp"
 namespace orcsdr::p25core {
@@ -166,6 +141,40 @@ int main(int argc, char** argv) {
   // Outside US (0, 0) must return 0 FCC POCSAG records
   CHECK(query_pocsag_nearby(0, 0, 80.0f, TunerRange{}, lane_pocsag, 32) == 0);
   shutdown();
+
+  // 7b. The same POCSAG (and every other) query against the block-format SD pack of the same
+  //     data must give the same rows: the pack is read a block at a time instead of whole.
+  const char* orpk_path = argc > 2 ? argv[2] : nullptr;
+  CHECK(orpk_path != nullptr);
+  {
+    const auto parity = sd_pack_parity::run(compressed, orpk_path, "pocsag");
+    CHECK(parity.failures == 0 && parity.pocsag_rows > 0);
+    // Lane County through the SD pack: identical rows, now marked as SD pack rows.
+    CHECK(init_builtin(compressed.data(), compressed.size()));
+    Match ref_rows[32]{};
+    const size_t n_ref = query_pocsag_nearby(41, 41039, 80.0f, TunerRange{}, ref_rows, 32);
+    namespace fs = std::filesystem;
+    // A directory this run created: create_directory says false when the name is taken.
+    fs::path root;
+    do {
+      root = fs::temp_directory_path() / ("orcsdr-pocsag-sdpack-" + std::to_string(std::random_device{}()));
+    } while (!fs::create_directory(root));
+    std::error_code ec;
+    fs::create_directories(root / "orcsdr" / "db", ec);
+    fs::copy_file(orpk_path, root / "orcsdr" / "db" / "us_fcc.orpk", ec);
+    host_storage_root() = root.string();
+    orcsdr::storage::FileSystem sd;
+    CHECK(load_sd_overlay(sd, 41) && sd_pack_has_names());
+    Match sd_rows[32]{};
+    const size_t n_sd = query_pocsag_nearby(41, 41039, 80.0f, TunerRange{}, sd_rows, 32);
+    CHECK(n_sd == n_ref && n_sd == n_lane);
+    for (size_t i = 0; i < n_sd; ++i) {
+      CHECK(sd_rows[i].source == Source::sd_db_pack && sd_pack_parity::same_match(sd_rows[i], ref_rows[i]));
+    }
+    shutdown();
+    host_storage_root().clear();
+    fs::remove_all(root, ec);
+  }
 
   // 8. Scopes: 931 MHz (40 ch annotated with DB), 929 MHz (40 ch), Intl/Amateur (zero US FCC)
   Candidate scope_out[64]{};

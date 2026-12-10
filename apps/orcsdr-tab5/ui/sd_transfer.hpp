@@ -32,6 +32,9 @@ struct Hooks {
   void (*end_splash)() = nullptr;               // end the boot splash if it is showing (it reads the card)
   bool (*ensure_sd)() = nullptr;                // mount the card if needed
   orcsdr::storage::FileSystem* (*fs)() = nullptr;   // the mounted card (valid after ensure_sd() returned true)
+  // Called just before and again just after an upload or removal changes this file, so a holder of
+  // the file can close it and reopen.
+  void (*file_changing)(const char* path) = nullptr;
 };
 
 void list(const Hooks& hooks);

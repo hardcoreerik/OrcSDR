@@ -112,8 +112,17 @@ bool ensure_builtin_loaded();
 void shutdown();
 
 // Load optional SD user systems (/orcsdr/systems/<id>/) and optional SD DB packs (/orcsdr/db/).
+// The named FCC pack /orcsdr/db/us_fcc.orpk stays on the card: only its block index is held in
+// PSRAM (about 11 KB for the full US pack) and lookups read one or two 8 KB blocks, keeping the last
+// one in an 8 KB cache. If the file is replaced while loaded (sent over USB), the next read opens the
+// new file; changing the card itself needs a reboot. The old whole-file /orcsdr/db/us_fcc.ordb.z is never loaded
+// (it needed about 13 MB of PSRAM); a log line says so.
 // Safe to call when SD is absent or unmounted (clears SD overlay and returns true).
-bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips);
+// defer_pack (boot): leave the named pack for load_deferred_sd_pack(), so startup does not wait for
+// the card; until then queries use the built-in list and area queries say they are partial.
+bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips, bool defer_pack = false);
+// Opens a pack that load_sd_overlay deferred. Meant for a background task; does nothing otherwise.
+void load_deferred_sd_pack();
 
 bool is_ready();
 // Reason the most recent ORDB parse/init failed ("ok", "magic", "version", "size", "cap",
@@ -124,6 +133,18 @@ size_t sd_user_record_count();
 size_t sd_pack_record_count();
 // True when a named SD database pack is loaded (area files hold no names and are not counted).
 bool sd_pack_has_names();
+// One line on the SD pack: what was loaded, or why a pack file was ignored or rejected.
+size_t sd_pack_status(char* out, size_t cap);
+// PSRAM held between queries by the SD pack: its block index, service codes, status line, lookup
+// memo and, after the first lookup, its one-block cache (0 when none is loaded). A query also
+// borrows a block buffer while it runs.
+size_t sd_pack_ram_bytes();
+// Tell the database a file under /orcsdr/db/ was written (a USB upload): the loaded index, memo
+// and block cache are dropped and the next query opens what is on the card. No SD I/O here.
+void note_sd_file_changed(const char* path);
+// Tests: false makes SD pack queries read the pack's county table from SD even when it matches
+// the built-in list's (the path used when the two differ).
+void set_sd_pack_county_sharing(bool enabled);
 
 // A named record with what is needed to rank it by place: used by "match frequencies".
 struct Listing {
@@ -134,8 +155,8 @@ struct Listing {
   int32_t lon_e4 = 0;
 };
 // Every SD system, SD pack and built-in record with lo_hz <= frequency <= hi_hz, in all states.
-// SD area files hold no names and are left out. The database is locked during the call:
-// on_listing must not call back into rf_db.
+// SD area files hold no names and are left out. The database is locked while on_listing runs
+// (never across SD reads): on_listing must not call back into rf_db.
 // Returns true when the built-in list was loaded and part of the search.
 bool for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, const Listing&), void* context);
 bool county_centroid(uint32_t county_fips, int32_t* lat_e4, int32_t* lon_e4);
@@ -149,7 +170,8 @@ bool lookup_by_freq(uint32_t freq_hz, uint8_t state_fips, uint32_t county_fips,
 // Area query for dashboard auto-population & preset refresh.
 size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter filter,
                      const TunerRange& tuner, Match* out, size_t cap,
-                     bool include_out_of_range = false);
+                     bool include_out_of_range = false, bool* complete = nullptr);
+// *complete (optional) is false when part of the SD pack could not be read: rows may be missing.
 
 // Radius-aware POCSAG query: SD user systems, then county -> nearby counties within
 // radius_km -> statewide records. Returns only SD user systems when (0, 0).

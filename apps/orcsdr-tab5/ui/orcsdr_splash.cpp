@@ -141,7 +141,7 @@ void orcsdr_splash_set_ready(bool ready) {
   splash_log("SPLASH_READY %d", ready ? 1 : 0);
 }
 
-bool orcsdr_splash_wait_start(uint32_t auto_enter_ms) {
+bool orcsdr_splash_wait_start(uint32_t auto_enter_ms, void (*idle)()) {
   splash_log("SPLASH_WAIT start auto_enter_ms=%u", static_cast<unsigned>(auto_enter_ms));
   const uint32_t started_ms = millis();
   bool was_pressed = false;
@@ -164,6 +164,7 @@ bool orcsdr_splash_wait_start(uint32_t auto_enter_ms) {
       return true;
     }
     was_pressed = pressed;
+    if (idle) idle();
     vTaskDelay(pdMS_TO_TICKS(10));
   }
   return false;

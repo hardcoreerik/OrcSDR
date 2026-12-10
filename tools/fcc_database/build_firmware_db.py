@@ -4,6 +4,8 @@ for embedding in OrcSDR Tab5 firmware.
 
 Outputs:
   apps/orcsdr-tab5/main/orcsdr_us_fcc.ordb.z  (zlib-compressed ORDB v1 binary, <= 850 KB)
+  --sd-pack: us_fcc.orpk for /orcsdr/db/ on the SD card (block format, read a block at a time;
+             see sd_pack_format.py). The old whole-file us_fcc.ordb.z SD pack is no longer loaded.
 
 Privacy hard rule:
   Zero personal names (including business-filed "LAST, FIRST M"), zero street addresses,
@@ -21,6 +23,9 @@ import zipfile
 import zlib
 from collections import defaultdict
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sd_pack_format import ordb_v1_to_orpk  # noqa: E402
 
 RAW_DEFAULT = Path(r"F:\Ai\OrcSDR-data\fcc-database\raw")
 OUT_DEFAULT = Path(__file__).resolve().parents[2] / "apps" / "orcsdr-tab5" / "main" / "orcsdr_us_fcc.ordb.z"
@@ -52,6 +57,8 @@ PUBLIC_SAFETY_CODES = frozenset({
     "PW", "YW", "GE", "YE", "GF", "YF", "GP", "YP", "SG", "SY", "SL", "SP", "QM",
 })
 TRUNKED_PS_CODES = frozenset({"YW", "YE", "YF", "YP", "SY"})
+
+SD_PACK_MAX_BYTES = 16 * 1024 * 1024  # the .orpk file written for the card
 
 # Privacy patterns
 EMAIL_RE = re.compile(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", re.I)
@@ -565,9 +572,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--raw", type=Path, default=RAW_DEFAULT)
     ap.add_argument("--out", type=Path, default=OUT_DEFAULT)
-    ap.add_argument("--max-bytes", type=int, default=MAX_Z_BYTES)
-    ap.add_argument("--sd-pack", action="store_true", help="Build full SD-card pack (/orcsdr/db/us_fcc.ordb.z) up to 3.8 MiB / 195k records")
+    ap.add_argument("--max-bytes", type=int, default=None)
+    ap.add_argument("--sd-pack", action="store_true", help="Build the full SD-card pack (/orcsdr/db/us_fcc.orpk, block format) of up to 195k records; needs --out")
     args = ap.parse_args()
+    if args.sd_pack and (args.out == OUT_DEFAULT or args.out.suffix != ".orpk"):
+        ap.error("--sd-pack needs an --out ending in .orpk, for example --out sd-pack/us_fcc.orpk")
 
     states, counties, abbr_to_sfips, name_to_cfips = load_geo_tables(args.raw)
     state_primary_cfips = {}
@@ -695,8 +704,13 @@ def main():
             prio = 2
         return (prio, hz)
 
+    # --max-bytes, when given, also bounds the file written to the card.
+    explicit_max = args.max_bytes is not None
+    if not explicit_max:
+        args.max_bytes = MAX_Z_BYTES
+    orpk_cap = args.max_bytes if explicit_max else SD_PACK_MAX_BYTES
     if args.sd_pack:
-        max_z = 3_800 * 1024 if args.max_bytes == MAX_Z_BYTES else args.max_bytes
+        max_z = args.max_bytes if explicit_max else 3_800 * 1024
         max_raw = 7_800 * 1024
         max_rec = 195_000
         max_str = 3_800 * 1024
@@ -818,10 +832,19 @@ def main():
     assert len(z_ordb) <= args.max_bytes, f"Compressed ORDB too large: {len(z_ordb)} > {args.max_bytes}"
     assert len(raw_ordb) <= raw_cap, f"Raw ORDB too large: {len(raw_ordb)}"
 
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_bytes(z_ordb)
+    out_path, payload = args.out, z_ordb
+    if args.sd_pack:
+        # Same record selection (and caps) as the old whole-file pack, written in the block format
+        # the firmware reads a block at a time. Record order and content are unchanged.
+        payload = ordb_v1_to_orpk(raw_ordb)
+        if len(payload) > orpk_cap:  # not an assert: python -O must not write an oversized file
+            raise SystemExit(f"SD pack file too large: {len(payload)} > {orpk_cap} bytes")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(payload)
+    if args.sd_pack:
+        print(f"ORPK_OK out={out_path} bytes={len(payload)} (copy to /orcsdr/db/us_fcc.orpk on the SD card)")
     print(
-        f"ORDB_OK out={args.out} raw={len(raw_ordb)} B ({len(raw_ordb)/1024:.1f} KiB) "
+        f"ORDB_OK out={out_path} raw={len(raw_ordb)} B ({len(raw_ordb)/1024:.1f} KiB) "
         f"zlib={len(z_ordb)} B ({len(z_ordb)/1024:.1f} KiB) caps={chosen_caps} "
         f"counts={{fm:{len(fm_sel)}, am:{len(am_sel)}, pocsag:{len(pag_sel)}, "
         f"ps:{len(ps_sel)}, wx:{len(wx_records)}, total:{len(all_records)}}}"

@@ -29,8 +29,9 @@ void orcsdr_splash_set_ready(bool ready);
 /**
  * Block until the OrcSDR button is tapped. auto_enter_ms > 0 continues on its
  * own after that long so an unattended reboot still reaches Home; 0 waits.
+ * idle, when given, runs on each pass of the wait.
  */
-bool orcsdr_splash_wait_start(uint32_t auto_enter_ms);
+bool orcsdr_splash_wait_start(uint32_t auto_enter_ms, void (*idle)() = nullptr);
 bool orcsdr_splash_is_active(void);
 void orcsdr_splash_end(void);
 
