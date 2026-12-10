@@ -135,6 +135,9 @@ def _pack_blocks(records, block_bytes: int):
         return add
 
     def flush():
+        if len(blocks) >= MAX_BLOCKS:  # before padding another block into memory
+            raise ValueError(f"more than {MAX_BLOCKS} blocks, the most the firmware loads: "
+                             f"use a larger --block-bytes than {block_bytes}")
         head = struct.pack("<HH", len(cur), len(pool))
         body = bytearray(head)
         for rec, cs_off, ent_off in cur:
@@ -179,9 +182,6 @@ def build_orpk(source_date, services, states, counties, records,
     if len(services) > 256 or len(states) > 128 or len(counties) > 4096:
         raise ValueError("table too large")
     blocks = _pack_blocks(records, block_bytes)
-    if len(blocks) > MAX_BLOCKS:
-        raise ValueError(f"{len(blocks)} blocks, the firmware loads at most {MAX_BLOCKS}: "
-                         f"use a larger --block-bytes than {block_bytes}")
     # Differs whenever any block's content does, so a replaced file has a different header.
     content_tag = _crc(b"".join(body[-BLOCK_CRC_BYTES:] for _recs, body in blocks)) & 0xFFFF
 

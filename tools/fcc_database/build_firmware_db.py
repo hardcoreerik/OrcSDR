@@ -572,7 +572,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--raw", type=Path, default=RAW_DEFAULT)
     ap.add_argument("--out", type=Path, default=OUT_DEFAULT)
-    ap.add_argument("--max-bytes", type=int, default=MAX_Z_BYTES)
+    ap.add_argument("--max-bytes", type=int, default=None)
     ap.add_argument("--sd-pack", action="store_true", help="Build the full SD-card pack (/orcsdr/db/us_fcc.orpk, block format) of up to 195k records; needs --out")
     args = ap.parse_args()
     if args.sd_pack and (args.out == OUT_DEFAULT or args.out.suffix != ".orpk"):
@@ -705,9 +705,12 @@ def main():
         return (prio, hz)
 
     # --max-bytes, when given, also bounds the file written to the card.
-    orpk_cap = SD_PACK_MAX_BYTES if args.max_bytes == MAX_Z_BYTES else args.max_bytes
+    explicit_max = args.max_bytes is not None
+    if not explicit_max:
+        args.max_bytes = MAX_Z_BYTES
+    orpk_cap = args.max_bytes if explicit_max else SD_PACK_MAX_BYTES
     if args.sd_pack:
-        max_z = 3_800 * 1024 if args.max_bytes == MAX_Z_BYTES else args.max_bytes
+        max_z = args.max_bytes if explicit_max else 3_800 * 1024
         max_raw = 7_800 * 1024
         max_rec = 195_000
         max_str = 3_800 * 1024
@@ -834,7 +837,8 @@ def main():
         # Same record selection (and caps) as the old whole-file pack, written in the block format
         # the firmware reads a block at a time. Record order and content are unchanged.
         payload = ordb_v1_to_orpk(raw_ordb)
-        assert len(payload) <= orpk_cap, f"SD pack file too large: {len(payload)} > {orpk_cap} bytes"
+        if len(payload) > orpk_cap:  # not an assert: python -O must not write an oversized file
+            raise SystemExit(f"SD pack file too large: {len(payload)} > {orpk_cap} bytes")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(payload)
     if args.sd_pack:

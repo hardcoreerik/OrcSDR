@@ -419,12 +419,13 @@ void Pack::close_file() const {
 
 const Block* BlockReader::load(size_t b) {
   if (!pack_ || b >= pack_->block_count_) return nullptr;
-  if (block_.records && block_.index == b) return &block_;
-  block_ = {};
   if (pack_->stale_.load()) {
+    block_ = {};
     failed_ = true;
     return nullptr;
   }
+  if (block_.records && block_.index == b) return &block_;
+  block_ = {};
   if (!buf_) {
     buf_ = static_cast<uint8_t*>(psram_malloc(pack_->block_bytes_));
     if (!buf_) {

@@ -165,8 +165,11 @@ inline Result run(const std::vector<uint8_t>& ordb_z, const std::string& orpk_pa
 
   // Put the converted pack on a host "SD card" and load it next to the same built-in list.
   namespace fs = std::filesystem;
-  const fs::path root = fs::temp_directory_path() /
-                        ("orcsdr-sdpack-" + std::string(label) + "-" + std::to_string(std::random_device{}()));
+  // A directory this run created: create_directory says false when the name is taken.
+  fs::path root;
+  do {
+    root = fs::temp_directory_path() / ("orcsdr-sdpack-" + std::string(label) + "-" + std::to_string(std::random_device{}()));
+  } while (!fs::create_directory(root));
   std::error_code ec;
   fs::remove_all(root, ec);
   fs::create_directories(root / "orcsdr" / "db", ec);
@@ -424,6 +427,15 @@ inline Result run(const std::vector<uint8_t>& ordb_z, const std::string& orpk_pa
       check(db::load_sd_overlay(sd, 0), "load_sd_overlay damaged", 0);
       db::sd_pack_status(status, sizeof(status));
       check(!db::sd_pack_has_names() && std::strstr(status, "rejected (crc)") != nullptr, "damaged pack rejected", 0);
+      // A pack that is there but unusable leaves area answers partial, until it is removed.
+      db::Match rows[8]{};
+      bool complete = true;
+      (void)db::query_by_area(41, 41039, db::ServiceFilter::all, db::TunerRange{}, rows, 8, true, &complete);
+      check(!complete, "rejected pack: area answer is partial", 0);
+      fs::remove(root / "orcsdr" / "db" / "us_fcc.orpk", ec);
+      db::note_sd_file_changed("/orcsdr/DB/US_FCC.ORPK");  // FAT: the same file
+      (void)db::query_by_area(41, 41039, db::ServiceFilter::all, db::TunerRange{}, rows, 8, true, &complete);
+      check(complete, "removed pack: area answer is complete", 0);
     }
   }
 

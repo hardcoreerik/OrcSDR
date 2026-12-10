@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <strings.h>
 #include <vector>
 
 #include "dv_sites_csv.hpp"
@@ -548,6 +549,7 @@ uint8_t g_builtin_failures = 0;
 uint32_t g_builtin_generation = 0;
 bool g_pack_county_sharing = true;  // tests switch it off to exercise the SD county table path
 bool g_sd_pack_wanted = false;      // a pack was uploaded while none was loaded
+bool g_sd_pack_rejected = false;    // a pack file is on the card but could not be used at load
 std::atomic<const char*> g_ordb_error{"ok"};
 
 bool ordb_fail(const char* why) {
@@ -1043,7 +1045,9 @@ bool lookup_in_pack(PackPtr pack, Source src, uint32_t freq_hz, uint8_t state_fi
     }
     return true;
   });
-  if (!pack) return false;  // replaced by a file that cannot be used: the built-in list answers
+  // Replaced during the scan (twice, or by a file that cannot be used): a candidate from a pack
+  // that is gone is not an answer; the built-in list gives one.
+  if (!pack || pack->stale()) return false;
   // Remember only a complete answer: a block that could not be read (SD busy, file replaced)
   // must not leave the frequency unnamed until the user retunes.
   if (complete && centroids->ok()) {
@@ -1205,6 +1209,7 @@ void shutdown() {
   g_builtin_failures = 0;
   g_sd_pack.reset();
   g_sd_pack_wanted = false;
+  g_sd_pack_rejected = false;
   if (g_pack_state) {
     psram_free(g_pack_state);
     g_pack_state = nullptr;
@@ -1301,6 +1306,7 @@ PackPtr reopen_pack(const PackPtr& old, bool* broken) {
     } else {
       changed = old != nullptr || next != nullptr;
       publish_pack_locked(next, counties, status, sizeof(status));
+      g_sd_pack_rejected = false;
       current = g_sd_pack;
     }
   }
@@ -1320,6 +1326,7 @@ PackPtr current_pack(bool* broken) {
   {
     std::lock_guard<std::mutex> lock(g_db_mutex);
     pack = g_sd_pack;
+    if (!pack && !g_sd_pack_wanted && g_sd_pack_rejected && broken) *broken = true;
     if (pack ? !pack->stale() : !g_sd_pack_wanted) return pack;
   }
   return reopen_pack(pack, broken);
@@ -1411,6 +1418,8 @@ bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips)
   char pack_status[160]{};
   sd_pack::CountyTable pack_counties;  // compared with the built-in table on publish, then dropped
   next_pack = open_pack_from_card(fs, pack_counties, pack_status, sizeof(pack_status));
+  // A file that is there but unusable is remembered, so area queries say their answer is partial.
+  const bool pack_unusable = !next_pack && fs.status(sd_pack::kPath) != orcsdr::storage::EntryStatus::missing;
 
   // 3. Optional /orcsdr/db/us/by_area/<ST>.json.gz presence check (for future per-state SD expansion)
   if (!next_pack && active_state_fips != 0 && state_abbr[0] != '\0') {
@@ -1464,6 +1473,7 @@ bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips)
     std::lock_guard<std::mutex> lock(g_db_mutex);
     g_sd_user.swap(next_user);
     publish_pack_locked(next_pack, pack_counties, pack_status, sizeof(pack_status));  // old pack freed after unlock
+    g_sd_pack_rejected = pack_unusable;
     g_sd_area.swap(next_area);
     g_sd_area_state = active_state_fips;
   }
@@ -1494,7 +1504,7 @@ bool sd_pack_has_names() {
 }
 
 void note_sd_file_changed(const char* path) {
-  if (!path || std::strncmp(path, "/orcsdr/db/", 11) != 0) return;
+  if (!path || strncasecmp(path, "/orcsdr/db/", 11) != 0) return;  // FAT names ignore case
   PackPtr pack;
   {
     std::lock_guard<std::mutex> lock(g_db_mutex);
@@ -1670,6 +1680,7 @@ size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter fil
 
   // 2. SD DB pack, block by block with no lock held; blocks without the filter's categories are
   //    not read at all.
+  uint32_t first_serial = 0;  // the pack the first pass read; rows from two packs are not one answer
   const auto scan_sd = [&](bool county_only) {
     if (n >= cap || !pack) return;
     const bool read_all = scan_pack(pack, 0, UINT32_MAX, filter_category_mask(filter), false, false,
@@ -1685,7 +1696,9 @@ size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter fil
       }
       return n < cap;
     });
-    if (complete && !read_all) *complete = false;
+    const uint32_t serial = pack ? pack->serial() : 0u;
+    if (!first_serial) first_serial = serial;
+    if (complete && (!read_all || serial != first_serial)) *complete = false;
   };
 
   // 3. Built-in FCC DB
