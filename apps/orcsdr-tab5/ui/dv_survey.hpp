@@ -75,6 +75,8 @@ class Survey {
   // lost upstream (any movement during a capture discards that window).
   bool service(uint32_t now_ms, uint64_t lost_total, uint32_t* tune_hz, uint32_t* tune_rate) noexcept;
   void tune_result(bool accepted, uint32_t now_ms) noexcept;
+  // After a pause in calling service(): settle and capture the current window again, so the wait is not read as a failure.
+  void resume(uint32_t now_ms) noexcept;
   // DSP task: one CU8 block. Copies at most one frame; never blocks.
   void offer(const uint8_t* cu8, size_t bytes, uint32_t sample_rate) noexcept;
   bool capturing() const noexcept { return state_.load(std::memory_order_acquire) == State::capturing; }

@@ -9,6 +9,7 @@ namespace orcsdr::dv {
 namespace {
 constexpr size_t kNone = static_cast<size_t>(-1);
 constexpr uint32_t kNearFreqHz = 6250u;
+inline bool in_mask(uint32_t mask, uint8_t protocol) { return protocol >= 32u || ((mask >> protocol) & 1u) != 0u; }
 uint32_t abs_diff_hz(uint32_t a, uint32_t b) noexcept { return a >= b ? (a - b) : (b - a); }
 uint8_t freq_band(uint32_t hz) noexcept { return hz < 300000000u ? 1u : (hz < 600000000u ? 2u : 3u); }
 uint8_t rank_tier(const SystemRec& s, bool has_tg) noexcept {
@@ -582,16 +583,18 @@ void Discovery::consolidate() noexcept {
 
 bool Discovery::is_confirmed_system(const SystemRec& s) const noexcept {
   if (s.suspected_ghost) return false;
+  // NXDN (area is a RAN) carries no identity here and rests on a short checksum, so one voice frame is not enough.
+  if (s.area_kind == AreaKind::ran) return s.count >= 3u;
   return s.count >= 3u || s.voice_count > 0u || talkgroups_of(s.uid) > 0u || s.has_sys;
 }
 
-size_t Discovery::grouped_system_count() const noexcept {
+size_t Discovery::grouped_system_count(uint32_t protocols) const noexcept {
   uint16_t seen_nets[kMaxSystems]{};
   size_t seen_n = 0;
   size_t total = 0;
   for (size_t i = 0; i < systems_n_; ++i) {
     const SystemRec& s = systems_[i];
-    if (!is_confirmed_system(s)) continue;
+    if (!is_confirmed_system(s) || !in_mask(protocols, s.protocol)) continue;
     if (s.network_uid == 0u) {
       ++total;
     } else {
@@ -603,7 +606,7 @@ size_t Discovery::grouped_system_count() const noexcept {
   return total;
 }
 
-bool Discovery::nth_ranked_group(size_t n, GroupSummary& out) const noexcept {
+bool Discovery::nth_ranked_group(size_t n, GroupSummary& out, uint32_t protocols, GroupOrder order_by) const noexcept {
   GroupSummary groups[kMaxSystems]{};
   uint32_t group_seq[kMaxSystems]{};
   uint8_t group_tier[kMaxSystems]{};
@@ -611,7 +614,7 @@ bool Discovery::nth_ranked_group(size_t n, GroupSummary& out) const noexcept {
 
   for (size_t i = 0; i < systems_n_; ++i) {
     const SystemRec& s = systems_[i];
-    if (!is_confirmed_system(s)) continue;
+    if (!is_confirmed_system(s) || !in_mask(protocols, s.protocol)) continue;
     size_t gi = kNone;
     if (s.network_uid != 0u) {
       for (size_t k = 0; k < gn; ++k) {
@@ -660,7 +663,11 @@ bool Discovery::nth_ranked_group(size_t n, GroupSummary& out) const noexcept {
     while (j > 0) {
       const size_t prev = order[j - 1];
       bool better = false;
-      if (group_tier[key] != group_tier[prev]) better = group_tier[key] < group_tier[prev];
+      if (order_by == GroupOrder::newest) better = group_seq[key] > group_seq[prev];
+      else if (order_by == GroupOrder::heard) better = groups[key].total_heard > groups[prev].total_heard;
+      else if (order_by == GroupOrder::frequency)
+        better = systems_[groups[key].primary_index].frequency_hz < systems_[groups[prev].primary_index].frequency_hz;
+      else if (group_tier[key] != group_tier[prev]) better = group_tier[key] < group_tier[prev];
       else if (group_seq[key] != group_seq[prev]) better = group_seq[key] > group_seq[prev];
       else better = groups[key].total_voice > groups[prev].total_voice;
       if (!better) break;

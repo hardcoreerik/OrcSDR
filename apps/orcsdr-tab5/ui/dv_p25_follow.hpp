@@ -8,7 +8,8 @@
 //   no voice for 1.8 s after the last voice frame     -> return (call ended, hang time)
 //   encrypted call                                    -> return at once and skip that talkgroup for 30 s
 //   hold talkgroup                                    -> only that talkgroup is followed
-// Phase 2 (TDMA) grants are never followed: Phase 2 voice is not decoded.
+// Phase 2 (TDMA) grants are followed only when follow_tdma is set. On a TDMA channel the call is also left when nothing
+// checks out for 720 ms: the carrier is gone, whatever the hang time says.
 #include <cstdint>
 
 namespace orcsdr::dv_p25_follow {
@@ -20,6 +21,8 @@ struct Config {
   bool follow = true;                  // follow grants at all (AUTO FOLLOW)
   bool skip_encrypted = true;
   uint16_t hold_tg = 0;                // 0 = every talkgroup; otherwise only this one
+  bool follow_tdma = false;            // follow Phase 2 grants (needs the Phase 2 receiver's live audio)
+  uint32_t carrier_lost_ms = 720;      // TDMA only
 };
 
 struct Grant {
@@ -28,10 +31,11 @@ struct Grant {
   uint32_t source = 0;
   bool encrypted = false;              // the grant's own service options say encrypted
   bool tdma = false;                   // Phase 2
+  uint8_t slot = 0;                    // TDMA logical channel
 };
 
 enum class Phase : uint8_t { off, control, voice };
-enum class Why : uint8_t { none, grant, no_voice, hang, encrypted, stopped };
+enum class Why : uint8_t { none, grant, no_voice, hang, encrypted, stopped, lost };
 
 struct Action {
   enum class Kind : uint8_t { none, go_voice, go_control } kind = Kind::none;
@@ -45,6 +49,7 @@ struct Activity {
   uint32_t voice_frames = 0;
   uint32_t es_total = 0;
   bool es_valid = false, es_encrypted = false;
+  uint32_t checked = 0;                // TDMA: control messages that passed their checksum
 };
 
 class Follower {
@@ -56,6 +61,8 @@ class Follower {
   uint32_t voice_hz() const noexcept { return voice_hz_; }
   uint16_t talkgroup() const noexcept { return tg_; }
   uint32_t source() const noexcept { return src_; }
+  bool tdma() const noexcept { return tdma_; }
+  uint8_t slot() const noexcept { return slot_; }
   // HOLD: follow one talkgroup only. hold_tg(tg) binds it now; hold_next() binds the next grant that would be followed (HOLD with nothing playing);
   // release_hold() goes back to every talkgroup. A bound talkgroup is the config's hold_tg.
   void hold_tg(uint16_t tg) noexcept { cfg_.hold_tg = tg; hold_next_ = false; }
@@ -77,7 +84,7 @@ class Follower {
 
   Action on_grant(const Grant& g, uint32_t now_ms, const Activity& a) noexcept {
     if (phase_ != Phase::control || !cfg_.follow) return {};
-    if (g.tdma || g.voice_hz == 0 || g.voice_hz == control_hz_ || g.talkgroup == 0) return {};
+    if ((g.tdma && !cfg_.follow_tdma) || g.voice_hz == 0 || g.voice_hz == control_hz_ || g.talkgroup == 0) return {};
     if (g.encrypted && cfg_.skip_encrypted) return {};
     if (skip_tg_ != 0 && g.talkgroup == skip_tg_ && static_cast<int32_t>(skip_until_ - now_ms) > 0) return {};
     if (cfg_.hold_tg != 0 && g.talkgroup != cfg_.hold_tg) return {};
@@ -85,6 +92,7 @@ class Follower {
     phase_ = Phase::voice; voice_hz_ = g.voice_hz; tg_ = g.talkgroup; src_ = g.source;
     started_ms_ = now_ms; last_voice_ms_ = 0;
     base_frames_ = last_frames_ = a.voice_frames; base_es_ = a.es_total;
+    tdma_ = g.tdma; slot_ = g.slot; last_checked_ = a.checked; last_checked_ms_ = 0;
     ++calls_;
     return {Action::Kind::go_voice, g.voice_hz, Why::grant};
   }
@@ -96,6 +104,10 @@ class Follower {
       return back(Why::encrypted);
     }
     if (a.voice_frames != last_frames_) { last_frames_ = a.voice_frames; last_voice_ms_ = now_ms ? now_ms : 1u; }
+    if (tdma_) {
+      if (a.checked != last_checked_) { last_checked_ = a.checked; last_checked_ms_ = now_ms ? now_ms : 1u; }
+      if (last_checked_ms_ != 0 && now_ms - last_checked_ms_ >= cfg_.carrier_lost_ms) { ++ret_hang_; return back(Why::lost); }
+    }
     if (last_voice_ms_ == 0) {
       if (now_ms - started_ms_ >= cfg_.acquire_ms) { ++ret_no_voice_; return back(Why::no_voice); }
       return {};
@@ -114,6 +126,9 @@ class Follower {
   uint16_t tg_ = 0, skip_tg_ = 0;
   uint32_t src_ = 0;
   bool hold_next_ = false;
+  bool tdma_ = false;
+  uint8_t slot_ = 0;
+  uint32_t last_checked_ = 0, last_checked_ms_ = 0;
   uint32_t skip_until_ = 0;
   uint32_t calls_ = 0, ret_no_voice_ = 0, ret_hang_ = 0, ret_enc_ = 0;
 };

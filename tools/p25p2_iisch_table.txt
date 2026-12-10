@@ -1,0 +1,27 @@
+# I-ISCH words heard on our own recordings, with the superframe position each was heard at.
+# Learned by tools/p25p2_iisch.cpp from positions proven by control-message checksums. No outside table used.
+# word(40 bits, hex)  position(0..11)
+111E6FE55D 4
+1146A44F13 4
+117299CA84 4
+11B7F1C1BB 4
+141A3CAFA1 1
+1442F705EF 1
+1476CA8078 1
+14B3A28B47 1
+16123B585E 9
+164AF0F210 9
+167ECD7787 9
+16BBA57CB8 9
+181AE27E2F 0
+184229D461 0
+18761451F6 0
+18B37C5AC9 0
+1A12E589D0 8
+1A4A2E239E 8
+1A7E13A609 8
+1ABB7BAD36 8
+1D1EB134D3 5
+1D467A9E9D 5
+1D72471B0A 5
+1DB72F1035 5

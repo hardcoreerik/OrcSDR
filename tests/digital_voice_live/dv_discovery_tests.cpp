@@ -180,6 +180,40 @@ int main() {
     assert(leg.nth_ranked_group(0, gs));
     assert(gs.site_count == 2 && gs.total_heard == 67 && gs.site_listed == 2);
   }
+  // NXDN counts as a system only from the third sighting, even when its frames are on a voice channel (RTCH/RDCH).
+  // A DMR voice hit still counts at once.
+  {
+    static Discovery nxd;
+    Observation n; n.protocol = 6; n.frequency_hz = 461837500; n.area = 26; n.area_kind = AreaKind::ran; n.evidence = 4; n.role_flags = 2;
+    assert(nxd.record(n) && nxd.grouped_system_count() == 0);
+    assert(nxd.record(n) && nxd.grouped_system_count() == 0);
+    GroupSummary none{};
+    assert(!nxd.nth_ranked_group(0, none));
+    assert(nxd.record(n) && nxd.grouped_system_count() == 1);
+    assert(nxd.record(obs(152157500, 13, 1, 2, 5)) && nxd.grouped_system_count() == 2);
+  }
+  // Filter and order for the Systems list. Protocol mask bit n selects protocol n.
+  {
+    static Discovery f;
+    const auto hit = [&](uint8_t pr, uint32_t hz, int times) {
+      Observation o; o.protocol = pr; o.frequency_hz = hz; o.area = 1; o.area_kind = pr == 3 ? AreaKind::colour_code : AreaKind::ran; o.evidence = 4;
+      for (int i = 0; i < times; ++i) assert(f.record(o));
+    };
+    hit(3, 462000000, 3);   // DMR, oldest
+    hit(6, 451000000, 9);   // NXDN, most heard
+    hit(3, 455000000, 5);   // DMR, newest
+    assert(f.grouped_system_count() == 3 && f.grouped_system_count(1u << 3) == 2 && f.grouped_system_count(1u << 6) == 1 && f.grouped_system_count(1u << 1) == 0);
+    GroupSummary g{};
+    const auto hz = [&](size_t n, uint32_t mask, GroupOrder order) {
+      assert(f.nth_ranked_group(n, g, mask, order));
+      return f.system(g.primary_index).frequency_hz;
+    };
+    assert(hz(0, kAllProtocols, GroupOrder::newest) == 455000000 && hz(2, kAllProtocols, GroupOrder::newest) == 462000000);
+    assert(hz(0, kAllProtocols, GroupOrder::heard) == 451000000);
+    assert(hz(0, kAllProtocols, GroupOrder::frequency) == 451000000 && hz(2, kAllProtocols, GroupOrder::frequency) == 462000000);
+    assert(hz(0, 1u << 3, GroupOrder::heard) == 455000000);
+    assert(!f.nth_ranked_group(2, g, 1u << 3));
+  }
   std::printf("PASS dv_discovery_tests (worst-case text %zu of %zu bytes)\n", wn, kMaxSerializedBytes);
   return 0;
 }
