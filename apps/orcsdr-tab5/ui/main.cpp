@@ -1475,6 +1475,11 @@ static bool pocsag_capcodes_loaded = false;
 static std::atomic<bool> pocsag_scan_requested{false};
 static std::atomic<bool> pocsag_scan_cancel_requested{false};
 static std::atomic<bool> pocsag_scan_active{false};
+// Cancelling also drops a start not yet picked up, so it cannot run later; a request made after it stays.
+static void request_pocsag_scan_cancel() {
+  pocsag_scan_requested.store(false, std::memory_order_release);
+  pocsag_scan_cancel_requested.store(true, std::memory_order_release);
+}
 EXT_RAM_BSS_ATTR static float pocsag_candidate_dbfs[kPocsagDiscoveryMaxChannels];
 EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_valid[kPocsagDiscoveryMaxChannels];
 EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_corrected[kPocsagDiscoveryMaxChannels];
@@ -19009,7 +19014,7 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       show_home();
     } else if (action == orcsdr::pocsag::Action::mode_single_requested) {
       pocsag_monitor_mode.store(0, std::memory_order_release);
-      pocsag_scan_cancel_requested.store(true, std::memory_order_release);
+      request_pocsag_scan_cancel();
       pocsag_ui_force_publish.store(true, std::memory_order_release);
     } else if (action == orcsdr::pocsag::Action::mode_watchlist_requested) {
       if (pocsag_watchlist_count == 0) {
@@ -19017,7 +19022,7 @@ void handle_sdr_touch(int32_t x, int32_t y) {
         pocsag_save_status_until_ms = millis() + 4000u;
         pocsag_ui_force_publish.store(true, std::memory_order_release);
       } else if (pocsag_watchlist_count == 1) {
-        pocsag_scan_cancel_requested.store(true, std::memory_order_release);
+        request_pocsag_scan_cancel();
         pocsag_monitor_mode.store(1, std::memory_order_release);
         const uint32_t clamped = rtl_clamp_frequency(RtlBand::pocsag, pocsag_watchlist_hz[0]);
         pocsag_config_frequency_hz = clamped;
@@ -19036,7 +19041,7 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       pocsag_monitor_mode.store(0, std::memory_order_release);
       pocsag_burst_watch_enabled.store(false, std::memory_order_release);
       pocsag_wb_release_rate();
-      pocsag_scan_cancel_requested.store(true, std::memory_order_release);
+      request_pocsag_scan_cancel();
     } else if (action == orcsdr::pocsag::Action::dwell_cycled) {
       const uint8_t next = static_cast<uint8_t>(
           (pocsag_dwell_preset.load(std::memory_order_acquire) + 1u) %
@@ -19156,7 +19161,7 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       pocsag_wb_release_rate();
       if (pocsag_fast_scanner.active() || active_scan == ActiveScan::pocsag_discovery) {
         pocsag_monitor_mode.store(0, std::memory_order_release);
-        pocsag_scan_cancel_requested.store(true, std::memory_order_release);
+        request_pocsag_scan_cancel();
       }
       pocsag_scope_user_chosen = true;
       pocsag_discover_scope.store(orcsdr::pocsag::selected_scope(), std::memory_order_release);
@@ -19222,7 +19227,7 @@ void handle_sdr_touch(int32_t x, int32_t y) {
         pocsag_scan_active.store(false, std::memory_order_release);
       }
       if (scan_engine.active() && active_scan == ActiveScan::pocsag_discovery) {
-        pocsag_scan_cancel_requested.store(true, std::memory_order_release);
+        request_pocsag_scan_cancel();
         cancel_active_scan(false);
       }
       const uint32_t clamped = rtl_clamp_frequency(RtlBand::pocsag, orcsdr::pocsag::settings().frequency_hz);
@@ -21649,7 +21654,7 @@ static constexpr orcsdr::serial_pocsag::Hooks kSerialPocsagHooks{
     [] {
       pocsag_burst_watch_enabled.store(false, std::memory_order_release);
       pocsag_wb_release_rate();
-      pocsag_scan_cancel_requested.store(true, std::memory_order_release);
+      request_pocsag_scan_cancel();
     },
     [](uint16_t baud_bps) {
       pocsag_baud_bps.store(baud_bps, std::memory_order_relaxed);
@@ -21690,7 +21695,7 @@ static constexpr orcsdr::serial_pocsag::Hooks kSerialPocsagHooks{
         pocsag_burst_watch_enabled.store(false, std::memory_order_release);
         pocsag_wb_release_rate();
         pocsag_monitor_mode.store(mode, std::memory_order_release);
-        if (mode == 0) pocsag_scan_cancel_requested.store(true, std::memory_order_release);
+        if (mode == 0) request_pocsag_scan_cancel();
         else pocsag_scan_requested.store(true, std::memory_order_release);
       }
       pocsag_ui_force_publish.store(true, std::memory_order_release);
@@ -21704,7 +21709,7 @@ static constexpr orcsdr::serial_pocsag::Hooks kSerialPocsagHooks{
       pocsag_wb_release_rate();
       if (pocsag_fast_scanner.active() || active_scan == ActiveScan::pocsag_discovery) {
         pocsag_monitor_mode.store(0, std::memory_order_release);
-        pocsag_scan_cancel_requested.store(true, std::memory_order_release);
+        request_pocsag_scan_cancel();
       }
       pocsag_scope_user_chosen = true;
       pocsag_discover_scope.store(scope, std::memory_order_release);
