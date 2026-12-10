@@ -52,7 +52,7 @@ int main() {
   {  // rules that refuse a grant
     Follower f; f.start(kControl); Activity a;
     Grant g = grant(20391); g.tdma = true;
-    CHECK(f.on_grant(g, 0, a).kind == Action::Kind::none);                  // Phase 2 is never followed
+    CHECK(f.on_grant(g, 0, a).kind == Action::Kind::none);                  // Phase 2 is not followed unless enabled
     g = grant(20391); g.encrypted = true;
     CHECK(f.on_grant(g, 0, a).kind == Action::Kind::none);                  // encrypted grant, skip on
     CHECK(f.on_grant(grant(20391, kControl), 0, a).kind == Action::Kind::none);   // the grant is on the channel we are already on
@@ -85,6 +85,22 @@ int main() {
     Grant enc = grant(20051); enc.encrypted = true;
     CHECK(g.on_grant(enc, 0, a).kind == Action::Kind::none && g.hold_pending());   // an encrypted grant is not followed, so it does not bind
     CHECK(g.on_grant(grant(20203), 0, a).kind == Action::Kind::go_voice && g.held_tg() == 20203 && !g.hold_pending());
+  }
+  {  // Phase 2 when enabled: the slot is kept, and a carrier with nothing checking out is left after 720 ms
+    Follower f; Config c; c.follow_tdma = true; f.configure(c); f.start(kControl);
+    Grant g = grant(20391); g.tdma = true; g.slot = 1;
+    Activity a; a.checked = 9;                                               // counters carried over from an earlier call
+    CHECK(f.on_grant(g, 1000, a).kind == Action::Kind::go_voice && f.tdma() && f.slot() == 1);
+    CHECK(f.tick(2000, a).kind == Action::Kind::none);                       // nothing yet: the 3 s acquisition limit governs
+    a.checked = 10; a.voice_frames = 1;
+    CHECK(f.tick(2100, a).kind == Action::Kind::none);
+    CHECK(f.tick(2800, a).kind == Action::Kind::none);                       // 700 ms
+    Action r = f.tick(2820, a);
+    CHECK(r.kind == Action::Kind::go_control && r.why == Why::lost);
+    CHECK(f.on_grant(grant(20391), 3000, a).kind == Action::Kind::go_voice && !f.tdma());   // Phase 1 is unaffected by the rule
+    a.voice_frames = 2;
+    CHECK(f.tick(3100, a).kind == Action::Kind::none);
+    CHECK(f.tick(4000, a).kind == Action::Kind::none);
   }
   std::printf(g_fail ? "dv_p25_follow_tests: %d FAILED\n" : "dv_p25_follow_tests: all passed\n", g_fail);
   return g_fail ? 1 : 0;

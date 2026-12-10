@@ -620,12 +620,17 @@ static void scanner_tests() {
     CHECK(st.segments == 2 && st.range_start_hz == 150007500u && st.range_end_hz == 450000000u + 1599u * 12500u);
     const Segment bad[2] = {{150007500u, 12500u, 10}, {100u, 12500u, 10}};
     CHECK(!s.set_ranges(bad, 2) && s.plan_count() == 2240);                       // one invalid segment changes nothing
-    const Segment huge[1] = {{150000000u, 6250u, 9000}};
+    const Segment huge[1] = {{150000000u, 6250u, static_cast<uint32_t>(kMaxRangeChannels + 1)}};
     CHECK(!s.set_ranges(huge, 1) && !s.set_ranges(nullptr, 0));
     Segment all[kBandPresetCount];
     size_t total = 0;
     for (size_t i = 0; i < kBandPresetCount; ++i) { all[i] = {kBandPresets[i].start_hz, kBandPresets[i].step_hz, static_cast<uint32_t>(channel_count(kBandPresets[i]))}; total += all[i].count; }
     CHECK(s.set_ranges(all, kBandPresetCount) && s.plan_count() == total && total <= kMaxRangeChannels);   // every built-in band at once fits
+    // the tower side of the trunked bands: each raster lands on channels seen on air or in licences
+    const auto on_raster = [](const BandPreset& p, uint32_t hz) { return hz >= p.start_hz && hz <= p.end_hz && (hz - p.start_hz) % p.step_hz == 0; };
+    CHECK(on_raster(kBandPresets[9], 770206250u) && on_raster(kBandPresets[9], 774293750u) && on_raster(kBandPresets[9], 769918750u));
+    CHECK(on_raster(kBandPresets[10], 851162500u) && on_raster(kBandPresets[10], 853250000u));
+    CHECK(on_raster(kBandPresets[11], 935012500u) && on_raster(kBandPresets[11], 939987500u));
   }
   { // quick skip: a silent channel of a range plan is left after quick_ms, a list channel keeps the full dwell
     Scanner s; const Segment g[1] = {{152000000u, 12500u, 4}};

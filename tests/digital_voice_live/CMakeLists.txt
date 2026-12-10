@@ -11,7 +11,7 @@ set(NXDN ${ROOT}/components/orcsdr_nxdn)
 set(DVRX ${ROOT}/components/orcsdr_digital_voice_rx)
 # The production sources under test (strict flags) ...
 add_library(dv_live STATIC
-  ${UI}/dv_iq_rec.cpp ${UI}/dv_channelizer.cpp ${UI}/dv_scanner.cpp ${UI}/dv_radio.cpp ${UI}/p25_decoder_core.cpp ${UI}/dv_p25.cpp ${UI}/dv_ysf.cpp ${UI}/dv_dstar.cpp ${UI}/dv_discovery.cpp ${UI}/dv_survey.cpp ${UI}/dv_capture.cpp ${UI}/dv_event_log.cpp
+  ${UI}/dv_iq_rec.cpp ${UI}/dv_channelizer.cpp ${UI}/dv_scanner.cpp ${UI}/dv_radio.cpp ${UI}/p25_decoder_core.cpp ${UI}/dv_p25.cpp ${UI}/dv_p25p2.cpp ${UI}/dv_ysf.cpp ${UI}/dv_dstar.cpp ${UI}/dv_discovery.cpp ${UI}/dv_survey.cpp ${UI}/dv_capture.cpp ${UI}/dv_event_log.cpp
   ${DMR}/d1_integration/src/d1_bridge.cpp ${DMR}/d1_frontend/src/frontend.cpp
   ${DMR}/d1_protocol/src/d1.cpp ${DMR}/d1_protocol/src/d1_call.cpp ${DMR}/src/d0.cpp
   ${NXDN}/src/decoder.cpp ${NXDN}/src/frontend.cpp
@@ -55,6 +55,8 @@ add_executable(dv_voice_replay dv_voice_replay.cpp ${UI}/dv_voice_audio.cpp)
 target_link_libraries(dv_voice_replay PRIVATE dv_live dv_vocoder m)
 add_executable(dv_voice_tests dv_voice_tests.cpp ${UI}/p25_voice.cpp ${UI}/dv_voice_audio.cpp ${UI}/dv_voice_service.cpp ${UI}/dv_speech_rec.cpp)
 target_link_libraries(dv_voice_tests PRIVATE dv_live dv_vocoder m)
+add_executable(dv_p25p2_tests dv_p25p2_tests.cpp ${UI}/p25_voice.cpp ${UI}/dv_voice_audio.cpp ${UI}/dv_voice_service.cpp ${UI}/dv_speech_rec.cpp)
+target_link_libraries(dv_p25p2_tests PRIVATE dv_live dv_vocoder m)
 add_executable(dv_inspect dv_inspect.cpp)
 target_link_libraries(dv_inspect PRIVATE dv_live)
 add_executable(dv_corpus_tests dv_corpus_tests.cpp ${UI}/digital_voice_dashboard_model.cpp)
@@ -92,7 +94,7 @@ target_include_directories(dv_last_heard_tests PRIVATE ${UI})
 add_executable(dv_bench dv_bench.cpp ${UI}/digital_voice_dashboard_model.cpp)
 target_link_libraries(dv_bench PRIVATE dv_live)
 if(ORC_DV_LIVE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  foreach(t dv_window_tests dv_judge_tests dv_reuse_radio_tests dv_acq_tests dv_reuse_tests dv_last_heard_tests dv_survey_tests dv_p25_follow_tests dv_names_tests dv_sites_csv_tests dv_event_log_tests dv_capture_tests dv_inspect dv_corpus_tests dv_discovery_tests dv_bench dv_voice_replay dv_voice_tests dv_vocoder)
+  foreach(t dv_window_tests dv_judge_tests dv_reuse_radio_tests dv_acq_tests dv_reuse_tests dv_last_heard_tests dv_survey_tests dv_p25_follow_tests dv_names_tests dv_sites_csv_tests dv_event_log_tests dv_capture_tests dv_inspect dv_corpus_tests dv_discovery_tests dv_bench dv_voice_replay dv_voice_tests dv_p25p2_tests dv_vocoder)
     target_compile_options(${t} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(${t} PRIVATE -fsanitize=address,undefined)
   endforeach()
@@ -114,6 +116,7 @@ add_test(NAME digital_voice_window_reuse_radio COMMAND dv_reuse_radio_tests)
 add_test(NAME digital_voice_window_judge COMMAND dv_judge_tests)
 add_test(NAME digital_voice_survey COMMAND dv_survey_tests)
 add_test(NAME digital_voice_p25_follow COMMAND dv_p25_follow_tests)
+add_test(NAME digital_voice_p25_phase2 COMMAND dv_p25p2_tests)
 add_test(NAME digital_voice_names COMMAND dv_names_tests)
 add_test(NAME digital_voice_sites_csv COMMAND dv_sites_csv_tests)
 add_test(NAME digital_voice_event_log COMMAND dv_event_log_tests)
