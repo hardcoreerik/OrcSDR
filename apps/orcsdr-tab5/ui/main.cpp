@@ -23954,9 +23954,12 @@ void loop() {
   orcsdr::location_estimate::service();
   // The pager list again, now with the SD pack's stations. Not under a running scan, which keeps its
   // own copy of the frequencies; a default watchlist is picked again from the fuller list.
-  // (A request that was then cancelled stays set until a pager stream starts; it does not count.)
+  // (A request left over from a cancel or a stopped receiver stays set until a pager stream starts, so
+  // it only counts while one is running or about to.)
+  const RtlCaptureState capture = rtl_capture_state.load(std::memory_order_acquire);
   const bool scan_starting = pocsag_scan_requested.load(std::memory_order_acquire) &&
-                             !pocsag_scan_cancel_requested.load(std::memory_order_acquire);
+                             rtl_requested_band.load(std::memory_order_acquire) == RtlBand::pocsag &&
+                             (capture == RtlCaptureState::queued || capture == RtlCaptureState::running);
   if (!pocsag_scan_active.load(std::memory_order_acquire) && !scan_starting &&
       orcsdr::sd_pack_loader::take_finished()) {
     // The rebuild clears the rows: write any evidence the autosave interval is still holding back.
