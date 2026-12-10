@@ -23319,7 +23319,7 @@ void orcsdr_splash_poll_serial(void) {
 // join attempt often fails (reason=2) and the reconnect backoff's second try
 // succeeds, so the budget covers two attempts; if it runs out, loop() keeps
 // retrying on the normal schedule and boot carries on.
-constexpr uint32_t kSplashWifiBudgetMs = 25000;
+constexpr uint32_t kSplashWifiBudgetMs = 8000;  // for issuing the join, not for completing it
 
 void boot_wifi_on_splash() {
   if (!orcsdr_splash_is_active() || !wifi_boot_bringup_pending) return;
@@ -23338,26 +23338,21 @@ void boot_wifi_on_splash() {
   snprintf(status, sizeof(status), "Connecting to Wi-Fi \"%s\"…", wifi_ssid);
   orcsdr_splash_set_status(status);
   Serial.println("RTL_WIFI_BOOT_CONNECT_QUEUED splash");
+  // Boot only brings the Wi-Fi link up and issues the join, then carries on; loop() finishes it and
+  // does any retries. The join holds the radio pause, so the receiver starts once it is done (#66).
   const uint32_t started_ms = millis();
-  uint8_t shown_attempt = 0;
   while (orcsdr_splash_is_active() && millis() - started_ms < kSplashWifiBudgetMs) {
     poll_wifi();
-    if (wifi_connected) break;
+    if (wifi_connected || wifi_connecting) break;
     // Hosted never came up and nothing is scheduled: there is no retry to wait for.
-    if (!wifi_station_ready && !wifi_connecting && wifi_reconnect_due_ms == 0 &&
+    if (!wifi_station_ready && wifi_reconnect_due_ms == 0 &&
         !wifi_connect_requested.load(std::memory_order_acquire))
       break;
-    if (wifi_reconnect_attempts != shown_attempt) {
-      shown_attempt = wifi_reconnect_attempts;
-      snprintf(status, sizeof(status), "Wi-Fi \"%s\": retrying (attempt %u)…", wifi_ssid,
-               static_cast<unsigned>(shown_attempt + 1));
-      orcsdr_splash_set_status(status);
-    }
     orcsdr_splash_poll_serial();
     delay(20);
   }
   if (wifi_connected) snprintf(status, sizeof(status), "Wi-Fi connected: %s", orcsdr::wifi::ip());
-  else snprintf(status, sizeof(status), "Wi-Fi not connected yet - will keep retrying");
+  else snprintf(status, sizeof(status), "Wi-Fi connecting in the background");
   orcsdr_splash_set_status(status);
   Serial.printf("RTL_WIFI_BOOT_SPLASH connected=%d elapsed_ms=%lu reconnect_attempts=%u "
                 "station=%d\n",
@@ -23628,6 +23623,7 @@ __attribute__((noinline)) static void setup_boot_to_home() {
     }
     service_boot_device_staging();
     orcsdr_splash_poll_serial();
+    poll_wifi();
     delay(10);
   }
   orcsdr_splash_set_ready(true);
@@ -23635,7 +23631,7 @@ __attribute__((noinline)) static void setup_boot_to_home() {
   snprintf(boot_summary, sizeof(boot_summary), "SD card: %s   |   Wi-Fi: %s   |   RTL-SDR: %s",
            g_sd_ready ? "ready" : "not found",
            wifi_connected ? "connected"
-           : settings_wifi_power_enabled && settings_wifi_start_at_boot ? "retrying"
+           : settings_wifi_power_enabled && settings_wifi_start_at_boot ? "connecting"
                                                                         : "off",
            rtl_device_ready() ? "ready" : "not detected");
   orcsdr_splash_set_status(boot_summary);
@@ -23646,7 +23642,8 @@ __attribute__((noinline)) static void setup_boot_to_home() {
   // RTL_SPLASH_GATE OFF (regression runs that reboot the device) skips the
   // button so each boot reaches Home unattended.
   if (preferences.getBool("splash_gate", true)) {
-    (void)orcsdr_splash_wait_start(kSplashAutoEnterMs);
+    // The join (and a retry, if it needs one) finishes behind the Ready screen, before any streaming.
+    (void)orcsdr_splash_wait_start(kSplashAutoEnterMs, poll_wifi);
   } else {
     Serial.println("BOOT_SPLASH_GATE off");
   }
