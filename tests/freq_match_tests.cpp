@@ -357,6 +357,28 @@ static void search_line() {
   s.card = true;
   fm::describe_search(s, out, sizeof(out));
   CHECK(std::strstr(out, "damaged") && !std::strstr(out, "2026") && std::strstr(out, "SD card"));
+  s.card_partial = true;
+  fm::describe_search(s, out, sizeof(out));
+  CHECK(std::strstr(out, "part of your SD card"));
+  s.card = false;  // a pack that cannot be read, and nothing else on the card
+  fm::describe_search(s, out, sizeof(out));
+  CHECK(std::strstr(out, "SD database not read"));
+  s.located = false;  // no state set: the card is still searched, so the warning still shows
+  fm::describe_search(s, out, sizeof(out));
+  CHECK(std::strstr(out, "SD database not fully read"));
+  s.located = true;
+  {
+    fm::Searched both = s;
+    both.state_data = fm::DataState::ok;
+    both.nearby_unread = true;
+    both.card_partial = true;
+    fm::describe_search(both, out, sizeof(out));
+    CHECK(std::strstr(out, "SD card") && std::strstr(out, "nearby state") && std::strlen(out) <= 72);
+  }
+  s.card_partial = false;
+  fm::describe_search(s, out, sizeof(out));
+  CHECK(!std::strstr(out, "SD "));
+  s.card = true;
   s.builtin = false;
   fm::describe_search(s, out, sizeof(out));
   CHECK(std::strstr(out, "FAILED") && !std::strstr(out, "Searched: built-in"));

@@ -17,6 +17,7 @@
 
 #include "host_stdio_storage.hpp"
 #include "rf_database.hpp"
+#include "rf_sd_pack.hpp"
 
 namespace sd_pack_parity {
 
@@ -412,6 +413,18 @@ inline Result run(const std::vector<uint8_t>& ordb_z, const std::string& orpk_pa
     db::load_deferred_sd_pack();
     check(db::sd_pack_has_names(), "deferred pack loaded", 0);
     ask(near, "lookup after the deferred load");
+  }
+
+  // A card that cannot say whether the file is there (not "no such file") is an error, not a removal.
+  {
+    host_storage_root() = (root / "orcsdr" / "db" / "us_fcc.orpk").string();  // below a file: ENOTDIR
+    const char* why = "";
+    const auto p = db::sd_pack::Pack::open(sd, db::sd_pack::kPath, &why);
+    check(!p && std::strcmp(why, "open") == 0, "unreadable card is not 'missing'", 0);
+    host_storage_root() = (root / "no-card").string();
+    const auto q = db::sd_pack::Pack::open(sd, db::sd_pack::kPath, &why);
+    check(!q && std::strcmp(why, "missing") == 0, "absent file is 'missing'", 0);
+    host_storage_root() = root.string();
   }
 
   // An old whole-file pack alone is never loaded, and the status line says why.

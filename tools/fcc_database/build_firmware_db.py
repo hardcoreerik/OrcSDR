@@ -740,11 +740,14 @@ def main():
 
         def fits_sd(recs, raw, z):
             str_len = struct.unpack_from("<I", raw, 16)[0]
-            return len(recs) <= max_rec and len(raw) <= max_raw and str_len <= max_str and len(z) <= max_z
+            ok = len(recs) <= max_rec and len(raw) <= max_raw and str_len <= max_str and len(z) <= max_z
+            # A budget given on the command line is for the file written, which is not compressed.
+            return ok and (not explicit_max or len(ordb_v1_to_orpk(raw)) <= orpk_cap)
 
         lo, hi = 0, min(len(ps_pool), max_extra)
         best = build_sd(0)
-        assert fits_sd(*best), "SD pack base set exceeds caps"
+        if not fits_sd(*best):
+            raise SystemExit("SD pack base set exceeds caps (is --max-bytes too small?)")
         while lo < hi:
             mid = (lo + hi + 1) // 2
             trial = build_sd(mid)
