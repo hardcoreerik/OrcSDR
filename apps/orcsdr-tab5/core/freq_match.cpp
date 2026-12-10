@@ -379,6 +379,12 @@ void describe_search(const Searched& s, char* out, size_t cap) {
     case DataState::no_memory: problem = ". Public safety data skipped: low memory"; break;
     case DataState::state_missing: problem = ". No public safety data for this state"; break;
   }
+  // Two gaps at once get one short line: the long form is cut off on Home before the second one.
+  if (s.card_partial && s.state_data == DataState::ok && s.nearby_unread) {
+    std::snprintf(out, cap, "%s. Not fully read: your SD card, a nearby state",
+                  s.builtin ? "Searched: built-in list" : "BUILT-IN LIST FAILED TO LOAD");
+    return;
+  }
   // A failed built-in list goes first so a narrow panel cannot cut it off.
   const char* card = s.card ? (s.card_partial ? ", part of your SD card" : ", your SD card")
                             : (s.card_partial ? ". SD database not read" : "");

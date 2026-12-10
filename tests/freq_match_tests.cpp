@@ -367,6 +367,14 @@ static void search_line() {
   fm::describe_search(s, out, sizeof(out));
   CHECK(std::strstr(out, "SD database not fully read"));
   s.located = true;
+  {
+    fm::Searched both = s;
+    both.state_data = fm::DataState::ok;
+    both.nearby_unread = true;
+    both.card_partial = true;
+    fm::describe_search(both, out, sizeof(out));
+    CHECK(std::strstr(out, "SD card") && std::strstr(out, "nearby state") && std::strlen(out) <= 72);
+  }
   s.card_partial = false;
   fm::describe_search(s, out, sizeof(out));
   CHECK(!std::strstr(out, "SD "));
