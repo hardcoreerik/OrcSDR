@@ -1650,8 +1650,8 @@ void load_pocsag_saved_channels() {
 
 uint32_t save_pocsag_saved_channels() {
   load_pocsag_saved_channels();
-  pocsag_channels_sampled.store(false, std::memory_order_release);
   if (!pocsag_saved_channels_loaded && orcsdr::storage::mounted()) return 0;  // old list not recovered yet: do not replace it
+  pocsag_channels_sampled.store(false, std::memory_order_release);
   for (size_t i = 0; i < pocsag_discovery_channel_count; ++i) {
     const auto& src = pocsag_channels[i];
     if (!src.custom_label && !src.hidden && src.notes[0] == '\0' && src.passes == 0 &&
@@ -23976,8 +23976,11 @@ void loop() {
     if (pocsag_channels_autosave_pending.exchange(false, std::memory_order_acq_rel) ||
         pocsag_channels_sampled.load(std::memory_order_acquire))
       save_pocsag_saved_channels();
-    if (pocsag_watchlist_seeded) pocsag_watchlist_loaded = false;
-    load_pocsag_scan_list();
+    // Still unsaved means the old list could not be recovered: keep the rows rather than rebuild over them.
+    if (!pocsag_channels_sampled.load(std::memory_order_acquire)) {
+      if (pocsag_watchlist_seeded) pocsag_watchlist_loaded = false;
+      load_pocsag_scan_list();
+    }
   }
   orcsdr::maps::service_downloads();
   // Keep connection success/failure/timeout and radio resume progressing even
