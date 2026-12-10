@@ -284,6 +284,12 @@ void Survey::tune_result(bool accepted, uint32_t now_ms) noexcept {
   state_.store(State::settling, std::memory_order_release);
 }
 
+void Survey::resume(uint32_t now_ms) noexcept {
+  if (state() != State::settling && state() != State::capturing) return;
+  state_.store(State::settling, std::memory_order_release);
+  state_since_ms_ = now_ms;
+}
+
 void Survey::offer(const uint8_t* cu8, size_t bytes, uint32_t sample_rate) noexcept {
   if (state() != State::capturing || !work_ || !cu8 || bytes < kFft * 2) return;
   const uint32_t want = rate();

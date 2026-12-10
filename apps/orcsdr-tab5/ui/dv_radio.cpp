@@ -12,6 +12,7 @@
 #include "orcsdr_dmr/d1_call.hpp"
 #include "orcsdr_nxdn/decoder.hpp"
 #include "dv_p25.hpp"
+#include "dv_p25p2.hpp"
 #include "dv_dstar.hpp"
 #include "dv_settle.hpp"
 #include "dv_settle_probe.hpp"
@@ -444,6 +445,7 @@ void reset_decoders() {
   ++g_nx_call;
 #endif
   dv_p25::reset(now());                            // idle unless the P25 decoder is in the mask
+  dv_p25p2::reset();                               // idle unless a TDMA grant is being followed
   dv_ysf::reset();
   dv_dstar::reset();
   g_state->dec->dmr.reset();
@@ -673,7 +675,12 @@ void decode_samples(const dv::Iq48* in, size_t n, uint8_t mask) {
   }
   if (mask & kMaskP25) {   // P25: the unchanged p25core receiver on the shared 48 kS/s channel stream, events and voice frames out (dv_p25.cpp)
     a = micros32();
-    dv_p25::process(in, n, now(), on_p25_event);
+    if (dv_p25p2::armed()) {   // on a followed TDMA voice channel
+      dv_p25p2::process(in, n);
+      dv_p25p2::note_decode(micros32() - a, static_cast<uint32_t>(n));
+    } else {
+      dv_p25::process(in, n, now(), on_p25_event);
+    }
     g_smp_p25.fetch_add(n, std::memory_order_relaxed);
     g_us_p25.fetch_add(micros32() - a, std::memory_order_relaxed);
   }
@@ -799,6 +806,7 @@ bool start() {
       return false;
     }
     (void)dv_p25::init();                       // P25 voice ring; without it P25 still decodes events, just no audio
+    if (dv_p25p2::kLiveAudio) (void)dv_p25p2::init();
     (void)dv_dstar::init();                     // without it D-STAR entries decode nothing
     (void)dv_ysf::init();                       // without it System Fusion entries decode nothing
     g_state->dec = new (dm) Decoders();
@@ -874,6 +882,7 @@ void stop() {
   if (g_owns_rate && g_hooks.release) g_hooks.release();
   g_owns_rate = false;
   dv_p25::release();
+  dv_p25p2::disarm();
   dv_ysf::release();
   dv_dstar::release();
   if (g_ring) { free_state(g_ring); g_ring = nullptr; }

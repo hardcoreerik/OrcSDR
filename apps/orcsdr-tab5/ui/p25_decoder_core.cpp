@@ -1,10 +1,16 @@
 #include "p25_decoder_core.hpp"
+#include "p25p2_demod.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <new>
+
+#if defined(ESP_PLATFORM)
+#include "esp_heap_caps.h"
+#endif
 
 // P25 physical-layer/FEC details were independently implemented from the
 // published TIA-102 field layout and cross-checked against GopherTrunk
@@ -16,44 +22,12 @@ namespace {
 constexpr uint32_t kInputRate = 960000;
 constexpr uint32_t kChannelRate = 48000;
 constexpr uint32_t kSymbolRate = 4800;
-constexpr uint32_t kPhase2SymbolRate = 6000;
 constexpr size_t kInputDecimation = kInputRate / kChannelRate;
 constexpr size_t kSamplesPerSymbol = kChannelRate / kSymbolRate;
-constexpr size_t kPhase2SamplesPerSymbol = kChannelRate / kPhase2SymbolRate;
-constexpr size_t kPhase2BurstDibits = 180;
 constexpr float kOuterDeviationHz = 1800.0f;
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kSlicerScale = 2.0f * kPi * kOuterDeviationHz / kChannelRate;
 
-uint8_t hamming_distance_8(uint8_t value) {
-  uint8_t count = 0;
-  while (value != 0) {
-    value &= static_cast<uint8_t>(value - 1u);
-    ++count;
-  }
-  return count;
-}
-
-bool decode_phase2_duid(uint8_t codeword, uint8_t* duid, uint8_t* errors) {
-  uint8_t best_duid = 0;
-  uint8_t best_errors = 9;
-  for (uint8_t candidate = 0; candidate < 16; ++candidate) {
-    uint8_t parity = 0;
-    if ((candidate & 1u) != 0) parity ^= 0x7u;
-    if ((candidate & 2u) != 0) parity ^= 0xEu;
-    if ((candidate & 4u) != 0) parity ^= 0xBu;
-    if ((candidate & 8u) != 0) parity ^= 0xDu;
-    const uint8_t encoded = static_cast<uint8_t>((candidate << 4) | parity);
-    const uint8_t distance = hamming_distance_8(codeword ^ encoded);
-    if (distance < best_errors) {
-      best_errors = distance;
-      best_duid = candidate;
-    }
-  }
-  if (duid != nullptr) *duid = best_duid;
-  if (errors != nullptr) *errors = best_errors;
-  return best_errors <= 1;
-}
 constexpr float kSlicerThreshold = 2.0f * kSlicerScale / 3.0f;
 constexpr float kAgcTarget = kSlicerThreshold;
 constexpr size_t kCqpskRrcSpan = 8;
@@ -108,146 +82,70 @@ uint8_t slots_for_channel_type(uint8_t channel_type) {
 
 float wrap_pi(float angle);
 
-uint8_t bit_errors_40(uint64_t value) {
-  value &= 0xFFFFFFFFFFULL;
-  uint8_t count = 0;
-  while (value != 0) {
-    value &= value - 1;
-    ++count;
-  }
-  return count;
-}
-
-struct Phase2State {
-  uint32_t symbols = 0;
-  uint32_t sync_words = 0;
-  uint32_t last_sync_ms = 0;
-  uint8_t best_sync_errors = 40;
-  uint32_t complete_bursts = 0;
-  uint32_t truncated_bursts = 0;
-  uint32_t last_burst_ms = 0;
-  uint8_t last_duid_codeword = 0;
-  uint8_t last_duid = 0;
-  uint8_t last_duid_errors = 0;
-  bool last_duid_valid = false;
-  uint32_t voice_bursts = 0;
-  uint32_t control_bursts = 0;
-  uint32_t unknown_bursts = 0;
-  bool reverse_polarity = false;
-};
-
-class Phase2Acquirer {
+// Phase II receive state. The demodulator's filter and slot buffers are a few kilobytes, so on the device they live in
+// external RAM, allocated once on first use (internal RAM is nearly full at boot).
+class Phase2 {
  public:
   void reset(uint32_t now_ms) {
-    state_ = {};
-    state_.best_sync_errors = 40;
-    now_ms_ = now_ms;
-    sample_index_ = 0;
-    have_previous_.fill(false);
-    primed_.fill(0);
-    history_.fill(0);
-    collecting_ = false;
-    burst_size_ = 0;
+    if (rx_ == nullptr) rx_ = create();
+    if (rx_ != nullptr) rx_->reset();
+    last_sync_ms_ = last_burst_ms_ = now_ms;
+    seen_sync_ = false;
+    seen_burst_ = false;
   }
-
   void finish() {
-    if (collecting_) ++state_.truncated_bursts;
-    collecting_ = false;
-    burst_size_ = 0;
+    if (rx_ != nullptr) rx_->framer.finish();
   }
-
   void process(float i, float q, uint32_t now_ms) {
-    now_ms_ = now_ms;
-    const size_t phase_index = sample_index_++ % kPhase2SamplesPerSymbol;
-    if (have_previous_[phase_index]) {
-      const float cross = previous_i_[phase_index] * q - previous_q_[phase_index] * i;
-      const float dot = previous_i_[phase_index] * i + previous_q_[phase_index] * q;
-      const float phase = wrap_pi(atan2f(cross, dot) - kPi / 4.0f);
-      const uint8_t quadrant = phase >= -kPi / 4.0f && phase < kPi / 4.0f ? 0
-          : phase >= kPi / 4.0f && phase < 3.0f * kPi / 4.0f ? 1
-          : phase >= -3.0f * kPi / 4.0f && phase < -kPi / 4.0f ? 3 : 2;
-      constexpr uint8_t kDibit[4] = {0, 1, 3, 2};
-      accept_dibit(phase_index, kDibit[quadrant], now_ms);
-    }
-    previous_i_[phase_index] = i;
-    previous_q_[phase_index] = q;
-    have_previous_[phase_index] = true;
+    if (rx_ == nullptr) return;
+    const uint32_t before = rx_->framer.stats().sync_words;
+    note(rx_->push(i, q), before, now_ms);
   }
-
   void process_dibit(uint8_t dibit, uint32_t now_ms) {
-    accept_dibit(0, dibit & 3u, now_ms);
+    if (rx_ == nullptr) return;
+    const uint32_t before = rx_->framer.stats().sync_words;
+    note(rx_->push_symbol({static_cast<uint8_t>(dibit & 3u), 255, 255}), before, now_ms);
   }
-
-  const Phase2State& state() const { return state_; }
+  void fill(Snapshot& result) const {
+    if (rx_ == nullptr) return;
+    const p25p2::FramerStats& stats = rx_->framer.stats();
+    result.phase2_symbols = rx_->symbols;
+    result.phase2_sync_words = stats.sync_words;
+    result.phase2_last_sync_ms = seen_sync_ ? last_sync_ms_ : 0;
+    result.phase2_best_sync_errors = stats.best_sync_errors;
+    result.phase2_complete_bursts = stats.slots;
+    result.phase2_truncated_bursts = stats.truncated;
+    result.phase2_last_burst_ms = seen_burst_ ? last_burst_ms_ : 0;
+    const p25p2::Slot& slot = rx_->framer.slot();
+    result.phase2_last_duid_codeword = seen_burst_ ? slot.duid_codeword : 0;
+    result.phase2_last_duid = seen_burst_ ? slot.duid : 0;
+    result.phase2_last_duid_errors = seen_burst_ ? slot.duid_errors : 0;
+    result.phase2_last_duid_valid = seen_burst_ && slot.duid_valid;
+    result.phase2_voice_bursts = stats.voice;
+    result.phase2_control_bursts = stats.control;
+    result.phase2_unknown_bursts = stats.unknown;
+    result.phase2_reverse_polarity = stats.reverse_polarity;
+  }
 
  private:
-  void accept_dibit(size_t phase_index, uint8_t dibit, uint32_t now_ms) {
-    if (phase_index == 0) ++state_.symbols;
-    if (collecting_) {
-      if (phase_index != active_phase_) return;
-      burst_[burst_size_++] = state_.reverse_polarity ? dibit ^ 2u : dibit;
-      if (burst_size_ == burst_.size()) {
-        state_.last_duid_codeword = static_cast<uint8_t>(
-            (burst_[20] << 6) | (burst_[57] << 4) |
-            (burst_[142] << 2) | burst_[179]);
-        state_.last_duid_valid = decode_phase2_duid(
-            state_.last_duid_codeword, &state_.last_duid,
-            &state_.last_duid_errors);
-        if (!state_.last_duid_valid) {
-          ++state_.unknown_bursts;
-        } else if (state_.last_duid == 0 || state_.last_duid == 6) {
-          ++state_.voice_bursts;
-        } else if (state_.last_duid == 3 || state_.last_duid == 4 ||
-                   state_.last_duid == 9 || state_.last_duid == 12 ||
-                   state_.last_duid == 13 || state_.last_duid == 15) {
-          ++state_.control_bursts;
-        } else {
-          ++state_.unknown_bursts;
-        }
-        ++state_.complete_bursts;
-        state_.last_burst_ms = now_ms;
-        collecting_ = false;
-        burst_size_ = 0;
-      }
-      return;
-    }
-
-    history_[phase_index] = ((history_[phase_index] << 2) | dibit) & 0xFFFFFFFFFFULL;
-    if (primed_[phase_index] < 20) ++primed_[phase_index];
-    if (primed_[phase_index] < 20) return;
-    constexpr uint64_t kSync = 0x575D57F7FFULL;
-    constexpr uint64_t kReverse = kSync ^ 0xAAAAAAAAAAULL;
-    const uint8_t normal_errors = bit_errors_40(history_[phase_index] ^ kSync);
-    const uint8_t reverse_errors = bit_errors_40(history_[phase_index] ^ kReverse);
-    const uint8_t errors = std::min(normal_errors, reverse_errors);
-    state_.best_sync_errors = std::min(state_.best_sync_errors, errors);
-    if (errors > 4) return;
-
-    ++state_.sync_words;
-    state_.last_sync_ms = now_ms;
-    state_.reverse_polarity = reverse_errors < normal_errors;
-    active_phase_ = phase_index;
-    collecting_ = true;
-    burst_size_ = 20;
-    uint64_t normalized = state_.reverse_polarity ? history_[phase_index] ^
-                                                       0xAAAAAAAAAAULL
-                                                  : history_[phase_index];
-    for (size_t index = 0; index < 20; ++index)
-      burst_[19 - index] = static_cast<uint8_t>((normalized >> (index * 2)) & 3u);
+  static p25p2::Receiver* create() {
+#if defined(ESP_PLATFORM)
+    void* memory = heap_caps_malloc(sizeof(p25p2::Receiver), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return memory != nullptr ? new (memory) p25p2::Receiver() : nullptr;
+#else
+    static p25p2::Receiver host_instance;
+    return &host_instance;
+#endif
   }
-
-  Phase2State state_{};
-  uint32_t now_ms_ = 0;
-  uint32_t sample_index_ = 0;
-  std::array<float, kPhase2SamplesPerSymbol> previous_i_{};
-  std::array<float, kPhase2SamplesPerSymbol> previous_q_{};
-  std::array<bool, kPhase2SamplesPerSymbol> have_previous_{};
-  std::array<uint8_t, kPhase2SamplesPerSymbol> primed_{};
-  std::array<uint64_t, kPhase2SamplesPerSymbol> history_{};
-  std::array<uint8_t, kPhase2BurstDibits> burst_{};
-  size_t active_phase_ = 0;
-  size_t burst_size_ = 0;
-  bool collecting_ = false;
+  void note(bool slot, uint32_t syncs_before, uint32_t now_ms) {
+    if (rx_->framer.stats().sync_words != syncs_before) { last_sync_ms_ = now_ms; seen_sync_ = true; }
+    if (slot) { last_burst_ms_ = now_ms; seen_burst_ = true; }
+  }
+  p25p2::Receiver* rx_ = nullptr;
+  uint32_t last_sync_ms_ = 0;
+  uint32_t last_burst_ms_ = 0;
+  bool seen_sync_ = false;
+  bool seen_burst_ = false;
 };
 
 constexpr std::array<size_t, 9> kVoiceBitOffsets = {
@@ -1398,23 +1296,8 @@ class Receiver {
     Snapshot result = decoder.state();
     result.configured_modulation = configured_;
     result.selected_modulation = selected_;
-    const Phase2State& phase2 = phase2_.state();
     result.phase2_acquisition = phase2_enabled_;
-    result.phase2_symbols = phase2.symbols;
-    result.phase2_sync_words = phase2.sync_words;
-    result.phase2_last_sync_ms = phase2.last_sync_ms;
-    result.phase2_best_sync_errors = phase2.best_sync_errors;
-    result.phase2_complete_bursts = phase2.complete_bursts;
-    result.phase2_truncated_bursts = phase2.truncated_bursts;
-    result.phase2_last_burst_ms = phase2.last_burst_ms;
-    result.phase2_last_duid_codeword = phase2.last_duid_codeword;
-    result.phase2_last_duid = phase2.last_duid;
-    result.phase2_last_duid_errors = phase2.last_duid_errors;
-    result.phase2_last_duid_valid = phase2.last_duid_valid;
-    result.phase2_voice_bursts = phase2.voice_bursts;
-    result.phase2_control_bursts = phase2.control_bursts;
-    result.phase2_unknown_bursts = phase2.unknown_bursts;
-    result.phase2_reverse_polarity = phase2.reverse_polarity;
+    phase2_.fill(result);
     return result;
   }
 
@@ -1485,7 +1368,7 @@ class Receiver {
   bool have_pending_iq_byte_ = false;
   uint32_t now_ms_ = 0;
   bool phase2_enabled_ = false;
-  Phase2Acquirer phase2_{};
+  Phase2 phase2_{};
 };
 
 Receiver g_receiver;

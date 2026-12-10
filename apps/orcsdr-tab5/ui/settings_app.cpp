@@ -431,6 +431,8 @@ void draw_location() {
     else
       snprintf(apply_lbl, sizeof(apply_lbl), "APPLY LOOKUP RESULT");
     sized_button(apply_lbl, 330, 560, 888, 46, TFT_DARKGREEN, 2);
+    // The database status (such as a failed auto-fill) stays visible under the button.
+    if (g_state.db_status[0]) text(g_state.db_status, 330, 624, kGreen, 2, middle_left);
   } else if (g_state.ip_location_busy && g_state.ip_location_message[0]) {
     text(g_state.ip_location_message, 330, 582, kBlue, 2, middle_left);
   } else if (g_state.db_status[0]) {

@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - "apps/orcsdr-tab5/core/rf_database.*"
+      - "apps/orcsdr-tab5/core/rf_sd_pack.*"
+      - "tests/sd_pack_parity.hpp"
+      - "tests/host_stdio_storage.hpp"
       - "apps/orcsdr-tab5/core/rf_autopop.*"
       - "apps/orcsdr-tab5/core/freq_match.*"
       - "apps/orcsdr-tab5/core/fcc_state_db.*"

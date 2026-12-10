@@ -28,6 +28,18 @@ static bool buttons_apart() {
     }
   return true;
 }
+// Nothing filled after this line of text covers it.
+static bool stays_visible(const char* words) {
+  size_t at = host_stub::calls.size();
+  for (size_t i = 0; i < host_stub::calls.size(); ++i)
+    if (host_stub::calls[i].kind == host_stub::Prim::text && host_stub::calls[i].str == words) at = i;
+  if (at == host_stub::calls.size()) return false;
+  for (size_t i = at + 1; i < host_stub::calls.size(); ++i) {
+    const auto& c = host_stub::calls[i];
+    if (c.kind == host_stub::Prim::fill && meet(host_stub::eff(c), host_stub::eff(host_stub::calls[at]))) { std::printf("   '%s' covered by (%d,%d,%d,%d)\n", words, c.x, c.y, c.w, c.h); return false; }
+  }
+  return true;
+}
 // The level meter's segments (14x26 fills) never cover a line of text.
 static bool meter_apart() {
   int segments = 0;
@@ -115,14 +127,15 @@ int main() {
     CHECK(host_stub::contains("SAVE DMR SPEECH: N/A"));
     CHECK(dash.handle_touch(32 + 408 - 20 + 100, 158 + 322 + 20, q, ui).kind == ActionKind::none);
   }
-  { // SETUP band picker: nine bands as toggles, selection and cost shown, touch returns the band index
+  { // SETUP band picker: twelve bands as toggles, selection and cost shown, touch returns the band index
     ui.view = View::setup; ui.density = Density::discovery_first; dash = Dashboard();
     Snapshot q; q.revision = 1; q.band_mask = 0x12; q.band_channels = 2240; q.band_minutes = 49;
     host_stub::reset(); CHECK(dash.present(display, q, ui, true, false));
     CHECK(host_stub::contains("VHF BUS 150-158") && host_stub::contains("900 896-901") && host_stub::contains("2240 CH  ~49 MIN PER PASS"));
     CHECK(!host_stub::out_of_bounds);
-    for (unsigned i = 0; i < 9; ++i) {
-      const auto a = dash.handle_touch(834 + 14 + static_cast<int>(i % 2) * 206 + 100, 158 + 60 + static_cast<int>(i / 2) * 52 + 20, q, ui);
+    CHECK(host_stub::contains("700 769-775") && host_stub::contains("800 851-869") && host_stub::contains("900 935-940"));
+    for (unsigned i = 0; i < 12; ++i) {
+      const auto a = dash.handle_touch(834 + 14 + static_cast<int>(i % 2) * 206 + 100, 158 + 56 + static_cast<int>(i / 2) * 46 + 20, q, ui);
       CHECK(a.kind == ActionKind::toggle_band && a.value == i);
     }
     CHECK(buttons_apart());
@@ -131,6 +144,71 @@ int main() {
     CHECK(host_stub::contains("SCAN BANDS") && !host_stub::out_of_bounds);
     CHECK(buttons_apart());   // ANALYSIS density uses the same SETUP rectangles: nothing may cover anything
     CHECK(dash.handle_touch(834 + 14 + 100, 158 + 60 + 20, q, ui).kind == ActionKind::toggle_band);
+  }
+  // SYSTEMS filter/sort and DISCOVER paging/pause: the buttons draw without covering anything and report their actions.
+  for (Density d : {Density::discovery_first, Density::analysis_first}) {
+    Snapshot q; q.revision = 1; q.systems_available = true; q.db_available = true; q.db_systems = 9; q.observed_system_count = 4;
+    UiState u; u.density = d; u.view = View::systems;
+    const Rect a = d == Density::discovery_first ? layout::kBasicHero : layout::kAdvancedMain;
+    const Rect b = d == Density::discovery_first ? layout::kBasicFacts : layout::kAdvancedFacts;
+    dash = Dashboard(); host_stub::reset();
+    CHECK(dash.present(display, q, u, true, false));
+    CHECK(host_stub::contains("SHOW: ALL") && host_stub::contains("SORT: BEST") && !host_stub::out_of_bounds);
+    CHECK(buttons_apart());
+    CHECK(dash.handle_touch(a.x + a.w - 300, a.y + 30, q, u).kind == ActionKind::cycle_system_filter);
+    CHECK(dash.handle_touch(a.x + a.w - 100, a.y + 30, q, u).kind == ActionKind::cycle_system_sort);
+    // A filter that leaves less than a page updates the footer in place; it must not be left showing the old totals.
+    q.systems_hidden = 7; q.observed_system_count = 2; ++q.revision;
+    host_stub::reset();
+    CHECK(dash.present(display, q, u, true, false));
+    CHECK(host_stub::contains("1-2 OF 2") && host_stub::full_clear_count == 0);
+    CHECK(dash.handle_touch(a.x + 170, a.y + 404, q, u).kind == ActionKind::none);
+    q.systems_hidden = 9; q.observed_system_count = 0; ++q.revision;
+    host_stub::reset();
+    CHECK(dash.present(display, q, u, true, false));
+    CHECK(host_stub::contains("0-0 OF 0") && host_stub::contains("NO SYSTEMS MATCH THIS FILTER"));
+    CHECK(stays_visible("NO SYSTEMS MATCH THIS FILTER"));
+    q.systems_hidden = 0; q.observed_system_count = 4; ++q.revision;
+    host_stub::reset();
+    CHECK(dash.present(display, q, u, true, false));
+    CHECK(host_stub::contains("1-4 OF 9") && !host_stub::contains("OBSERVED SYSTEMS"));   // the card itself was not repainted
+    u.system_offset = 4; u.selected_system = 2;
+    CHECK(apply_ui_action(u, Action{ActionKind::cycle_system_filter, 0}, q) && u.system_filter == 1 && u.system_offset == 0 && u.selected_system == 0);
+    q.systems_hidden = 9; q.observed_system_count = 0; ++q.revision;
+    dash = Dashboard(); host_stub::reset();
+    CHECK(dash.present(display, q, u, true, false));
+    CHECK(host_stub::contains("SHOW: DMR") && host_stub::contains("NO SYSTEMS MATCH THIS FILTER"));
+
+    q.systems_hidden = 0; q.observed_system_count = 4; q.discover_running = true; ++q.revision;
+    u = UiState(); u.density = d; u.view = View::discover;
+    dash = Dashboard(); host_stub::reset();
+    CHECK(dash.present(display, q, u, true, false));
+    CHECK(host_stub::contains("PAUSE") && !host_stub::contains("SAVE TO LIST") && !host_stub::out_of_bounds);
+    CHECK(buttons_apart());
+    CHECK(dash.handle_touch(a.x + 264 + 100, a.y + 414 + 25, q, u).kind == ActionKind::discover_pause);
+    CHECK(dash.handle_touch(b.x + b.w - 40, b.y + 28, q, u).kind == ActionKind::page_discover);
+    CHECK(dash.handle_touch(b.x + b.w - 112, b.y + 28, q, u).kind == ActionKind::none);   // already at the top
+    CHECK(apply_ui_action(u, Action{ActionKind::page_discover, 1}, q) && u.disc_offset == 4);
+    CHECK(apply_ui_action(u, Action{ActionKind::page_discover, 1}, q) && u.disc_offset == 8);
+    CHECK(!apply_ui_action(u, Action{ActionKind::page_discover, 1}, q));
+    // A progress bar that goes back repaints the part it gave up.
+    q.scan.planned = 172; q.scan.channel_index = 160; ++q.revision;
+    dash = Dashboard();
+    CHECK(dash.present(display, q, u, true, false));
+    q.scan.channel_index = 8; ++q.revision;
+    host_stub::reset();
+    CHECK(dash.present(display, q, u, true, false));
+    {
+      const int bx = a.x + 20, bw = a.w - 40, done = 8 * (bw - 2) / 172;
+      bool rest = false;
+      for (const auto& c : host_stub::calls)
+        if (c.kind == host_stub::Prim::fill && c.x == bx + 1 + done && c.y == a.y + 289 && c.w == bw - 2 - done) rest = true;
+      CHECK(rest);
+    }
+    q.discover_paused = true; ++q.revision;
+    host_stub::reset();
+    CHECK(dash.present(display, q, u, true, false));
+    CHECK(host_stub::contains("RESUME") && host_stub::full_clear_count == 0);
   }
   std::printf("dashboard_voice_tests: %s\n", g_fail ? "FAILED" : "ok");
   return g_fail ? 1 : 0;

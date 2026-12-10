@@ -178,8 +178,9 @@ const freq_match::Report* run(uint32_t freq_hz, freq_match::Context context, uin
   const uint32_t lo_hz = freq_hz > window ? freq_hz - window : 0u, hi_hz = freq_hz + window;
   freq_match::Searched what{};
   what.located = location.state_fips != 0;
+  bool card_complete = true;
   what.builtin = freq_match::list_then_near(
-      [&] { return rf_db::for_each_listing(lo_hz, hi_hz, add_listing, nullptr); },
+      [&] { return rf_db::for_each_listing(lo_hz, hi_hz, add_listing, nullptr, &card_complete); },
       [&] {
         if (!g_work->have_point) return;
         uint8_t near[kMaxStates];
@@ -192,6 +193,7 @@ const freq_match::Report* run(uint32_t freq_hz, freq_match::Context context, uin
   if (what.located) search_state_data(query, lo_hz, hi_hz, &what);
   const bool lists = search_lists();
   what.card = lists || rf_db::sd_user_record_count() != 0 || rf_db::sd_pack_has_names();
+  what.card_partial = !card_complete;
 
   char searched[sizeof(freq_match::Report::searched)];
   freq_match::describe_search(what, searched, sizeof(searched));

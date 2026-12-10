@@ -85,6 +85,10 @@ struct GroupSummary {
   uint8_t site_listed = 0;
 };
 
+// How the grouped list is ordered. ranked is the voice-first order; frequency is lowest first, the others highest first.
+enum class GroupOrder : uint8_t { ranked, newest, heard, frequency };
+constexpr uint32_t kAllProtocols = 0xFFFFFFFFu;   // protocol mask: bit n selects protocol value n
+
 class Discovery {
  public:
   void clear() noexcept;
@@ -111,8 +115,9 @@ class Discovery {
   bool link_granted_channel(uint8_t protocol, uint32_t control_hz, uint32_t grant_hz) noexcept;
   void consolidate() noexcept;
   bool is_confirmed_system(const SystemRec& s) const noexcept;
-  size_t grouped_system_count() const noexcept;
-  bool nth_ranked_group(size_t n, GroupSummary& out) const noexcept;
+  size_t grouped_system_count(uint32_t protocols = kAllProtocols) const noexcept;
+  bool nth_ranked_group(size_t n, GroupSummary& out, uint32_t protocols = kAllProtocols,
+                        GroupOrder order_by = GroupOrder::ranked) const noexcept;
   // Changes since the last mark_saved(): lets the app write at most when something moved.
   uint32_t revision() const noexcept { return revision_; }
   // Bumps only when a system, talkgroup or subscriber is added (or the table is replaced): what is worth an SD write now.

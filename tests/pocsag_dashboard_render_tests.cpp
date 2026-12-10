@@ -97,6 +97,22 @@ bool content_shows(const std::string& needle) {
   return false;
 }
 
+// The right-hand detail panel (where the forecast card lives), as opposed to the list rows.
+bool panel_has(const std::string& value) {
+  for (const auto& p : host::pictures) {
+    if (p.x < 776 || p.y < 158) continue;
+    for (const auto& t : p.texts)
+      if (t == value) return true;
+  }
+  return false;
+}
+
+int panel_pictures() {
+  int count = 0;
+  for (const auto& p : host::pictures) count += p.x >= 776 && p.y >= 158;
+  return count;
+}
+
 int content_pictures() {
   int count = 0;
   for (const auto& p : host::pictures) count += p.y >= 158;
@@ -906,31 +922,106 @@ int main() {
     set_page_filter(0);
     CHECK(handle_touch((1 * 1280) / 5 + 100, 683) == Action::none);
     CHECK(content_shows("WEATHER"));
-    CHECK(content_shows("Weather station page - tap APP to read"));
+    CHECK(content_shows("WEATHER  SAMPLE TOWN"));   // the list row says what it is...
+    CHECK(content_shows("HI 67  LO 62 F"));         // ...and today's high and low
+    // A weather page opens on its forecast picture without a tap.
+    CHECK(content_shows("Ghost Weather Network (Ambient Devices)"));
+    CHECK(content_shows("SAMPLE TOWN"));
+    CHECK(content_shows("NOW 45 F"));
+    CHECK(content_shows("FRI"));
+    CHECK(content_shows("67") && content_shows("62"));
+    CHECK(content_shows("75") && content_shows("64"));
+    CHECK(!content_shows("~ab=%PA"));
+
+    // TEXT shows the raw page; the choice sticks until RST.
+    host::reset();
+    CHECK(handle_touch(790 + 10, 350) == Action::none);   // TEXT tab
+    CHECK(host::direct.empty() && host::full_clears == 0);
     CHECK(content_shows("~ab=%PA"));
+    CHECK(content_shows("Raw weather page (tap APP for forecast)"));
+    CHECK(!content_shows("Ghost Weather Network (Ambient Devices)"));
 
     host::reset();
     CHECK(handle_touch(790 + 4 * 92 + 10, 350) == Action::none);  // APP tab
     CHECK(host::direct.empty() && host::full_clears == 0);
-    CHECK(content_shows("Weather station - Ambient Devices format"));
-    CHECK(content_shows("NOW 45 F"));
-    CHECK(content_shows("FRI  HI 67  LO 62  CLEAR"));
-    CHECK(content_shows("TUE  HI 75  LO 64  CODE ?"));
+    CHECK(content_shows("Ghost Weather Network (Ambient Devices)"));
+
+    // New forecasts arrive: the changed values show, nothing clears the screen, an unchanged tick repaints nothing new,
+    // and a long town is clipped without losing the temperatures.
+    static const char* const kTowns[3] = {"SAMPLE TOWN", "SAMPLE TOWN", "ABCDEFGHIJ ABCDEFGHIJ ABCDEFGHIJ ABCDEFGH"};
+    std::string shapes_seen[3];
+    for (int round = 0; round < 3; ++round) {
+      const char hi = static_cast<char>('c' + round);   // 69, 71, 73 F
+      static const char kFirstCondition[3] = {'!', '\'', '$'};   // clear, rain, overcast: today's icon changes too
+      std::snprintf(m.text, sizeof(m.text), "~ab=%%PA%cadabaebfb%c\"#$?%s [07]", hi, kFirstCondition[round], kTowns[round]);
+      m.text_length = static_cast<uint16_t>(std::strlen(m.text));
+      m.timestamp_ms = static_cast<uint32_t>(5000 * (round + 1));   // a new page, as on the air
+      s.revision += 1;
+      set_live_snapshot(s);
+      set_page_history(&m, 1, static_cast<uint32_t>(80 + round));
+      host::now_ms += 1100;
+      host::reset();
+      update();
+      CHECK(host::full_clears == 0);
+      CHECK(panel_has(std::to_string(69 + 2 * round)));   // the forecast card itself repainted with the new high
+      CHECK(panel_has("62"));
+      shapes_seen[round] = host::shapes;   // the icons are lines and circles, not text
+      CHECK(!shapes_seen[round].empty());
+      CHECK(content_shows("HI " + std::to_string(69 + 2 * round) + "  LO 62 F"));   // and so did the list row
+      host::now_ms += 1100;
+      host::reset();
+      update();   // unchanged: nothing is repainted
+      CHECK(host::full_clears == 0);
+      CHECK(panel_pictures() == 0);
+      CHECK(host::shapes.empty());
+    }
+    // Only today's condition changed between these pages (clear, rain, overcast), so the icon shapes must differ.
+    CHECK(shapes_seen[0] != shapes_seen[1] && shapes_seen[1] != shapes_seen[2] && shapes_seen[0] != shapes_seen[2]);
+
+    // An explicit TEXT choice survives updates and leaving and re-entering the screen.
+    CHECK(handle_touch(790 + 10, 350) == Action::none);   // TEXT tab
+    host::reset();
+    update();
+    CHECK(host::full_clears == 0 && !content_shows("Ghost Weather Network"));
+    // A newer forecast arrives while TEXT is selected: the raw text updates and the forecast card does not come back.
+    std::snprintf(m.text, sizeof(m.text), "~ab=%%PAfadabaebfb!\"#$?SAMPLE TOWN [07]");
+    m.text_length = static_cast<uint16_t>(std::strlen(m.text));
+    m.timestamp_ms = 20000;
+    s.revision += 1;
+    set_live_snapshot(s);
+    set_page_history(&m, 1, 85);
+    host::now_ms += 1100;
+    host::reset();
+    update();
+    CHECK(host::full_clears == 0);
+    CHECK(content_shows("~ab=%PAf") && !content_shows("Ghost Weather Network") && !panel_has("NOW"));
+    leave();
+    enter(settings);
+    set_live_snapshot(s);
+    set_page_history(&m, 1, 90);
+    CHECK(handle_touch((1 * 1280) / 5 + 100, 683) == Action::none);
+    CHECK(content_shows("~ab=%PA") && !content_shows("Ghost Weather Network"));
+    reset_inspector();
 
     // The same text on a POCSAG page is just an alphanumeric page.
     m.is_flex = false;
     set_live_snapshot(s);
     set_page_history(&m, 1, 73);
+    host::reset();
     reset_inspector();
-    CHECK(!content_shows("Weather station page - tap APP to read"));
+    CHECK(!content_shows("Ghost Weather Network"));
+    CHECK(!content_shows("WEATHER"));
+    CHECK(content_shows("~ab=%PA"));
     m.is_flex = true;
 
     // A page with decode errors is not read as weather.
     m.uncorrectable_words = 1;
     set_live_snapshot(s);
     set_page_history(&m, 1, 72);
+    host::reset();
     reset_inspector();
-    CHECK(!content_shows("Weather station page - tap APP to read"));
+    CHECK(!content_shows("Ghost Weather Network"));
+    CHECK(content_shows("~ab=%PA"));
     leave();
   }
 

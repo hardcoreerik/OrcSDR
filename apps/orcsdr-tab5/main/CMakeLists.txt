@@ -112,6 +112,7 @@ idf_component_register(
         "../ui/serial_splash.cpp"
         "../ui/serial_session.cpp"
         "../ui/serial_sd.cpp"
+        "../ui/sd_pack_loader.cpp"
         "../ui/serial_reset.cpp"
         "../ui/serial_ui_doc.cpp"
         "../ui/sd_paths.cpp"
@@ -228,6 +229,7 @@ idf_component_register(
         "../ui/dv_radio.cpp"
         "../ui/rtl_acq_link.cpp"
         "../ui/dv_p25.cpp"
+        "../ui/dv_p25p2.cpp"
         "../ui/dv_dstar.cpp"
         "../ui/dv_ysf.cpp"
         "../ui/dv_names.cpp"
@@ -325,6 +327,7 @@ idf_component_register(
         "../ui/radio_session.cpp"
         "../ui/radio_ui_service.cpp"
         "../core/rf_database.cpp"
+        "../core/rf_sd_pack.cpp"
         "../core/fcc_state_db.cpp"
         "../core/freq_match.cpp"
         "../core/picked_names.cpp"
@@ -434,6 +437,8 @@ idf_component_register(
 target_compile_definitions(${COMPONENT_LIB} PRIVATE ORCSDR_ORCDIAL=1)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE "ORCSDR_BUILD_ID=\"${ORCSDR_BUILD_ID}\"")
 
+option(ORCSDR_P25P2_LIVE_AUDIO "Follow P25 Phase II grants and play confirmed-clear voice" ON)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE ORCSDR_P25P2_LIVE_AUDIO=$<BOOL:${ORCSDR_P25P2_LIVE_AUDIO}>)
 option(ORCSDR_NXDN_BENCH_VOICE "Enable experimental clear NXDN voice on the conducted bench" OFF)
 if(ORCSDR_NXDN_BENCH_VOICE)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE ORCSDR_NXDN_BENCH_VOICE=1)

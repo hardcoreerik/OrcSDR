@@ -49,8 +49,10 @@ bool parse_record(const char* text, size_t end, size_t base, Forecast* out) {
 
   size_t start = base + kLocationAt;
   while (end > start && (text[end - 1] == ' ' || text[end - 1] == '.')) --end;
-  bool named = false;
-  for (size_t i = start; i < end && !named; ++i) named = letter(text[i]);
+  // A real name has at least two letters; a stray letter among punctuation is a misframed record.
+  size_t letters = 0;
+  for (size_t i = start; i < end; ++i) letters += letter(text[i]) ? 1 : 0;
+  const bool named = letters >= 2;
   if (!named) {
     // The longer form may carry no town name, only a three-letter city code in its extra header (and further data
     // after the record whose meaning is unknown).

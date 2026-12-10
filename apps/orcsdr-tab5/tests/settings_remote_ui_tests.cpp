@@ -158,6 +158,29 @@ int main() {
   settings::enter(state, settings::Section::system);                 // opening a hidden page scrolls it into view
   assert(visible("SYSTEM") && settings::section() == settings::Section::system);
 
+  // 11. A database status stays visible while an IP-location result waits to be applied, follows
+  // changes by repainting the page only, and is there again after leaving and coming back.
+  state = base_state();
+  state.ip_location_ready = true;
+  state.ip_latitude_e7 = 440000000;
+  state.ip_longitude_e7 = -1230000000;
+  std::strcpy(state.db_status, "SD pack read failed - try again");
+  settings::enter(state, settings::Section::location_adsb);
+  assert(visible("APPLY LOOKUP RESULT") && visible("SD pack read failed - try again"));
+  const int status_clears = M5.Display.screen_clears;
+  std::strcpy(state.db_status, "Pick US state/county first");
+  settings::update(state);
+  assert(visible("APPLY LOOKUP RESULT") && visible("Pick US state/county first") &&
+         !visible("SD pack read failed - try again"));
+  state.db_status[0] = '\0';
+  settings::update(state);
+  assert(visible("APPLY LOOKUP RESULT") && !visible("Pick US state/county first"));
+  assert(M5.Display.screen_clears == status_clears);
+  std::strcpy(state.db_status, "SD pack read failed - try again");
+  settings::leave();
+  settings::enter(state, settings::Section::location_adsb);
+  assert(visible("APPLY LOOKUP RESULT") && visible("SD pack read failed - try again"));
+
   std::printf("SETTINGS_REMOTE_UI_TESTS pass=1\n");
   return 0;
 }
