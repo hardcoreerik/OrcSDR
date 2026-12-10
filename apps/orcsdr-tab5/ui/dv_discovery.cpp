@@ -9,7 +9,7 @@ namespace orcsdr::dv {
 namespace {
 constexpr size_t kNone = static_cast<size_t>(-1);
 constexpr uint32_t kNearFreqHz = 6250u;
-inline bool in_mask(uint32_t mask, uint8_t protocol) { return protocol >= 32u || ((mask >> protocol) & 1u) != 0u; }
+inline bool in_mask(uint32_t mask, uint8_t protocol) { return mask == kAllProtocols || (protocol < 32u && ((mask >> protocol) & 1u) != 0u); }
 uint32_t abs_diff_hz(uint32_t a, uint32_t b) noexcept { return a >= b ? (a - b) : (b - a); }
 uint8_t freq_band(uint32_t hz) noexcept { return hz < 300000000u ? 1u : (hz < 600000000u ? 2u : 3u); }
 uint8_t rank_tier(const SystemRec& s, bool has_tg) noexcept {

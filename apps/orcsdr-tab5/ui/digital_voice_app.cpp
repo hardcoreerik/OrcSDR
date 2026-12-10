@@ -1114,6 +1114,7 @@ void p25_on_event(State& st, const dv_radio::Event& e) {
   if (e.protocol != Protocol::p25_phase1 && e.protocol != Protocol::p25_phase2) return;
   if (st.p25f.phase() == dv_p25_follow::Phase::voice) return;
   if (e.p25_identity && e.wacn && !e.replay) { st.sys_wacn = e.wacn; st.sys_id = e.sysid; st.sys_hz = e.frequency_hz; }
+  if (st.disc_paused) return;                                   // PAUSE: a grant does not move the receiver
   if (st.p25f.phase() == dv_p25_follow::Phase::off && (st.scanner.active() || st.follow_on) && !e.replay) {
     st.p25f.start(e.frequency_hz);
     st.p25_visit_ms = now();
@@ -1139,6 +1140,7 @@ void service_p25_trunk(State& st) {
   if (st.p25_delete_armed && static_cast<int32_t>(now() - st.p25_delete_until_ms) >= 0) { st.p25_delete_armed = false; ++st.snapshot.revision; }   // the confirmation window closed
   if (st.p25f.phase() == dv_p25_follow::Phase::off) return;
   if (!st.scanner.active() && !st.follow_on) { st.p25f.stop(); st.rot_pinned = false; return; }
+  if (st.disc_paused) return;                                   // PAUSE holds the receiver on this call or control channel
   if (st.p25f.phase() == dv_p25_follow::Phase::voice) { p25_apply(st, st.p25f.tick(now(), p25_activity(st.p25f.tdma()))); return; }
   if (st.p25f.phase() == dv_p25_follow::Phase::control && !st.follow_on && st.scanner.plan_count() > 1 && kP25DwellMs[st.p25_dwell_index < 5 ? st.p25_dwell_index : 1] != 0 && now() - st.p25_visit_ms >= kP25DwellMs[st.p25_dwell_index < 5 ? st.p25_dwell_index : 1]) {
     st.p25f.stop(); st.rot_pinned = false;                      // other entries want their turn: leave the control channel
@@ -1326,6 +1328,7 @@ void refresh(State& st) {
   if (ss.state == dv::ScanState::paused) rx = st.p25f.phase() == dv_p25_follow::Phase::voice ? Receiver::receiving : Receiver::paused;
   if (ss.state == dv::ScanState::failed && ready) rx = Receiver::error;
   const bool can_scan = ready && st.scanner.plan_count() > 0 && !st.replaying;
+  const bool can_follow = ready && !st.replaying;
   const ScanPhase phase = ready || ss.state == dv::ScanState::idle ? map_phase(ss.state) : ScanPhase::unavailable;
   const bool active = st.scanner.active();
   ScanStatus scan;
@@ -1420,7 +1423,7 @@ void refresh(State& st) {
   const uint32_t crc_fail = sd.dmr_crc_failures;
   const uint32_t fec_corr = sd.dmr_fec_corrected + static_cast<uint32_t>(vp.running ? vp.engine.stats.total_corrected_bits : 0ull);
   const bool changed = s.receiver != rx || s.scan.phase != scan.phase || s.scan.visited != scan.visited ||
-      s.scan.current_frequency_hz != scan.current_frequency_hz || s.can_scan != can_scan || s.can_hold != active ||
+      s.scan.current_frequency_hz != scan.current_frequency_hz || s.can_scan != can_scan || s.can_follow != can_follow || s.can_hold != active ||
       s.scan_on_hold != ss.manual_hold || s.sync_count != rs.dmr_acquisitions + rs.nxdn48_frames + rs.nxdn96_frames ||
       s.integrity_frames != rs.events || s.iq_drops != rs.loss_events || s.crc_failures != crc_fail ||
       s.fec_corrected != fec_corr || s.diagnostics_valid != diag ||
@@ -1434,6 +1437,7 @@ void refresh(State& st) {
   s.receiver = rx;
   s.scan = scan;
   s.can_scan = can_scan;
+  s.can_follow = can_follow;
   s.can_hold = s.can_skip = active;
   s.scan_on_hold = ss.manual_hold;
   s.sync_count = rs.dmr_acquisitions + rs.nxdn48_frames + rs.nxdn96_frames;
@@ -2195,7 +2199,8 @@ void apply_radio_action(State& st, const Action& a) {
       if (st.disc_paused) st.scanner.pause();
       else {
         if (st.disc_phase == 1) st.survey.resume(now());
-        st.scanner.resume(now());
+        st.p25_visit_ms = now();                           // paused time is not time spent on a P25 control channel
+        if (st.p25f.phase() != dv_p25_follow::Phase::voice) st.scanner.resume(now());   // a followed call keeps the scan paused until it ends
       }
       break;
     case ActionKind::toggle_band: {

@@ -71,15 +71,16 @@ void Scanner::stop() noexcept {
 
 void Scanner::pause() noexcept {
   if (!active() || state_ == ScanState::paused) return;
-  paused_from_ = state_ == ScanState::holding ? ScanState::holding : ScanState::sampling;
+  paused_from_ = state_;
   state_ = ScanState::paused;
 }
 
 void Scanner::resume(uint32_t now_ms) noexcept {
   if (state_ != ScanState::paused) return;
-  state_ = ScanState::sampling;   // listen afresh: pre-pause state is not trusted
   state_since_ms_ = now_ms;
   extended_ = false;
+  if (paused_from_ == ScanState::tuning) { begin_tune(); return; }   // paused before the tune finished: tune it now, do not skip it
+  state_ = ScanState::sampling;   // listen afresh: pre-pause state is not trusted
 }
 
 void Scanner::toggle_manual_hold() noexcept {

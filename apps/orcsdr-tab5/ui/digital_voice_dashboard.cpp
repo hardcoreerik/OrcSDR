@@ -247,6 +247,7 @@ void last_heard(Paint& p,const Snapshot& s,Density mode,uint8_t offset,uint8_t s
     }
   }
   p.title("SELECTED EVENT",b.x+18,b.y+32,b);
+  const char* footer="No guessed times / aliases / IDs";
   if(!s.last_heard_available||selected>=s.history_count) {
     p.label("SELECT AN OBSERVED EVENT",b.x+18,b.y+103,b);
   } else {
@@ -282,17 +283,19 @@ void last_heard(Paint& p,const Snapshot& s,Density mode,uint8_t offset,uint8_t s
     }
     if(h.picked[0]){char mine[48];std::snprintf(mine,sizeof(mine),"MY: %s",h.picked);p.text(mine,b.x+18,b.y+389,kCyan,2,b);}   // one line: a labelled fact cut the name short
     if(can_listen(h)) {
+      footer="";                       // the button takes that space; drawn (empty) first so the old text is cleared under it
+      p.label(footer,b.x+18,b.y+421,b);
       char go[32];
       std::snprintf(go,sizeof(go),"LISTEN %lu.%04lu MHz",static_cast<unsigned long>(h.frequency_hz/1000000u),
                     static_cast<unsigned long>((h.frequency_hz%1000000u)/100u));
-      p.button(go,heard_listen_button(b),s.can_scan);
+      p.button(go,heard_listen_button(b),s.can_follow);
     }
   }
   if(s.history_count>6 && s.last_heard_available) {
     p.button("PREV",{a.x+18,a.y+418,94,42},offset>0);
     p.button("NEXT",{a.x+124,a.y+418,94,42},static_cast<size_t>(offset)+6<s.history_count);
   }
-  p.label("No guessed times / aliases / IDs",b.x+18,b.y+421,b);
+  if(footer[0])p.label(footer,b.x+18,b.y+421,b);
 }
 unsigned list_total(const Snapshot& s) {return s.db_systems>s.systems_hidden?s.db_systems-s.systems_hidden:0u;}
 Rect sys_filter_btn(const Rect& a) {return {a.x+a.w-390,a.y+10,184,42};}
@@ -429,7 +432,7 @@ void systems_facts(Paint& p,const Snapshot& s,const UiState& u,Rect b,unsigned c
     }
   }
   p.button("SAVE CHANNEL",{b.x+18,b.y+334,242,48},s.can_save_channel);
-  p.button("FOLLOW",{b.x+270,b.y+334,138,48},s.can_scan&&count>0&&s.observed_systems[std::min<unsigned>(u.selected_system,count-1)].has_frequency);
+  p.button("FOLLOW",{b.x+270,b.y+334,138,48},s.can_follow&&count>0&&s.observed_systems[std::min<unsigned>(u.selected_system,count-1)].has_frequency);
 }
 void systems(Paint& p,const Snapshot& s,const UiState& u) {
   const auto mode=u.density;
@@ -445,14 +448,19 @@ void systems(Paint& p,const Snapshot& s,const UiState& u) {
     p.button(f,sys_filter_btn(a),s.systems_available,u.system_filter!=0);
     p.button(o,sys_sort_btn(a),s.systems_available);
   });
-  for(unsigned i=0;i<kObservedSystems;++i) {
-    if(i<count) widget(p,kSlotSysRow+i,kPanel,[&]{systems_row(p,s,u,a,i);});
-    else if(p.diff&&p.diff->used[kSlotSysRow+i]) {          // a row that went away: clear it, forget it
-      p.g.fillRect(a.x+11,a.y+93+static_cast<int>(i)*76-17,a.w-22,70,kPanel);p.diff->reset_slot(kSlotSysRow+i);
+  const auto rows=[&]{
+    for(unsigned i=0;i<kObservedSystems;++i) {
+      if(i<count) widget(p,kSlotSysRow+i,kPanel,[&]{systems_row(p,s,u,a,i);});
+      else if(p.diff&&p.diff->used[kSlotSysRow+i]) {          // a row that went away: clear it, forget it
+        p.g.fillRect(a.x+11,a.y+93+static_cast<int>(i)*76-17,a.w-22,70,kPanel);p.diff->reset_slot(kSlotSysRow+i);
+      }
     }
-  }
+  };
+  // The empty-list line shares its pixels with the first row. With no rows it goes after them (clearing a row that went away
+  // covers it); with rows it goes first, so that erasing the old message cannot cut into a row just drawn.
+  if(!count) rows();
   widget(p,kSlotSysTail,kPanel,[&]{
-  // After the rows, because clearing a row that went away covers this line. Always drawn, empty when there are rows.
+  // Always drawn, empty when there are rows.
   p.text(!s.systems_available?"SYSTEM LEARNING NOT INTEGRATED":count?"":s.systems_hidden?"NO SYSTEMS MATCH THIS FILTER":"NO SYSTEMS OBSERVED",
          a.x+18,a.y+117,s.systems_available?kMuted:kAmber,2,a);
   if(s.systems_available && s.db_systems>kObservedSystems) {
@@ -466,6 +474,7 @@ void systems(Paint& p,const Snapshot& s,const UiState& u) {
   p.title("SAVE / DISCOVERY",b.x+18,b.y+32,b);
   p.label("No guessed repeater locations",b.x+18,b.y+422,b);
   });
+  if(count) rows();
   widget(p,kSlotSysFacts,kPanel,[&]{systems_facts(p,s,u,b,count);});
 }
 uint32_t sys_shape(const Snapshot& s,const UiState& u,unsigned n) {
@@ -1245,7 +1254,7 @@ Action Dashboard::handle_touch(int32_t x,int32_t y,const Snapshot& s,
     const auto b=state.density==Density::discovery_first?layout::kBasicFacts:layout::kAdvancedFacts;
     if(Rect{b.x+18,b.y+334,242,48}.contains(x,y)&&s.can_save_channel)
       return {ActionKind::save_channel};
-    if(Rect{b.x+270,b.y+334,138,48}.contains(x,y)&&s.can_scan&&s.observed_system_count>0&&state.selected_system<s.observed_system_count&&
+    if(Rect{b.x+270,b.y+334,138,48}.contains(x,y)&&s.can_follow&&s.observed_system_count>0&&state.selected_system<s.observed_system_count&&
        s.observed_systems[state.selected_system].has_frequency)
       return {ActionKind::follow_system,state.selected_system};
   }
@@ -1325,7 +1334,7 @@ Action Dashboard::handle_touch(int32_t x,int32_t y,const Snapshot& s,
   if(state.view==View::last_heard && s.last_heard_available) {
     const Rect a=state.density==Density::discovery_first?layout::kBasicHero:layout::kAdvancedMain;
     const Rect b=state.density==Density::discovery_first?layout::kBasicFacts:layout::kAdvancedFacts;
-    if(heard_listen_button(b).contains(x,y) && s.can_scan && state.selected_history<s.history_count &&
+    if(heard_listen_button(b).contains(x,y) && s.can_follow && state.selected_history<s.history_count &&
        state.selected_history<kHistory && can_listen(s.history[state.selected_history]))
       return {ActionKind::follow_history,state.selected_history};
     if (s.history_count>6) {

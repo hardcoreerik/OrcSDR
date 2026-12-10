@@ -170,6 +170,7 @@ struct Snapshot {
   int32_t relative_level_tenths_db = 0;
   bool relative_level_valid = false;
   bool can_save_channel = false, can_scan = false, can_filter = false;
+  bool can_follow = false;          // LISTEN / FOLLOW make their own one-channel plan: a receiver is enough
   bool can_hold = false, can_skip = false, scan_on_hold = false;
   ScanStatus scan{};
   uint8_t scan_hit_count = 0;

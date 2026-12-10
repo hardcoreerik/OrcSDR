@@ -107,7 +107,7 @@ bool apply_ui_action(UiState& ui,Action action,const Snapshot& s) {
     }
     // LISTEN on a Last Heard row: like FOLLOW, the view moves here and the receiver owner acts on the returned action.
     case ActionKind::follow_history:
-      if(!s.last_heard_available||!s.can_scan||action.value>=s.history_count||action.value>=kHistory||!can_listen(s.history[action.value]))return false;
+      if(!s.last_heard_available||!s.can_follow||action.value>=s.history_count||action.value>=kHistory||!can_listen(s.history[action.value]))return false;
       ui.view=View::live;return false;
     case ActionKind::select_scan_hit:
       if(action.value>=s.scan_hit_count || action.value>=kScanHits)return false;
@@ -123,7 +123,7 @@ bool apply_ui_action(UiState& ui,Action action,const Snapshot& s) {
       ui.discover_pick_mode=false;return false;
     // FOLLOW changes the screen AND the receiver: the view moves here, the receiver owner acts on the returned action.
     case ActionKind::follow_system:
-      if(!s.can_scan||action.value>=s.observed_system_count||action.value>=kObservedSystems||!s.observed_systems[action.value].has_frequency)return false;
+      if(!s.can_follow||action.value>=s.observed_system_count||action.value>=kObservedSystems||!s.observed_systems[action.value].has_frequency)return false;
       ui.view=View::live;return false;                 // FOLLOW is shown on the LIVE monitor; the receiver owner starts it from the returned action
     case ActionKind::follow_stop: ui.view=View::live;return false;
     case ActionKind::close_discover: ui.view=View::explore;ui.discover_pick_mode=false;return true;

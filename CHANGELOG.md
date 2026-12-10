@@ -4,6 +4,13 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Digital Voice: DISCOVER pause, LISTEN and Systems list fixes
+
+- DISCOVER PAUSE now holds through P25 trunking: a grant or the control-channel dwell timer no longer retunes while paused, and RESUME during a followed call leaves the scan paused until the call ends. PAUSE pressed while a tune is still pending retunes that channel on RESUME instead of skipping it.
+- LISTEN (Last Heard) and FOLLOW (Systems) work with no scan list: they need a receiver, not a plan.
+- Last Heard: the footer note is no longer drawn over the LISTEN button.
+- Systems: changing the filter from one with no matches no longer erases part of the first row, and a protocol number outside the filter mask is listed under ALL only.
+
 ### Tooling
 
 - `apps/orcsdr-tab5/ui/CLAUDE.md` loads the UI rendering rules in `AGENTS.md` next to it, so Claude Code follows the same rules as other agents there.
