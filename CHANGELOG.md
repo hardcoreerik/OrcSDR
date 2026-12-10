@@ -4,6 +4,10 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Tooling
+
+- `apps/orcsdr-tab5/ui/CLAUDE.md` loads the UI rendering rules in `AGENTS.md` next to it, so Claude Code follows the same rules as other agents there.
+
 ### SD FCC pack no longer fills PSRAM (LoRa works again with the pack on the card)
 
 - The optional SD-card FCC pack is now read from the card a block at a time instead of being unpacked whole into PSRAM. The old `/orcsdr/db/us_fcc.ordb.z` took about 13 MB of PSRAM at boot (22.45 MB free before, 9.29 MB after), so LoRa could not get its buffers and silently decoded nothing. The new `/orcsdr/db/us_fcc.orpk` keeps only a compact block index in PSRAM: 8.9 KB for the full 195,000-record US pack (887 blocks of 8 KB, 7.3 MB on the card), down from 13 MB. Its county table is not held: the built-in list's identical table is used (checked at load), or the pack's own is read for the query when they differ. A frequency lookup reads one or two blocks into an 8 KB buffer that is freed afterwards, and a screen asking again for the same frequency's label is answered from a small memo without reading the card. Area and POCSAG searches skip blocks that hold none of the wanted kind of station.
