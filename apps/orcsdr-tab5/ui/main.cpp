@@ -1650,7 +1650,10 @@ void load_pocsag_saved_channels() {
 
 uint32_t save_pocsag_saved_channels() {
   load_pocsag_saved_channels();
-  if (!pocsag_saved_channels_loaded && orcsdr::storage::mounted()) return 0;  // old list not recovered yet: do not replace it
+  if (!pocsag_saved_channels_loaded && orcsdr::storage::mounted()) {  // old list not recovered yet: do not replace it
+    pocsag_channels_autosave_pending.store(true, std::memory_order_release);  // so the autosave interval retries
+    return 0;
+  }
   pocsag_channels_sampled.store(false, std::memory_order_release);
   for (size_t i = 0; i < pocsag_discovery_channel_count; ++i) {
     const auto& src = pocsag_channels[i];
@@ -23969,15 +23972,22 @@ void loop() {
   const bool scan_starting = pocsag_scan_requested.load(std::memory_order_acquire) &&
                              rtl_requested_band.load(std::memory_order_acquire) == RtlBand::pocsag &&
                              (capture == RtlCaptureState::queued || capture == RtlCaptureState::running);
-  if (!pocsag_scan_active.load(std::memory_order_acquire) && !scan_starting &&
-      orcsdr::sd_pack_loader::take_finished()) {
+  static enum class PagerRebuild : uint8_t { none, save_first, waiting } rebuild = PagerRebuild::none;
+  if (orcsdr::sd_pack_loader::take_finished()) rebuild = PagerRebuild::save_first;
+  if (rebuild != PagerRebuild::none && !pocsag_scan_active.load(std::memory_order_acquire) && !scan_starting) {
     // The rebuild clears the rows: write any evidence not yet saved (held back by the autosave
     // interval, or gathered since the last one by a scan stopped mid-pass).
-    if (pocsag_channels_autosave_pending.exchange(false, std::memory_order_acq_rel) ||
-        pocsag_channels_sampled.load(std::memory_order_acquire))
-      save_pocsag_saved_channels();
-    // Still unsaved means the old list could not be recovered: keep the rows rather than rebuild over them.
-    if (!pocsag_channels_sampled.load(std::memory_order_acquire)) {
+    if (rebuild == PagerRebuild::save_first) {
+      rebuild = PagerRebuild::waiting;
+      if (pocsag_channels_autosave_pending.exchange(false, std::memory_order_acq_rel) ||
+          pocsag_channels_sampled.load(std::memory_order_acquire))
+        save_pocsag_saved_channels();
+    }
+    // Still unsaved (the old list could not be recovered): keep the rows and rebuild after a later save works.
+    if (pocsag_channels_sampled.load(std::memory_order_acquire)) {
+      pocsag_channels_autosave_pending.store(true, std::memory_order_release);
+    } else if (!pocsag_channels_autosave_pending.load(std::memory_order_acquire)) {
+      rebuild = PagerRebuild::none;
       if (pocsag_watchlist_seeded) pocsag_watchlist_loaded = false;
       load_pocsag_scan_list();
     }
