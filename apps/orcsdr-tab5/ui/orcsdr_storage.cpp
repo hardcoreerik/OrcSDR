@@ -136,7 +136,9 @@ File FileSystem::open(const char* path, const char* mode, bool) const {
   if (!path || !orcsdr::storage::mounted()) return {};
   const std::string mounted = mounted_path(path);
   struct stat info{};
-  if (stat(mounted.c_str(), &info) == 0 && S_ISDIR(info.st_mode)) {
+  // A kept reader ("rk") names a file: it skips the directory test, a second walk of the path.
+  const bool kept_reader_mode = mode && strchr(mode, 'k');
+  if (!kept_reader_mode && stat(mounted.c_str(), &info) == 0 && S_ISDIR(info.st_mode)) {
     auto state = std::make_shared<File::State>(); state->directory = opendir(mounted.c_str()); state->path = path; return File{std::move(state)};
   }
   auto state = std::make_shared<File::State>();

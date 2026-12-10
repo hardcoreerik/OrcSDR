@@ -116,6 +116,7 @@
 #include "serial_splash.hpp"
 #include "serial_session.hpp"
 #include "serial_sd.hpp"
+#include "sd_pack_loader.hpp"
 #include "serial_reset.hpp"
 #include "serial_ui_doc.hpp"
 #include "sd_paths.hpp"
@@ -16934,7 +16935,7 @@ __attribute__((noinline)) void load_state() {  // 576-byte frame; kept out of se
     }
     if (ensure_tab5_sd() && g_sd_fs != nullptr) {
       (void)orcsdr::rf_db::load_sd_overlay(
-          *g_sd_fs, orcsdr::receiver_location::snapshot().state_fips);
+          *g_sd_fs, orcsdr::receiver_location::snapshot().state_fips, true);
     }
   }
   if (preferences.isKey("last_band")) {
@@ -23520,6 +23521,7 @@ __attribute__((noinline)) static void setup_boot_to_home() {
   const bool test_sd_ready = ensure_tab5_sd();
   (void)orcsdr::rf_lab::initialize(g_sd_fs);
   load_pocsag_scan_list();
+  orcsdr::sd_pack_loader::start();  // the SD database pack, off the boot path
   if (test_sd_ready) {
     refresh_adsb_atc_preset();
   }
@@ -23940,6 +23942,7 @@ void loop() {
   orcsdr::audio_rec::service(kAudioRecHooks);        // saves a full recording; reports a finished save
   service_clock();
   orcsdr::location_estimate::service();
+  if (orcsdr::sd_pack_loader::take_finished()) load_pocsag_scan_list();  // now with the SD pack's stations
   orcsdr::maps::service_downloads();
   // Keep connection success/failure/timeout and radio resume progressing even
   // when a full-screen mode returns early from the rest of the UI loop.

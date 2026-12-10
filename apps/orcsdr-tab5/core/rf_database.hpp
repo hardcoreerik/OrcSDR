@@ -118,7 +118,11 @@ void shutdown();
 // read notices and opens the new file. The old whole-file /orcsdr/db/us_fcc.ordb.z is never loaded
 // (it needed about 13 MB of PSRAM); a log line says so.
 // Safe to call when SD is absent or unmounted (clears SD overlay and returns true).
-bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips);
+// defer_pack (boot): leave the named pack for load_deferred_sd_pack(), so startup does not wait for
+// the card; until then queries use the built-in list and area queries say they are partial.
+bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips, bool defer_pack = false);
+// Opens a pack that load_sd_overlay deferred. Meant for a background task; does nothing otherwise.
+void load_deferred_sd_pack();
 
 bool is_ready();
 // Reason the most recent ORDB parse/init failed ("ok", "magic", "version", "size", "cap",

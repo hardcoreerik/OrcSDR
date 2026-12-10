@@ -400,6 +400,25 @@ inline Result run(const std::vector<uint8_t>& ordb_z, const std::string& orpk_pa
     }
   }
 
+  // Deferred (boot): nothing opens the pack until asked to, then it answers as when loaded at once.
+  if (near != SIZE_MAX) {
+    db::set_sd_pack_county_sharing(true);
+    check(db::load_sd_overlay(sd, 0, true), "load_sd_overlay deferred", 0);
+    const size_t opens_before = orcsdr::storage::host_detail::opens;
+    const LookupQuery& q = queries[near];
+    db::Match m{};
+    (void)db::lookup_by_freq(q.freq, q.area.state, q.area.county, q.tol, &m);
+    db::Match rows[8]{};
+    bool complete = true;
+    (void)db::query_by_area(41, 41039, db::ServiceFilter::all, db::TunerRange{}, rows, 8, true, &complete);
+    check(m.source != db::Source::sd_db_pack && !complete && !db::sd_pack_has_names() &&
+              orcsdr::storage::host_detail::opens == opens_before,
+          "deferred pack is not opened by queries", 0);
+    db::load_deferred_sd_pack();
+    check(db::sd_pack_has_names(), "deferred pack loaded", 0);
+    ask(near, "lookup after the deferred load");
+  }
+
   // An old whole-file pack alone is never loaded, and the status line says why.
   fs::remove(root / "orcsdr" / "db" / "us_fcc.orpk", ec);
   fs::copy_file(orpk_path, root / "orcsdr" / "db" / "us_fcc.ordb.z", ec);

@@ -550,6 +550,7 @@ uint32_t g_builtin_generation = 0;
 bool g_pack_county_sharing = true;  // tests switch it off to exercise the SD county table path
 bool g_sd_pack_wanted = false;      // a pack was uploaded while none was loaded
 bool g_sd_pack_rejected = false;    // a pack file is on the card but could not be used at load
+bool g_sd_pack_deferred = false;    // left for load_deferred_sd_pack(): queries do not open it
 std::atomic<const char*> g_ordb_error{"ok"};
 
 bool ordb_fail(const char* why) {
@@ -1210,6 +1211,7 @@ void shutdown() {
   g_sd_pack.reset();
   g_sd_pack_wanted = false;
   g_sd_pack_rejected = false;
+  g_sd_pack_deferred = false;
   if (g_pack_state) {
     psram_free(g_pack_state);
     g_pack_state = nullptr;
@@ -1225,24 +1227,22 @@ namespace {
 // publish_pack_locked), with no lock held. Writes the status line; nullptr when there is no
 // usable pack.
 PackPtr open_pack_from_card(const orcsdr::storage::FileSystem& fs, sd_pack::CountyTable& counties,
-                            char* status, size_t cap) {
-  PackPtr pack;
-  const bool have_legacy = fs.exists(sd_pack::kLegacyPath);
-  if (fs.exists(sd_pack::kPath)) {
-    const char* why = "ok";
-    pack = sd_pack::Pack::open(fs, sd_pack::kPath, &why);
-    if (pack && !pack->read_counties(counties)) {
-      pack.reset();
-      why = "read";
-    }
-    if (pack) {
-      std::snprintf(status, cap, "%s: %u records in %u blocks, %u bytes PSRAM%s", sd_pack::kPath,
-                    static_cast<unsigned>(pack->record_count()), static_cast<unsigned>(pack->block_count()),
-                    static_cast<unsigned>(pack->ram_bytes()), have_legacy ? "; old us_fcc.ordb.z ignored" : "");
-    } else {
-      std::snprintf(status, cap, "%s rejected (%s), not used", sd_pack::kPath, why);
-    }
-  } else if (have_legacy) {
+                            char* status, size_t cap, bool* unusable) {
+  const char* why = "ok";
+  PackPtr pack = sd_pack::Pack::open(fs, sd_pack::kPath, &why);
+  if (pack && !pack->read_counties(counties)) {
+    pack.reset();
+    why = "read";
+  }
+  const bool missing = !pack && std::strcmp(why, "missing") == 0;
+  *unusable = !pack && !missing;
+  if (pack) {
+    std::snprintf(status, cap, "%s: %u records in %u blocks, %u bytes PSRAM", sd_pack::kPath,
+                  static_cast<unsigned>(pack->record_count()), static_cast<unsigned>(pack->block_count()),
+                  static_cast<unsigned>(pack->ram_bytes()));
+  } else if (!missing) {
+    std::snprintf(status, cap, "%s rejected (%s), not used", sd_pack::kPath, why);
+  } else if (fs.exists(sd_pack::kLegacyPath)) {
     std::snprintf(status, cap,
                   "%s is the old whole-file format and is ignored; convert it to us_fcc.orpk with "
                   "tools/fcc_database/sd_pack_format.py",
@@ -1283,12 +1283,12 @@ void publish_pack_locked(PackPtr& next, const sd_pack::CountyTable& counties, ch
 // query already has. A removed file unloads the pack. A file that is there but cannot be used
 // leaves things as they were, with the old index marked stale so it answers nothing, and the next
 // query tries again. Returns the pack to use, or nullptr. Must be called without g_db_mutex.
-PackPtr reopen_pack(const PackPtr& old, bool* broken) {
+PackPtr reopen_pack(const PackPtr& old, bool* broken, const char* what) {
   const orcsdr::storage::FileSystem fs{};
   char status[160]{};
   sd_pack::CountyTable counties;
-  PackPtr next = open_pack_from_card(fs, counties, status, sizeof(status));
-  const bool unusable = !next && fs.status(sd_pack::kPath) != orcsdr::storage::EntryStatus::missing;
+  bool unusable = false;
+  PackPtr next = open_pack_from_card(fs, counties, status, sizeof(status), &unusable);
   PackPtr current;
   bool changed = false;
   {
@@ -1313,7 +1313,7 @@ PackPtr reopen_pack(const PackPtr& old, bool* broken) {
   // `next` now holds the stale pack and frees it here, outside the lock.
   if (changed) {
     char line[200]{};
-    std::snprintf(line, sizeof(line), "file changed on the card: %s", status);
+    std::snprintf(line, sizeof(line), "%s%s", what, status);
     log_sd_pack_status(line);
   }
   return current;
@@ -1326,15 +1326,33 @@ PackPtr current_pack(bool* broken) {
   {
     std::lock_guard<std::mutex> lock(g_db_mutex);
     pack = g_sd_pack;
+    if (g_sd_pack_deferred) {  // the background load will bring it
+      if (broken) *broken = true;
+      return nullptr;
+    }
     if (!pack && !g_sd_pack_wanted && g_sd_pack_rejected && broken) *broken = true;
     if (pack ? !pack->stale() : !g_sd_pack_wanted) return pack;
   }
-  return reopen_pack(pack, broken);
+  return reopen_pack(pack, broken, "file changed on the card: ");
 }
 
 }  // namespace
 
-bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips) {
+void load_deferred_sd_pack() {
+  {
+    std::lock_guard<std::mutex> lock(g_db_mutex);
+    if (!g_sd_pack_deferred) return;
+  }
+  (void)reopen_pack(nullptr, nullptr, "");  // opens with no lock held, then publishes
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  g_sd_pack_deferred = false;
+  if (!g_sd_pack && g_sd_pack_wanted) {  // there, but unusable: as after a load at once
+    g_sd_pack_wanted = false;
+    g_sd_pack_rejected = true;
+  }
+}
+
+bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips, bool defer_pack) {
   std::vector<SdRecord> next_user;
   PackPtr next_pack;
   PsramVec<AreaFreq> next_area;
@@ -1417,9 +1435,13 @@ bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips)
   //    The old whole-file us_fcc.ordb.z needed about 13 MB of PSRAM and is never loaded.
   char pack_status[160]{};
   sd_pack::CountyTable pack_counties;  // compared with the built-in table on publish, then dropped
-  next_pack = open_pack_from_card(fs, pack_counties, pack_status, sizeof(pack_status));
   // A file that is there but unusable is remembered, so area queries say their answer is partial.
-  const bool pack_unusable = !next_pack && fs.status(sd_pack::kPath) != orcsdr::storage::EntryStatus::missing;
+  bool pack_unusable = false;
+  if (defer_pack) {
+    std::snprintf(pack_status, sizeof(pack_status), "loading in the background");
+  } else {
+    next_pack = open_pack_from_card(fs, pack_counties, pack_status, sizeof(pack_status), &pack_unusable);
+  }
 
   // 3. Optional /orcsdr/db/us/by_area/<ST>.json.gz presence check (for future per-state SD expansion)
   if (!next_pack && active_state_fips != 0 && state_abbr[0] != '\0') {
@@ -1474,6 +1496,8 @@ bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips)
     g_sd_user.swap(next_user);
     publish_pack_locked(next_pack, pack_counties, pack_status, sizeof(pack_status));  // old pack freed after unlock
     g_sd_pack_rejected = pack_unusable;
+    g_sd_pack_deferred = defer_pack;
+    if (defer_pack) g_sd_pack_wanted = true;
     g_sd_area.swap(next_area);
     g_sd_area_state = active_state_fips;
   }

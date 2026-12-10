@@ -158,13 +158,15 @@ std::shared_ptr<Pack> Pack::open(const orcsdr::storage::FileSystem& fs, const ch
                                  const char** why) {
   static std::atomic<uint32_t> next_serial{1};
   if (why) *why = "ok";
-  if (!path || !fs.exists(path)) {
+  if (!path) {
     fail(why, "missing");
     return nullptr;
   }
+  // One lookup by name when the file is there (each walks the card's directories); only a
+  // failure asks again whether it is missing.
   File f = fs.open(path, kKeptOpenRead);
   if (!f) {
-    fail(why, "open");
+    fail(why, fs.exists(path) ? "open" : "missing");
     return nullptr;
   }
   const size_t file_size = f.size();

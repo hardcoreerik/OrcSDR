@@ -6,7 +6,7 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 text = (root / 'apps/orcsdr-tab5/ui/orcsdr_storage.cpp').read_text()
 start = text.index('  const bool appending =', text.index('File FileSystem::open('))
-end = text.index('  if (state->stream && writing)', start)
+end = text.index('  // "rk":', start)
 production = text[start:end]
 harness = r'''
 #include <cassert>
