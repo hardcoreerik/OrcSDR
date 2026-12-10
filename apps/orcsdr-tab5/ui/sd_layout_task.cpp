@@ -28,7 +28,6 @@ constexpr size_t kNameBytes = 32 * 1024;   // about 900 names; any left over are
 constexpr unsigned kMaxFailures = 5;       // in a row: the card is gone or unwritable, so give up until the next boot
 
 std::atomic<bool> g_started{false};
-std::atomic<bool> g_busy{true};  // until the main loop says otherwise
 
 int make_dir(const char* path, void*) {
   return storage::filesystem().mkdir(path) ? 0 : EIO;
@@ -42,7 +41,7 @@ int rename_file(const char* from, const char* to, void*) {
 }
 
 void wait_while_busy() {
-  while (g_busy.load()) vTaskDelay(pdMS_TO_TICKS(kBusyWaitMs));
+  while (g_card_busy.load()) vTaskDelay(pdMS_TO_TICKS(kBusyWaitMs));
 }
 
 void run() {
@@ -68,12 +67,10 @@ void run() {
   const Ops ops{make_dir, rename_file, nullptr};
   unsigned moved = 0, failures = 0;
   for (size_t at = 0; at < used && failures < kMaxFailures; at += strlen(names + at) + 1) {
-    wait_while_busy();
-    Move result;
-    {
-      const std::lock_guard<std::mutex> hold(g_move_mutex);
-      result = move_to_folder(ops, names + at);
-    }
+    Move result{};
+    do {
+      wait_while_busy();
+    } while (!move_unless_busy([&] { result = move_to_folder(ops, names + at); }));
     if (result == Move::moved) ++moved;
     failures = result == Move::failed ? failures + 1 : 0;
     vTaskDelay(pdMS_TO_TICKS(kBetweenMs));
@@ -88,8 +85,6 @@ void worker(void*) {
 }
 
 }  // namespace
-
-void publish_busy(bool busy) { g_busy.store(busy); }
 
 void start() {
   if (g_started.exchange(true)) return;

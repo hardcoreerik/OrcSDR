@@ -7070,6 +7070,7 @@ bool p25_replay(const char* path) {
     Serial.println("RTL_P25_REPLAY_ERROR sd_unavailable");
     return false;
   }
+  orcsdr::sd_layout::claim_card();  // no rename of a file while it is open
   File file = g_sd_fs->open(path, FILE_READ);
   uint8_t header[36]{};
   if (!file || file.read(header, sizeof(header)) != sizeof(header) ||
@@ -15615,6 +15616,7 @@ void open_digital_voice_dashboard() {
   app.save_plan = [](const char* csv) { preferences.putString("dv_plan", csv); };
   app.replay_open = [](const char* path) {
     if (!ensure_tab5_sd() || g_sd_fs == nullptr) return false;
+    orcsdr::sd_layout::claim_card();  // no rename of a file while it is open
     dv_replay_file() = g_sd_fs->open(path, FILE_READ);
     return static_cast<bool>(dv_replay_file());
   };

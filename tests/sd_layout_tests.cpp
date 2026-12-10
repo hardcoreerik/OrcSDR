@@ -77,6 +77,20 @@ int main() {
   CHECK(name_taken("/orcsdr/logs/lora_002.csv", exists));
   CHECK(!name_taken("/orcsdr/logs/lora_003.csv", exists));
 
+  // Nothing moves before the first publish, while the card is wanted, or after a claim until the next publish.
+  int ran = 0;
+  const auto move = [&] { ++ran; };
+  CHECK(!move_unless_busy(move));
+  publish_busy(false);
+  CHECK(move_unless_busy(move));
+  claim_card();
+  CHECK(!move_unless_busy(move));
+  publish_busy(true);
+  CHECK(!move_unless_busy(move));
+  publish_busy(false);
+  CHECK(move_unless_busy(move));
+  CHECK(ran == 2);
+
   Card card;
   Ops ops{make_dir, rename_file, &card};
   card.files = {"/orcsdr/rec_001_FM_1.wav", "/orcsdr/FM.cfg"};

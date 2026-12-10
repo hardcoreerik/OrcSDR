@@ -246,6 +246,7 @@ void get_begin(const Hooks& hooks, const char* path_hex) {
     g_sd_transfer_active.store(false, std::memory_order_release);
     return;
   }
+  sd_layout::claim_card();  // the task must not rename it while it is open (the active flag is already set)
   g_sd_get.file = hooks.fs()->open(path, FILE_READ);
   if (!g_sd_get.file || g_sd_get.file.isDirectory()) {
     if (g_sd_get.file) g_sd_get.file.close();
