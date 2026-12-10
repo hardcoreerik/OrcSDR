@@ -1475,6 +1475,7 @@ static bool pocsag_capcodes_loaded = false;
 static std::atomic<bool> pocsag_scan_requested{false};
 static std::atomic<bool> pocsag_scan_cancel_requested{false};
 static std::atomic<bool> pocsag_scan_active{false};
+static std::atomic<bool> pocsag_scan_launching{false};  // request taken, scan not yet published as active
 // Cancelling also drops a start not yet picked up, so it cannot run later; a request made after it stays.
 static void request_pocsag_scan_cancel() {
   pocsag_scan_requested.store(false, std::memory_order_release);
@@ -13050,6 +13051,10 @@ void service_shared_scan(uint32_t now) {
     pocsag_burst_watch_enabled.store(false, std::memory_order_release);
     pocsag_wb_release_rate();
   }
+  // The rtl task starts scans while loop() may rebuild the channel lists: raise the flag before taking the request.
+  if (!scan_engine.active() && g_stream_band == RtlBand::pocsag &&
+      pocsag_scan_requested.load(std::memory_order_acquire))
+    pocsag_scan_launching.store(true, std::memory_order_release);
   if (!scan_engine.active() && g_stream_band == RtlBand::pocsag &&
       pocsag_scan_requested.exchange(false, std::memory_order_acq_rel)) {
     pocsag_burst_watch_enabled.store(false, std::memory_order_release);
@@ -13106,6 +13111,7 @@ void service_shared_scan(uint32_t now) {
                     continuous ? 1 : 0);
     }
   }
+  pocsag_scan_launching.store(false, std::memory_order_release);
   if (pocsag_fast_scanner.active() && g_stream_band == RtlBand::pocsag && pocsag_decoder_instance) {
     const auto& stats = pocsag_decoder_instance->stats();
     const float dbfs = rtl_signal_dbfs.load(std::memory_order_relaxed);
@@ -23974,7 +23980,9 @@ void loop() {
                              (capture == RtlCaptureState::queued || capture == RtlCaptureState::running);
   static enum class PagerRebuild : uint8_t { none, save_first, waiting } rebuild = PagerRebuild::none;
   if (orcsdr::sd_pack_loader::take_finished()) rebuild = PagerRebuild::save_first;
-  if (rebuild != PagerRebuild::none && !pocsag_scan_active.load(std::memory_order_acquire) && !scan_starting) {
+  // Read in the order the rtl task writes them: request taken, launching, active.
+  if (rebuild != PagerRebuild::none && !scan_starting && !pocsag_scan_launching.load(std::memory_order_acquire) &&
+      !pocsag_scan_active.load(std::memory_order_acquire)) {
     // The rebuild clears the rows: write any evidence not yet saved (held back by the autosave
     // interval, or gathered since the last one by a scan stopped mid-pass).
     if (rebuild == PagerRebuild::save_first) {
