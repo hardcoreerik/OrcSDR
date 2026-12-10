@@ -23521,7 +23521,6 @@ __attribute__((noinline)) static void setup_boot_to_home() {
   const bool test_sd_ready = ensure_tab5_sd();
   (void)orcsdr::rf_lab::initialize(g_sd_fs);
   load_pocsag_scan_list();
-  orcsdr::sd_pack_loader::start();  // the SD database pack, off the boot path
   if (test_sd_ready) {
     refresh_adsb_atc_preset();
   }
@@ -23602,6 +23601,7 @@ __attribute__((noinline)) static void setup_boot_to_home() {
     orcsdr_splash_set_status("Loading data packs and maps…");
     (void)orcsdr::rf_lab::initialize(g_sd_fs);
     load_pocsag_scan_list();
+    orcsdr::sd_pack_loader::start();  // the SD database pack, off the boot path
     orcsdr::catalog::begin(g_sd_fs, orcsdr::storage::free_bytes());
     refresh_adsb_atc_preset();
     heard_db_load_from_sd();   // stations-heard journal: replayed now, while internal DMA memory is free
