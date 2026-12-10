@@ -14146,7 +14146,9 @@ bool apply_area_autopop(bool overwrite_confirmed, char* summary, size_t summary_
     pocsag_config_frequency_hz = res.pocsag_hz[0];
   }
   (void)persist_receiver_area(loc.state_fips, loc.county_fips, loc.area_label, true);
-  if (res.fm_applied || res.am_applied || res.pocsag_applied) {
+  if (res.incomplete) {
+    snprintf(rf_db_status_text, sizeof(rf_db_status_text), "SD pack read failed - try again");
+  } else if (res.fm_applied || res.am_applied || res.pocsag_applied) {
     snprintf(rf_db_status_text, sizeof(rf_db_status_text),
              "Saved %.18s (FM:%u AM:%u PG:%u)",
              loc.area_label[0] ? loc.area_label : "area",
@@ -21978,6 +21980,7 @@ static constexpr orcsdr::sd_transfer::Hooks kSdTransferHooks{
     },
     [] { return ensure_tab5_sd(); },
     []() -> orcsdr::storage::FileSystem* { return g_sd_fs; },
+    orcsdr::rf_db::note_sd_file_changed,
 };
 
 // SD_LIST / SD_GET_* / SD_REMOVE / SD_PUT_* (serial_sd.cpp) on the engine above.

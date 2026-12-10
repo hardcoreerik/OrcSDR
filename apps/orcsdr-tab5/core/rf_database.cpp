@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include "dv_sites_csv.hpp"
@@ -546,6 +547,7 @@ uint8_t g_builtin_failures = 0;
 // while the list it was compared with is still the one loaded.
 uint32_t g_builtin_generation = 0;
 bool g_pack_county_sharing = true;  // tests switch it off to exercise the SD county table path
+bool g_sd_pack_wanted = false;      // a pack was uploaded while none was loaded
 std::atomic<const char*> g_ordb_error{"ok"};
 
 bool ordb_fail(const char* why) {
@@ -863,29 +865,33 @@ void fill_match_from_pack(const sd_pack::Pack& pack, const sd_pack::Block& blk, 
   }
 }
 
-PackPtr reopen_stale_pack(const PackPtr& old);
+PackPtr current_pack(bool* broken = nullptr);
 
 // Visits the SD pack's blocks in file order, from the first that can hold lo_hz while a block's
-// first frequency is <= hi_hz, skipping blocks with no record in cat_mask's categories. If the
-// file on the card turns out to have been replaced (the pack is stale), the new file is opened,
-// published, and scanned instead: `pack` then points at it. A stale reader delivers no block, so
-// on_block never sees a mix of the two. Each block is read from SD
-// with no lock held; on_block then runs under g_db_mutex when lock_db is set, so the mutex is
-// never held across SD I/O. A block that fails its CRC or checks, or cannot be read, is skipped.
-// Callers must not hold g_db_mutex. on_block returns false to stop. use_cache lets lookups reuse
-// the pack's last block instead of reading the card. Returns false when a wanted block could not
-// be read: the caller's answer may then be incomplete (and must not be remembered).
-template <typename Fn>
-bool scan_pack(PackPtr& pack, uint32_t lo_hz, uint32_t hi_hz, uint8_t cat_mask, bool lock_db,
-               bool use_cache, Fn&& on_block) {
+// first frequency is <= hi_hz, skipping blocks with no record in cat_mask's categories.
+// prepare(pack) runs first on each attempt, with no lock held, to build whatever depends on that
+// pack (county centres, the best candidate so far); it returns whether on_block needs g_db_mutex.
+// Each block is read from SD with no lock held, so the mutex is never held across SD I/O.
+// If the file on the card turns out to have been replaced (the pack is stale), the new file is
+// opened and scanned from the start: `pack` then points at it. That is only done while no block
+// has been delivered, unless `restartable` says prepare() undoes what on_block built. on_block
+// returns false to stop; use_cache lets lookups reuse the pack's last block. Callers must not hold
+// g_db_mutex. Returns false when a wanted block could not be read or the new file could not be
+// opened (`pack` is then null): the answer may be incomplete and must not be remembered.
+template <typename Prepare, typename Fn>
+bool scan_pack(PackPtr& pack, uint32_t lo_hz, uint32_t hi_hz, uint8_t cat_mask, bool use_cache,
+               bool restartable, Prepare&& prepare, Fn&& on_block) {
   for (int attempt = 0; attempt < 2; ++attempt) {
-    if (!pack) return true;
+    if (!pack) return false;
+    const bool lock_db = prepare(pack);
+    bool delivered = false;
     sd_pack::BlockReader reader(pack, use_cache);
     for (size_t b = pack->first_block_at_or_after(lo_hz); b < pack->block_count(); ++b) {
       if (pack->first_freq(b) > hi_hz) break;
       if ((pack->category_mask(b) & cat_mask) == 0) continue;
       const sd_pack::Block* blk = reader.load(b);
       if (!blk) continue;
+      delivered = true;
       if (lock_db) {
         std::lock_guard<std::mutex> lock(g_db_mutex);
         if (!on_block(*blk)) break;
@@ -894,8 +900,8 @@ bool scan_pack(PackPtr& pack, uint32_t lo_hz, uint32_t hi_hz, uint8_t cat_mask, 
       }
     }
     if (!reader.failed()) return true;
-    if (attempt > 0 || !pack->stale()) return false;
-    pack = reopen_stale_pack(pack);
+    if (attempt > 0 || !pack->stale() || (delivered && !restartable)) return false;
+    pack = current_pack();
   }
   return false;
 }
@@ -995,29 +1001,35 @@ bool lookup_in_pack(PackPtr pack, Source src, uint32_t freq_hz, uint8_t state_fi
   }
   const uint32_t lo_f = freq_hz > tol_hz ? freq_hz - tol_hz : 0u;
   const uint32_t hi_f = freq_hz <= UINT32_MAX - tol_hz ? freq_hz + tol_hz : UINT32_MAX;
-  const PackCentroids centroids(pack, county_fips != 0);
-  const bool lock_db = centroids.shared();
+  std::optional<PackCentroids> centroids;
   int32_t user_lat_e4 = 0, user_lon_e4 = 0;
   bool have_user_pos = false;
-  if (county_fips != 0) {
-    if (lock_db) {
-      std::lock_guard<std::mutex> lock(g_db_mutex);
-      have_user_pos = centroids.find(county_fips, &user_lat_e4, &user_lon_e4);
-    } else {
-      have_user_pos = centroids.find(county_fips, &user_lat_e4, &user_lon_e4);
-    }
-  }
   bool found = false;
   int best_score = -1000000;
-  const bool complete =
-      scan_pack(pack, lo_f, hi_f, 0xFF, lock_db, true, [&](const sd_pack::Block& blk) {
+  // Everything here belongs to one pack: a replaced file starts the question again.
+  const auto prepare = [&](const PackPtr& p) {
+    found = false;
+    best_score = -1000000;
+    have_user_pos = false;
+    centroids.emplace(p, county_fips != 0);
+    if (county_fips != 0) {
+      if (centroids->shared()) {
+        std::lock_guard<std::mutex> lock(g_db_mutex);
+        have_user_pos = centroids->find(county_fips, &user_lat_e4, &user_lon_e4);
+      } else {
+        have_user_pos = centroids->find(county_fips, &user_lat_e4, &user_lon_e4);
+      }
+    }
+    return centroids->shared();
+  };
+  const bool complete = scan_pack(pack, lo_f, hi_f, 0xFF, true, true, prepare, [&](const sd_pack::Block& blk) {
     for (size_t i = blk.lower_bound(lo_f); i < blk.count; ++i) {
       const sd_pack::Record r = blk.record(i);
       if (r.freq_hz > hi_f) return false;
       if (state_fips != 0 && r.state_fips != 0 && r.state_fips != state_fips) continue;
       if (have_user_pos && r.county_fips != 0 && r.county_fips != county_fips) {
         int32_t rec_lat_e4 = 0, rec_lon_e4 = 0;
-        if (centroids.find(r.county_fips, &rec_lat_e4, &rec_lon_e4) &&
+        if (centroids->find(r.county_fips, &rec_lat_e4, &rec_lon_e4) &&
             !within_local_radius_km(user_lat_e4, user_lon_e4, rec_lat_e4, rec_lon_e4, 80.0f)) {
           continue;
         }
@@ -1031,9 +1043,10 @@ bool lookup_in_pack(PackPtr pack, Source src, uint32_t freq_hz, uint8_t state_fi
     }
     return true;
   });
+  if (!pack) return false;  // replaced by a file that cannot be used: the built-in list answers
   // Remember only a complete answer: a block that could not be read (SD busy, file replaced)
   // must not leave the frequency unnamed until the user retunes.
-  if (complete && centroids.ok()) {
+  if (complete && centroids->ok()) {
     std::lock_guard<std::mutex> lock(g_db_mutex);
     if (SdPackState* st = pack_state_locked()) {
       PackLookupMemo& slot = st->memo[st->memo_next++ % kPackMemoSlots];
@@ -1191,6 +1204,7 @@ void shutdown() {
   g_builtin.clear();
   g_builtin_failures = 0;
   g_sd_pack.reset();
+  g_sd_pack_wanted = false;
   if (g_pack_state) {
     psram_free(g_pack_state);
     g_pack_state = nullptr;
@@ -1252,31 +1266,63 @@ void publish_pack_locked(PackPtr& next, const sd_pack::CountyTable& counties, ch
                   same ? "shared with the built-in list" : "read from SD per query");
   }
   g_sd_pack.swap(next);
+  g_sd_pack_wanted = false;
   clear_pack_memo_locked();
   if (SdPackState* st = pack_state_locked()) {
     std::snprintf(st->status, sizeof(st->status), "%s", status);
   }
 }
 
-// The pack file on the card was replaced while `old` was loaded (sent over USB, card swapped):
-// open the new file and publish it, unless another query already has. Returns the pack now in
-// use (nullptr when the new file is missing or unusable). Must be called without g_db_mutex.
-PackPtr reopen_stale_pack(const PackPtr& old) {
+// The pack file on the card changed since `old` was loaded (sent over USB, card swapped), or a
+// pack was uploaded while none was loaded (old is null): open it and publish it, unless another
+// query already has. A removed file unloads the pack. A file that is there but cannot be used
+// leaves things as they were, with the old index marked stale so it answers nothing, and the next
+// query tries again. Returns the pack to use, or nullptr. Must be called without g_db_mutex.
+PackPtr reopen_pack(const PackPtr& old, bool* broken) {
+  const orcsdr::storage::FileSystem fs{};
   char status[160]{};
   sd_pack::CountyTable counties;
-  PackPtr next = open_pack_from_card(orcsdr::storage::FileSystem{}, counties, status, sizeof(status));
+  PackPtr next = open_pack_from_card(fs, counties, status, sizeof(status));
+  const bool unusable = !next && fs.status(sd_pack::kPath) != orcsdr::storage::EntryStatus::missing;
   PackPtr current;
+  bool changed = false;
   {
     std::lock_guard<std::mutex> lock(g_db_mutex);
-    if (g_sd_pack != old) return g_sd_pack;  // already reopened (or reloaded) by someone else
-    publish_pack_locked(next, counties, status, sizeof(status));
-    current = g_sd_pack;
+    if (g_sd_pack != old) {  // already reopened (or reloaded) by someone else
+      if (g_sd_pack && !g_sd_pack->stale()) return g_sd_pack;
+      if (broken) *broken = g_sd_pack != nullptr;
+      return nullptr;
+    }
+    if (unusable) {
+      SdPackState* st = pack_state_locked();
+      changed = st && std::strcmp(st->status, status) != 0;
+      if (changed) std::snprintf(st->status, sizeof(st->status), "%s", status);
+      if (broken) *broken = true;
+    } else {
+      changed = old != nullptr || next != nullptr;
+      publish_pack_locked(next, counties, status, sizeof(status));
+      current = g_sd_pack;
+    }
   }
   // `next` now holds the stale pack and frees it here, outside the lock.
-  char line[200]{};
-  std::snprintf(line, sizeof(line), "file changed on the card, reopened: %s", status);
-  log_sd_pack_status(line);
+  if (changed) {
+    char line[200]{};
+    std::snprintf(line, sizeof(line), "file changed on the card: %s", status);
+    log_sd_pack_status(line);
+  }
   return current;
+}
+
+// The SD pack a query should use: the loaded one, reopened first if the card's file changed.
+// *broken is set when there is a pack on the card that cannot be used right now.
+PackPtr current_pack(bool* broken) {
+  PackPtr pack;
+  {
+    std::lock_guard<std::mutex> lock(g_db_mutex);
+    pack = g_sd_pack;
+    if (pack ? !pack->stale() : !g_sd_pack_wanted) return pack;
+  }
+  return reopen_pack(pack, broken);
 }
 
 }  // namespace
@@ -1359,8 +1405,8 @@ bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips)
   std::sort(next_user.begin(), next_user.end(),
             [](const SdRecord& a, const SdRecord& b) { return a.freq_hz < b.freq_hz; });
 
-  // 2. Optional block-format FCC pack /orcsdr/db/us_fcc.orpk. Only a compact block index (9 bytes a
-  //    block, about 8 KB for the full US pack) is kept in PSRAM; records stay on the card.
+  // 2. Optional block-format FCC pack /orcsdr/db/us_fcc.orpk. Only a compact block index (11 bytes a
+  //    block, about 10 KB for the full US pack) is kept in PSRAM; records stay on the card.
   //    The old whole-file us_fcc.ordb.z needed about 13 MB of PSRAM and is never loaded.
   char pack_status[160]{};
   sd_pack::CountyTable pack_counties;  // compared with the built-in table on publish, then dropped
@@ -1439,12 +1485,23 @@ size_t sd_user_record_count() {
 }
 size_t sd_pack_record_count() {
   std::lock_guard<std::mutex> lock(g_db_mutex);
-  return g_sd_pack ? g_sd_pack->record_count() : g_sd_area.count;
+  return g_sd_pack && !g_sd_pack->stale() ? g_sd_pack->record_count() : g_sd_area.count;
 }
 
 bool sd_pack_has_names() {
   std::lock_guard<std::mutex> lock(g_db_mutex);
-  return g_sd_pack != nullptr;
+  return g_sd_pack != nullptr && !g_sd_pack->stale();
+}
+
+void note_sd_file_changed(const char* path) {
+  if (!path || std::strncmp(path, "/orcsdr/db/", 11) != 0) return;
+  std::lock_guard<std::mutex> lock(g_db_mutex);
+  if (g_sd_pack) {
+    g_sd_pack->mark_stale();
+  } else {
+    g_sd_pack_wanted = true;
+  }
+  clear_pack_memo_locked();
 }
 
 size_t sd_pack_status(char* out, size_t cap) {
@@ -1483,11 +1540,12 @@ bool for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, 
       item.nac = r.nac;
       on_listing(context, item);
     }
-    pack = g_sd_pack;
   }
   // SD pack blocks are read unlocked; each block's listings are then delivered under the lock.
+  pack = current_pack();
   if (pack) {
-    scan_pack(pack, lo_hz, hi_hz, 0xFF, true, false, [&](const sd_pack::Block& blk) {
+    scan_pack(pack, lo_hz, hi_hz, 0xFF, false, false, [](const PackPtr&) { return true; },
+              [&](const sd_pack::Block& blk) {
       for (size_t i = blk.lower_bound(lo_hz); i < blk.count; ++i) {
         const sd_pack::Record r = blk.record(i);
         if (r.freq_hz > hi_hz) return false;
@@ -1550,9 +1608,9 @@ bool lookup_by_freq(uint32_t freq_hz, uint8_t state_fips, uint32_t county_fips,
     if (lookup_in_sd_vec(g_sd_user, Source::sd_user_system, freq_hz, 0, 0, tolerance_hz, out)) {
       return true;
     }
-    pack = g_sd_pack;
   }
   // The SD pack lookup reads one or two blocks with no lock held.
+  pack = current_pack();
   if ((state_fips != 0 || county_fips != 0) &&
       lookup_in_pack(pack, Source::sd_db_pack, freq_hz, state_fips, county_fips, tolerance_hz, out)) {
     return true;
@@ -1569,7 +1627,8 @@ bool lookup_by_freq(uint32_t freq_hz, uint8_t state_fips, uint32_t county_fips,
 
 size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter filter,
                      const TunerRange& tuner, Match* out, size_t cap,
-                     bool include_out_of_range) {
+                     bool include_out_of_range, bool* complete) {
+  if (complete) *complete = true;
   if (!out || cap == 0) return 0;
   size_t n = 0;
 
@@ -1594,8 +1653,10 @@ size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter fil
       m.out_of_range = !tuner.allows(m.freq_hz);
       push_unique(m);
     }
-    pack = g_sd_pack;
   }
+  bool broken = false;
+  pack = current_pack(&broken);
+  if (complete && broken) *complete = false;
 
   const auto record_in_area = [&](uint8_t rec_state, uint32_t rec_county, bool county_only) {
     if (county_only) return county_fips != 0 && rec_county == county_fips;
@@ -1605,8 +1666,9 @@ size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter fil
   // 2. SD DB pack, block by block with no lock held; blocks without the filter's categories are
   //    not read at all.
   const auto scan_sd = [&](bool county_only) {
-    if (n >= cap) return;
-    scan_pack(pack, 0, UINT32_MAX, filter_category_mask(filter), false, false, [&](const sd_pack::Block& blk) {
+    if (n >= cap || !pack) return;
+    const bool read_all = scan_pack(pack, 0, UINT32_MAX, filter_category_mask(filter), false, false,
+                                    [](const PackPtr&) { return false; }, [&](const sd_pack::Block& blk) {
       for (size_t i = 0; i < blk.count && n < cap; ++i) {
         const sd_pack::Record r = blk.record(i);
         if (!category_matches_filter(static_cast<Category>(r.category), filter)) continue;
@@ -1618,6 +1680,7 @@ size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter fil
       }
       return n < cap;
     });
+    if (complete && !read_all) *complete = false;
   };
 
   // 3. Built-in FCC DB
@@ -1678,17 +1741,24 @@ size_t query_pocsag_nearby(uint8_t state_fips, uint32_t county_fips, float radiu
       push_unique(m);
     }
     if (state_fips == 0 && county_fips == 0) return n;
-    pack = g_sd_pack;
   }
-  // Pass 1 (the only user of record centres) needs county_fips; read no table without it.
-  const PackCentroids centroids(pack, county_fips != 0);
-  {
+  pack = current_pack();
+  // Pass 1 (the only user of record centres) needs county_fips; read no table without it. Redone
+  // if the pack file is replaced between passes.
+  std::optional<PackCentroids> centroids;
+  uint32_t centroids_serial = 0;
+  const auto prepare_county = [&](const PackPtr& p) {
+    const uint32_t serial = p ? p->serial() : 0u;
+    if (centroids && serial == centroids_serial) return true;
+    centroids_serial = serial;
+    centroids.emplace(p, county_fips != 0);
     std::lock_guard<std::mutex> lock(g_db_mutex);
-    have_user_pos =
-        (county_fips != 0) &&
-        ((pack && centroids.find(county_fips, &user_lat_e4, &user_lon_e4)) ||
-         find_county_centroid(g_builtin, county_fips, &user_lat_e4, &user_lon_e4));
-  }
+    have_user_pos = (county_fips != 0) &&
+                    ((p && centroids->find(county_fips, &user_lat_e4, &user_lon_e4)) ||
+                     find_county_centroid(g_builtin, county_fips, &user_lat_e4, &user_lon_e4));
+    return true;  // on_block runs under the lock, whichever table answers
+  };
+  prepare_county(pack);
 
   // Pass 0: exact county, Pass 1: nearby counties (<= radius_km), Pass 2: statewide.
   // `centroid` finds a record's county centre: the record's own database first, then the
@@ -1707,7 +1777,7 @@ size_t query_pocsag_nearby(uint8_t state_fips, uint32_t county_fips, float radiu
     return rec_state == state_fips;
   };
   const auto pack_centroid = [&](uint32_t c, int32_t* lat, int32_t* lon) {
-    return centroids.find(c, lat, lon);
+    return centroids->find(c, lat, lon);
   };
   const auto builtin_centroid = [&](uint32_t c, int32_t* lat, int32_t* lon) {
     return find_county_centroid(g_builtin, c, lat, lon);
@@ -1715,9 +1785,9 @@ size_t query_pocsag_nearby(uint8_t state_fips, uint32_t county_fips, float radiu
 
   // SD pack: only blocks holding POCSAG records are read, each with no lock held.
   const auto scan_sd = [&](int pass) {
-    if (n >= cap) return;
-    scan_pack(pack, 0, UINT32_MAX, sd_pack::category_bit(static_cast<uint8_t>(Category::pocsag)), true, false,
-              [&](const sd_pack::Block& blk) {
+    if (n >= cap || !pack) return;
+    scan_pack(pack, 0, UINT32_MAX, sd_pack::category_bit(static_cast<uint8_t>(Category::pocsag)), false, false,
+              prepare_county, [&](const sd_pack::Block& blk) {
                 for (size_t i = 0; i < blk.count && n < cap; ++i) {
                   const sd_pack::Record r = blk.record(i);
                   if (!keep(pass, r.category, r.state_fips, r.county_fips, pack_centroid)) continue;

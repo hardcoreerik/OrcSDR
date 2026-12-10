@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -165,8 +166,7 @@ inline Result run(const std::vector<uint8_t>& ordb_z, const std::string& orpk_pa
   // Put the converted pack on a host "SD card" and load it next to the same built-in list.
   namespace fs = std::filesystem;
   const fs::path root = fs::temp_directory_path() /
-                        ("orcsdr-sdpack-" + std::string(label) + "-" +
-                         std::to_string(reinterpret_cast<uintptr_t>(&res) & 0xFFFFFu));
+                        ("orcsdr-sdpack-" + std::string(label) + "-" + std::to_string(std::random_device{}()));
   std::error_code ec;
   fs::remove_all(root, ec);
   fs::create_directories(root / "orcsdr" / "db", ec);
@@ -343,6 +343,47 @@ inline Result run(const std::vector<uint8_t>& ordb_z, const std::string& orpk_pa
     }
   } else {
     check(false, "card-loss test lookups", near);
+  }
+
+  // An upload over USB: the firmware says so, and the new file is in use at the next question
+  // with no card read needed to notice (the memo and the block cache are dropped).
+  if (near != SIZE_MAX && far != SIZE_MAX && !alt_orpk_path.empty()) {
+    const auto card_file = root / "orcsdr" / "db" / "us_fcc.orpk";
+    ask(near, "lookup before upload");
+    const size_t ram_before = db::sd_pack_ram_bytes();
+    fs::copy_file(alt_orpk_path, card_file, fs::copy_options::overwrite_existing, ec);
+    db::note_sd_file_changed("/orcsdr/db/us_fcc.orpk");
+    check(!db::sd_pack_has_names(), "upload drops the index at once", 0);
+    ask(near, "lookup after upload");
+    check(db::sd_pack_has_names() && db::sd_pack_ram_bytes() != ram_before, "uploaded pack in use", 0);
+
+    // A replacement that cannot be used (cut short): no crash, the pack answers nothing, an area
+    // query says it is incomplete, and a good file is picked up again without a reload.
+    fs::copy_file(orpk_path, card_file, fs::copy_options::overwrite_existing, ec);
+    fs::resize_file(card_file, 100, ec);
+    db::set_sd_pack_county_sharing(true);
+    {
+      const LookupQuery& q = queries[far];
+      db::Match m{};
+      (void)db::lookup_by_freq(q.freq, q.area.state, 0, q.tol, &m);  // notices without a note
+      (void)db::lookup_by_freq(q.freq, q.area.state, q.area.county, q.tol, &m);
+      check(m.source != db::Source::sd_db_pack && !db::sd_pack_has_names(), "unusable replacement", far);
+      db::Match rows[8]{};
+      bool complete = true;
+      (void)db::query_by_area(q.area.state, q.area.county, db::ServiceFilter::all, db::TunerRange{}, rows, 8,
+                              true, &complete);
+      check(!complete, "incomplete area query is reported", 0);
+    }
+    fs::copy_file(orpk_path, card_file, fs::copy_options::overwrite_existing, ec);
+    ask(near, "lookup after a good file came back");
+    check(db::sd_pack_has_names(), "pack recovered", 0);
+    {
+      db::Match rows[8]{};
+      bool complete = false;
+      (void)db::query_by_area(queries[near].area.state, queries[near].area.county, db::ServiceFilter::all,
+                              db::TunerRange{}, rows, 8, true, &complete);
+      check(complete, "complete area query is reported", 0);
+    }
   }
 
   // An old whole-file pack alone is never loaded, and the status line says why.

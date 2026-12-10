@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools" / "fcc_database"))
 import build_firmware_db as db  # noqa: E402
 import build_state_db as sdb  # noqa: E402
+import sd_pack_format as sdp  # noqa: E402
 
 
 class FirmwareDbPrivacyTests(unittest.TestCase):
@@ -139,6 +140,30 @@ class FirmwareDbPrivacyTests(unittest.TestCase):
             self.assertTrue(db.is_safe_string(name), name)
             self.assertIsNone(sdb.CARE_OF_RE.search(name), name)
             self.assertEqual(sdb.public_name(name), name)
+
+
+class SdPackFormatTests(unittest.TestCase):
+    RECORD = (100_000_000, 41039, 41, 0, 1, 0, b"KAAA", b"Example Radio")
+
+    def build(self, records, block_bytes=8192):
+        return sdp.build_orpk(20261205, [b"FM"], [(41, b"OR")], [(41039, 440000, -1230000)], records, block_bytes)
+
+    def test_name_only_change_changes_the_header(self):
+        other = self.RECORD[:6] + (b"KBBB", self.RECORD[7])
+        self.assertNotEqual(self.build([self.RECORD])[:64], self.build([other])[:64])
+
+    def test_too_many_blocks_is_refused(self):
+        long_a, long_b = b"a" * 600, b"b" * 600
+        records = [self.RECORD[:7] + (long_a if i % 2 else long_b,) for i in range(sdp.MAX_BLOCKS + 1)]
+        with self.assertRaises(ValueError):
+            self.build(records, 1024)
+
+    def test_bad_string_offset_is_refused(self):
+        header = struct.pack("<4sHHHHIIIII", b"ORDB", 1, 0, 0, 0, 1, 1, 20261205, 0, 0)
+        body = struct.pack("<IIBBBBII", 100_000_000, 0, 0, 0, 1, 0, 1, 0) + b"\0"
+        raw = header[:-4] + struct.pack("<I", zlib.crc32(body)) + body
+        with self.assertRaises(ValueError):
+            sdp.parse_ordb_v1(raw)
 
 
 if __name__ == "__main__":

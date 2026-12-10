@@ -1,8 +1,8 @@
 #pragma once
 
 // Block-format SD-card FCC pack (/orcsdr/db/us_fcc.orpk, "ORPK" v1).
-// The file stays on the card. PSRAM holds only a compact block index (first and last frequency
-// and a category mask: 9 bytes a block) and the service codes: about 8 KB for the 195k-record US
+// The file stays on the card. PSRAM holds only a compact block index (first and last frequency,
+// record count and a category mask: 11 bytes a block) and the service codes: about 10 KB for the 195k-record US
 // pack. Records are read a block at a time into a per-query buffer that is freed after the query;
 // frequency lookups also keep the last block they read (one block, allocated on first use), so a
 // screen stepping through nearby frequencies does not wait on the card for each step.
@@ -130,6 +130,8 @@ class Pack {
   // from (replaced over USB, card swapped): its size or header changed. The pack must then be
   // opened again; until it is, every load() returns nullptr.
   bool stale() const { return stale_.load(); }
+  // The card's file is known to have changed (an upload replaced it): drop this index.
+  void mark_stale() { stale_.store(true); }
 
   // PSRAM held by the one-block lookup cache (0 until a caching reader first fills it).
   size_t cache_bytes() const;
@@ -151,12 +153,13 @@ class Pack {
   size_t counties_offset_ = 0;
   uint32_t counties_crc_ = 0;
   uint32_t builtin_match_ = 0;
-  // One PSRAM allocation: services (8 B each) | first_freq | last_freq | category_mask.
+  // One PSRAM allocation: services (8 B each) | first_freq | last_freq | record count | category_mask.
   uint8_t* mem_ = nullptr;
   size_t mem_bytes_ = 0;
   const char* services_ = nullptr;
   uint32_t* first_freq_ = nullptr;
   uint32_t* last_freq_ = nullptr;
+  uint16_t* block_records_ = nullptr;  // records the index says each block holds
   uint8_t* category_mask_ = nullptr;
   std::atomic<uint32_t> bad_blocks_{0};
   std::atomic<bool> stale_{false};

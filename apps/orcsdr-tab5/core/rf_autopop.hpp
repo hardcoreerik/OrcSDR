@@ -19,6 +19,7 @@ struct UserEditedFlags {
 };
 
 struct Result {
+  bool incomplete = false;  // part of the SD pack could not be read; those lists were not applied
   uint32_t fm_hz[kMaxFmPresets]{};
   uint8_t fm_count = 0;
   bool fm_applied = false;

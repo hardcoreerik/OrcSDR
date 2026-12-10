@@ -2,7 +2,7 @@
 """OrcSDR SD-card FCC pack, block format ("ORPK" v1), and a converter from the old ORDB v1 pack.
 
 The firmware reads this file from /orcsdr/db/us_fcc.orpk a block at a time and keeps only the
-a compact block index in PSRAM (about 8 KB for the full 195k-record US pack; the county table
+a compact block index in PSRAM (about 10 KB for the full 195k-record US pack; the county table
 is shared with the built-in list when identical, else read per query).
 The old whole-file /orcsdr/db/us_fcc.ordb.z pack is ignored by the firmware; convert it with
 
@@ -14,7 +14,8 @@ Layout (all integers little-endian):
      0 magic "ORPK"          4 u16 version (1)       6 u16 header_bytes (64)
      8 u32 block_bytes      12 u32 block_count      16 u32 record_count
     20 u32 source_date      24 u16 service_count    26 u16 state_count
-    28 u16 county_count     30 u16 reserved (0)
+    28 u16 county_count     30 u16 content_tag (CRC of the block CRCs; the firmware compares the
+                                                 whole header to notice a replaced file)
     32 u32 tables_offset    36 u32 tables_bytes     40 u32 index_offset
     44 u32 index_bytes      48 u32 blocks_offset    52 u32 file_bytes
     56 u32 meta_crc32 (over bytes [tables_offset, index_offset + index_bytes))
@@ -92,7 +93,7 @@ def parse_ordb_v1(raw: bytes):
 
     def s(o: int) -> bytes:
         if o >= len(pool):
-            return b""
+            raise ValueError(f"ORDB string offset {o} is outside the {len(pool)} byte pool")
         end = pool.index(b"\x00", o)
         return pool[o:end]
 
@@ -105,6 +106,9 @@ def parse_ordb_v1(raw: bytes):
         prev = hz
         records.append((hz, cf, sf, svc, cat, mod, s(cs), s(ent)))
     return src_date, services, states, counties, records
+
+
+MAX_BLOCKS = 16384  # kMaxBlocks in rf_sd_pack.cpp
 
 
 def _category_bit(cat: int) -> int:
@@ -175,6 +179,11 @@ def build_orpk(source_date, services, states, counties, records,
     if len(services) > 256 or len(states) > 128 or len(counties) > 4096:
         raise ValueError("table too large")
     blocks = _pack_blocks(records, block_bytes)
+    if len(blocks) > MAX_BLOCKS:
+        raise ValueError(f"{len(blocks)} blocks, the firmware loads at most {MAX_BLOCKS}: "
+                         f"use a larger --block-bytes than {block_bytes}")
+    # Differs whenever any block's content does, so a replaced file has a different header.
+    content_tag = _crc(b"".join(body[-BLOCK_CRC_BYTES:] for _recs, body in blocks)) & 0xFFFF
 
     tables = bytearray()
     for svc in services:
@@ -204,7 +213,7 @@ def build_orpk(source_date, services, states, counties, records,
     head = struct.pack(
         "<4sHHIIIIHHHHIIIIIII",
         MAGIC, VERSION, HEADER_BYTES, block_bytes, len(blocks), len(records), source_date,
-        len(services), len(states), len(counties), 0,
+        len(services), len(states), len(counties), content_tag,
         tables_offset, len(tables), index_offset, len(index), blocks_offset, file_bytes,
         _crc(meta),
     )

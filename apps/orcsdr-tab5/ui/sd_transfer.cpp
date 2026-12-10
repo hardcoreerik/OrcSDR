@@ -118,6 +118,7 @@ bool sd_put_commit(const Hooks& hooks) {
     return false;
   }
   if (had_target) fs->remove(backup);
+  if (hooks.file_written) hooks.file_written(g_sd_put.target);
   say(hooks, "SD_PUT_DONE bytes=%llu sha256=", static_cast<unsigned long long>(g_sd_put.received));
   hooks.write_hex(digest, sizeof(digest));
   say(hooks, " path=\"%s\"\n", g_sd_put.target);

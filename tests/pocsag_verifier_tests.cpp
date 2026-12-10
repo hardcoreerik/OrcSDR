@@ -1,6 +1,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <random>
+#include <string>
 #include <vector>
 
 #include "pocsag_verifier.hpp"
@@ -152,7 +154,8 @@ int main(int argc, char** argv) {
     Match ref_rows[32]{};
     const size_t n_ref = query_pocsag_nearby(41, 41039, 80.0f, TunerRange{}, ref_rows, 32);
     namespace fs = std::filesystem;
-    const fs::path root = fs::temp_directory_path() / "orcsdr-pocsag-sdpack";
+    const fs::path root = fs::temp_directory_path() /
+                          ("orcsdr-pocsag-sdpack-" + std::to_string(std::random_device{}()));
     std::error_code ec;
     fs::remove_all(root, ec);
     fs::create_directories(root / "orcsdr" / "db", ec);

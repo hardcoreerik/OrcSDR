@@ -220,7 +220,7 @@ std::shared_ptr<Pack> Pack::open(const orcsdr::storage::FileSystem& fs, const ch
   }
   // Resident: service codes and 9 bytes a block. Everything else is streamed through a 4 KB
   // buffer here and dropped once checked.
-  pack->mem_bytes_ = svc_n * kServiceBytes + block_count * 9;
+  pack->mem_bytes_ = svc_n * kServiceBytes + block_count * 11;
   pack->mem_ = static_cast<uint8_t*>(psram_malloc(pack->mem_bytes_ > 0 ? pack->mem_bytes_ : 1));
   constexpr size_t kChunk = 4092;  // a multiple of 12 (counties) and of 4 (index words)
   uint8_t* chunk = static_cast<uint8_t*>(psram_malloc(kChunk + 4));
@@ -236,7 +236,8 @@ std::shared_ptr<Pack> Pack::open(const orcsdr::storage::FileSystem& fs, const ch
   pack->services_ = reinterpret_cast<const char*>(services);
   pack->first_freq_ = reinterpret_cast<uint32_t*>(pack->mem_ + svc_n * kServiceBytes);
   pack->last_freq_ = pack->first_freq_ + block_count;
-  pack->category_mask_ = reinterpret_cast<uint8_t*>(pack->last_freq_ + block_count);
+  pack->block_records_ = reinterpret_cast<uint16_t*>(pack->last_freq_ + block_count);
+  pack->category_mask_ = reinterpret_cast<uint8_t*>(pack->block_records_ + block_count);
   static_assert(kServiceBytes % 4 == 0, "index words stay aligned");
 
   // Services, states, counties: CRC everything; keep only the services.
@@ -297,6 +298,7 @@ std::shared_ptr<Pack> Pack::open(const orcsdr::storage::FileSystem& fs, const ch
       }
       pack->first_freq_[b] = first;
       pack->last_freq_[b] = last;
+      pack->block_records_[b] = count;
       pack->category_mask_[b] = p[14];
       next_record += count;
       prev_last = last;
@@ -448,7 +450,7 @@ bool BlockReader::decode(size_t b) {
   }
   const size_t count = rd_u16(buf_);
   const size_t str_bytes = rd_u16(buf_ + 2);
-  if (count == 0 || kBlockHeadBytes + count * kRecordBytes + str_bytes > bytes - kBlockCrcBytes) {
+  if (count != pack_->block_records_[b] || count == 0 || kBlockHeadBytes + count * kRecordBytes + str_bytes > bytes - kBlockCrcBytes) {
     return false;
   }
   const uint8_t mask = pack_->category_mask_[b];

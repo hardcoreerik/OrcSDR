@@ -113,7 +113,7 @@ void shutdown();
 
 // Load optional SD user systems (/orcsdr/systems/<id>/) and optional SD DB packs (/orcsdr/db/).
 // The named FCC pack /orcsdr/db/us_fcc.orpk stays on the card: only its block index is held in
-// PSRAM (about 9 KB for the full US pack) and lookups read one or two 8 KB blocks, keeping the last
+// PSRAM (about 11 KB for the full US pack) and lookups read one or two 8 KB blocks, keeping the last
 // one in an 8 KB cache. If the file is replaced while loaded (sent over USB, card swapped), the next
 // read notices and opens the new file. The old whole-file /orcsdr/db/us_fcc.ordb.z is never loaded
 // (it needed about 13 MB of PSRAM); a log line says so.
@@ -135,6 +135,9 @@ size_t sd_pack_status(char* out, size_t cap);
 // memo and, after the first lookup, its one-block cache (0 when none is loaded). A query also
 // borrows a block buffer while it runs.
 size_t sd_pack_ram_bytes();
+// Tell the database a file under /orcsdr/db/ was written (a USB upload): the loaded index, memo
+// and block cache are dropped and the next query opens what is on the card. No SD I/O here.
+void note_sd_file_changed(const char* path);
 // Tests: false makes SD pack queries read the pack's county table from SD even when it matches
 // the built-in list's (the path used when the two differ).
 void set_sd_pack_county_sharing(bool enabled);
@@ -163,7 +166,8 @@ bool lookup_by_freq(uint32_t freq_hz, uint8_t state_fips, uint32_t county_fips,
 // Area query for dashboard auto-population & preset refresh.
 size_t query_by_area(uint8_t state_fips, uint32_t county_fips, ServiceFilter filter,
                      const TunerRange& tuner, Match* out, size_t cap,
-                     bool include_out_of_range = false);
+                     bool include_out_of_range = false, bool* complete = nullptr);
+// *complete (optional) is false when part of the SD pack could not be read: rows may be missing.
 
 // Radius-aware POCSAG query: SD user systems, then county -> nearby counties within
 // radius_km -> statewide records. Returns only SD user systems when (0, 0).
