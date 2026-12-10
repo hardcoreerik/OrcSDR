@@ -9,32 +9,48 @@ namespace {
 
 bool digit(char c) { return c >= '0' && c <= '9'; }
 
-bool ends_with(const char* name, const char* suffix) {
-  const size_t n = strlen(name), s = strlen(suffix);
-  return n > s && strcmp(name + n - s, suffix) == 0;
+// `#` is one or more digits, `*` one or more of anything; every other character stands for itself.
+bool matches(const char* name, const char* pattern) {
+  if (*pattern == '\0') return *name == '\0';
+  if (*pattern == '#') {
+    for (size_t n = 0; digit(name[n]); ++n)
+      if (matches(name + n + 1, pattern + 1)) return true;
+    return false;
+  }
+  if (*pattern == '*') {
+    for (size_t n = 0; name[n] != '\0'; ++n)
+      if (matches(name + n + 1, pattern + 1)) return true;
+    return false;
+  }
+  return *name == *pattern && matches(name + 1, pattern + 1);
 }
 
-// `name` starts with `prefix` followed by a digit.
-bool numbered(const char* name, const char* prefix) {
-  const size_t n = strlen(prefix);
-  return strncmp(name, prefix, n) == 0 && digit(name[n]);
-}
+// The names the writers give, whole.
+struct Kind {
+  const char* pattern;
+  const char* folder;
+};
+constexpr Kind kKinds[] = {
+    {"rec_#_*_#.wav", kRecordings},            // audio_rec: number, band, frequency
+    {"dmr_#_ts#_#.wav", kRecordings},          // dv_speech_rec: time, slot, source
+    {"dmr_n#_ts#_#.wav", kRecordings},         // the same without a clock
+    {"cap_#_#kHz_#kSps_#.cu8", kCaptures},     // dv_capture segment
+    {"cap_#_#kHz_#kSps.json", kCaptures},      // and its sidecar
+    {"dviq_#_#.cu8", kCaptures},               // dv_iq_rec
+    {"iq_#_#_sf#_bw#.orciq", kCaptures},       // LoRa IQ export
+    {"iq_#_p25_#.orciq", kCaptures},           // P25 IQ export
+    {"dv_log_#_#.jsonl", kLogs},
+    {"dv_log_n#_#.jsonl", kLogs},
+    {"dv_cand_#.csv", kLogs},
+    {"lora_#.csv", kLogs},                     // LoRa packet export
+};
 
 }  // namespace
 
 const char* folder_for(const char* name) {
-  if (name == nullptr) return nullptr;
-  if (ends_with(name, ".wav")) {
-    if (numbered(name, "rec_")) return kRecordings;
-    if ((numbered(name, "dmr_") || numbered(name, "dmr_n")) && strstr(name, "_ts")) return kRecordings;
-    return nullptr;
-  }
-  if (ends_with(name, ".cu8")) return numbered(name, "cap_") || numbered(name, "dviq_") ? kCaptures : nullptr;
-  if (ends_with(name, ".orciq")) return numbered(name, "iq_") ? kCaptures : nullptr;
-  if (ends_with(name, ".json")) return numbered(name, "cap_") ? kCaptures : nullptr;
-  if (ends_with(name, ".jsonl")) return numbered(name, "dv_log_") || numbered(name, "dv_log_n") ? kLogs : nullptr;
-  if (ends_with(name, ".csv")) return numbered(name, "lora_") || numbered(name, "dv_cand_") ? kLogs : nullptr;
-  if (ends_with(name, ".bmp")) return kScreenshots;
+  if (name == nullptr || strlen(name) >= 96) return nullptr;
+  for (const Kind& kind : kKinds)
+    if (matches(name, kind.pattern)) return kind.folder;
   return nullptr;
 }
 

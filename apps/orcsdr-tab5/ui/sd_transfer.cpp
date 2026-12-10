@@ -152,6 +152,7 @@ void list(const Hooks& hooks) {
   size_t count = 0;
   size_t skipped = 0;
   bool truncated = false;
+  const std::lock_guard<std::mutex> hold(sd_layout::g_move_mutex);  // no file moves between two folders' walks
   // /orcsdr itself, then the folders its recordings, captures, logs and screenshots go into.
   constexpr const char* kListed[] = {sd_layout::kRoot, sd_layout::kRecordings, sd_layout::kCaptures,
                                      sd_layout::kLogs, sd_layout::kScreenshots};

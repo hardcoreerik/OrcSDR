@@ -31,6 +31,7 @@ void* open_file(const char* path) {
   if (!g_file && slash && slash > path && static_cast<size_t>(slash - path) < sizeof(parent)) {
     memcpy(parent, path, static_cast<size_t>(slash - path));
     parent[slash - path] = '\0';
+    (void)storage::filesystem().mkdir("/orcsdr");  // mkdir makes one level; a blank card has neither
     if (storage::filesystem().mkdir(parent)) g_file = storage::filesystem().open(path, FILE_WRITE, true);
   }
   return g_file ? &g_file : nullptr;

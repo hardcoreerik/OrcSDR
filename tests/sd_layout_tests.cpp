@@ -59,15 +59,22 @@ int main() {
   CHECK(goes("dv_log_n62000_0000.jsonl", kLogs));
   CHECK(goes("dv_cand_1795500000.csv", kLogs));
   CHECK(goes("lora_001.csv", kLogs));
-  CHECK(goes("fm-listen.bmp", kScreenshots));
 
   // Settings, fixed-name files and anything someone else put there stay.
   for (const char* name : {"FM.cfg", "lora.cfg", "P25.cfg", "pocsag_channels.csv", "pocsag_capcodes.csv",
                            "pocsag_verified.csv", "lora_packets_v2.csv", "dv_picked.csv", "dv_last_heard.tsv",
                            "dv_discovery.txt", "p25-import.cfg", "adsb_aircraft.idx", "rec_notes.wav",
-                           "my_song.wav", "capture.json", "cap_1.txt", "dmr_1.wav", "rec_001.wav.part", ".wav", ""})
+                           "my_song.wav", "capture.json",
+                           "rec_1_notes.wav", "lora_1_budget.csv", "fm-listen.bmp", "photo.bmp", "cap_1_2.json", "iq_1_x.orciq", "cap_1.txt", "dmr_1.wav", "rec_001.wav.part", ".wav", ""})
     CHECK(goes(name, nullptr));
   CHECK(goes(nullptr, nullptr));
+
+  // A new file avoids the name of a loose one that has not moved yet, as well as one already in the folder.
+  std::set<std::string> there = {"/orcsdr/lora_001.csv", "/orcsdr/logs/lora_002.csv"};
+  const auto exists = [&](const char* p) { return there.count(p) > 0; };
+  CHECK(name_taken("/orcsdr/logs/lora_001.csv", exists));
+  CHECK(name_taken("/orcsdr/logs/lora_002.csv", exists));
+  CHECK(!name_taken("/orcsdr/logs/lora_003.csv", exists));
 
   Card card;
   Ops ops{make_dir, rename_file, &card};

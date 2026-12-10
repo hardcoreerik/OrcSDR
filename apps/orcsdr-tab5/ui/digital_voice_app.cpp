@@ -156,7 +156,7 @@ struct State {
   uint8_t slow_head = 0;   // worst time of each part of tick(): speech save, candidates, persistence, scanner, refresh, draw   // how often the main loop reaches this screen
   uint64_t rv_total[8]{};
   uint32_t led_utc[64]{};                      // UTC of the last note, 0 = clock not valid
-  // Candidate log: the ledger written to /orcsdr/dv_cand_<utc>.csv (one file per session, never overwritten by a later one) so sync-level findings survive a restart.
+  // Candidate log: the ledger written to /orcsdr/logs/dv_cand_<utc>.csv (one file per session, never overwritten by a later one) so sync-level findings survive a restart.
   bool cand_dirty = false, cand_saving = false;
   uint32_t cand_last_ms = 0, cand_saves = 0, cand_failures = 0, cand_session_utc = 0;
   bool visit_sync_logged = false, visit_counted = false;
@@ -2845,7 +2845,7 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
   }
   if (std::strcmp(arg, "CANDIDATES") == 0) {            // the session ledger (every channel that showed activity, with the best evidence), and where it is saved
     char line[160];
-    std::snprintf(line, sizeof(line), "RTL_DV_CANDIDATES n=%u saves=%lu failures=%lu saving=%d dirty=%d file=/orcsdr/dv_cand_%lu.csv", static_cast<unsigned>(st.led_n), static_cast<unsigned long>(st.cand_saves),
+    std::snprintf(line, sizeof(line), "RTL_DV_CANDIDATES n=%u saves=%lu failures=%lu saving=%d dirty=%d file=/orcsdr/logs/dv_cand_%lu.csv", static_cast<unsigned>(st.led_n), static_cast<unsigned long>(st.cand_saves),
                   static_cast<unsigned long>(st.cand_failures), st.cand_saving ? 1 : 0, st.cand_dirty ? 1 : 0, static_cast<unsigned long>(st.cand_session_utc));
     write_line(line);
     for (uint8_t i = 0; i < st.led_n; ++i) {

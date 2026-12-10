@@ -5567,6 +5567,7 @@ bool ensure_tab5_sd() {
     g_sd_fs = &orcsdr::storage::filesystem();
     g_sd_ready = true;
     Serial.println("RTL_REC_SD ready bus=sdmmc");
+    orcsdr::sd_layout::start();  // moves files an older version left loose in /orcsdr into their folders
     return true;
   }
   Serial.println("RTL_REC_SD missing_or_fail");
@@ -7001,7 +7002,7 @@ bool iq_rec_stop_and_export() {
                static_cast<unsigned>(g_iq_rec_file_seq),
                static_cast<unsigned long>(g_iq_rec_frequency_hz));
     }
-  } while (g_sd_fs->exists(path));
+  } while (orcsdr::sd_layout::name_taken(path, [](const char* p) { return g_sd_fs->exists(p); }));
   File file = g_sd_fs->open(path, FILE_WRITE, true);
   if (!file) return finish(false);
   file.write(reinterpret_cast<const uint8_t*>("ORCIQ01\0"), 8);
@@ -23632,12 +23633,6 @@ __attribute__((noinline)) static void setup_boot_to_home() {
     (void)orcsdr::rf_lab::initialize(g_sd_fs);
     load_pocsag_scan_list();
     orcsdr::sd_pack_loader::start();  // the SD database pack, off the boot path
-    orcsdr::sd_layout::start([] {     // files an older version left loose in /orcsdr; waits while the card is wanted
-      return orcsdr::sd_writer::shared().busy() || orcsdr::sd_transfer::active() ||
-             g_iq_rec_active.load(std::memory_order_acquire) || orcsdr::audio_rec::active() ||
-             orcsdr::audio_rec::saving() || orcsdr::digital_voice_app::active() ||
-             orcsdr::digital_voice_app::in_background();
-    });
     orcsdr::catalog::begin(g_sd_fs, orcsdr::storage::free_bytes());
     refresh_adsb_atc_preset();
     heard_db_load_from_sd();   // stations-heard journal: replayed now, while internal DMA memory is free
@@ -23843,7 +23838,15 @@ void service_lora_screen_leave(uint32_t now) {
   }
 }
 
+// Moving old files into folders waits while one of these wants the card. Read here, on the task that owns them.
+static bool sd_card_wanted() {
+  return orcsdr::sd_writer::shared().busy() || orcsdr::sd_transfer::active() ||
+         g_iq_rec_active.load(std::memory_order_acquire) || orcsdr::audio_rec::active() || orcsdr::audio_rec::saving() ||
+         orcsdr::digital_voice_app::active() || orcsdr::digital_voice_app::in_background();
+}
+
 void loop() {
+  orcsdr::sd_layout::publish_busy(sd_card_wanted());
   static uint32_t previous_loop_ms = 0;
   const uint32_t loop_started_ms = millis();
   if (previous_loop_ms != 0 && loop_started_ms - previous_loop_ms >= 500)

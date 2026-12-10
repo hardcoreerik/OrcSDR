@@ -3,6 +3,9 @@
 // older version left loose in /orcsdr are moved there. Settings and single fixed-name files stay in /orcsdr.
 // Pure logic: host-tested in tests/sd_layout_tests.cpp. The background task is sd_layout_task.cpp.
 #include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
 
 namespace orcsdr::sd_layout {
 
@@ -10,11 +13,27 @@ inline constexpr char kRoot[] = "/orcsdr";
 inline constexpr char kRecordings[] = "/orcsdr/recordings";    // rec_*.wav, dmr_*.wav
 inline constexpr char kCaptures[] = "/orcsdr/captures";        // cap_*, iq_*.orciq, dviq_*.cu8
 inline constexpr char kLogs[] = "/orcsdr/logs";                // dv_log_*, dv_cand_*, lora_NNN.csv
-inline constexpr char kScreenshots[] = "/orcsdr/screenshots";  // *.bmp
-inline constexpr const char* kFolders[] = {kRecordings, kCaptures, kLogs, kScreenshots};
+inline constexpr char kScreenshots[] = "/orcsdr/screenshots";  // *.bmp (written there already; none are moved)
+
+// Held for each move, and by SD_LIST for its whole walk so a file cannot be listed in two places.
+inline std::mutex g_move_mutex;
+
+// Whether a new file may not be called `path` (a file in one of the folders): taken there, or by a loose file of the
+// same name that has yet to move. /orcsdr is looked at first: a move between the two looks is then seen by the second,
+// and nothing makes new loose files.
+template <class Exists>
+bool name_taken(const char* path, Exists exists) {
+  const char* slash = strrchr(path, '/');
+  char loose[160];
+  if (slash && snprintf(loose, sizeof(loose), "%s/%s", kRoot, slash + 1) < static_cast<int>(sizeof(loose)) &&
+      exists(loose))
+    return true;
+  return exists(path);
+}
 
 // The folder a file named `name` (no directory part) belongs in, or nullptr when it stays where it is. Only names
-// OrcSDR itself gives are matched, so a file someone else put on the card is left alone.
+// OrcSDR itself gives, in full, are matched, so a file someone else put on the card is left alone. A .bmp is never
+// matched: a screenshot's name is whatever the caller asked for.
 const char* folder_for(const char* name);
 
 // 0 on success, otherwise an errno value.
@@ -27,11 +46,14 @@ struct Ops {
 enum class Move : unsigned char { moved, stays, failed };
 
 // Moves /orcsdr/<name> into its folder. A file already there under that name is never replaced: the moved one is
-// numbered ("name-2.wav"). Nothing is copied or deleted, so a power cut leaves the file in one place or the other.
+// numbered ("name-2.wav"). Nothing is copied or deleted. FAT has no atomic rename: a power cut in the middle of a move
+// can leave the file listed under both names.
 Move move_to_folder(const Ops& ops, const char* name);
 
-// Firmware only (sd_layout_task.cpp): moves the loose files on a low-priority background task, one at a time, and
-// waits while `busy` says a recording, capture, transfer or decoder is using the card. Safe to call more than once.
-void start(bool (*busy)());
+// Firmware only (sd_layout_task.cpp): moves the loose files on a low-priority background task, one at a time. Call
+// start() once a card is mounted (safe to call again). The task waits while the main loop last published that a
+// recording, capture, transfer or decoder wants the card, and until it has published at all.
+void start();
+void publish_busy(bool busy);
 
 }  // namespace orcsdr::sd_layout
