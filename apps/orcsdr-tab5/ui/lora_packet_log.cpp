@@ -115,10 +115,11 @@ size_t format_csv(char* output, size_t output_size, const Record& record) {
 bool export_snapshot(storage::FileSystem& filesystem, const Record* records, size_t count,
                      uint16_t* sequence, char* path, size_t path_size) {
   if (records == nullptr || count == 0 || sequence == nullptr || path == nullptr ||
-      path_size < 24) return false;
+      path_size < 29) return false;
   if (!filesystem.exists("/orcsdr") && !filesystem.mkdir("/orcsdr")) return false;
+  if (!filesystem.exists("/orcsdr/logs") && !filesystem.mkdir("/orcsdr/logs")) return false;
   do {
-    snprintf(path, path_size, "/orcsdr/lora_%03u.csv", ++*sequence);
+    snprintf(path, path_size, "/orcsdr/logs/lora_%03u.csv", ++*sequence);
   } while (filesystem.exists(path));
   storage::File file = filesystem.open(path, FILE_WRITE, true);
   if (!file) return false;

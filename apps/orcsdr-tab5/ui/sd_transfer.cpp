@@ -10,6 +10,7 @@
 #include <mbedtls/sha256.h>
 
 #include "orcsdr_storage.hpp"
+#include "sd_layout.hpp"
 #include "sd_paths.hpp"
 
 namespace orcsdr::sd_transfer {
@@ -148,47 +149,55 @@ void list(const Hooks& hooks) {
     hooks.write_line("SD_LIST_ERROR sd_unavailable");
     return;
   }
-  File directory = hooks.fs()->open("/orcsdr");
-  if (!directory || !directory.isDirectory()) {
-    hooks.write_line("SD_LIST_ERROR open_failed");
-    return;
-  }
   size_t count = 0;
   size_t skipped = 0;
-  size_t visited = 0;
   bool truncated = false;
-  for (File entry = directory.openNextFile(); entry; entry = directory.openNextFile()) {
-    if (visited >= kMaxListEntries) {
-      truncated = true;
+  // /orcsdr itself, then the folders its recordings, captures, logs and screenshots go into.
+  constexpr const char* kListed[] = {sd_layout::kRoot, sd_layout::kRecordings, sd_layout::kCaptures,
+                                     sd_layout::kLogs, sd_layout::kScreenshots};
+  for (const char* folder : kListed) {
+    const bool root = folder == sd_layout::kRoot;
+    if (!root && !hooks.fs()->exists(folder)) continue;
+    File directory = hooks.fs()->open(folder);
+    if (!directory || !directory.isDirectory()) {
+      if (!root) continue;
+      hooks.write_line("SD_LIST_ERROR open_failed");
+      return;
+    }
+    size_t visited = 0;
+    for (File entry = directory.openNextFile(); entry; entry = directory.openNextFile()) {
+      if (visited >= kMaxListEntries) {
+        truncated = true;
+        entry.close();
+        break;
+      }
+      ++visited;
+      if (!entry.isDirectory()) {
+        char path[sd_paths::kMaxPath];
+        const char* name = entry.name();
+        bool fits = false;
+        if (name[0] == '/') {
+          fits = strlen(name) < sizeof(path);
+          if (fits) strlcpy(path, name, sizeof(path));
+        } else {
+          const int written = snprintf(path, sizeof(path), "%s/%s", folder, name);
+          fits = written > 0 && static_cast<size_t>(written) < sizeof(path);
+        }
+        if (fits) {
+          say(hooks, "SD_LIST_ENTRY bytes=%llu modified=%llu pathhex=",
+              static_cast<unsigned long long>(entry.size()),
+              static_cast<unsigned long long>(entry.getLastWrite()));
+          hooks.write_hex(reinterpret_cast<const uint8_t*>(path), strlen(path));
+          hooks.write("\n");   // Serial.println()
+          ++count;
+        } else {
+          ++skipped;
+        }
+      }
       entry.close();
-      break;
     }
-    ++visited;
-    if (!entry.isDirectory()) {
-      char path[sd_paths::kMaxPath];
-      const char* name = entry.name();
-      bool fits = false;
-      if (name[0] == '/') {
-        fits = strlen(name) < sizeof(path);
-        if (fits) strlcpy(path, name, sizeof(path));
-      } else {
-        const int written = snprintf(path, sizeof(path), "/orcsdr/%s", name);
-        fits = written > 0 && static_cast<size_t>(written) < sizeof(path);
-      }
-      if (fits) {
-        say(hooks, "SD_LIST_ENTRY bytes=%llu modified=%llu pathhex=",
-            static_cast<unsigned long long>(entry.size()),
-            static_cast<unsigned long long>(entry.getLastWrite()));
-        hooks.write_hex(reinterpret_cast<const uint8_t*>(path), strlen(path));
-        hooks.write("\n");   // Serial.println()
-        ++count;
-      } else {
-        ++skipped;
-      }
-    }
-    entry.close();
+    directory.close();
   }
-  directory.close();
   if (skipped > 0 && truncated) {
     say(hooks, "SD_LIST_DONE count=%u skipped=%u truncated=1\n",
         static_cast<unsigned>(count), static_cast<unsigned>(skipped));

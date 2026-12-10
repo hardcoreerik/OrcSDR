@@ -1,6 +1,6 @@
 #pragma once
 // Post-demodulation audio recording (the REC button, RTL_REC_START/STOP/STATUS/SAVE): up to 12 s of 48 kHz mono PCM in
-// a 1.15 MB buffer, saved to the SD card as /orcsdr/rec_NNN_<band>_<frequency>.wav.
+// a 1.15 MB buffer, saved to the SD card as /orcsdr/recordings/rec_NNN_<band>_<frequency>.wav.
 //
 // Moved out of main.cpp (2026-11-13). The card write runs on the background SD writer (sd_writer.hpp): STOP answers
 // at once and RTL_REC_WAV ok (or the error and RTL_REC_PSRAM_HOLD) follows from service() on the main loop. A full

@@ -2547,7 +2547,7 @@ void service_candidates(State& st, bool final_flush) {
   if (!g_cand_buf) return;
   if (st.cand_session_utc == 0) st.cand_session_utc = g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0;
   char path[48];
-  std::snprintf(path, sizeof(path), "/orcsdr/dv_cand_%lu.csv", static_cast<unsigned long>(st.cand_session_utc ? st.cand_session_utc : 1u));
+  std::snprintf(path, sizeof(path), "/orcsdr/logs/dv_cand_%lu.csv", static_cast<unsigned long>(st.cand_session_utc ? st.cand_session_utc : 1u));
   const size_t n = candidates_csv(st, g_cand_buf, kCandBytes);
   if (g_hooks.file_save(path, nullptr, 0, g_cand_buf, n)) { st.cand_saving = true; st.cand_dirty = false; st.cand_last_ms = now(); }     // writer busy: tried again next tick
 }
@@ -2838,7 +2838,7 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
     }
     const char* why = capture_begin(st, static_cast<uint32_t>(std::llround(mhz * 1e6)), rate, static_cast<uint32_t>(secs));
     if (why) std::snprintf(line, sizeof(line), "RTL_DV_CAPTURE_REFUSED %s", why);
-    else std::snprintf(line, sizeof(line), "RTL_DV_CAPTURE_OK started (files /orcsdr/cap_*.cu8 + .json; status: RTL_DV CAPTURE STATUS)");
+    else std::snprintf(line, sizeof(line), "RTL_DV_CAPTURE_OK started (files /orcsdr/captures/cap_*.cu8 + .json; status: RTL_DV CAPTURE STATUS)");
     write_line(line);
     ++st.snapshot.revision;
     return true;

@@ -89,7 +89,7 @@ bool Recorder::ready(const uint8_t** data, size_t* bytes, char* name, size_t nam
   linear_ = true;
   if (data) *data = ring_;
   if (bytes) *bytes = frozen_bytes_;
-  if (name && name_size) std::snprintf(name, name_size, "/orcsdr/dviq_%lu_%lu.cu8", static_cast<unsigned long>(epoch_ ? epoch_ : files_ + 1),
+  if (name && name_size) std::snprintf(name, name_size, "/orcsdr/captures/dviq_%lu_%lu.cu8", static_cast<unsigned long>(epoch_ ? epoch_ : files_ + 1),
                                        static_cast<unsigned long>(channel_hz_ / 1000u));
   return true;
 }

@@ -213,11 +213,11 @@ void test_record_and_save() {
   CHECK(samples() == 4800);
   finish_save();
   CHECK(joined() ==
-        "RTL_REC_WAV ok path=/orcsdr/rec_001_FM_96100000.wav samples=4800 rate=48000 channels=1 bits=16 "
+        "RTL_REC_WAV ok path=/orcsdr/recordings/rec_001_FM_96100000.wav samples=4800 rate=48000 channels=1 bits=16 "
         "note=post_demod_pcm\n");
   CHECK(g_refreshes == 1);
-  CHECK(std::string(last_path()) == "/orcsdr/rec_001_FM_96100000.wav");
-  const std::string& wav = g_card["/orcsdr/rec_001_FM_96100000.wav"];
+  CHECK(std::string(last_path()) == "/orcsdr/recordings/rec_001_FM_96100000.wav");
+  const std::string& wav = g_card["/orcsdr/recordings/rec_001_FM_96100000.wav"];
   CHECK(wav.size() == kWavHeaderBytes + 9600);
   uint8_t h[kWavHeaderBytes];
   wav_header(h, 4800);
@@ -225,7 +225,7 @@ void test_record_and_save() {
   CHECK(wav.size() == kWavHeaderBytes + 9600 && wav[kWavHeaderBytes + 2] == 1 && wav[kWavHeaderBytes + 3] == 0);
   g_writes.clear();
   CHECK(stop_and_export(kHooks));
-  CHECK(joined() == "RTL_REC_STOP already_saved path=/orcsdr/rec_001_FM_96100000.wav\n");
+  CHECK(joined() == "RTL_REC_STOP already_saved path=/orcsdr/recordings/rec_001_FM_96100000.wav\n");
 
   // saved: reclaim may take it; status keeps the length and the file
   size_t n = 0;
@@ -236,10 +236,10 @@ void test_record_and_save() {
   status_print(kHooks);
   CHECK(joined() ==
         "RTL_REC_STATUS active=false full=false samples=4800 sec=0.10 max_sec=12 rate=48000 band=FM "
-        "frequency_hz=96100000 last_path=\"/orcsdr/rec_001_FM_96100000.wav\" sd=ready\n");
+        "frequency_hz=96100000 last_path=\"/orcsdr/recordings/rec_001_FM_96100000.wav\" sd=ready\n");
   g_writes.clear();
   CHECK(stop_and_export(kHooks));
-  CHECK(joined() == "RTL_REC_STOP already_saved path=/orcsdr/rec_001_FM_96100000.wav\n");
+  CHECK(joined() == "RTL_REC_STOP already_saved path=/orcsdr/recordings/rec_001_FM_96100000.wav\n");
   g_writes.clear();
   g_band_now = 1;
   g_freq = 1280000;
@@ -247,7 +247,7 @@ void test_record_and_save() {
   feed(480);
   CHECK(stop_and_export(kHooks));
   finish_save();
-  CHECK(g_card.count("/orcsdr/rec_002_AM_1280000.wav") == 1);
+  CHECK(g_card.count("/orcsdr/recordings/rec_002_AM_1280000.wav") == 1);
 }
 
 // A full buffer is saved by the main loop, not by the audio task that filled it.
@@ -268,8 +268,8 @@ void test_full_saves_from_service() {
   CHECK(saving());
   g_writes.clear();
   finish_save();
-  CHECK(joined().find("RTL_REC_WAV ok path=/orcsdr/rec_001_FM_96100000.wav samples=576000") == 0);
-  CHECK(g_card["/orcsdr/rec_001_FM_96100000.wav"].size() == kWavHeaderBytes + 1152000);
+  CHECK(joined().find("RTL_REC_WAV ok path=/orcsdr/recordings/rec_001_FM_96100000.wav samples=576000") == 0);
+  CHECK(g_card["/orcsdr/recordings/rec_001_FM_96100000.wav"].size() == kWavHeaderBytes + 1152000);
   g_writes.clear();
   service(kHooks);  // once only
   CHECK(g_writes.empty());
@@ -309,16 +309,16 @@ void test_card_problems() {
   finish_save();
   CHECK(joined() ==
         "RTL_REC_STOP samples=960 sec=0.02 full=false band=FM frequency_hz=96100000\n"
-        "RTL_REC_WAV ok path=/orcsdr/rec_002_FM_96100000.wav samples=960 rate=48000 channels=1 bits=16 "
+        "RTL_REC_WAV ok path=/orcsdr/recordings/rec_002_FM_96100000.wav samples=960 rate=48000 channels=1 bits=16 "
         "note=post_demod_pcm\n");
 
   reset();
-  g_existing = {"/orcsdr/rec_001_FM_96100000.wav"};
+  g_existing = {"/orcsdr/recordings/rec_001_FM_96100000.wav"};
   CHECK(start(kHooks));
   feed(480);
   CHECK(stop_and_export(kHooks));
   finish_save();
-  CHECK(g_card.count("/orcsdr/rec_002_FM_96100000.wav") == 1);  // an existing file is skipped
+  CHECK(g_card.count("/orcsdr/recordings/rec_002_FM_96100000.wav") == 1);  // an existing file is skipped
 
   reset();
   g_open_fails = true;
@@ -328,7 +328,7 @@ void test_card_problems() {
   g_writes.clear();
   finish_save();
   CHECK(joined() ==
-        "RTL_REC_WAV_ERR open path=/orcsdr/rec_001_FM_96100000.wav\n"
+        "RTL_REC_WAV_ERR open path=/orcsdr/recordings/rec_001_FM_96100000.wav\n"
         "RTL_REC_PSRAM_HOLD samples=480 rate=48000 note=insert_sd_then_RTL_REC_SAVE\n");
 
   reset();

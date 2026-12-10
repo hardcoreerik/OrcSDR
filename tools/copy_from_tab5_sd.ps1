@@ -59,7 +59,7 @@ try {
         return
     }
     if ($LatestRecording) {
-        $Path = ($files | Where-Object Path -Match '^/orcsdr/rec_.*\.wav$' |
+        $Path = ($files | Where-Object Path -Match '^/orcsdr/(recordings/)?rec_.*\.wav$' |
             Sort-Object Modified, Path -Descending | Select-Object -First 1).Path
         if (-not $Path) { throw 'No recording WAV exists under /orcsdr/.' }
     }

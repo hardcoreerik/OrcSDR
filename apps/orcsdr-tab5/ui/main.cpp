@@ -119,6 +119,7 @@
 #include "sd_pack_loader.hpp"
 #include "serial_reset.hpp"
 #include "serial_ui_doc.hpp"
+#include "sd_layout.hpp"
 #include "sd_paths.hpp"
 #include "sd_transfer.hpp"
 #include "iq_transfer_engine.hpp"
@@ -6985,17 +6986,18 @@ bool iq_rec_stop_and_export() {
     return finish(false);
   }
   g_sd_fs->mkdir("/orcsdr");
+  g_sd_fs->mkdir(orcsdr::sd_layout::kCaptures);
   char path[96];
   do {
     ++g_iq_rec_file_seq;
     if (g_iq_rec_kind.load(std::memory_order_acquire) == IqCaptureKind::lora) {
-      snprintf(path, sizeof(path), "/orcsdr/iq_%03u_%lu_sf%u_bw%u.orciq",
+      snprintf(path, sizeof(path), "/orcsdr/captures/iq_%03u_%lu_sf%u_bw%u.orciq",
                static_cast<unsigned>(g_iq_rec_file_seq),
                static_cast<unsigned long>(g_iq_rec_frequency_hz),
                static_cast<unsigned>(g_iq_rec_sf),
                static_cast<unsigned>(g_iq_rec_bandwidth_hz));
     } else {
-      snprintf(path, sizeof(path), "/orcsdr/iq_%03u_p25_%lu.orciq",
+      snprintf(path, sizeof(path), "/orcsdr/captures/iq_%03u_p25_%lu.orciq",
                static_cast<unsigned>(g_iq_rec_file_seq),
                static_cast<unsigned long>(g_iq_rec_frequency_hz));
     }
@@ -23630,6 +23632,12 @@ __attribute__((noinline)) static void setup_boot_to_home() {
     (void)orcsdr::rf_lab::initialize(g_sd_fs);
     load_pocsag_scan_list();
     orcsdr::sd_pack_loader::start();  // the SD database pack, off the boot path
+    orcsdr::sd_layout::start([] {     // files an older version left loose in /orcsdr; waits while the card is wanted
+      return orcsdr::sd_writer::shared().busy() || orcsdr::sd_transfer::active() ||
+             g_iq_rec_active.load(std::memory_order_acquire) || orcsdr::audio_rec::active() ||
+             orcsdr::audio_rec::saving() || orcsdr::digital_voice_app::active() ||
+             orcsdr::digital_voice_app::in_background();
+    });
     orcsdr::catalog::begin(g_sd_fs, orcsdr::storage::free_bytes());
     refresh_adsb_atc_preset();
     heard_db_load_from_sd();   // stations-heard journal: replayed now, while internal DMA memory is free

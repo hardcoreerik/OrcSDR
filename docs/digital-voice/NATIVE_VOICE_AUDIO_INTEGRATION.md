@@ -170,7 +170,7 @@ Firmware `v0.6.0` build `Nov 24 2026`, ESP-IDF 5.5.4, flashed app-only. Raw logs
 
 ## Saving decoded speech (SETUP toggle)
 
-SETUP > SAVE DMR SPEECH (or `RTL_DV AUDIO SAVE ON|OFF`) writes each decoded clear call to `/orcsdr/dmr_<epoch>_ts<slot>_<source>.wav` (8 kHz mono, up to 120 s). Off by default, persisted. Decoded speech only: nothing analogue, no test tone, nothing protected or unknown. Fetch with `tools/get_from_tab5_sd.ps1` (the radio must be stopped). Device test: an SD replay with the toggle on saved the two calls of the recorded capture (7.56 s and 1.44 s) that match the host decode in length and correlate 0.936 in content. Copies: `F:\Ai\OrcSDR-data\digital-voice	ab5_recordings\` (not in the repository).
+SETUP > SAVE DMR SPEECH (or `RTL_DV AUDIO SAVE ON|OFF`) writes each decoded clear call to `/orcsdr/recordings/dmr_<epoch>_ts<slot>_<source>.wav` (8 kHz mono, up to 120 s). Off by default, persisted. Decoded speech only: nothing analogue, no test tone, nothing protected or unknown. Fetch with `tools/get_from_tab5_sd.ps1` (the radio must be stopped). Device test: an SD replay with the toggle on saved the two calls of the recorded capture (7.56 s and 1.44 s) that match the host decode in length and correlate 0.936 in content. Copies: `F:\Ai\OrcSDR-data\digital-voice	ab5_recordings\` (not in the repository).
 
 ## Known limitations
 

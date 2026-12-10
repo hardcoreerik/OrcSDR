@@ -21,7 +21,7 @@ Default test channel is **915.000 MHz** so any stray leakage stays inside an unl
 ## Expected result per call (default call)
 
 8 qualified groups, 144 frames (24 speech + 120 silence), 0 errors, identity 4106008 > 6011885, colour code 8, TS1. The Tab5 speech file
-(`/orcsdr/dmr_*_ts1_4106008.wav`) and, at weak levels, an IQ capture (`/orcsdr/dviq_*_915000.cu8`) are saved when the dev toggles are on.
+(`/orcsdr/recordings/dmr_*_ts1_4106008.wav`) and, at weak levels, an IQ capture (`/orcsdr/captures/dviq_*_915000.cu8`) are saved when the dev toggles are on.
 
 ## Before ANY transmission (checklist, every time)
 

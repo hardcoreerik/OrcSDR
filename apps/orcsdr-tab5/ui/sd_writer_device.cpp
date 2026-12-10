@@ -8,6 +8,8 @@
 #include <freertos/idf_additions.h>
 #include <freertos/task.h>
 
+#include <cstring>
+
 #include "orcsdr_storage.hpp"
 
 namespace orcsdr::sd_writer {
@@ -22,6 +24,15 @@ TaskHandle_t g_task = nullptr;
 
 void* open_file(const char* path) {
   g_file = storage::filesystem().open(path, FILE_WRITE, true);
+  // The folder may not exist yet (first recording on this card). Made only after a failed open, because looking a
+  // folder up in a crowded /orcsdr costs about a second.
+  const char* slash = strrchr(path, '/');
+  char parent[kPathMax];
+  if (!g_file && slash && slash > path && static_cast<size_t>(slash - path) < sizeof(parent)) {
+    memcpy(parent, path, static_cast<size_t>(slash - path));
+    parent[slash - path] = '\0';
+    if (storage::filesystem().mkdir(parent)) g_file = storage::filesystem().open(path, FILE_WRITE, true);
+  }
   return g_file ? &g_file : nullptr;
 }
 size_t write_file(void* file, const uint8_t* data, size_t size) { return static_cast<storage::File*>(file)->write(data, size); }

@@ -148,7 +148,7 @@ bool stop_impl(const Hooks& hooks) {
   bool free_slot = false;
   for (size_t attempt = 0; attempt < 999; ++attempt) {
     g_file_seq = g_file_seq % 999 + 1;
-    std::snprintf(g_path, sizeof(g_path), "/orcsdr/rec_%03u_%s_%u.wav", static_cast<unsigned>(g_file_seq),
+    std::snprintf(g_path, sizeof(g_path), "/orcsdr/recordings/rec_%03u_%s_%u.wav", static_cast<unsigned>(g_file_seq),
                   hooks.band_name(band), static_cast<unsigned>(g_frequency_hz.load()));
     if (!sd_ready || !hooks.exists(g_path)) {
       free_slot = true;
