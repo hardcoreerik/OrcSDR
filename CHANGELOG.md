@@ -4,6 +4,10 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### LoRa channel survey ranks each span by its own channel
+
+- Fixed: the LoRa channel survey gave every span the same level, about -43 dBFS (the whole 960 kS/s stream), so the ranking only picked an edge span. Each span now reads the power of its own 250 kHz channel. The IQ is band-limited to the channel (a 4-tap boxcar at 960 kS/s, first null on the channel edge; the tuner DC is removed). A span is sampled only from IQ that arrived at least 300 ms after its retune returned, and only once 200 ms of that IQ is in. A span still without settled IQ 2.5 s after its hop is kept as it is and logged with settled=0 in RTL_LORA_SURVEY. Results stay sorted by level; restore and the survey generation checks are unchanged.
+
 ### LoRa capture only on the LoRa dashboard
 
 - LoRa IQ is collected, and the LoRa channel survey samples, only while the LoRa dashboard is on screen. The radio band can stay on LoRa while Home or Digital Voice is shown; the LoRa energy capture then held memory that Digital Voice needed, so its scan refused to start (`link=no_memory`). When the LoRa dashboard is left, a running channel survey is cancelled (the saved channel comes back, unless you retuned during the survey, which keeps your newer selection, or the receiver is stopped, which does not restore it), an in-progress capture is closed, and the LoRa IQ buffers are given back once nothing is using them (retried about once a second while busy). A manual RTL_IQ_START on the LoRa band is refused with RTL_IQ_ERROR lora_screen_required unless the LoRa dashboard is on screen (other bands except POCSAG keep lora_mode_required; a POCSAG capture starts without the LoRa dashboard), and an export attempted while a buffer release is running is refused at once with RTL_IQ_ERROR buffers_busy. That export is then queued again and run by the receiver session on a later pass, which needs Settings closed and the receiver running; while Settings is open or the receiver is stopped, the retry waits. A caller that retries by hand may find it already done and get empty_or_sd.

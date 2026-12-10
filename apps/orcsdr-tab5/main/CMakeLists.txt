@@ -271,6 +271,7 @@ idf_component_register(
         "../ui/lora_gain_guard.cpp"
         "../ui/realtime_log.cpp"
         "../ui/lora_channel_control.cpp"
+        "../ui/lora_channel_power.cpp"
         "../ui/location_estimate.cpp"
         "../ui/receiver_location.cpp"
         "../ui/map_pipeline.cpp"
