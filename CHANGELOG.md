@@ -4,6 +4,11 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Pager: weather pages show a forecast picture
+
+- A Ghost Weather Network page (the Ambient Devices forecast broadcast) opens on a forecast picture: town, current temperature, and five day columns with an icon, high and low. TEXT still shows the raw page, and a tab you choose stays chosen until RST.
+- The pages list marks these rows `WEATHER` and shows the town with today's high and low.
+
 ### LoRa capture only on the LoRa dashboard
 
 - LoRa IQ is collected, and the LoRa channel survey samples, only while the LoRa dashboard is on screen. The radio band can stay on LoRa while Home or Digital Voice is shown; the LoRa energy capture then held memory that Digital Voice needed, so its scan refused to start (`link=no_memory`). When the LoRa dashboard is left, a running channel survey is cancelled (the saved channel comes back, unless you retuned during the survey, which keeps your newer selection, or the receiver is stopped, which does not restore it), an in-progress capture is closed, and the LoRa IQ buffers are given back once nothing is using them (retried about once a second while busy). A manual RTL_IQ_START on the LoRa band is refused with RTL_IQ_ERROR lora_screen_required unless the LoRa dashboard is on screen (other bands except POCSAG keep lora_mode_required; a POCSAG capture starts without the LoRa dashboard), and an export attempted while a buffer release is running is refused at once with RTL_IQ_ERROR buffers_busy. That export is then queued again and run by the receiver session on a later pass, which needs Settings closed and the receiver running; while Settings is open or the receiver is stopped, the retry waits. A caller that retries by hand may find it already done and get empty_or_sd.

@@ -498,6 +498,7 @@ void test_weather_forecast() {
   CHECK(!parse("~abcdefbadabaebfb!!!!!SAMPLE TOWN [07]"));    // no weekday character
   CHECK(!parse("~ab=\"PAbadabaebfb!!!!!12345 [07]"));         // no location name
   CHECK(!parse("~ab=\"PAbada [07]"));                         // too short
+  CHECK(!parse("~ab=\"PAbadabaebfb!!!!!?[a]#!!# [07]"));      // one stray letter is not a town name
   CHECK(!parse("~ab=\"PAbadabaebfb!!!!!SAMPLE\x01TOWN [07]"));
   CHECK(!parse("~ please call the office about the order [07]"));
   CHECK(std::strcmp(f.location, "SAMPLE TOWN") == 0);
