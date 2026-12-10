@@ -380,7 +380,7 @@ void describe_search(const Searched& s, char* out, size_t cap) {
   }
   // A failed built-in list goes first so a narrow panel cannot cut it off.
   std::snprintf(out, cap, "%s%s%s%s", s.builtin ? "Searched: built-in list" : "BUILT-IN LIST FAILED TO LOAD", data,
-                s.card ? ", your SD card" : "", problem);
+                !s.card ? "" : s.card_partial ? ", part of your SD card" : ", your SD card", problem);
 }
 
 }  // namespace orcsdr::freq_match

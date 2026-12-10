@@ -551,6 +551,8 @@ bool g_pack_county_sharing = true;  // tests switch it off to exercise the SD co
 bool g_sd_pack_wanted = false;      // a pack was uploaded while none was loaded
 bool g_sd_pack_rejected = false;    // a pack file is on the card but could not be used at load
 bool g_sd_pack_deferred = false;    // left for load_deferred_sd_pack(): queries do not open it
+uint32_t g_sd_file_generation = 0;  // bumped each time the app says the card's database files change
+char g_deferred_area_abbr[3]{};     // by_area fallback to read if the deferred pack turns out unusable
 std::atomic<const char*> g_ordb_error{"ok"};
 
 bool ordb_fail(const char* why) {
@@ -1288,6 +1290,11 @@ PackPtr reopen_pack(const PackPtr& old, bool* broken, const char* what) {
   char status[160]{};
   sd_pack::CountyTable counties;
   bool unusable = false;
+  uint32_t generation = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_db_mutex);
+    generation = g_sd_file_generation;
+  }
   PackPtr next = open_pack_from_card(fs, counties, status, sizeof(status), &unusable);
   PackPtr current;
   bool changed = false;
@@ -1308,6 +1315,11 @@ PackPtr reopen_pack(const PackPtr& old, bool* broken, const char* what) {
       publish_pack_locked(next, counties, status, sizeof(status));
       g_sd_pack_rejected = false;
       current = g_sd_pack;
+      if (generation != g_sd_file_generation) {  // changed while it was being opened: look again
+        if (g_sd_pack) g_sd_pack->mark_stale();
+        else g_sd_pack_wanted = true;
+        current.reset();
+      }
     }
   }
   // `next` now holds the stale pack and frees it here, outside the lock.
@@ -1336,17 +1348,81 @@ PackPtr current_pack(bool* broken) {
   return reopen_pack(pack, broken, "file changed on the card: ");
 }
 
+// Reads one state's by_area rows from the card (no lock held).
+void load_area_rows(orcsdr::storage::FileSystem& fs, const char* state_abbr, PsramVec<AreaFreq>& next_area) {
+  char area_path[96]{};
+  std::snprintf(area_path, sizeof(area_path), "/orcsdr/db/us/by_area/%s.json.gz", state_abbr);
+  PsramVec<uint8_t> area_gz, area_raw;
+  if (read_file_to_vec(fs, area_path, area_gz, 512u * 1024u) &&
+      decompress_zlib_or_gzip(area_gz.data, area_gz.count, area_raw, 1024u * 1024u)) {
+    const char* p = reinterpret_cast<const char*>(area_raw.data);
+    const char* end = p + area_raw.count;
+    uint32_t cur_fips = 0;
+    while (p < end && next_area.count < kMaxAreaFreqs) {
+      if (*p == '"') {
+        ++p;
+        const char* ks = p;
+        while (p < end && *p != '"') ++p;
+        const size_t klen = static_cast<size_t>(p - ks);
+        if (klen == 5) {
+          uint32_t f = 0;
+          bool ok = true;
+          for (size_t k = 0; k < 5; ++k) {
+            if (ks[k] < '0' || ks[k] > '9') { ok = false; break; }
+            f = f * 10 + static_cast<uint32_t>(ks[k] - '0');
+          }
+          cur_fips = ok ? f : 0;
+        } else {
+          cur_fips = 0;
+        }
+        if (p < end) ++p;
+      } else if (*p >= '0' && *p <= '9' && cur_fips != 0) {
+        uint64_t hz = 0;
+        while (p < end && *p >= '0' && *p <= '9') {
+          hz = hz * 10 + static_cast<uint64_t>(*p - '0');
+          ++p;
+        }
+        if (hz >= 100000ull && hz <= 2500000000ull &&
+            !next_area.push_back({static_cast<uint32_t>(hz), cur_fips})) {
+          break;  // out of memory: keep what was read
+        }
+      } else {
+        ++p;
+      }
+    }
+    std::sort(next_area.data, next_area.data + next_area.count,
+              [](const AreaFreq& a, const AreaFreq& b) { return a.freq_hz < b.freq_hz; });
+  }
+}
+
 }  // namespace
 
 void load_deferred_sd_pack() {
+  uint32_t generation = 0;
+  char abbr[3]{};
   {
     std::lock_guard<std::mutex> lock(g_db_mutex);
     if (!g_sd_pack_deferred) return;
+    generation = g_sd_file_generation;
+    std::memcpy(abbr, g_deferred_area_abbr, sizeof(abbr));
   }
   (void)reopen_pack(nullptr, nullptr, "");  // opens with no lock held, then publishes
+  bool no_pack = false;
+  {
+    std::lock_guard<std::mutex> lock(g_db_mutex);
+    no_pack = !g_sd_pack;
+  }
+  PsramVec<AreaFreq> area;
+  if (no_pack && abbr[0] != '\0') {  // as a load at once does without a pack
+    orcsdr::storage::FileSystem fs{};
+    load_area_rows(fs, abbr, area);
+  }
   std::lock_guard<std::mutex> lock(g_db_mutex);
+  if (!g_sd_pack_deferred) return;  // reloaded meanwhile
   g_sd_pack_deferred = false;
-  if (!g_sd_pack && g_sd_pack_wanted) {  // there, but unusable: as after a load at once
+  if (!g_sd_pack) g_sd_area.swap(area);
+  // There but unusable: as after a load at once. Not if the file changed meanwhile: that retries.
+  if (!g_sd_pack && g_sd_pack_wanted && generation == g_sd_file_generation) {
     g_sd_pack_wanted = false;
     g_sd_pack_rejected = true;
   }
@@ -1443,51 +1519,10 @@ bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips,
     next_pack = open_pack_from_card(fs, pack_counties, pack_status, sizeof(pack_status), &pack_unusable);
   }
 
-  // 3. Optional /orcsdr/db/us/by_area/<ST>.json.gz presence check (for future per-state SD expansion)
-  if (!next_pack && active_state_fips != 0 && state_abbr[0] != '\0') {
-    char area_path[96]{};
-    std::snprintf(area_path, sizeof(area_path), "/orcsdr/db/us/by_area/%s.json.gz", state_abbr);
-    PsramVec<uint8_t> area_gz, area_raw;
-    if (read_file_to_vec(fs, area_path, area_gz, 512u * 1024u) &&
-        decompress_zlib_or_gzip(area_gz.data, area_gz.count, area_raw, 1024u * 1024u)) {
-      const char* p = reinterpret_cast<const char*>(area_raw.data);
-      const char* end = p + area_raw.count;
-      uint32_t cur_fips = 0;
-      while (p < end && next_area.count < kMaxAreaFreqs) {
-        if (*p == '"') {
-          ++p;
-          const char* ks = p;
-          while (p < end && *p != '"') ++p;
-          const size_t klen = static_cast<size_t>(p - ks);
-          if (klen == 5) {
-            uint32_t f = 0;
-            bool ok = true;
-            for (size_t k = 0; k < 5; ++k) {
-              if (ks[k] < '0' || ks[k] > '9') { ok = false; break; }
-              f = f * 10 + static_cast<uint32_t>(ks[k] - '0');
-            }
-            cur_fips = ok ? f : 0;
-          } else {
-            cur_fips = 0;
-          }
-          if (p < end) ++p;
-        } else if (*p >= '0' && *p <= '9' && cur_fips != 0) {
-          uint64_t hz = 0;
-          while (p < end && *p >= '0' && *p <= '9') {
-            hz = hz * 10 + static_cast<uint64_t>(*p - '0');
-            ++p;
-          }
-          if (hz >= 100000ull && hz <= 2500000000ull &&
-              !next_area.push_back({static_cast<uint32_t>(hz), cur_fips})) {
-            break;  // out of memory: keep what was read
-          }
-        } else {
-          ++p;
-        }
-      }
-      std::sort(next_area.data, next_area.data + next_area.count,
-                [](const AreaFreq& a, const AreaFreq& b) { return a.freq_hz < b.freq_hz; });
-    }
+  // 3. Optional /orcsdr/db/us/by_area/<ST>.json.gz presence check (for future per-state SD expansion).
+  //    With the pack deferred it is only read if the pack turns out to be unusable.
+  if (!defer_pack && !next_pack && active_state_fips != 0 && state_abbr[0] != '\0') {
+    load_area_rows(fs, state_abbr, next_area);
   }
 
   // Atomic swap under mutex
@@ -1498,6 +1533,7 @@ bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips,
     g_sd_pack_rejected = pack_unusable;
     g_sd_pack_deferred = defer_pack;
     if (defer_pack) g_sd_pack_wanted = true;
+    std::memcpy(g_deferred_area_abbr, state_abbr, sizeof(g_deferred_area_abbr));
     g_sd_area.swap(next_area);
     g_sd_area_state = active_state_fips;
   }
@@ -1532,6 +1568,7 @@ void note_sd_file_changed(const char* path) {
   PackPtr pack;
   {
     std::lock_guard<std::mutex> lock(g_db_mutex);
+    ++g_sd_file_generation;
     pack = g_sd_pack;
     if (pack) {
       pack->mark_stale();
@@ -1561,7 +1598,7 @@ void set_sd_pack_county_sharing(bool enabled) {
   clear_pack_memo_locked();
 }
 
-bool for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, const Listing&), void* context) {
+bool for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, const Listing&), void* context, bool* card_complete) {
   if (!on_listing || lo_hz > hi_hz) return false;
   // Called with g_db_mutex held.
   const auto place = [](Listing& item) {
@@ -1581,9 +1618,11 @@ bool for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, 
     }
   }
   // SD pack blocks are read unlocked; each block's listings are then delivered under the lock.
-  pack = current_pack();
+  bool broken = false;
+  pack = current_pack(&broken);
+  bool read_all = !broken;
   if (pack) {
-    scan_pack(pack, lo_hz, hi_hz, 0xFF, false, false, [](const PackPtr&) { return true; },
+    read_all &= scan_pack(pack, lo_hz, hi_hz, 0xFF, false, false, [](const PackPtr&) { return true; },
               [&](const sd_pack::Block& blk) {
       for (size_t i = blk.lower_bound(lo_hz); i < blk.count; ++i) {
         const sd_pack::Record r = blk.record(i);
@@ -1596,6 +1635,7 @@ bool for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, 
       return true;
     });
   }
+  if (card_complete) *card_complete = read_all;
   std::lock_guard<std::mutex> lock(g_db_mutex);
   const auto scan = [&](const OrdbStore& store, Source source) {
     if (!store.loaded) return;
@@ -1648,8 +1688,9 @@ bool lookup_by_freq(uint32_t freq_hz, uint8_t state_fips, uint32_t county_fips,
       return true;
     }
   }
-  // The SD pack lookup reads one or two blocks with no lock held.
-  pack = current_pack();
+  // The SD pack lookup reads one or two blocks with no lock held. Without an area it cannot answer,
+  // so the pack is not even (re)opened.
+  if (state_fips != 0 || county_fips != 0) pack = current_pack();
   if ((state_fips != 0 || county_fips != 0) &&
       lookup_in_pack(pack, Source::sd_db_pack, freq_hz, state_fips, county_fips, tolerance_hz, out)) {
     return true;

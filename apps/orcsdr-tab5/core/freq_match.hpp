@@ -68,6 +68,7 @@ struct Searched {
   uint32_t state_date = 0;    // yyyymmdd of the public safety data
   bool nearby_unread = false; // a neighbouring state's data could not be read
   bool card = false;          // the user's SD entries were searched
+  bool card_partial = false;  // ... but part of the card's database could not be read
 };
 void describe_search(const Searched& searched, char* out, size_t cap);
 

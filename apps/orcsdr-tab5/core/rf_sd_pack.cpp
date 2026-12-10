@@ -166,7 +166,8 @@ std::shared_ptr<Pack> Pack::open(const orcsdr::storage::FileSystem& fs, const ch
   // failure asks again whether it is missing.
   File f = fs.open(path, kKeptOpenRead);
   if (!f) {
-    fail(why, fs.exists(path) ? "open" : "missing");
+    // Only a confirmed absence is "missing"; a card that cannot answer is an error to retry.
+    fail(why, fs.status(path) == orcsdr::storage::EntryStatus::missing ? "missing" : "open");
     return nullptr;
   }
   const size_t file_size = f.size();

@@ -1519,6 +1519,7 @@ EXT_RAM_BSS_ATTR static uint32_t pocsag_fast_tune_list_hz[kPocsagDiscoveryMaxCha
 EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::FastScanner pocsag_fast_scanner;
 static size_t pocsag_watchlist_count = 0;
 static bool pocsag_watchlist_loaded = false;
+static bool pocsag_watchlist_seeded = false;  // defaults picked by us and not edited since
 static size_t pocsag_fast_tune_count = 0;
 static std::atomic<uint8_t> pocsag_monitor_mode{0};
 static std::atomic<uint8_t> pocsag_discover_scope{0};
@@ -2264,6 +2265,7 @@ bool offline_transition_handled = false;
 orcsdr::NvsStore preferences;
 
 void save_pocsag_watchlist() {
+  pocsag_watchlist_seeded = false;
   PocsagWatchlistBlob blob{};
   blob.count = static_cast<uint8_t>(
       std::min(pocsag_watchlist_count, orcsdr::pocsag_verifier::kWatchlistCapacity));
@@ -2317,6 +2319,7 @@ void load_pocsag_watchlist(bool in_us, const orcsdr::rf_db::Match* db_matches, s
       }
     }
   }
+  pocsag_watchlist_seeded = pocsag_watchlist_count == 0;
   if (pocsag_watchlist_count == 0) {
     pocsag_watchlist_count = orcsdr::pocsag_verifier::seed_default_watchlist(
         in_us, db_matches, db_count, cfg_freqs, cfg_count, tuner, pocsag_watchlist_hz, 4);
@@ -23490,6 +23493,18 @@ __attribute__((noinline)) static bool setup_self_checks() {
   return true;
 }
 
+// The Ready screen's one-line state of the three things boot brought up.
+static void show_boot_summary() {
+  char boot_summary[96];
+  snprintf(boot_summary, sizeof(boot_summary), "SD card: %s   |   Wi-Fi: %s   |   RTL-SDR: %s",
+           g_sd_ready ? "ready" : "not found",
+           wifi_connected ? "connected"
+           : settings_wifi_power_enabled && settings_wifi_start_at_boot ? "connecting"
+                                                                        : "off",
+           rtl_device_ready() ? "ready" : "not detected");
+  orcsdr_splash_set_status(boot_summary);
+}
+
 // From the end of the self-checks to Home: splash, settings, SD, Wi-Fi, the RTL-SDR, the splash gate.
 // The LoRa test image takes its own short path here instead and returns early.
 __attribute__((noinline)) static void setup_boot_to_home() {
@@ -23509,6 +23524,7 @@ __attribute__((noinline)) static void setup_boot_to_home() {
   snprintf(node_id, sizeof(node_id), "m5tab5_%02x%02x%02x%02x%02x%02x",
            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   load_state();
+  orcsdr::sd_pack_loader::start();  // load_state() left the SD pack for this
   if (!orcsdr::visualizer::initialize(&preferences, visualizer_audio_sink)) {
     Serial.println("RTL_VIS_NVS_INIT_FAIL");
     abort();
@@ -23627,14 +23643,7 @@ __attribute__((noinline)) static void setup_boot_to_home() {
     delay(10);
   }
   orcsdr_splash_set_ready(true);
-  char boot_summary[96];
-  snprintf(boot_summary, sizeof(boot_summary), "SD card: %s   |   Wi-Fi: %s   |   RTL-SDR: %s",
-           g_sd_ready ? "ready" : "not found",
-           wifi_connected ? "connected"
-           : settings_wifi_power_enabled && settings_wifi_start_at_boot ? "connecting"
-                                                                        : "off",
-           rtl_device_ready() ? "ready" : "not detected");
-  orcsdr_splash_set_status(boot_summary);
+  show_boot_summary();
   Serial.printf("BOOT_SPLASH_SUMMARY sd=%d wifi=%d rtl=%d\n", g_sd_ready ? 1 : 0,
                 wifi_connected ? 1 : 0, rtl_device_ready() ? 1 : 0);
   /* Unattended reboots (panic, C6 update) still land on Home. */
@@ -23643,7 +23652,11 @@ __attribute__((noinline)) static void setup_boot_to_home() {
   // button so each boot reaches Home unattended.
   if (preferences.getBool("splash_gate", true)) {
     // The join (and a retry, if it needs one) finishes behind the Ready screen, before any streaming.
-    (void)orcsdr_splash_wait_start(kSplashAutoEnterMs, poll_wifi);
+    (void)orcsdr_splash_wait_start(kSplashAutoEnterMs, [] {
+      const bool was_connected = wifi_connected;
+      poll_wifi();
+      if (!was_connected && wifi_connected) show_boot_summary();
+    });
   } else {
     Serial.println("BOOT_SPLASH_GATE off");
   }
@@ -23939,7 +23952,13 @@ void loop() {
   orcsdr::audio_rec::service(kAudioRecHooks);        // saves a full recording; reports a finished save
   service_clock();
   orcsdr::location_estimate::service();
-  if (orcsdr::sd_pack_loader::take_finished()) load_pocsag_scan_list();  // now with the SD pack's stations
+  // The pager list again, now with the SD pack's stations. Not under a running scan, which keeps its
+  // own copy of the frequencies; a default watchlist is picked again from the fuller list.
+  if (!pocsag_scan_active.load(std::memory_order_acquire) && !pocsag_scan_requested.load(std::memory_order_acquire) &&
+      orcsdr::sd_pack_loader::take_finished()) {
+    if (pocsag_watchlist_seeded) pocsag_watchlist_loaded = false;
+    load_pocsag_scan_list();
+  }
   orcsdr::maps::service_downloads();
   // Keep connection success/failure/timeout and radio resume progressing even
   // when a full-screen mode returns early from the rest of the UI loop.

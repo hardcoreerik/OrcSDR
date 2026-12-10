@@ -140,7 +140,7 @@ size_t sd_pack_status(char* out, size_t cap);
 // borrows a block buffer while it runs.
 size_t sd_pack_ram_bytes();
 // Tell the database a file under /orcsdr/db/ was written (a USB upload): the loaded index, memo
-// and block cache are dropped and the next query opens what is on the card. No SD I/O here.
+// and block cache are dropped and the next query opens what is on the card. It does not reopen the pack; it may wait for a block read in progress before closing the file, with the database unlocked.
 void note_sd_file_changed(const char* path);
 // Tests: false makes SD pack queries read the pack's county table from SD even when it matches
 // the built-in list's (the path used when the two differ).
@@ -157,8 +157,10 @@ struct Listing {
 // Every SD system, SD pack and built-in record with lo_hz <= frequency <= hi_hz, in all states.
 // SD area files hold no names and are left out. The database is locked while on_listing runs
 // (never across SD reads): on_listing must not call back into rf_db.
-// Returns true when the built-in list was loaded and part of the search.
-bool for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, const Listing&), void* context);
+// Returns true when the built-in list was loaded and part of the search. card_complete, when given,
+// is false if the card holds a pack that could not be read in full.
+bool for_each_listing(uint32_t lo_hz, uint32_t hi_hz, void (*on_listing)(void*, const Listing&), void* context,
+                      bool* card_complete = nullptr);
 bool county_centroid(uint32_t county_fips, int32_t* lat_e4, int32_t* lon_e4);
 // States that have a county centre within radius_km of the point.
 size_t states_near(int32_t lat_e4, int32_t lon_e4, float radius_km, uint8_t* out, size_t cap);

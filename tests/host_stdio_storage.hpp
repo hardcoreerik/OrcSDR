@@ -2,6 +2,8 @@
 // stdio-backed orcsdr::storage for host tests: SD paths such as /orcsdr/db/x map to
 // host_storage_root() + "/orcsdr/db/x". Include in exactly one translation unit per test binary.
 
+#include <cerrno>
+#include <sys/stat.h>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -124,7 +126,9 @@ EntryStatus FileSystem::status(const char* path) const {
   if (!path) return EntryStatus::error;
   std::error_code ec;
   const std::string local = host_detail::local(path);
-  if (!std::filesystem::exists(local, ec)) return EntryStatus::missing;
+  struct stat info{};
+  if (::stat(local.c_str(), &info) != 0)  // as on the card: only ENOENT means it is not there
+    return errno == ENOENT ? EntryStatus::missing : EntryStatus::error;
   return std::filesystem::is_directory(local, ec) ? EntryStatus::directory : EntryStatus::file;
 }
 bool FileSystem::mkdir(const char* path) const {

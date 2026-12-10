@@ -357,6 +357,10 @@ static void search_line() {
   s.card = true;
   fm::describe_search(s, out, sizeof(out));
   CHECK(std::strstr(out, "damaged") && !std::strstr(out, "2026") && std::strstr(out, "SD card"));
+  s.card_partial = true;
+  fm::describe_search(s, out, sizeof(out));
+  CHECK(std::strstr(out, "part of your SD card"));
+  s.card_partial = false;
   s.builtin = false;
   fm::describe_search(s, out, sizeof(out));
   CHECK(std::strstr(out, "FAILED") && !std::strstr(out, "Searched: built-in"));
