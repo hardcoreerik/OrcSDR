@@ -27,6 +27,7 @@
 #include "p25_decoder_core.hpp"
 #include "dv_names.hpp"
 #include "dv_p25.hpp"
+#include "dv_p25p2.hpp"
 #include "dv_p25_follow.hpp"
 #include "dv_sites_csv.hpp"
 #include "freq_keypad.hpp"
@@ -164,6 +165,7 @@ struct State {
   bool window_judge = false;                   // RTL_DV REUSE JUDGE: and pass channels the window's spectrum shows quiet
   dv::AutoRotation rotation;                   // which decoder set an AUTO channel is on
   dv_p25_follow::Follower p25f;                // P25 trunk following (control channel -> grant's voice channel -> back)
+  dv_p25p2::Assignment p25_tdma{};             // the system identity and logical channel of a followed Phase 2 call
   bool rot_pinned = false;                     // true while on a P25 control channel: the decoder rotation stays on P25 so sync is not reset every 300 ms
   char p25_system[40] = {};                    // name of the active P25 system profile
   bool p25_delete_armed = false;               // SETUP DEL: armed by the first tap
@@ -926,6 +928,7 @@ void log_event(State& st, const dv_radio::Event& e, uint32_t utc) {
 
 void apply_p25_settings(State& st) {
   dv_p25_follow::Config c = st.p25f.config();
+  c.follow_tdma = dv_p25p2::kLiveAudio;
   c.follow = st.p25_follow;
   c.skip_encrypted = st.p25_skip_enc;
   st.p25f.configure(c);
@@ -1047,7 +1050,11 @@ size_t import_p25_channels(State& st) {
 }
 
 // ---- P25 trunk following (dv_p25_follow.hpp): on a P25 control channel a clear grant sends the receiver to the voice channel and it comes back after the call.
-dv_p25_follow::Activity p25_activity() {
+dv_p25_follow::Activity p25_activity(bool tdma) {   // the grant's baseline and the later ticks must read the same receiver
+  if (tdma) {
+    const dv_p25p2::Activity p = dv_p25p2::activity();
+    return {p.voice_bursts, p.privacy, p.privacy != 0, p.encrypted, p.checked};
+  }
   const p25core::Snapshot sn = dv_p25::snapshot();
   dv_p25_follow::Activity a;
   a.voice_frames = sn.voice_frames;
@@ -1062,6 +1069,12 @@ void p25_apply(State& st, const dv_p25_follow::Action& act) {
   if (act.kind == K::go_voice) {
     dv_voice_service::note_p25_call(st.p25f.talkgroup(), st.p25f.source());   // label the voiced call with the grant's talkgroup and source
     st.scanner.pause();                                         // keeps the scan position; no tuning while the call is followed
+    if (st.p25f.tdma()) {
+      st.p25_tdma.channel = st.p25f.slot();
+      st.p25_tdma.talkgroup = st.p25f.talkgroup();
+      st.p25_tdma.source = st.p25f.source();
+      dv_p25p2::arm(st.p25_tdma);
+    }
     if (dv_radio::tune_channel(act.hz)) {
       dv_radio::set_protocol_mask(dv_radio::kMaskP25);
       dv_radio::request_decoder_reset();                        // a different channel: the P25 receiver starts clean on it
@@ -1072,6 +1085,7 @@ void p25_apply(State& st, const dv_p25_follow::Action& act) {
       st.scanner.resume(now());
     }
   } else if (act.kind == K::go_control) {
+    dv_p25p2::disarm();
     (void)dv_radio::tune_channel(act.hz);
     dv_radio::set_protocol_mask(dv_radio::kMaskP25);
     dv_radio::request_decoder_reset();
@@ -1094,17 +1108,23 @@ void p25_on_event(State& st, const dv_radio::Event& e) {
     dv_p25_follow::Grant g;
     g.voice_hz = e.grant_hz; g.talkgroup = static_cast<uint16_t>(e.destination_id); g.source = e.source_id;
     g.encrypted = e.encrypted; g.tdma = e.protocol == Protocol::p25_phase2;
-    p25_apply(st, st.p25f.on_grant(g, now(), p25_activity()));
+    if (g.tdma) {   // the TDMA receiver needs the system's identity to unscramble, and the grant's logical channel
+      if (!e.p25_identity || !e.nac_valid || !e.slot_valid) return;
+      g.slot = static_cast<uint8_t>(e.slot - 1u);
+      st.p25_tdma = {e.wacn, e.sysid, e.nac, 0, 0, 0};
+    }
+    p25_apply(st, st.p25f.on_grant(g, now(), p25_activity(g.tdma)));
   }
 }
 
 constexpr uint32_t kP25DwellMs[5] = {15000u, 30000u, 60000u, 120000u, 0u};   // SETUP choices: time on a P25 control channel before the scan list moves on (0 = never; a busy system holds the scanner then)
 
 void service_p25_trunk(State& st) {
+  if (st.p25f.phase() != dv_p25_follow::Phase::voice) dv_p25p2::disarm();   // however the call was left
   if (st.p25_delete_armed && static_cast<int32_t>(now() - st.p25_delete_until_ms) >= 0) { st.p25_delete_armed = false; ++st.snapshot.revision; }   // the confirmation window closed
   if (st.p25f.phase() == dv_p25_follow::Phase::off) return;
   if (!st.scanner.active() && !st.follow_on) { st.p25f.stop(); st.rot_pinned = false; return; }
-  if (st.p25f.phase() == dv_p25_follow::Phase::voice) { p25_apply(st, st.p25f.tick(now(), p25_activity())); return; }
+  if (st.p25f.phase() == dv_p25_follow::Phase::voice) { p25_apply(st, st.p25f.tick(now(), p25_activity(st.p25f.tdma()))); return; }
   if (st.p25f.phase() == dv_p25_follow::Phase::control && !st.follow_on && st.scanner.plan_count() > 1 && kP25DwellMs[st.p25_dwell_index < 5 ? st.p25_dwell_index : 1] != 0 && now() - st.p25_visit_ms >= kP25DwellMs[st.p25_dwell_index < 5 ? st.p25_dwell_index : 1]) {
     st.p25f.stop(); st.rot_pinned = false;                      // other entries want their turn: leave the control channel
     st.scanner.skip(now());
@@ -1577,7 +1597,7 @@ bool start_replay(State& st, const char* path, uint32_t channel_hz) {
 // floor, decode those in batches of the saved-list size, then survey again. The decoders only ever see occupied channels.
 // Prioritize high-yield digital-voice bands (VHF/UHF Business, Public Safety, 800/900) before ham/gov bands.
 size_t my_bands_segments(const State& st, dv::Segment* seg, bool fine_625 = false) {
-  static constexpr size_t kOrder[dv::kBandPresetCount] = {1, 2, 4, 5, 8, 0, 3, 6, 7};
+  static constexpr size_t kOrder[dv::kBandPresetCount] = {1, 2, 4, 9, 10, 11, 5, 8, 0, 3, 6, 7};
   size_t n = 0;
   for (size_t idx = 0; idx < dv::kBandPresetCount && n < dv::kMaxSegments; ++idx) {
     const size_t i = kOrder[idx];
@@ -2968,7 +2988,7 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
     }
     const uint32_t start = static_cast<uint32_t>(std::llround(a * 1e6)), step = static_cast<uint32_t>(std::llround(k * 1e3));
     const size_t count = static_cast<size_t>(std::llround((b - a) * 1e6 / step)) + 1;
-    if (!st.scanner.set_range(start, step, count)) { write_line("RTL_DV_RANGE_INVALID outside 24 MHz..1.766 GHz or more than 8192 channels"); return true; }
+    if (!st.scanner.set_range(start, step, count)) { write_line("RTL_DV_RANGE_INVALID outside 24 MHz..1.766 GHz or more than 12288 channels"); return true; }
     st.custom_start = start; st.custom_step = step; st.custom_count = count;
     st.plan_option = static_cast<uint8_t>(2 + dv::kBandPresetCount);
     std::snprintf(line, sizeof(line), "RTL_DV_RANGE_OK channels=%u est_pass_s=%u", static_cast<unsigned>(count), static_cast<unsigned>(count * 2200u / 1000u));
@@ -3035,6 +3055,19 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
                     static_cast<unsigned>(st.p25f.talkgroup()), static_cast<unsigned long>(st.p25f.calls()), static_cast<unsigned long>(st.p25f.returns_no_voice()),
                     static_cast<unsigned long>(st.p25f.returns_hang()), static_cast<unsigned>(st.p25f.held_tg()), st.p25f.hold_pending() ? 1 : 0, static_cast<unsigned long>(st.p25f.returns_encrypted()), static_cast<unsigned long>(p2.identity_events),
                     static_cast<unsigned long>(p2.grant_events), static_cast<unsigned long>(p2.voice_frames), static_cast<unsigned long>(p2.voice_dropped), st.rot_pinned ? 1 : 0);
+      write_line(line);
+      const dv_p25p2::Stats tdma = dv_p25p2::stats();
+      const dv_p25p2::Activity heard = dv_p25p2::activity();
+      std::snprintf(line, sizeof(line), "RTL_DV_P25P2 live=%d armed=%d follows=%lu slots=%lu checked=%lu voice_bursts=%lu released=%lu withheld=%lu dropped=%lu no_memory=%lu",
+                    dv_p25p2::kLiveAudio ? 1 : 0, dv_p25p2::armed() ? 1 : 0, static_cast<unsigned long>(tdma.follows), static_cast<unsigned long>(tdma.slots),
+                    static_cast<unsigned long>(heard.checked), static_cast<unsigned long>(heard.voice_bursts), static_cast<unsigned long>(tdma.released),
+                    static_cast<unsigned long>(tdma.withheld), static_cast<unsigned long>(tdma.dropped), static_cast<unsigned long>(tdma.no_memory));
+      write_line(line);
+      const dv_p25p2::Load busy = dv_p25p2::load();
+      std::snprintf(line, sizeof(line), "RTL_DV_P25P2_LOAD samples=%lu decode_us=%lu chunk_us_max=%lu chunk_samples=%lu frames=%lu synth_us=%lu synth_us_max=%lu",
+                    static_cast<unsigned long>(busy.samples), static_cast<unsigned long>(busy.decode_us), static_cast<unsigned long>(busy.chunk_us_max),
+                    static_cast<unsigned long>(busy.chunk_samples), static_cast<unsigned long>(busy.frames), static_cast<unsigned long>(busy.synth_us),
+                    static_cast<unsigned long>(busy.synth_us_max));
       write_line(line);
     }
     return true;

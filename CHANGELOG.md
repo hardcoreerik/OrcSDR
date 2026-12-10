@@ -52,6 +52,24 @@ This is the **project-level release and current-source index**. It links the aut
 
 The sections below shipped in v0.7.0. The dated "Unreleased" entries further down, as far as v0.5.0-beta.1, were also written before this release; their headings are kept as written.
 
+### P25 Phase II receive (in progress)
+
+- The silence after a finished Phase II call is no longer counted as an audio underrun: the audio engine is told when the talkspurt ends and lets the queued speech run out.
+- `RTL_DV P25` now also prints `RTL_DV_P25P2_LOAD`: processor time spent decoding and synthesizing Phase II, with the slowest chunk and frame.
+- Compared with OP25 on the same recordings (results and limits in `docs/P25_PHASE2_CHECKPOINT.md`): OrcSDR released more voice with added noise at 6 dB and below, and slightly less on the clean signal, where it keeps the start of a call joined late muted until the call is proven unencrypted.
+- Phase II voice is now on by default: clear calls play, and Digital Voice no longer labels Phase II as having no voice. The last fraction of a second of each call is no longer cut off; speech is still dropped at once on encryption, lost timing or retune.
+- Weak Phase II signals decode better: in a seeded-noise test on recordings, about twice as many voice frames are recovered at 4 dB and the 5 dB result rose to within a few percent of the clean one. Added the noise benchmark and a table of I-ISCH words learned from our own recordings (checked against a later recording; not used by the firmware).
+- Digital Voice DISCOVER and SCAN BANDS gained the tower side of the trunked bands: 769-775, 851-869 and 935-940 MHz. The existing 806-824 and 896-901 entries (the radio side) stay, and saved band picks are unchanged.
+- `RTL_DV P25` now also prints a Phase II line (follows, slots, checked messages, voice frames released and withheld), and `docs/P25_PHASE2_CHECKPOINT.md` records the test evidence and open gates.
+- Connected the Phase II receiver to Digital Voice: a TDMA grant can be followed to its channel and slot, confirmed-clear speech plays through the normal speaker path, and queued speech is dropped when permission ends. This is off by default (build option ORCSDR_P25P2_LIVE_AUDIO) and has not run on a Tab5.
+- Hardened the Phase II call gate and framer: permission is withdrawn on lost or moved slot timing and after 720 ms without a checked message, released audio is stamped so queued audio can be dropped, sync bits report their real confidence, and counters that would have broken the demodulator after a day of continuous running no longer wrap. Added an independent waveform test, a 72-bit voice layout test and a recording replay tool.
+- Added the Phase II message layer and call gate (descrambling, control messages with error correction and checksums, voice frame extraction, encryption sync). Host-tested only: not yet connected to the Tab5 receiver, so Phase II is still silent on the device.
+- New Phase II demodulator and time-slot framer (`ui/p25p2_demod.hpp`): frequency correction, matched filter,
+  symbol timing and a decision-fed phase reference. On eight recorded transmissions every one of 1,752 slots now
+  yields a valid burst type; before, about half or more did not.
+- Its filter state is held in external RAM. Phase II voice is still not decoded or played, and the new
+  demodulator has not been run or timed on a device.
+
 ### Overlapping screen text
 
 - Digital Voice SETUP uses one layout in both densities; in ANALYSIS its two button columns and the band picker covered each other.

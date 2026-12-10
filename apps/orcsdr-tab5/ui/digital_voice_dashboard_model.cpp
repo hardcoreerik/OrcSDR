@@ -1,4 +1,5 @@
 #include "digital_voice_dashboard_model.hpp"
+#include "dv_p25p2.hpp"
 #include <algorithm>
 namespace orcsdr::digital_voice_ui {
 const char* protocol_name(Protocol p) {
@@ -147,7 +148,7 @@ const char* audio_name(Audio a) {
 const char* integration_name(Protocol p) {
   switch(p) {
     case Protocol::p25_phase1:return "NATIVE RECEIVE / VOICE";
-    case Protocol::p25_phase2:return "PARTIAL / NO VOICE";
+    case Protocol::p25_phase2:return dv_p25p2::kLiveAudio?"NATIVE RECEIVE / VOICE":"PARTIAL / NO VOICE";
     case Protocol::dmr:return "IQ METADATA / RF UNVERIFIED";
     case Protocol::dstar:return "HEADER / CALLSIGN / VOICE";
     case Protocol::ysf:return "FICH / CALLSIGN / DN VOICE";
