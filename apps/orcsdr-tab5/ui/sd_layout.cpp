@@ -9,12 +9,14 @@ namespace {
 
 bool digit(char c) { return c >= '0' && c <= '9'; }
 
-// `#` is one or more digits, `*` one or more of anything; every other character stands for itself.
+// `#` is one or more digits, `@` three or more (a "%03u" sequence number), `*` one or more of anything; every other
+// character stands for itself.
 bool matches(const char* name, const char* pattern) {
   if (*pattern == '\0') return *name == '\0';
-  if (*pattern == '#') {
+  if (*pattern == '#' || *pattern == '@') {
+    const size_t least = *pattern == '@' ? 3 : 1;
     for (size_t n = 0; digit(name[n]); ++n)
-      if (matches(name + n + 1, pattern + 1)) return true;
+      if (n + 1 >= least && matches(name + n + 1, pattern + 1)) return true;
     return false;
   }
   if (*pattern == '*') {
@@ -31,18 +33,18 @@ struct Kind {
   const char* folder;
 };
 constexpr Kind kKinds[] = {
-    {"rec_#_*_#.wav", kRecordings},            // audio_rec: number, band, frequency
+    {"rec_@_*_#.wav", kRecordings},            // audio_rec: number, band, frequency
     {"dmr_#_ts#_#.wav", kRecordings},          // dv_speech_rec: time, slot, source
     {"dmr_n#_ts#_#.wav", kRecordings},         // the same without a clock
     {"cap_#_#kHz_#kSps_#.cu8", kCaptures},     // dv_capture segment
     {"cap_#_#kHz_#kSps.json", kCaptures},      // and its sidecar
     {"dviq_#_#.cu8", kCaptures},               // dv_iq_rec
-    {"iq_#_#_sf#_bw#.orciq", kCaptures},       // LoRa IQ export
-    {"iq_#_p25_#.orciq", kCaptures},           // P25 IQ export
+    {"iq_@_#_sf#_bw#.orciq", kCaptures},       // LoRa IQ export
+    {"iq_@_p25_#.orciq", kCaptures},           // P25 IQ export
     {"dv_log_#_#.jsonl", kLogs},
     {"dv_log_n#_#.jsonl", kLogs},
     {"dv_cand_#.csv", kLogs},
-    {"lora_#.csv", kLogs},                     // LoRa packet export
+    {"lora_@.csv", kLogs},                     // LoRa packet export
 };
 
 }  // namespace

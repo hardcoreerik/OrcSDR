@@ -65,7 +65,8 @@ int main() {
                            "pocsag_verified.csv", "lora_packets_v2.csv", "dv_picked.csv", "dv_last_heard.tsv",
                            "dv_discovery.txt", "p25-import.cfg", "adsb_aircraft.idx", "rec_notes.wav",
                            "my_song.wav", "capture.json",
-                           "rec_1_notes.wav", "lora_1_budget.csv", "fm-listen.bmp", "photo.bmp", "cap_1_2.json", "iq_1_x.orciq", "cap_1.txt", "dmr_1.wav", "rec_001.wav.part", ".wav", ""})
+                           "rec_1_notes.wav", "lora_1_budget.csv", "fm-listen.bmp", "photo.bmp", "cap_1_2.json", "iq_1_x.orciq",
+                           "lora_1.csv", "lora_01.csv", "rec_1_FM_1.wav", "iq_1_p25_30000000.orciq", "iq_01_906875000_sf11_bw250000.orciq", "cap_1.txt", "dmr_1.wav", "rec_001.wav.part", ".wav", ""})
     CHECK(goes(name, nullptr));
   CHECK(goes(nullptr, nullptr));
 
