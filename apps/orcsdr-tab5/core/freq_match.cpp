@@ -361,8 +361,9 @@ const char* confidence_name(Confidence confidence) {
 void describe_search(const Searched& s, char* out, size_t cap) {
   if (!out || cap == 0) return;
   if (!s.located) {
-    std::snprintf(out, cap, "%s", s.builtin ? "Set a US location in Settings to search licences."
-                                            : "Built-in list failed to load. Set a US location.");
+    std::snprintf(out, cap, "%s%s", s.builtin ? "Set a US location in Settings to search licences."
+                                              : "Built-in list failed to load. Set a US location.",
+                  s.card_partial ? " SD database not fully read." : "");
     return;
   }
   char data[48] = "";
