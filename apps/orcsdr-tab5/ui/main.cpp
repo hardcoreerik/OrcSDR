@@ -1465,6 +1465,7 @@ static uint32_t pocsag_wb_frag_hold_until_ms = 0;
 
 static std::atomic<bool> pocsag_capcodes_dirty{false};
 static std::atomic<bool> pocsag_channels_autosave_pending{false};
+static std::atomic<bool> pocsag_channels_sampled{false};  // scan counters not yet in the saved list
 static bool pocsag_config_loaded = false;
 static bool pocsag_saved_channels_loaded = false;
 static bool pocsag_capcodes_loaded = false;
@@ -1644,6 +1645,7 @@ void load_pocsag_saved_channels() {
 
 uint32_t save_pocsag_saved_channels() {
   load_pocsag_saved_channels();
+  pocsag_channels_sampled.store(false, std::memory_order_release);
   if (!pocsag_saved_channels_loaded && orcsdr::storage::mounted()) return 0;  // old list not recovered yet: do not replace it
   for (size_t i = 0; i < pocsag_discovery_channel_count; ++i) {
     const auto& src = pocsag_channels[i];
@@ -12666,6 +12668,7 @@ void scan_measure(size_t index, uint32_t frequency_hz, void*) {
     ch.valid += stats.codewords_valid;
     ch.corrected += stats.codewords_corrected;
     ch.messages += stats.messages_decoded;
+    pocsag_channels_sampled.store(true, std::memory_order_release);
     if (ch.passes == 1 || dbfs > ch.peak_dbfs) ch.peak_dbfs = dbfs;
     pocsag_candidate_dbfs[index] = ch.peak_dbfs;
     pocsag_candidate_valid[index] = ch.valid;
@@ -13126,6 +13129,7 @@ void service_shared_scan(uint32_t now) {
         pocsag_candidate_corrected[ch_idx] = ch.corrected;
         pocsag_candidate_messages[ch_idx] = ch.messages;
         pocsag_channels_dirty.store(true, std::memory_order_release);
+        pocsag_channels_sampled.store(true, std::memory_order_release);
       }
       Serial.printf("RTL_POCSAG_FAST_SAMPLE index=%u pass=%u frequency_hz=%lu ratio=%.2f dbfs=%.1f valid=%lu msgs=%lu\n",
                     static_cast<unsigned>(act.sample_index),
@@ -23962,8 +23966,11 @@ void loop() {
                              (capture == RtlCaptureState::queued || capture == RtlCaptureState::running);
   if (!pocsag_scan_active.load(std::memory_order_acquire) && !scan_starting &&
       orcsdr::sd_pack_loader::take_finished()) {
-    // The rebuild clears the rows: write any evidence the autosave interval is still holding back.
-    if (pocsag_channels_autosave_pending.exchange(false, std::memory_order_acq_rel)) save_pocsag_saved_channels();
+    // The rebuild clears the rows: write any evidence not yet saved (held back by the autosave
+    // interval, or gathered since the last one by a scan stopped mid-pass).
+    if (pocsag_channels_autosave_pending.exchange(false, std::memory_order_acq_rel) ||
+        pocsag_channels_sampled.load(std::memory_order_acquire))
+      save_pocsag_saved_channels();
     if (pocsag_watchlist_seeded) pocsag_watchlist_loaded = false;
     load_pocsag_scan_list();
   }
