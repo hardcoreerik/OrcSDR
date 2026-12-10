@@ -253,6 +253,17 @@ inline Result run(const std::vector<uint8_t>& ordb_z, const std::string& orpk_pa
     }
   }
 
+  // The pack file is opened once and kept: asking about new frequencies looks nothing up by name.
+  if (queries.size() > 8) {
+    const size_t opens_before = orcsdr::storage::host_detail::opens;
+    for (size_t i = 0; i < 8; ++i) {
+      db::Match m{};
+      (void)db::lookup_by_freq(queries[i].freq + 1, queries[i].area.state, 0, queries[i].tol, &m);
+    }
+    check(orcsdr::storage::host_detail::opens == opens_before, "lookups reuse the open pack",
+          orcsdr::storage::host_detail::opens - opens_before);
+  }
+
   // The card going away, a file replaced under a loaded pack, and the block cache. Two found
   // lookups far apart in frequency, so they sit in different blocks; `near` has a county.
   size_t near = SIZE_MAX, far = SIZE_MAX;

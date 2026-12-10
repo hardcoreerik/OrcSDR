@@ -26,16 +26,19 @@ struct File::State {
   std::filesystem::directory_iterator dir{};
   bool is_dir = false;
   std::string path;
+  std::string root;  // the card it was opened on: reads fail once that card is gone
 };
 
 namespace host_detail {
+inline size_t opens = 0;  // FileSystem::open calls
 inline std::string local(const char* path) { return host_storage_root() + (path ? path : ""); }
 }  // namespace host_detail
 
 File::File(std::shared_ptr<State> state) : state_(std::move(state)) {}
 File::operator bool() const { return state_ && (state_->stream || state_->is_dir); }
 size_t File::read(uint8_t* data, size_t size) {
-  return !state_ || !state_->stream ? 0 : std::fread(data, 1, size, state_->stream);
+  if (!state_ || !state_->stream || state_->root != host_storage_root()) return 0;
+  return std::fread(data, 1, size, state_->stream);
 }
 size_t File::read(char* data, size_t size) { return read(reinterpret_cast<uint8_t*>(data), size); }
 size_t File::readBytes(char* data, size_t size) { return read(data, size); }
@@ -99,9 +102,11 @@ File File::openNextFile() {
 
 File FileSystem::open(const char* path, const char* mode, bool) const {
   if (!path) return {};
+  ++host_detail::opens;
   const std::string local = host_detail::local(path);
   auto state = std::make_shared<File::State>();
   state->path = path;
+  state->root = host_storage_root();
   std::error_code ec;
   if (std::filesystem::is_directory(local, ec)) {
     state->is_dir = true;

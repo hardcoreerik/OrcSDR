@@ -29,6 +29,7 @@
 
 namespace {
 constexpr size_t kWriteBufferBytes = 32 * 1024;
+constexpr size_t kKeptReadBufferBytes = 4 * 1024;
 bool g_mounted = false;
 sdmmc_card_t* g_card = nullptr;
 sd_pwr_ctrl_handle_t g_sd_power = nullptr;
@@ -147,14 +148,18 @@ File FileSystem::open(const char* path, const char* mode, bool) const {
       : truncating ? (updating ? "w+b" : "wb")
       : updating ? "r+b" : "rb";
   state->stream = fopen(mounted.c_str(), native_mode);
-  if (state->stream && writing) {
+  // "rk": a reader that stays open (the SD database pack). Its stdio buffer goes to PSRAM too,
+  // so a long-lived handle costs no internal RAM.
+  const bool kept_reader = !writing && mode && strchr(mode, 'k');
+  const size_t buffer_bytes = writing ? kWriteBufferBytes : kKeptReadBufferBytes;
+  if (state->stream && (writing || kept_reader)) {
     state->write_buffer = static_cast<uint8_t*>(heap_caps_malloc(
-        kWriteBufferBytes,
+        buffer_bytes,
         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT | MALLOC_CAP_CACHE_ALIGNED));
     if (state->write_buffer) {
       state->write_buffer_configured =
           setvbuf(state->stream, reinterpret_cast<char*>(state->write_buffer), _IOFBF,
-                  kWriteBufferBytes) == 0;
+                  buffer_bytes) == 0;
       if (!state->write_buffer_configured) {
         heap_caps_free(state->write_buffer);
         state->write_buffer = nullptr;

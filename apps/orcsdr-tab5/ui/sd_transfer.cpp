@@ -97,6 +97,7 @@ bool sd_put_commit(const Hooks& hooks) {
     return false;
   }
 
+  if (hooks.file_changing) hooks.file_changing(g_sd_put.target);
   char backup[136];
   snprintf(backup, sizeof(backup), "%s.bak", g_sd_put.target);
   fs->remove(backup);
@@ -118,7 +119,7 @@ bool sd_put_commit(const Hooks& hooks) {
     return false;
   }
   if (had_target) fs->remove(backup);
-  if (hooks.file_written) hooks.file_written(g_sd_put.target);
+  if (hooks.file_changing) hooks.file_changing(g_sd_put.target);
   say(hooks, "SD_PUT_DONE bytes=%llu sha256=", static_cast<unsigned long long>(g_sd_put.received));
   hooks.write_hex(digest, sizeof(digest));
   say(hooks, " path=\"%s\"\n", g_sd_put.target);
@@ -328,8 +329,11 @@ void remove(const Hooks& hooks, const char* path_hex) {
     say(hooks, "SD_REMOVE_MISSING path=\"%s\"\n", path);
     return;
   }
-  say(hooks, fs->remove(path) ? "SD_REMOVE_DONE path=\"%s\"\n"
-                              : "SD_REMOVE_ERROR remove_failed path=\"%s\"\n",
+  if (hooks.file_changing) hooks.file_changing(path);
+  const bool removed = fs->remove(path);
+  if (hooks.file_changing) hooks.file_changing(path);
+  say(hooks, removed ? "SD_REMOVE_DONE path=\"%s\"\n"
+                     : "SD_REMOVE_ERROR remove_failed path=\"%s\"\n",
       path);
 }
 

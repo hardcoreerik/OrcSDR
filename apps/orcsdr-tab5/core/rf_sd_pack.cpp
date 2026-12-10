@@ -73,6 +73,9 @@ uint32_t crc32_update(uint32_t crc, const uint8_t* data, size_t len) {
   return crc ^ 0xFFFFFFFFu;
 }
 
+// Read-only, and kept open: orcsdr::storage gives it a PSRAM buffer instead of an internal one.
+constexpr const char* kKeptOpenRead = "rk";
+
 bool read_exact(orcsdr::storage::File& f, size_t offset, uint8_t* out, size_t len) {
   if (!f.seek(offset)) return false;
   size_t got = 0;
@@ -96,6 +99,8 @@ struct Pack::BlockCache {
   uint8_t* buf = nullptr;
   size_t index = 0;
   bool valid = false;
+  std::mutex io;  // guards file
+  File file;      // the pack, held open
   ~BlockCache() { psram_free(buf); }
 };
 
@@ -157,7 +162,7 @@ std::shared_ptr<Pack> Pack::open(const orcsdr::storage::FileSystem& fs, const ch
     fail(why, "missing");
     return nullptr;
   }
-  File f = fs.open(path, FILE_READ);
+  File f = fs.open(path, kKeptOpenRead);
   if (!f) {
     fail(why, "open");
     return nullptr;
@@ -306,7 +311,6 @@ std::shared_ptr<Pack> Pack::open(const orcsdr::storage::FileSystem& fs, const ch
     pos += whole;
     left -= whole;
   }
-  f.close();
   if (crc != meta_crc) {
     fail(why, "crc");
     return nullptr;
@@ -323,6 +327,7 @@ std::shared_ptr<Pack> Pack::open(const orcsdr::storage::FileSystem& fs, const ch
     fail(why, "memory");
     return nullptr;
   }
+  pack->cache_->file = f;  // kept: later reads need no directory lookup
   std::memcpy(pack->header_, h, kHeaderBytes);
   pack->file_bytes_ = file_size;
   pack->serial_ = next_serial.fetch_add(1);
@@ -357,8 +362,7 @@ bool Pack::read_counties(CountyTable& out) const {
   if (bytes == 0) return true;
   uint8_t* data = static_cast<uint8_t*>(psram_malloc(bytes));
   if (!data) return false;
-  File f = fs_.open(path_, FILE_READ);
-  if (!f || !read_exact(f, counties_offset_, data, bytes) || crc32_update(0, data, bytes) != counties_crc_) {
+  if (!read(counties_offset_, data, bytes) || crc32_update(0, data, bytes) != counties_crc_) {
     psram_free(data);
     return false;
   }
@@ -370,31 +374,47 @@ bool Pack::read_counties(CountyTable& out) const {
 BlockReader::BlockReader(std::shared_ptr<Pack> pack, bool use_cache)
     : pack_(std::move(pack)), use_cache_(use_cache) {}
 
-BlockReader::~BlockReader() {
-  file_.close();
-  psram_free(buf_);
-}
+BlockReader::~BlockReader() { psram_free(buf_); }
 
-// Opens the pack file once per reader and checks it is still the file the index was built from:
-// same size, same header (whose CRCs cover the tables and the index). A replaced file marks the
-// pack stale for good; rf_database then opens the new one.
-bool BlockReader::open_file() {
-  if (!file_tried_) {
-    file_tried_ = true;
-    if (pack_->stale_.load()) return false;
-    file_ = pack_->fs_.open(pack_->path_, FILE_READ);
-    if (file_) {
+// Reads from the pack's file, which stays open between queries: finding it by name walks the
+// card's directories, over a second on a card with a few hundred files, against a few
+// milliseconds for a block. Uploads and removals over USB close it (rf_db::note_sd_file_changed).
+// Opening checks it is still the file the index came from: same size, same header (whose CRCs
+// cover the tables and the index, and whose content tag follows the blocks). A read that fails on
+// the open handle (card remounted, SD fault) reopens once.
+bool Pack::read(size_t offset, uint8_t* out, size_t len) const {
+  std::lock_guard<std::mutex> lock(cache_->io);
+  File& f = cache_->file;
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    if (stale_.load()) return false;
+    if (!f) {
+      f = fs_.open(path_, kKeptOpenRead);
+      if (!f) return false;
       // A read error is an SD fault, not a new file: only a different size or a header that
       // reads back different marks the pack stale.
       uint8_t h[kHeaderBytes]{};
-      const bool same_size = file_.size() == pack_->file_bytes_;
-      const bool read_ok = same_size && read_exact(file_, 0, h, kHeaderBytes);
-      const bool replaced = !same_size || (read_ok && std::memcmp(h, pack_->header_, kHeaderBytes) != 0);
-      if (replaced) pack_->stale_.store(true);
-      if (replaced || !read_ok) file_.close();
+      const bool same_size = f.size() == file_bytes_;
+      const bool read_ok = same_size && read_exact(f, 0, h, kHeaderBytes);
+      if (!same_size || (read_ok && std::memcmp(h, header_, kHeaderBytes) != 0)) {
+        stale_.store(true);
+        f.close();
+        return false;
+      }
+      if (!read_ok) {
+        f.close();
+        continue;
+      }
     }
+    if (read_exact(f, offset, out, len)) return true;
+    f.close();
   }
-  return static_cast<bool>(file_);
+  return false;
+}
+
+void Pack::close_file() const {
+  if (!cache_) return;
+  std::lock_guard<std::mutex> lock(cache_->io);
+  cache_->file.close();
 }
 
 const Block* BlockReader::load(size_t b) {
@@ -422,12 +442,17 @@ const Block* BlockReader::load(size_t b) {
       cache.valid = false;
     }
   }
-  if (!open_file() || !read_exact(file_, pack_->blocks_offset_ + b * bytes, buf_, bytes)) {
-    failed_ = true;
-    return nullptr;
+  // A block that does not check out may mean the file changed under the open handle: reopen,
+  // which compares the header, and read once more.
+  const size_t offset = pack_->blocks_offset_ + b * bytes;
+  bool ok = pack_->read(offset, buf_, bytes) && decode(b);
+  if (!ok) {
+    pack_->close_file();
+    ok = pack_->read(offset, buf_, bytes) && decode(b);
+    if (!ok && !pack_->stale_.load()) pack_->bad_blocks_.fetch_add(1);
   }
-  if (!decode(b)) {
-    pack_->bad_blocks_.fetch_add(1);
+  if (!ok) {
+    block_ = {};
     failed_ = true;
     return nullptr;
   }

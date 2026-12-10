@@ -133,12 +133,17 @@ class Pack {
   // The card's file is known to have changed (an upload replaced it): drop this index.
   void mark_stale() { stale_.store(true); }
 
+  // Closes the held file (before it is replaced or removed); the next read opens it again.
+  void close_file() const;
+
   // PSRAM held by the one-block lookup cache (0 until a caching reader first fills it).
   size_t cache_bytes() const;
 
  private:
   friend class BlockReader;
   Pack() = default;
+  // Reads len bytes at offset from the held file, opening and checking it first if needed.
+  bool read(size_t offset, uint8_t* out, size_t len) const;
 
   orcsdr::storage::FileSystem fs_{};
   char path_[64]{};
@@ -162,7 +167,7 @@ class Pack {
   uint16_t* block_records_ = nullptr;  // records the index says each block holds
   uint8_t* category_mask_ = nullptr;
   std::atomic<uint32_t> bad_blocks_{0};
-  std::atomic<bool> stale_{false};
+  mutable std::atomic<bool> stale_{false};
   size_t file_bytes_ = 0;
   uint8_t header_[kHeaderBytes]{};
   // Last block read by a caching reader, raw and already verified (block_bytes_ of PSRAM,
@@ -171,9 +176,8 @@ class Pack {
   std::unique_ptr<BlockCache> cache_;
 };
 
-// Reads blocks of one pack for one query. Opens the file on the first load that needs the card
-// (checking it is still the file the index came from) and closes it when destroyed, so the pack
-// holds no FATFS handle between queries. With use_cache, a block found in the pack's one-block
+// Reads blocks of one pack for one query, through the file the pack holds open (one of the SD
+// driver's file handles while a pack is loaded). With use_cache, a block found in the pack's one-block
 // cache is not read from the card, and each block read is stored there: for frequency lookups,
 // which ask about nearby frequencies over and over. Scans leave the cache alone.
 class BlockReader {
@@ -190,14 +194,11 @@ class BlockReader {
   bool failed() const { return failed_; }
 
  private:
-  bool open_file();
   bool decode(size_t b);
 
   std::shared_ptr<Pack> pack_;
   bool use_cache_ = false;
   bool failed_ = false;
-  orcsdr::storage::File file_;
-  bool file_tried_ = false;
   uint8_t* buf_ = nullptr;
   Block block_{};
 };

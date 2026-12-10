@@ -1495,13 +1495,18 @@ bool sd_pack_has_names() {
 
 void note_sd_file_changed(const char* path) {
   if (!path || std::strncmp(path, "/orcsdr/db/", 11) != 0) return;
-  std::lock_guard<std::mutex> lock(g_db_mutex);
-  if (g_sd_pack) {
-    g_sd_pack->mark_stale();
-  } else {
-    g_sd_pack_wanted = true;
+  PackPtr pack;
+  {
+    std::lock_guard<std::mutex> lock(g_db_mutex);
+    pack = g_sd_pack;
+    if (pack) {
+      pack->mark_stale();
+    } else {
+      g_sd_pack_wanted = true;
+    }
+    clear_pack_memo_locked();
   }
-  clear_pack_memo_locked();
+  if (pack) pack->close_file();  // outside the lock: a read in progress finishes first
 }
 
 size_t sd_pack_status(char* out, size_t cap) {
