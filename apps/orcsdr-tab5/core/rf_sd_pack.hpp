@@ -3,13 +3,16 @@
 // Block-format SD-card FCC pack (/orcsdr/db/us_fcc.orpk, "ORPK" v1).
 // The file stays on the card. PSRAM holds only a compact block index (first and last frequency
 // and a category mask: 9 bytes a block) and the service codes: about 8 KB for the 195k-record US
-// pack. Records are read a block at a time into a per-query buffer that is freed after the query.
+// pack. Records are read a block at a time into a per-query buffer that is freed after the query;
+// frequency lookups also keep the last block they read (one block, allocated on first use), so a
+// screen stepping through nearby frequencies does not wait on the card for each step.
 // The county centroid table is not kept either: rf_database uses the built-in list's table when
 // the two are identical, else reads the pack's table for the query (read_counties).
 // Format: tools/fcc_database/sd_pack_format.py.
 //
-// Locking: a Pack is immutable after open() (bar a diagnostic counter and the built-in match
-// mark, which is set before the pack is published). A BlockReader belongs to one query and one
+// Locking: a Pack is immutable after open() (bar a diagnostic counter, the stale flag, the block
+// cache behind its own mutex, and the built-in match mark, which is set before the pack is
+// published). A BlockReader belongs to one query and one
 // thread; its SD reads take no lock, so callers must not hold the rf_db database mutex in load().
 
 #include <atomic>
@@ -123,6 +126,14 @@ class Pack {
   // Diagnostics: blocks found bad (CRC or structure) since open.
   uint32_t bad_blocks() const { return bad_blocks_.load(); }
 
+  // True once a reader found the file on the card is no longer the one this index was built
+  // from (replaced over USB, card swapped): its size or header changed. The pack must then be
+  // opened again; until it is, every load() returns nullptr.
+  bool stale() const { return stale_.load(); }
+
+  // PSRAM held by the one-block lookup cache (0 until a caching reader first fills it).
+  size_t cache_bytes() const;
+
  private:
   friend class BlockReader;
   Pack() = default;
@@ -148,24 +159,40 @@ class Pack {
   uint32_t* last_freq_ = nullptr;
   uint8_t* category_mask_ = nullptr;
   std::atomic<uint32_t> bad_blocks_{0};
+  std::atomic<bool> stale_{false};
+  size_t file_bytes_ = 0;
+  uint8_t header_[kHeaderBytes]{};
+  // Last block read by a caching reader, raw and already verified (block_bytes_ of PSRAM,
+  // allocated on first use). Lets repeated nearby lookups skip the card entirely.
+  struct BlockCache;
+  std::unique_ptr<BlockCache> cache_;
 };
 
-// Reads blocks of one pack for one query. Opens the file on the first load and closes it when
-// destroyed, so the pack holds no FATFS handle and no block buffer between queries.
+// Reads blocks of one pack for one query. Opens the file on the first load that needs the card
+// (checking it is still the file the index came from) and closes it when destroyed, so the pack
+// holds no FATFS handle between queries. With use_cache, a block found in the pack's one-block
+// cache is not read from the card, and each block read is stored there: for frequency lookups,
+// which ask about nearby frequencies over and over. Scans leave the cache alone.
 class BlockReader {
  public:
-  explicit BlockReader(std::shared_ptr<Pack> pack);
+  explicit BlockReader(std::shared_ptr<Pack> pack, bool use_cache = false);
   ~BlockReader();
   BlockReader(const BlockReader&) = delete;
   BlockReader& operator=(const BlockReader&) = delete;
 
-  // Loads, verifies and decodes block b. nullptr when unreadable or bad (the block is skipped).
+  // Loads, verifies and decodes block b. nullptr when unreadable, bad or stale (the block is
+  // skipped; failed() then says so).
   const Block* load(size_t b);
+  // True when any load() so far returned nullptr: the query's answer may be incomplete.
+  bool failed() const { return failed_; }
 
  private:
+  bool open_file();
   bool decode(size_t b);
 
   std::shared_ptr<Pack> pack_;
+  bool use_cache_ = false;
+  bool failed_ = false;
   orcsdr::storage::File file_;
   bool file_tried_ = false;
   uint8_t* buf_ = nullptr;

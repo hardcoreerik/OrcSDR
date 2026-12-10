@@ -447,8 +447,9 @@ static void listings(const std::vector<uint8_t>& builtin) {
 // The SD pack, read a block at a time, answers exactly as the old whole-file pack did.
 // RF_DB_SD_PARITY_ORDB / RF_DB_SD_PARITY_ORPK optionally add a second, larger data set (for
 // example the full 195k-record SD pack and its conversion).
-static void sd_pack(const std::vector<uint8_t>& builtin, const char* builtin_orpk) {
-  const auto r = sd_pack_parity::run(builtin, builtin_orpk, "builtin");
+// alt_orpk (optional): the same list converted with another block size, for the replaced-file test.
+static void sd_pack(const std::vector<uint8_t>& builtin, const char* builtin_orpk, const char* alt_orpk) {
+  const auto r = sd_pack_parity::run(builtin, builtin_orpk, "builtin", alt_orpk ? alt_orpk : "");
   CHECK(r.failures == 0 && r.checks > 1000 && r.lookups_found > 0 && r.listings > 0 && r.area_rows > 0 &&
         r.pocsag_rows > 0);
   const char* big_ordb = std::getenv("RF_DB_SD_PARITY_ORDB");
@@ -460,8 +461,9 @@ static void sd_pack(const std::vector<uint8_t>& builtin, const char* builtin_orp
 }
 
 int main(int argc, char** argv) {
-  if (argc != 4) {
-    std::fprintf(stderr, "usage: %s <orcsdr_us_fcc.ordb.z> <fcc_states.bin> <orcsdr_us_fcc.orpk>\n", argv[0]);
+  if (argc != 4 && argc != 5) {
+    std::fprintf(stderr, "usage: %s <orcsdr_us_fcc.ordb.z> <fcc_states.bin> <orcsdr_us_fcc.orpk> [<other block size .orpk>]\n",
+                 argv[0]);
     return 2;
   }
   ranking();
@@ -474,7 +476,7 @@ int main(int argc, char** argv) {
   search_line();
   mutated_blocks();
   listings(slurp(argv[1]));
-  sd_pack(slurp(argv[1]), argv[3]);
+  sd_pack(slurp(argv[1]), argv[3], argc == 5 ? argv[4] : nullptr);
   if (failures) return 1;
   std::puts("freq_match_tests PASS");
   return 0;

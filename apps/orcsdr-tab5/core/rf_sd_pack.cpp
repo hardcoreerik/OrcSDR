@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <new>
 
 #if defined(ESP_PLATFORM)
@@ -90,6 +91,14 @@ bool fail(const char** why, const char* reason) {
 
 }  // namespace
 
+struct Pack::BlockCache {
+  std::mutex mutex;
+  uint8_t* buf = nullptr;
+  size_t index = 0;
+  bool valid = false;
+  ~BlockCache() { psram_free(buf); }
+};
+
 Record Block::record(size_t i) const {
   const uint8_t* p = records + i * kRecordBytes;
   Record r{};
@@ -133,6 +142,12 @@ bool CountyTable::find(uint32_t county_fips, int32_t* lat_e4_out, int32_t* lon_e
 }
 
 Pack::~Pack() { psram_free(mem_); }
+
+size_t Pack::cache_bytes() const {
+  if (!cache_) return 0;
+  std::lock_guard<std::mutex> lock(cache_->mutex);
+  return cache_->buf ? block_bytes_ : 0;
+}
 
 std::shared_ptr<Pack> Pack::open(const orcsdr::storage::FileSystem& fs, const char* path,
                                  const char** why) {
@@ -301,6 +316,13 @@ std::shared_ptr<Pack> Pack::open(const orcsdr::storage::FileSystem& fs, const ch
   // A service code fills at most 7 characters, as in the old pack: always NUL-terminate it.
   for (size_t i = 0; i < svc_n; ++i) services[i * kServiceBytes + kServiceBytes - 1] = 0;
 
+  pack->cache_.reset(new (std::nothrow) Pack::BlockCache());
+  if (!pack->cache_) {
+    fail(why, "memory");
+    return nullptr;
+  }
+  std::memcpy(pack->header_, h, kHeaderBytes);
+  pack->file_bytes_ = file_size;
   pack->serial_ = next_serial.fetch_add(1);
   pack->block_bytes_ = block_bytes;
   pack->block_count_ = block_count;
@@ -343,32 +365,78 @@ bool Pack::read_counties(CountyTable& out) const {
   return true;
 }
 
-BlockReader::BlockReader(std::shared_ptr<Pack> pack) : pack_(std::move(pack)) {}
+BlockReader::BlockReader(std::shared_ptr<Pack> pack, bool use_cache)
+    : pack_(std::move(pack)), use_cache_(use_cache) {}
 
 BlockReader::~BlockReader() {
   file_.close();
   psram_free(buf_);
 }
 
+// Opens the pack file once per reader and checks it is still the file the index was built from:
+// same size, same header (whose CRCs cover the tables and the index). A replaced file marks the
+// pack stale for good; rf_database then opens the new one.
+bool BlockReader::open_file() {
+  if (!file_tried_) {
+    file_tried_ = true;
+    if (pack_->stale_.load()) return false;
+    file_ = pack_->fs_.open(pack_->path_, FILE_READ);
+    if (file_) {
+      // A read error is an SD fault, not a new file: only a different size or a header that
+      // reads back different marks the pack stale.
+      uint8_t h[kHeaderBytes]{};
+      const bool same_size = file_.size() == pack_->file_bytes_;
+      const bool read_ok = same_size && read_exact(file_, 0, h, kHeaderBytes);
+      const bool replaced = !same_size || (read_ok && std::memcmp(h, pack_->header_, kHeaderBytes) != 0);
+      if (replaced) pack_->stale_.store(true);
+      if (replaced || !read_ok) file_.close();
+    }
+  }
+  return static_cast<bool>(file_);
+}
+
 const Block* BlockReader::load(size_t b) {
   if (!pack_ || b >= pack_->block_count_) return nullptr;
   if (block_.records && block_.index == b) return &block_;
   block_ = {};
+  if (pack_->stale_.load()) {
+    failed_ = true;
+    return nullptr;
+  }
   if (!buf_) {
     buf_ = static_cast<uint8_t*>(psram_malloc(pack_->block_bytes_));
-    if (!buf_) return nullptr;
+    if (!buf_) {
+      failed_ = true;
+      return nullptr;
+    }
   }
-  if (!file_tried_) {
-    file_tried_ = true;
-    file_ = pack_->fs_.open(pack_->path_, FILE_READ);
+  const size_t bytes = pack_->block_bytes_;
+  Pack::BlockCache& cache = *pack_->cache_;
+  if (use_cache_) {
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (cache.valid && cache.index == b) {
+      std::memcpy(buf_, cache.buf, bytes);
+      if (decode(b)) return &block_;  // verified when stored; decode() checks it again anyway
+      cache.valid = false;
+    }
   }
-  if (!file_ || !read_exact(file_, pack_->blocks_offset_ + b * pack_->block_bytes_, buf_,
-                            pack_->block_bytes_)) {
+  if (!open_file() || !read_exact(file_, pack_->blocks_offset_ + b * bytes, buf_, bytes)) {
+    failed_ = true;
     return nullptr;
   }
   if (!decode(b)) {
     pack_->bad_blocks_.fetch_add(1);
+    failed_ = true;
     return nullptr;
+  }
+  if (use_cache_) {
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (!cache.buf) cache.buf = static_cast<uint8_t*>(psram_malloc(bytes));
+    if (cache.buf) {
+      std::memcpy(cache.buf, buf_, bytes);
+      cache.index = b;
+      cache.valid = true;
+    }
   }
   return &block_;
 }

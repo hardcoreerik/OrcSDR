@@ -113,8 +113,10 @@ void shutdown();
 
 // Load optional SD user systems (/orcsdr/systems/<id>/) and optional SD DB packs (/orcsdr/db/).
 // The named FCC pack /orcsdr/db/us_fcc.orpk stays on the card: only its block index is held in
-// PSRAM (about 9 KB for the full US pack) and lookups read one or two 8 KB blocks. The old whole-file
-// /orcsdr/db/us_fcc.ordb.z is never loaded (it needed about 13 MB of PSRAM); a log line says so.
+// PSRAM (about 9 KB for the full US pack) and lookups read one or two 8 KB blocks, keeping the last
+// one in an 8 KB cache. If the file is replaced while loaded (sent over USB, card swapped), the next
+// read notices and opens the new file. The old whole-file /orcsdr/db/us_fcc.ordb.z is never loaded
+// (it needed about 13 MB of PSRAM); a log line says so.
 // Safe to call when SD is absent or unmounted (clears SD overlay and returns true).
 bool load_sd_overlay(orcsdr::storage::FileSystem& fs, uint8_t active_state_fips);
 
@@ -129,8 +131,9 @@ size_t sd_pack_record_count();
 bool sd_pack_has_names();
 // One line on the SD pack: what was loaded, or why a pack file was ignored or rejected.
 size_t sd_pack_status(char* out, size_t cap);
-// PSRAM held between queries by the SD pack: its block index, service codes, status line and
-// lookup memo (0 when none is loaded). A query also borrows an 8 KB block buffer while it runs.
+// PSRAM held between queries by the SD pack: its block index, service codes, status line, lookup
+// memo and, after the first lookup, its one-block cache (0 when none is loaded). A query also
+// borrows a block buffer while it runs.
 size_t sd_pack_ram_bytes();
 // Tests: false makes SD pack queries read the pack's county table from SD even when it matches
 // the built-in list's (the path used when the two differ).

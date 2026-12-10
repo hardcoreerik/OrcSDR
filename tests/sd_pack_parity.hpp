@@ -61,8 +61,11 @@ inline std::vector<db::Listing> collect(uint32_t lo, uint32_t hi) {
 }
 
 // ordb_z: a zlib ORDB v1 (the built-in list or the old SD pack). orpk_path: the same data
-// converted by tools/fcc_database/sd_pack_format.py.
-inline Result run(const std::vector<uint8_t>& ordb_z, const std::string& orpk_path, const char* label) {
+// converted by tools/fcc_database/sd_pack_format.py. alt_orpk_path (optional): the same data
+// converted with another block size, a different file of the same name, used to replace the pack
+// on the card while it is loaded.
+inline Result run(const std::vector<uint8_t>& ordb_z, const std::string& orpk_path, const char* label,
+                  const std::string& alt_orpk_path = std::string()) {
   Result res;
   int shown = 0;
   const auto check = [&](bool ok, const char* what, size_t index) {
@@ -101,7 +104,12 @@ inline Result run(const std::vector<uint8_t>& ordb_z, const std::string& orpk_pa
     bool found;
     db::Match m;
   };
+  struct LookupQuery {
+    uint32_t freq, tol;
+    Area area;
+  };
   std::vector<LookupRef> lookups;
+  std::vector<LookupQuery> queries;
   for (uint32_t f : freqs)
     for (uint32_t off : offsets)
       for (uint32_t tol : tolerances)
@@ -109,6 +117,7 @@ inline Result run(const std::vector<uint8_t>& ordb_z, const std::string& orpk_pa
           LookupRef r{};
           r.found = db::lookup_by_freq(f + off, areas[a].state, areas[a].county, tol, &r.m);
           lookups.push_back(r);
+          queries.push_back({f + off, tol, areas[a]});
         }
 
   struct Window {
@@ -242,6 +251,98 @@ inline Result run(const std::vector<uint8_t>& ordb_z, const std::string& orpk_pa
       const bool found = db::lookup_by_freq(freqs[0], areas[0].state, areas[0].county, tolerances[0], &m);
       check(found == lookups[0].found && (!found || same_match(m, lookups[0].m)), "memo repeat", i);
     }
+  }
+
+  // The card going away, a file replaced under a loaded pack, and the block cache. Two found
+  // lookups far apart in frequency, so they sit in different blocks; `near` has a county.
+  size_t near = SIZE_MAX, far = SIZE_MAX;
+  for (size_t k = 0; k < queries.size(); ++k) {
+    if (!lookups[k].found || queries[k].tol != tolerances[0] || queries[k].area.county == 0) continue;
+    if (near == SIZE_MAX || queries[k].freq < queries[near].freq) near = k;
+    if (far == SIZE_MAX || queries[k].freq > queries[far].freq) far = k;
+  }
+  const std::string card = root.string();
+  const std::string no_card = (root / "no-card").string();
+  const auto ask = [&](size_t k, const char* what) {
+    db::set_sd_pack_county_sharing(true);  // also empties the lookup memo
+    db::Match m{};
+    const LookupQuery& q = queries[k];
+    const bool found = db::lookup_by_freq(q.freq, q.area.state, q.area.county, q.tol, &m);
+    check(found && same_match(m, lookups[k].m), what, k);
+  };
+  if (near != SIZE_MAX && far != SIZE_MAX && queries[far].freq - queries[near].freq > 50000000u) {
+    // A lookup whose block cannot be read is not remembered: once the card is back, the pack
+    // answers (a remembered miss would leave the built-in list answering instead).
+    ask(far, "lookup before card loss");  // the block cache now holds far's block
+    host_storage_root() = no_card;
+    {
+      const LookupQuery& q = queries[near];
+      db::Match m{};
+      (void)db::lookup_by_freq(q.freq, q.area.state, q.area.county, q.tol, &m);
+      check(m.source != db::Source::sd_db_pack, "no pack answer without the card", near);
+      host_storage_root() = card;
+      m = {};
+      const bool found = db::lookup_by_freq(q.freq, q.area.state, q.area.county, q.tol, &m);
+      check(found && same_match(m, lookups[near].m), "failed read not remembered", near);
+    }
+    // The block just read answers a repeat from the cache, with no card at all.
+    host_storage_root() = no_card;
+    ask(near, "lookup from the block cache");
+    check(db::sd_pack_ram_bytes() < 32u * 1024u, "pack PSRAM with the block cache under 32 KB",
+          db::sd_pack_ram_bytes());
+    // The pack's own county table cannot be read (no card): the built-in centres stand in, so
+    // the distance filter still applies and the answer is unchanged.
+    db::set_sd_pack_county_sharing(false);
+    {
+      const LookupQuery& q = queries[near];
+      db::Match m{};
+      const bool found = db::lookup_by_freq(q.freq, q.area.state, q.area.county, q.tol, &m);
+      check(found && same_match(m, lookups[near].m), "built-in county fallback", near);
+    }
+    // Same, where the 80 km filter decides the answer: no state given, a county given, nothing
+    // licensed nearby but something elsewhere on that frequency. Without county centres the far
+    // record would come back.
+    host_storage_root() = card;
+    // queries[k + 1] is the same frequency asked from Los Angeles County: found there.
+    for (size_t k = 0; k + 1 < queries.size(); ++k) {
+      const LookupQuery& q = queries[k];
+      if (q.area.state != 0 || q.area.county == 0 || lookups[k].found) continue;
+      if (queries[k + 1].area.county != 6037 || !lookups[k + 1].found) continue;
+      db::set_sd_pack_county_sharing(true);
+      db::Match m{};
+      (void)db::lookup_by_freq(q.freq, 0, q.area.county, q.tol, &m);  // caches the block
+      host_storage_root() = no_card;
+      db::set_sd_pack_county_sharing(false);
+      m = {};
+      check(!db::lookup_by_freq(q.freq, 0, q.area.county, q.tol, &m), "built-in county fallback filters", k);
+      host_storage_root() = card;
+      break;
+    }
+    db::set_sd_pack_county_sharing(true);
+
+    // The pack file replaced while loaded (same records, other block size): the next read sees
+    // the change, opens the new file and answers from it.
+    if (!alt_orpk_path.empty()) {
+      const size_t blocks_before = db::sd_pack_ram_bytes();
+      fs::copy_file(alt_orpk_path, root / "orcsdr" / "db" / "us_fcc.orpk", fs::copy_options::overwrite_existing, ec);
+      check(!ec, "replace pack", 0);
+      ask(far, "lookup after the file was replaced");
+      db::sd_pack_status(status, sizeof(status));
+      check(db::sd_pack_has_names() && db::sd_pack_record_count() == res.records &&
+                db::sd_pack_ram_bytes() != blocks_before,
+            "replaced pack reopened", db::sd_pack_ram_bytes());
+      // And back again, noticed this time by a scan, which then delivers every listing once.
+      fs::copy_file(orpk_path, root / "orcsdr" / "db" / "us_fcc.orpk", fs::copy_options::overwrite_existing, ec);
+      const auto got = collect(windows[0].lo, windows[0].hi);
+      const auto& ref = listing_refs[0];
+      bool ok = got.size() == 2 * ref.size();
+      for (size_t i = 0; ok && i < ref.size(); ++i) {
+        ok = same_listing(got[i], ref[i]) && same_listing(got[ref.size() + i], ref[i], false);
+      }
+      check(ok, "scan after the file was replaced", 0);
+    }
+  } else {
+    check(false, "card-loss test lookups", near);
   }
 
   // An old whole-file pack alone is never loaded, and the status line says why.

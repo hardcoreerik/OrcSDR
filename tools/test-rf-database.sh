@@ -11,6 +11,8 @@ python3 "$root/tests/test_firmware_db_privacy.py"
 
 # The built-in list converted to the SD pack block format: the SD pack tests compare the two.
 python3 "$root/tools/fcc_database/sd_pack_format.py" "$app/main/orcsdr_us_fcc.ordb.z" "$tmp/orcsdr_us_fcc.orpk"
+# The same list in 4 KB blocks: a different file of the same name, for the replaced-pack test.
+python3 "$root/tools/fcc_database/sd_pack_format.py" --block-bytes 4096 "$app/main/orcsdr_us_fcc.ordb.z" "$tmp/orcsdr_us_fcc_4k.orpk"
 
 common_inc=(
   "-I$app/core"
@@ -42,7 +44,7 @@ for flags in "-O2" "-g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer"
   echo "Building and running freq_match_tests ($flags)..."
   # shellcheck disable=SC2086
   g++ -std=c++17 $flags -Wall -Wextra -Werror     "${common_inc[@]}"     "$root/tests/freq_match_tests.cpp"     "$app/core/freq_match.cpp"     "$app/core/picked_names.cpp"     "$app/core/fcc_state_db.cpp"     "$app/core/rf_database.cpp"     "$app/core/rf_sd_pack.cpp"     "$app/ui/p25_config.cpp"     -pthread -o "$tmp/freq_match_tests"
-  "$tmp/freq_match_tests" "$app/main/orcsdr_us_fcc.ordb.z" "$app/data/fcc_states.bin" "$tmp/orcsdr_us_fcc.orpk"
+  "$tmp/freq_match_tests" "$app/main/orcsdr_us_fcc.ordb.z" "$app/data/fcc_states.bin" "$tmp/orcsdr_us_fcc.orpk" "$tmp/orcsdr_us_fcc_4k.orpk"
 done
 
 echo "Building and running wizard_autopop_tests (-O2)..."
