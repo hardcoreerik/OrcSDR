@@ -13051,10 +13051,9 @@ void service_shared_scan(uint32_t now) {
     pocsag_burst_watch_enabled.store(false, std::memory_order_release);
     pocsag_wb_release_rate();
   }
-  // The rtl task starts scans while loop() may rebuild the channel lists: raise the flag before taking the request.
-  if (!scan_engine.active() && g_stream_band == RtlBand::pocsag &&
-      pocsag_scan_requested.load(std::memory_order_acquire))
-    pocsag_scan_launching.store(true, std::memory_order_release);
+  // The rtl task starts scans while loop() may rebuild the channel lists. Raised before the request is taken, and
+  // always, so a request arriving just before the exchange is covered too.
+  pocsag_scan_launching.store(true, std::memory_order_release);
   if (!scan_engine.active() && g_stream_band == RtlBand::pocsag &&
       pocsag_scan_requested.exchange(false, std::memory_order_acq_rel)) {
     pocsag_burst_watch_enabled.store(false, std::memory_order_release);
