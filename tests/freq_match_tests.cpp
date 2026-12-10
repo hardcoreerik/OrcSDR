@@ -360,7 +360,13 @@ static void search_line() {
   s.card_partial = true;
   fm::describe_search(s, out, sizeof(out));
   CHECK(std::strstr(out, "part of your SD card"));
+  s.card = false;  // a pack that cannot be read, and nothing else on the card
+  fm::describe_search(s, out, sizeof(out));
+  CHECK(std::strstr(out, "SD database not read"));
   s.card_partial = false;
+  fm::describe_search(s, out, sizeof(out));
+  CHECK(!std::strstr(out, "SD "));
+  s.card = true;
   s.builtin = false;
   fm::describe_search(s, out, sizeof(out));
   CHECK(std::strstr(out, "FAILED") && !std::strstr(out, "Searched: built-in"));

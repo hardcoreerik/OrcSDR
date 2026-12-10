@@ -23954,8 +23954,13 @@ void loop() {
   orcsdr::location_estimate::service();
   // The pager list again, now with the SD pack's stations. Not under a running scan, which keeps its
   // own copy of the frequencies; a default watchlist is picked again from the fuller list.
-  if (!pocsag_scan_active.load(std::memory_order_acquire) && !pocsag_scan_requested.load(std::memory_order_acquire) &&
+  // (A request that was then cancelled stays set until a pager stream starts; it does not count.)
+  const bool scan_starting = pocsag_scan_requested.load(std::memory_order_acquire) &&
+                             !pocsag_scan_cancel_requested.load(std::memory_order_acquire);
+  if (!pocsag_scan_active.load(std::memory_order_acquire) && !scan_starting &&
       orcsdr::sd_pack_loader::take_finished()) {
+    // The rebuild clears the rows: write any evidence the autosave interval is still holding back.
+    if (pocsag_channels_autosave_pending.exchange(false, std::memory_order_acq_rel)) save_pocsag_saved_channels();
     if (pocsag_watchlist_seeded) pocsag_watchlist_loaded = false;
     load_pocsag_scan_list();
   }

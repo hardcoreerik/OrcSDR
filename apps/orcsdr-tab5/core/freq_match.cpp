@@ -379,8 +379,10 @@ void describe_search(const Searched& s, char* out, size_t cap) {
     case DataState::state_missing: problem = ". No public safety data for this state"; break;
   }
   // A failed built-in list goes first so a narrow panel cannot cut it off.
+  const char* card = s.card ? (s.card_partial ? ", part of your SD card" : ", your SD card")
+                            : (s.card_partial ? ". SD database not read" : "");
   std::snprintf(out, cap, "%s%s%s%s", s.builtin ? "Searched: built-in list" : "BUILT-IN LIST FAILED TO LOAD", data,
-                !s.card ? "" : s.card_partial ? ", part of your SD card" : ", your SD card", problem);
+                card, problem);
 }
 
 }  // namespace orcsdr::freq_match
