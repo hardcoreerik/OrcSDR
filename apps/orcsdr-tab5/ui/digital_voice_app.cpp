@@ -27,6 +27,7 @@
 #include "p25_decoder_core.hpp"
 #include "dv_names.hpp"
 #include "dv_p25.hpp"
+#include "dv_p25p2.hpp"
 #include "dv_p25_follow.hpp"
 #include "dv_sites_csv.hpp"
 #include "freq_keypad.hpp"
@@ -52,6 +53,7 @@ struct State {
   // DISCOVER: channels with integrity-validated activity seen during the current discovery run (frequency + protocol + sightings).
   static constexpr uint8_t kDiscMax = 64, kDiscFound = 3;      // a channel is "found" after 3 sightings; fewer are candidates
   bool disc_running = false;
+  bool disc_paused = false;                     // DISCOVER > PAUSE: nothing tunes until RESUME
   uint8_t disc_n = 0;
   uint32_t disc_hz[kDiscMax]{};
   uint8_t disc_proto[kDiscMax]{}, disc_seen[kDiscMax]{}, disc_role_flags[kDiscMax]{};
@@ -93,7 +95,7 @@ struct State {
   // MONITOR: scan only the systems the discovery database has seen. Filter: protocol (0 any, 1 DMR, 2 NXDN48, 3 NXDN96) and colour code / RAN (255 any).
   uint8_t mon_proto = 0, mon_cc = 255;
   uint16_t mon_min_hits = 1;          // systems heard fewer times than this are left out (default: none; the list is ordered by hits so the weakest fall off the 16-channel cap)
-  uint8_t filled_system_offset = 0;            // the Systems page offset the snapshot rows were last filled for
+  uint32_t filled_list_key = 0;                // which list (page, filter, sort) the system rows were last filled for
   bool background = false;          // the screen is hidden but the receiver, scanner and speech are still running
   Surface surface;
   Snapshot snapshot;
@@ -164,6 +166,7 @@ struct State {
   bool window_judge = false;                   // RTL_DV REUSE JUDGE: and pass channels the window's spectrum shows quiet
   dv::AutoRotation rotation;                   // which decoder set an AUTO channel is on
   dv_p25_follow::Follower p25f;                // P25 trunk following (control channel -> grant's voice channel -> back)
+  dv_p25p2::Assignment p25_tdma{};             // the system identity and logical channel of a followed Phase 2 call
   bool rot_pinned = false;                     // true while on a P25 control channel: the decoder rotation stays on P25 so sync is not reset every 300 ms
   char p25_system[40] = {};                    // name of the active P25 system profile
   bool p25_delete_armed = false;               // SETUP DEL: armed by the first tap
@@ -828,6 +831,14 @@ void upsert_hit(State& st, Protocol pr, uint32_t hz, Evidence ev, const dv_radio
   ledger_note(st, hz, pr, ev == Evidence::identity_valid ? 3 : ev == Evidence::integrity_valid ? 2 : 1, is_new);
 }
 
+// What the four system rows show: DISCOVER lists the newest systems; the Systems page has its own page, filter and sort.
+uint32_t system_list_key(const State& st) {
+  const UiState& u = st.surface.state();
+  if (u.view == View::discover) return 1u | (static_cast<uint32_t>(u.disc_offset) << 8);
+  return (static_cast<uint32_t>(u.system_offset) << 8) | (static_cast<uint32_t>(u.system_filter) << 16) |
+         (static_cast<uint32_t>(u.system_sort) << 24);
+}
+
 // Rebuild the Systems table and totals from the database that matches what is on screen (live, or the replay's own).
 void fill_systems(State& st) {
   Snapshot& s = st.snapshot;
@@ -837,10 +848,16 @@ void fill_systems(State& st) {
   s.db_talkgroups = static_cast<uint16_t>(d.talkgroup_count());
   s.db_subscribers = static_cast<uint16_t>(d.subscriber_count());
   s.observed_system_count = 0;
-  const size_t first = st.surface.state().system_offset;   // the Systems page lists Voice-first collapsed groups, a page at a time
+  const UiState& u = st.surface.state();
+  const bool newest = u.view == View::discover;
+  const uint32_t protocols = newest ? dv::kAllProtocols : system_filter_mask(u.system_filter);
+  const dv::GroupOrder order = newest ? dv::GroupOrder::newest : static_cast<dv::GroupOrder>(u.system_sort);
+  const size_t first = newest ? u.disc_offset : u.system_offset;
+  s.systems_hidden = static_cast<uint16_t>(s.db_systems - d.grouped_system_count(protocols));
+  st.filled_list_key = system_list_key(st);
   for (size_t n = 0; n < kObservedSystems; ++n) {
     dv::GroupSummary grp{};
-    if (!d.nth_ranked_group(first + n, grp)) break;
+    if (!d.nth_ranked_group(first + n, grp, protocols, order)) break;
     const dv::SystemRec& r = d.system(grp.primary_index);
     ObservedSystem& o = s.observed_systems[s.observed_system_count++];
     o = {};
@@ -926,6 +943,7 @@ void log_event(State& st, const dv_radio::Event& e, uint32_t utc) {
 
 void apply_p25_settings(State& st) {
   dv_p25_follow::Config c = st.p25f.config();
+  c.follow_tdma = dv_p25p2::kLiveAudio;
   c.follow = st.p25_follow;
   c.skip_encrypted = st.p25_skip_enc;
   st.p25f.configure(c);
@@ -1047,7 +1065,11 @@ size_t import_p25_channels(State& st) {
 }
 
 // ---- P25 trunk following (dv_p25_follow.hpp): on a P25 control channel a clear grant sends the receiver to the voice channel and it comes back after the call.
-dv_p25_follow::Activity p25_activity() {
+dv_p25_follow::Activity p25_activity(bool tdma) {   // the grant's baseline and the later ticks must read the same receiver
+  if (tdma) {
+    const dv_p25p2::Activity p = dv_p25p2::activity();
+    return {p.voice_bursts, p.privacy, p.privacy != 0, p.encrypted, p.checked};
+  }
   const p25core::Snapshot sn = dv_p25::snapshot();
   dv_p25_follow::Activity a;
   a.voice_frames = sn.voice_frames;
@@ -1062,6 +1084,12 @@ void p25_apply(State& st, const dv_p25_follow::Action& act) {
   if (act.kind == K::go_voice) {
     dv_voice_service::note_p25_call(st.p25f.talkgroup(), st.p25f.source());   // label the voiced call with the grant's talkgroup and source
     st.scanner.pause();                                         // keeps the scan position; no tuning while the call is followed
+    if (st.p25f.tdma()) {
+      st.p25_tdma.channel = st.p25f.slot();
+      st.p25_tdma.talkgroup = st.p25f.talkgroup();
+      st.p25_tdma.source = st.p25f.source();
+      dv_p25p2::arm(st.p25_tdma);
+    }
     if (dv_radio::tune_channel(act.hz)) {
       dv_radio::set_protocol_mask(dv_radio::kMaskP25);
       dv_radio::request_decoder_reset();                        // a different channel: the P25 receiver starts clean on it
@@ -1072,10 +1100,11 @@ void p25_apply(State& st, const dv_p25_follow::Action& act) {
       st.scanner.resume(now());
     }
   } else if (act.kind == K::go_control) {
+    dv_p25p2::disarm();
     (void)dv_radio::tune_channel(act.hz);
     dv_radio::set_protocol_mask(dv_radio::kMaskP25);
     dv_radio::request_decoder_reset();
-    st.scanner.resume(now());
+    if (!st.disc_paused) st.scanner.resume(now());
     ++st.snapshot.revision;
   }
 }
@@ -1094,17 +1123,23 @@ void p25_on_event(State& st, const dv_radio::Event& e) {
     dv_p25_follow::Grant g;
     g.voice_hz = e.grant_hz; g.talkgroup = static_cast<uint16_t>(e.destination_id); g.source = e.source_id;
     g.encrypted = e.encrypted; g.tdma = e.protocol == Protocol::p25_phase2;
-    p25_apply(st, st.p25f.on_grant(g, now(), p25_activity()));
+    if (g.tdma) {   // the TDMA receiver needs the system's identity to unscramble, and the grant's logical channel
+      if (!e.p25_identity || !e.nac_valid || !e.slot_valid) return;
+      g.slot = static_cast<uint8_t>(e.slot - 1u);
+      st.p25_tdma = {e.wacn, e.sysid, e.nac, 0, 0, 0};
+    }
+    p25_apply(st, st.p25f.on_grant(g, now(), p25_activity(g.tdma)));
   }
 }
 
 constexpr uint32_t kP25DwellMs[5] = {15000u, 30000u, 60000u, 120000u, 0u};   // SETUP choices: time on a P25 control channel before the scan list moves on (0 = never; a busy system holds the scanner then)
 
 void service_p25_trunk(State& st) {
+  if (st.p25f.phase() != dv_p25_follow::Phase::voice) dv_p25p2::disarm();   // however the call was left
   if (st.p25_delete_armed && static_cast<int32_t>(now() - st.p25_delete_until_ms) >= 0) { st.p25_delete_armed = false; ++st.snapshot.revision; }   // the confirmation window closed
   if (st.p25f.phase() == dv_p25_follow::Phase::off) return;
   if (!st.scanner.active() && !st.follow_on) { st.p25f.stop(); st.rot_pinned = false; return; }
-  if (st.p25f.phase() == dv_p25_follow::Phase::voice) { p25_apply(st, st.p25f.tick(now(), p25_activity())); return; }
+  if (st.p25f.phase() == dv_p25_follow::Phase::voice) { p25_apply(st, st.p25f.tick(now(), p25_activity(st.p25f.tdma()))); return; }
   if (st.p25f.phase() == dv_p25_follow::Phase::control && !st.follow_on && st.scanner.plan_count() > 1 && kP25DwellMs[st.p25_dwell_index < 5 ? st.p25_dwell_index : 1] != 0 && now() - st.p25_visit_ms >= kP25DwellMs[st.p25_dwell_index < 5 ? st.p25_dwell_index : 1]) {
     st.p25f.stop(); st.rot_pinned = false;                      // other entries want their turn: leave the control channel
     st.scanner.skip(now());
@@ -1416,8 +1451,7 @@ void refresh(State& st) {
   if (!st.have_call && ss.frequency_hz && active) {      // show the channel being examined; identity stays unknown
     s.frequency_hz = ss.frequency_hz; s.has_frequency = true;
   }
-  if (st.surface.state().system_offset != st.filled_system_offset) {      // the Systems page was paged: refill its rows
-    st.filled_system_offset = st.surface.state().system_offset;
+  if (system_list_key(st) != st.filled_list_key) {      // paged, filtered, sorted, or the other list came on screen: refill the rows
     fill_systems(st);
     ++s.revision;
   }
@@ -1433,7 +1467,7 @@ void refresh(State& st) {
       }
     }
     const bool run = st.disc_running && (st.disc_phase == 1 || st.scanner.active());
-    if (!run) { st.disc_running = false; st.disc_phase = 0; }
+    if (!run) { st.disc_running = false; st.disc_phase = 0; st.disc_paused = false; }
     const bool can_disc = st.band_mask != 0 && receiver_ok_for_discover(st);
     const bool sv = st.disc_phase == 1;
     const uint16_t sv_done = sv ? static_cast<uint16_t>(std::min<uint32_t>(st.survey.windows_done(), 65535u)) : 0;
@@ -1442,7 +1476,7 @@ void refresh(State& st) {
     const uint16_t sv_rate = static_cast<uint16_t>(st.disc_phase ? st.survey.rate() / 1000u : 0);
     const uint32_t sv_center = sv ? st.survey.current_center_hz() : 0;
     const uint16_t sv_pass = static_cast<uint16_t>(std::min<uint32_t>(st.survey_passes, 65535u));
-    if (s.discover_running != run || s.discover_mode != st.disc_mode || s.discover_found != found || s.discover_candidates != cand || s.discover_saved != st.disc_saved ||
+    if (s.discover_running != run || s.discover_paused != st.disc_paused || s.discover_mode != st.disc_mode || s.discover_found != found || s.discover_candidates != cand || s.discover_saved != st.disc_saved ||
         s.discover_skipped != st.disc_skipped || s.discover_can_start != can_disc || s.discover_phase != st.disc_phase ||
         s.discover_voice != d_voice || s.discover_ctrl != d_ctrl || s.discover_neighbors != st.disc_neighbors ||
         s.live_role_flags != st.live_role_flags || s.live_has_sys != st.live_has_sys ||
@@ -1450,7 +1484,7 @@ void refresh(State& st) {
         s.survey_done != sv_done || s.survey_total != sv_total || s.survey_hot != sv_hot || s.survey_rate_khz != sv_rate ||
         s.survey_center_hz != sv_center || s.survey_passes != sv_pass)
       ++s.revision;
-    s.discover_running = run; s.discover_mode = run ? st.disc_mode : 0u; s.discover_found = found; s.discover_candidates = cand;
+    s.discover_running = run; s.discover_paused = st.disc_paused; s.discover_mode = run ? st.disc_mode : 0u; s.discover_found = found; s.discover_candidates = cand;
     s.discover_voice = d_voice; s.discover_ctrl = d_ctrl; s.discover_neighbors = st.disc_neighbors;
     s.live_role_flags = st.live_role_flags; s.live_has_sys = st.live_has_sys;
     s.live_sys_model = st.live_sys_model; s.live_net_id = st.live_net_id; s.live_site_id = st.live_site_id;
@@ -1577,7 +1611,7 @@ bool start_replay(State& st, const char* path, uint32_t channel_hz) {
 // floor, decode those in batches of the saved-list size, then survey again. The decoders only ever see occupied channels.
 // Prioritize high-yield digital-voice bands (VHF/UHF Business, Public Safety, 800/900) before ham/gov bands.
 size_t my_bands_segments(const State& st, dv::Segment* seg, bool fine_625 = false) {
-  static constexpr size_t kOrder[dv::kBandPresetCount] = {1, 2, 4, 5, 8, 0, 3, 6, 7};
+  static constexpr size_t kOrder[dv::kBandPresetCount] = {1, 2, 4, 9, 10, 11, 5, 8, 0, 3, 6, 7};
   size_t n = 0;
   for (size_t idx = 0; idx < dv::kBandPresetCount && n < dv::kMaxSegments; ++idx) {
     const size_t i = kOrder[idx];
@@ -1718,6 +1752,7 @@ void stop_discover(State& st) {
   st.survey.stop();
   st.disc_phase = 0;
   st.disc_running = false;
+  st.disc_paused = false;
   st.last_disc_hz = 0;
   st.visit_had_dv = false;
   st.scanner.stop();
@@ -1740,6 +1775,7 @@ void survey_fallback(State& st) {
 }
 
 void run_discover(State& st) {
+  if (st.disc_paused) return;
   if (st.disc_phase == 1) {
     uint32_t hz = 0, rate = 0;
     if (st.survey.service(now(), g_hooks.lost_samples ? g_hooks.lost_samples() : 0, &hz, &rate)) {
@@ -2090,6 +2126,14 @@ void apply_radio_action(State& st, const Action& a) {
                         gn > 1u ? ghz : nullptr, gn > 1u ? gmk : nullptr, gn)) ++g_unapplied_actions;
       return;
     }
+    case ActionKind::follow_history: {
+      const Snapshot& s = st.snapshot;
+      if (a.value >= s.history_count || a.value >= kHistory || !can_listen(s.history[a.value])) { ++g_unapplied_actions; return; }
+      const Heard h = s.history[a.value];            // copied: stopping the scan can reorder the list
+      const bool nx = h.protocol == Protocol::nxdn48 || h.protocol == Protocol::nxdn96;
+      if (!follow_begin(st, h.frequency_hz, h.protocol, nx ? h.ran : h.colour_code, nx ? h.ran_valid : h.colour_code_valid)) ++g_unapplied_actions;
+      return;
+    }
     case ActionKind::follow_stop: follow_end(st); return;
     case ActionKind::tune_frequency:                 // a typed frequency (shared number pad): stay on that one channel with every decoder rotating
       if (a.arg < 24000000u || a.arg > 1766000000u || !follow_begin(st, a.arg, Protocol::unknown, 0, false)) ++g_unapplied_actions;
@@ -2123,7 +2167,7 @@ void apply_radio_action(State& st, const Action& a) {
       st.disc_mode = (a.value >= 1u && a.value <= 3u) ? a.value : 1u;        // 1=FAST, 2=DEEP, 3=EXHAUSTIVE
       st.plan_option = static_cast<uint8_t>(1 + dv::kBandPresetCount);       // MY BANDS: the bands picked in SETUP
       apply_plan_option(st);
-      st.disc_n = 0; st.disc_saved = 0; st.disc_skipped = 0; st.disc_neighbors = 0;
+      st.disc_n = 0; st.disc_saved = 0; st.disc_skipped = 0; st.disc_neighbors = 0; st.disc_paused = false;
       if (st.disc_mode != 3u && begin_survey(st)) { st.disc_phase = 1; st.disc_running = true; break; }
       stop_scan(st);                                                         // EXHAUSTIVE mode (or pre-screen unavailable): direct channel-by-channel sweep
       st.sv_failed = (st.disc_mode != 3u);
@@ -2145,6 +2189,15 @@ void apply_radio_action(State& st, const Action& a) {
       break;
     case ActionKind::discover_stop: if (st.disc_phase) stop_discover(st); else { stop_scan(st); st.disc_running = false; } break;
     case ActionKind::discover_save: save_found(st); break;
+    case ActionKind::discover_pause:
+      if (!st.disc_running) { ++g_unapplied_actions; return; }
+      st.disc_paused = !st.disc_paused;
+      if (st.disc_paused) st.scanner.pause();
+      else {
+        if (st.disc_phase == 1) st.survey.resume(now());
+        st.scanner.resume(now());
+      }
+      break;
     case ActionKind::toggle_band: {
       if (a.value == kBandToggleAll) {
         st.band_mask = static_cast<uint16_t>((1u << dv::kBandPresetCount) - 1u);
@@ -2968,7 +3021,7 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
     }
     const uint32_t start = static_cast<uint32_t>(std::llround(a * 1e6)), step = static_cast<uint32_t>(std::llround(k * 1e3));
     const size_t count = static_cast<size_t>(std::llround((b - a) * 1e6 / step)) + 1;
-    if (!st.scanner.set_range(start, step, count)) { write_line("RTL_DV_RANGE_INVALID outside 24 MHz..1.766 GHz or more than 8192 channels"); return true; }
+    if (!st.scanner.set_range(start, step, count)) { write_line("RTL_DV_RANGE_INVALID outside 24 MHz..1.766 GHz or more than 12288 channels"); return true; }
     st.custom_start = start; st.custom_step = step; st.custom_count = count;
     st.plan_option = static_cast<uint8_t>(2 + dv::kBandPresetCount);
     std::snprintf(line, sizeof(line), "RTL_DV_RANGE_OK channels=%u est_pass_s=%u", static_cast<unsigned>(count), static_cast<unsigned>(count * 2200u / 1000u));
@@ -3036,6 +3089,19 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
                     static_cast<unsigned long>(st.p25f.returns_hang()), static_cast<unsigned>(st.p25f.held_tg()), st.p25f.hold_pending() ? 1 : 0, static_cast<unsigned long>(st.p25f.returns_encrypted()), static_cast<unsigned long>(p2.identity_events),
                     static_cast<unsigned long>(p2.grant_events), static_cast<unsigned long>(p2.voice_frames), static_cast<unsigned long>(p2.voice_dropped), st.rot_pinned ? 1 : 0);
       write_line(line);
+      const dv_p25p2::Stats tdma = dv_p25p2::stats();
+      const dv_p25p2::Activity heard = dv_p25p2::activity();
+      std::snprintf(line, sizeof(line), "RTL_DV_P25P2 live=%d armed=%d follows=%lu slots=%lu checked=%lu voice_bursts=%lu released=%lu withheld=%lu dropped=%lu no_memory=%lu",
+                    dv_p25p2::kLiveAudio ? 1 : 0, dv_p25p2::armed() ? 1 : 0, static_cast<unsigned long>(tdma.follows), static_cast<unsigned long>(tdma.slots),
+                    static_cast<unsigned long>(heard.checked), static_cast<unsigned long>(heard.voice_bursts), static_cast<unsigned long>(tdma.released),
+                    static_cast<unsigned long>(tdma.withheld), static_cast<unsigned long>(tdma.dropped), static_cast<unsigned long>(tdma.no_memory));
+      write_line(line);
+      const dv_p25p2::Load busy = dv_p25p2::load();
+      std::snprintf(line, sizeof(line), "RTL_DV_P25P2_LOAD samples=%lu decode_us=%lu chunk_us_max=%lu chunk_samples=%lu frames=%lu synth_us=%lu synth_us_max=%lu",
+                    static_cast<unsigned long>(busy.samples), static_cast<unsigned long>(busy.decode_us), static_cast<unsigned long>(busy.chunk_us_max),
+                    static_cast<unsigned long>(busy.chunk_samples), static_cast<unsigned long>(busy.frames), static_cast<unsigned long>(busy.synth_us),
+                    static_cast<unsigned long>(busy.synth_us_max));
+      write_line(line);
     }
     return true;
   }
@@ -3073,7 +3139,8 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
     else if (std::strcmp(op, "DEEP") == 0) { a.kind = ActionKind::discover_start; a.value = 2; }
     else if (std::strcmp(op, "FULL") == 0) { a.kind = ActionKind::discover_start; a.value = 3; }
     else if (std::strcmp(op, "STOP") == 0) { a.kind = ActionKind::discover_stop; }
-    else { write_line("RTL_DV_DISCOVER_INVALID use RTL_DV DISCOVER FAST|DEEP|FULL|STOP"); return true; }
+    else if (std::strcmp(op, "PAUSE") == 0) { a.kind = ActionKind::discover_pause; }
+    else { write_line("RTL_DV_DISCOVER_INVALID use RTL_DV DISCOVER FAST|DEEP|FULL|STOP|PAUSE"); return true; }
     apply_radio_action(st, a);
     std::snprintf(line, sizeof(line), "RTL_DV_DISCOVER_OK running=%d phase=%u mode=%u sv_fail=%d",
                   st.disc_running ? 1 : 0, static_cast<unsigned>(st.disc_phase),

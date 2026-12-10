@@ -1,4 +1,5 @@
 #include "digital_voice_dashboard_model.hpp"
+#include "dv_p25p2.hpp"
 #include <algorithm>
 namespace orcsdr::digital_voice_ui {
 const char* protocol_name(Protocol p) {
@@ -97,11 +98,17 @@ bool apply_ui_action(UiState& ui,Action action,const Snapshot& s) {
     case ActionKind::selected_history:
       if(!s.last_heard_available || action.value>=s.history_count || action.value>=kHistory)return false;
       ui.selected_history=action.value;return true;
-    case ActionKind::page_history:
-      if(!s.last_heard_available)return false;
-      if(action.value==0) {ui.history_offset=0;return true;}
-      if(action.value==1 && s.history_count>6){ui.history_offset=static_cast<uint8_t>(std::min<size_t>(s.history_count,kHistory)-6);return true;}
-      return false;
+    case ActionKind::page_history: {
+      if(!s.last_heard_available || s.history_count<=6)return false;
+      const int last=static_cast<int>(std::min<size_t>(s.history_count,kHistory))-6;
+      if(action.value>1)return false;
+      ui.history_offset=static_cast<uint8_t>(std::max(0,std::min(last,ui.history_offset+(action.value?6:-6))));
+      return true;
+    }
+    // LISTEN on a Last Heard row: like FOLLOW, the view moves here and the receiver owner acts on the returned action.
+    case ActionKind::follow_history:
+      if(!s.last_heard_available||!s.can_scan||action.value>=s.history_count||action.value>=kHistory||!can_listen(s.history[action.value]))return false;
+      ui.view=View::live;return false;
     case ActionKind::select_scan_hit:
       if(action.value>=s.scan_hit_count || action.value>=kScanHits)return false;
       ui.selected_scan_hit=action.value;return true;
@@ -120,8 +127,23 @@ bool apply_ui_action(UiState& ui,Action action,const Snapshot& s) {
       ui.view=View::live;return false;                 // FOLLOW is shown on the LIVE monitor; the receiver owner starts it from the returned action
     case ActionKind::follow_stop: ui.view=View::live;return false;
     case ActionKind::close_discover: ui.view=View::explore;ui.discover_pick_mode=false;return true;
+    case ActionKind::cycle_system_filter:
+      ui.system_filter=static_cast<uint8_t>((ui.system_filter+1)%kSystemFilterCount);
+      ui.system_offset=0;ui.selected_system=0;return true;
+    case ActionKind::cycle_system_sort:
+      ui.system_sort=static_cast<uint8_t>((ui.system_sort+1)%kSystemSortCount);
+      ui.system_offset=0;ui.selected_system=0;return true;
+    case ActionKind::page_discover:
+      if(action.value==0) {
+        if(ui.disc_offset==0)return false;
+        ui.disc_offset=static_cast<uint8_t>(ui.disc_offset>kObservedSystems?ui.disc_offset-kObservedSystems:0);
+      } else {
+        if(static_cast<size_t>(ui.disc_offset)+kObservedSystems>=s.db_systems)return false;
+        ui.disc_offset=static_cast<uint8_t>(ui.disc_offset+kObservedSystems);
+      }
+      return true;
     case ActionKind::page_systems: {
-      const size_t total=s.db_systems;
+      const size_t total=s.db_systems>s.systems_hidden?s.db_systems-s.systems_hidden:0u;
       if(!s.systems_available || total<=kObservedSystems)return false;
       if(action.value==0) {
         if(ui.system_offset==0)return false;
@@ -147,7 +169,7 @@ const char* audio_name(Audio a) {
 const char* integration_name(Protocol p) {
   switch(p) {
     case Protocol::p25_phase1:return "NATIVE RECEIVE / VOICE";
-    case Protocol::p25_phase2:return "PARTIAL / NO VOICE";
+    case Protocol::p25_phase2:return dv_p25p2::kLiveAudio?"NATIVE RECEIVE / VOICE":"PARTIAL / NO VOICE";
     case Protocol::dmr:return "IQ METADATA / RF UNVERIFIED";
     case Protocol::dstar:return "HEADER / CALLSIGN / VOICE";
     case Protocol::ysf:return "FICH / CALLSIGN / DN VOICE";

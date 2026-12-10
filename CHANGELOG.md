@@ -21,6 +21,11 @@ This is the **project-level release and current-source index**. It links the aut
 - More review fixes: a lookup never answers from a pack that was replaced while it ran; an area search that spanned two pack files, or found a pack on the card that it could not use, is reported as partial; upload paths are matched without regard to case; the Settings read-error line shows even while an IP-location result waits to be applied; the builder honours any explicit `--max-bytes` and refuses an oversized `.orpk` without `assert`; the converter stops at the block limit before building more blocks.
 - Checked on the dev Tab5 with the full pack on its card: the boot log reads `[rf_db] SD pack: /orcsdr/db/us_fcc.orpk: 195000 records in 887 blocks, 8151 bytes PSRAM; counties shared with the built-in list`, PSRAM at ready is 21.5 MB free (largest block 21.5 MB), the LoRa dashboard gets its 15.8 MB of buffers and decoded all three test messages from a Meshtastic node, and Home, MATCH and POCSAG show names from the pack. Not yet timed: the Settings area auto-fill, which reads most of the pack (about 6 MB) for a county with few public-safety listings.
 
+### Pager: weather pages show a forecast picture
+
+- A Ghost Weather Network page (the Ambient Devices forecast broadcast) opens on a forecast picture: town, current temperature, and five day columns with an icon, high and low. TEXT still shows the raw page, and a tab you choose stays chosen until RST.
+- The pages list marks these rows `WEATHER` and shows the town with today's high and low.
+
 ### LoRa capture only on the LoRa dashboard
 
 - LoRa IQ is collected, and the LoRa channel survey samples, only while the LoRa dashboard is on screen. The radio band can stay on LoRa while Home or Digital Voice is shown; the LoRa energy capture then held memory that Digital Voice needed, so its scan refused to start (`link=no_memory`). When the LoRa dashboard is left, a running channel survey is cancelled (the saved channel comes back, unless you retuned during the survey, which keeps your newer selection, or the receiver is stopped, which does not restore it), an in-progress capture is closed, and the LoRa IQ buffers are given back once nothing is using them (retried about once a second while busy). A manual RTL_IQ_START on the LoRa band is refused with RTL_IQ_ERROR lora_screen_required unless the LoRa dashboard is on screen (other bands except POCSAG keep lora_mode_required; a POCSAG capture starts without the LoRa dashboard), and an export attempted while a buffer release is running is refused at once with RTL_IQ_ERROR buffers_busy. That export is then queued again and run by the receiver session on a later pass, which needs Settings closed and the receiver running; while Settings is open or the receiver is stopped, the retry waits. A caller that retries by hand may find it already done and get empty_or_sd.
@@ -68,6 +73,35 @@ This is the **project-level release and current-source index**. It links the aut
 [Release notes and M5Burner installation guidance](docs/releases/v0.7.0.md)
 
 The sections below shipped in v0.7.0. The dated "Unreleased" entries further down, as far as v0.5.0-beta.1, were also written before this release; their headings are kept as written.
+
+### P25 Phase II receive (in progress)
+
+- The silence after a finished Phase II call is no longer counted as an audio underrun: the audio engine is told when the talkspurt ends and lets the queued speech run out.
+- `RTL_DV P25` now also prints `RTL_DV_P25P2_LOAD`: processor time spent decoding and synthesizing Phase II, with the slowest chunk and frame.
+- Compared with OP25 on the same recordings (results and limits in `docs/P25_PHASE2_CHECKPOINT.md`): OrcSDR released more voice with added noise at 6 dB and below, and slightly less on the clean signal, where it keeps the start of a call joined late muted until the call is proven unencrypted.
+- Phase II voice is now on by default: clear calls play, and Digital Voice no longer labels Phase II as having no voice. The last fraction of a second of each call is no longer cut off; speech is still dropped at once on encryption, lost timing or retune.
+- Weak Phase II signals decode better: in a seeded-noise test on recordings, about twice as many voice frames are recovered at 4 dB and the 5 dB result rose to within a few percent of the clean one. Added the noise benchmark and a table of I-ISCH words learned from our own recordings (checked against a later recording; not used by the firmware).
+- Digital Voice DISCOVER and SCAN BANDS gained the tower side of the trunked bands: 769-775, 851-869 and 935-940 MHz. The existing 806-824 and 896-901 entries (the radio side) stay, and saved band picks are unchanged.
+- `RTL_DV P25` now also prints a Phase II line (follows, slots, checked messages, voice frames released and withheld), and `docs/P25_PHASE2_CHECKPOINT.md` records the test evidence and open gates.
+- Connected the Phase II receiver to Digital Voice: a TDMA grant can be followed to its channel and slot, confirmed-clear speech plays through the normal speaker path, and queued speech is dropped when permission ends. This is off by default (build option ORCSDR_P25P2_LIVE_AUDIO) and has not run on a Tab5.
+- Hardened the Phase II call gate and framer: permission is withdrawn on lost or moved slot timing and after 720 ms without a checked message, released audio is stamped so queued audio can be dropped, sync bits report their real confidence, and counters that would have broken the demodulator after a day of continuous running no longer wrap. Added an independent waveform test, a 72-bit voice layout test and a recording replay tool.
+- Added the Phase II message layer and call gate (descrambling, control messages with error correction and checksums, voice frame extraction, encryption sync). Host-tested only: not yet connected to the Tab5 receiver, so Phase II is still silent on the device.
+- New Phase II demodulator and time-slot framer (`ui/p25p2_demod.hpp`): frequency correction, matched filter,
+  symbol timing and a decision-fed phase reference. On eight recorded transmissions every one of 1,752 slots now
+  yields a valid burst type; before, about half or more did not.
+- Its filter state is held in external RAM. Phase II voice is still not decoded or played, and the new
+  demodulator has not been run or timed on a device.
+
+### Digital Voice systems lists
+
+- SYSTEMS can be filtered by protocol (SHOW) and ordered by best, newest, most heard or frequency (SORT).
+- DISCOVER pages through the newest systems (UP and DOWN), and its list is now newest first.
+- DISCOVER has PAUSE and RESUME while discovery runs; `RTL_DV DISCOVER PAUSE` does the same.
+- An NXDN channel counts as a system only after three sightings; one voice frame is no longer enough.
+- Fixed the DISCOVER progress bar keeping its old length after a new stage or pass, and P25, D-STAR and System Fusion
+  entries there showing `CC?`.
+- LAST HEARD: the selected event has a LISTEN button that stays on its frequency and protocol and shows it on LIVE.
+- Fixed LAST HEARD paging, which jumped from the first page to the last and hid the entries between.
 
 ### Overlapping screen text
 

@@ -26,6 +26,11 @@ inline constexpr BandPreset kBandPresets[] = {
     {"VHF GOV 136-144", "VHF GOV 136-144", 136000000u, 143987500u, 12500u},
     {"220 MHZ 222-225", "220 222-225", 222000000u, 224987500u, 12500u},
     {"900 MHZ 896-901", "900 896-901", 896012500u, 900987500u, 12500u},
+    // Tower (system to radio) side of the trunked bands. 806-824 and 896-901 above are the radio side. New entries go
+    // at the end: the saved MY BANDS mask is by position.
+    {"700 MHZ 769-775", "700 769-775", 769006250u, 774993750u, 12500u},
+    {"800 MHZ 851-869", "800 851-869", 851012500u, 868987500u, 12500u},
+    {"900 MHZ 935-940", "900 935-940", 935012500u, 939987500u, 12500u},
 };
 inline constexpr size_t kBandPresetCount = sizeof(kBandPresets) / sizeof(kBandPresets[0]);
 

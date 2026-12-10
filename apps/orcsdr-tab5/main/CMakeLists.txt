@@ -229,6 +229,7 @@ idf_component_register(
         "../ui/dv_radio.cpp"
         "../ui/rtl_acq_link.cpp"
         "../ui/dv_p25.cpp"
+        "../ui/dv_p25p2.cpp"
         "../ui/dv_dstar.cpp"
         "../ui/dv_ysf.cpp"
         "../ui/dv_names.cpp"
@@ -435,6 +436,8 @@ idf_component_register(
 target_compile_definitions(${COMPONENT_LIB} PRIVATE ORCSDR_ORCDIAL=1)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE "ORCSDR_BUILD_ID=\"${ORCSDR_BUILD_ID}\"")
 
+option(ORCSDR_P25P2_LIVE_AUDIO "Follow P25 Phase II grants and play confirmed-clear voice" ON)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE ORCSDR_P25P2_LIVE_AUDIO=$<BOOL:${ORCSDR_P25P2_LIVE_AUDIO}>)
 option(ORCSDR_NXDN_BENCH_VOICE "Enable experimental clear NXDN voice on the conducted bench" OFF)
 if(ORCSDR_NXDN_BENCH_VOICE)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE ORCSDR_NXDN_BENCH_VOICE=1)

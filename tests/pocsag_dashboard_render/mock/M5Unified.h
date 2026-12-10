@@ -14,11 +14,15 @@ namespace host {
 struct Call { int x, y, w, h; bool text; std::string str; };
 inline std::vector<Call> direct;        // primitives drawn straight on the display
 inline std::vector<std::string> texts;  // every string drawn anywhere
+inline std::string shapes;             // every line and circle drawn (icons are shapes, not text), as one signature
 inline int pushes = 0, full_clears = 0;
 struct Push { int x, y; std::vector<std::string> texts; };
 inline std::vector<Push> pictures;      // every off-screen picture copied to the display, with the text drawn in it
 inline uint32_t now_ms = 10000;
-inline void reset() { direct.clear(); texts.clear(); pictures.clear(); pushes = full_clears = 0; }
+inline void reset() { direct.clear(); texts.clear(); shapes.clear(); pictures.clear(); pushes = full_clears = 0; }
+inline void note_shape(char kind, int a, int b, int c, int d, uint16_t colour) {
+  shapes += kind; shapes += std::to_string(a) + ',' + std::to_string(b) + ',' + std::to_string(c) + ',' + std::to_string(d) + ',' + std::to_string(colour) + ';';
+}
 inline bool drew(const std::string& needle) {
   for (const auto& t : texts) if (t.find(needle) != std::string::npos) return true;
   return false;
@@ -40,9 +44,9 @@ class LovyanGFX {
   void drawRoundRect(int x, int y, int w, int h, int, uint16_t) { mark(x, y, w, h); }
   void drawFastHLine(int x, int y, int w, uint16_t) { mark(x, y, w, 1); }
   void drawFastVLine(int x, int y, int h, uint16_t) { mark(x, y, 1, h); }
-  void drawLine(int x0, int y0, int x1, int y1, uint16_t) { mark(x0, y0, x1 - x0, y1 - y0); }
-  void fillCircle(int x, int y, int r, uint16_t) { mark(x - r, y - r, 2 * r, 2 * r); }
-  void drawCircle(int x, int y, int r, uint16_t) { mark(x - r, y - r, 2 * r, 2 * r); }
+  void drawLine(int x0, int y0, int x1, int y1, uint16_t c) { host::note_shape('L', x0, y0, x1, y1, c); mark(x0, y0, x1 - x0, y1 - y0); }
+  void fillCircle(int x, int y, int r, uint16_t c) { host::note_shape('F', x, y, r, 0, c); mark(x - r, y - r, 2 * r, 2 * r); }
+  void drawCircle(int x, int y, int r, uint16_t c) { host::note_shape('C', x, y, r, 0, c); mark(x - r, y - r, 2 * r, 2 * r); }
   void pushImage(int x, int y, int w, int h, const uint16_t*) { mark(x, y, w, h); }
   void setFont(const void*) {}
   void setTextSize(int) {}
