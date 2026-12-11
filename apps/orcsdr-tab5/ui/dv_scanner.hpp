@@ -116,7 +116,7 @@ class Scanner {
   bool start(uint32_t now_ms) noexcept;     // false without a plan or when already running
   void stop() noexcept;                     // back to idle, plan kept
   void pause() noexcept;                    // keeps the current channel; no further tuning
-  void resume(uint32_t now_ms) noexcept;    // listens on the current channel again
+  void resume(uint32_t now_ms) noexcept;    // listens again; a pause taken before the tune finished tunes that channel again
   void toggle_manual_hold() noexcept;       // while on: never leaves the channel; off: normal hold timing
   // How long a channel is kept after its last verified activity (500 ms to 60 s). A longer hold catches the reply in a conversation (MONITOR uses 9 s).
   void set_hold_ms(uint32_t ms) noexcept { config_.hold_ms = ms < 500 ? 500 : ms > 60000 ? 60000 : ms; }

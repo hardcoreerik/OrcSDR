@@ -4,6 +4,13 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Digital Voice: DISCOVER pause, LISTEN and Systems list fixes
+
+- DISCOVER PAUSE now holds through P25 trunking: a grant or the control-channel dwell timer no longer retunes while paused, and RESUME during a followed call leaves the scan paused until the call ends. PAUSE pressed while a tune is still pending retunes that channel on RESUME instead of skipping it.
+- LISTEN (Last Heard) and FOLLOW (Systems) work with no scan list: they need a receiver, not a plan.
+- Last Heard: the footer note is no longer drawn over the LISTEN button.
+- Systems: changing the filter from one with no matches no longer erases part of the first row, and a protocol number outside the filter mask is listed under ALL only.
+
 ### LoRa channel survey ranks each span by its own channel
 
 - Fixed: the LoRa channel survey gave every span the same level, about -43 dBFS (the whole 960 kS/s stream), so the ranking only picked an edge span. Each span now reads the power around its own 250 kHz channel. A 4-tap boxcar at 960 kS/s attenuates the neighbouring frequencies (its first null is 240 kHz from the centre, so some energy just outside the 125 kHz channel edge still counts) and the tuner DC is removed; the filter follows the stream rate, so a LoRa rate left over from RF Lab is measured too. A span is sampled only from IQ that arrived at least 300 ms after its retune returned, and only once 200 ms of that IQ is in. A span whose hop lands on the centre already tuned starts its settle window at once instead of waiting for a retune that never comes. A span still without settled IQ 2.5 s after its hop is kept as it is, logged with settled=0 in RTL_LORA_SURVEY, and ranked after every settled span. Results are otherwise sorted by level; restore and the survey generation checks are unchanged.

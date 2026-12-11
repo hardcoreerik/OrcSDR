@@ -192,6 +192,15 @@ int main() {
     assert(nxd.record(n) && nxd.grouped_system_count() == 1);
     assert(nxd.record(obs(152157500, 13, 1, 2, 5)) && nxd.grouped_system_count() == 2);
   }
+  // A protocol number past the 32-bit mask is listed under "all" only, never under one protocol's filter.
+  {
+    static Discovery odd;
+    Observation o = obs(152157500, 13, 1, 2, 5); o.protocol = 40;
+    assert(odd.record(o) && odd.record(o) && odd.record(o));
+    assert(odd.grouped_system_count() == 1 && odd.grouped_system_count(1u << 3) == 0);
+    GroupSummary g{};
+    assert(odd.nth_ranked_group(0, g) && !odd.nth_ranked_group(0, g, 1u << 3));
+  }
   // Filter and order for the Systems list. Protocol mask bit n selects protocol n.
   {
     static Discovery f;

@@ -123,7 +123,7 @@ int main(){
     // FOLLOW: SYSTEMS has a FOLLOW button; it opens the FOLLOW page (the view moves, the receiver owner is told); the page speaks plainly,
     // follows the receiver's real RF level without refilling any card, and BACK returns to SYSTEMS.
     Dashboard fd;lgfx::LovyanGFX fdisp;UiState fu{};fu.view=View::systems;
-    Snapshot fs{};fs.revision=1;fs.systems_available=true;fs.last_heard_available=true;fs.can_scan=true;fs.observed_system_count=1;fs.db_available=true;fs.db_systems=1;
+    Snapshot fs{};fs.revision=1;fs.systems_available=true;fs.last_heard_available=true;fs.can_follow=true;fs.observed_system_count=1;fs.db_available=true;fs.db_systems=1;
     fs.receiver=Receiver::receiving;
     auto& sys=fs.observed_systems[0];sys.protocol=Protocol::dmr;sys.evidence=Evidence::integrity_valid;sys.frequency_hz=463400000;sys.has_frequency=true;
     sys.colour_code=1;sys.colour_code_valid=true;sys.heard_count=5;
@@ -606,19 +606,20 @@ int main(){
   }
   // LISTEN on the selected event goes to the receiver owner with that row, and shows it on LIVE.
   {
-    Snapshot ls=many;ls.can_scan=true;ls.revision+=1;
+    Snapshot ls=many;ls.can_follow=true;ls.can_scan=false;ls.revision+=1;   // no scan list: LISTEN still works
     ls.history[1].frequency_hz=152157500;ls.history[1].protocol=Protocol::dmr;
     UiState lu=ui;lu.selected_history=1;
     host_stub::reset();assert(dashboard.present(display,ls,lu,true,false));
     assert(host_stub::contains("LISTEN 152.1575 MHz"));
+    assert(!host_stub::contains("No guessed times"));                 // the footer would sit under the button
     const auto bf=layout::kBasicFacts;
     const Action go=dashboard.handle_touch(bf.x+60,bf.y+430,ls,lu);
     assert(go.kind==ActionKind::follow_history && go.value==1);
     assert(!apply_ui_action(lu,go,ls) && lu.view==View::live);
     // No receiver, or a row with no frequency: the tap does nothing.
-    lu.view=View::last_heard;ls.can_scan=false;
+    lu.view=View::last_heard;ls.can_follow=false;
     assert(dashboard.handle_touch(bf.x+60,bf.y+430,ls,lu).kind==ActionKind::none);
-    ls.can_scan=true;ls.history[1].frequency_hz=0;
+    ls.can_follow=true;ls.history[1].frequency_hz=0;
     assert(dashboard.handle_touch(bf.x+60,bf.y+430,ls,lu).kind==ActionKind::none);
   }
   // Tier III NET/SITE, role badges (CTRL/VOICE), single-TG display, and CONTROL CH banner render cleanly with zero full clears.
@@ -653,6 +654,37 @@ int main(){
     host_stub::reset();assert(dashboard.present(display,cs,ui,true,false));
     assert(host_stub::contains("CONTROL CH - WAITING FOR VOICE")&&host_stub::contains("DMR T3 NET 12 SITE 14"));
     assert(host_stub::full_clear_count==0&&!host_stub::out_of_bounds);
+  }
+  // SYSTEMS: when a filter that matched nothing starts matching, the old message is erased before the first row is drawn, not over it.
+  {
+    Dashboard fd;lgfx::LovyanGFX fdisp;UiState fu{};fu.view=View::systems;
+    Snapshot fs{};fs.revision=1;fs.systems_available=true;fs.db_available=true;fs.db_systems=1;fs.systems_hidden=1;fs.receiver=Receiver::receiving;
+    host_stub::reset();FCHK(fd.present(fdisp,fs,fu,true,false));
+    FCHK(host_stub::contains("NO SYSTEMS MATCH THIS FILTER"));
+    fs.systems_hidden=0;fs.observed_system_count=1;++fs.revision;
+    auto& sys=fs.observed_systems[0];sys.protocol=Protocol::dmr;sys.evidence=Evidence::integrity_valid;sys.frequency_hz=152157500;sys.has_frequency=true;
+    host_stub::reset();FCHK(fd.present(fdisp,fs,fu,true,false));
+    const auto a=layout::kBasicHero;
+    size_t row=host_stub::calls.size();
+    for(size_t i=0;i<host_stub::calls.size();++i) {
+      const auto& c=host_stub::calls[i];
+      if(c.kind==host_stub::Prim::round_fill&&c.x==a.x+11&&c.y==a.y+76){row=i;break;}
+    }
+    FCHK(row<host_stub::calls.size());
+    for(size_t i=row+1;i<host_stub::calls.size();++i) {          // no erase afterwards reaches into the row
+      const auto& c=host_stub::calls[i];
+      FCHK(!(c.kind==host_stub::Prim::fill&&c.x<a.x+a.w&&c.y<a.y+146&&c.y+c.h>a.y+76));
+    }
+  }
+  // SYSTEMS already open: the receiver coming or going redraws the FOLLOW button.
+  {
+    Dashboard fd;lgfx::LovyanGFX fdisp;UiState fu{};fu.view=View::systems;
+    Snapshot fs{};fs.revision=1;fs.systems_available=true;fs.db_available=true;fs.db_systems=1;fs.observed_system_count=1;fs.can_follow=true;
+    auto& sys=fs.observed_systems[0];sys.protocol=Protocol::dmr;sys.evidence=Evidence::integrity_valid;sys.frequency_hz=152157500;sys.has_frequency=true;
+    host_stub::reset();FCHK(fd.present(fdisp,fs,fu,true,false));
+    fs.can_follow=false;++fs.revision;
+    host_stub::reset();FCHK(fd.present(fdisp,fs,fu,true,false));
+    FCHK(host_stub::contains("FOLLOW"));
   }
   dashboard.leave();assert(!dashboard.active());
   std::puts("PASS 12 dashboard view/density combinations, evidence integrity, idle/overlay and geometry (recording stand-in only)");

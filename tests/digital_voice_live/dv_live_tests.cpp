@@ -150,6 +150,12 @@ void test_scanner() {
   st = s.service(t, in); CHECK(st.tune); s.retune_result(true, t);
   s.pause(); t += 60000; st = s.service(t, in); CHECK(!st.tune && s.status().state == dv::ScanState::paused);
   s.resume(t); CHECK(s.status().state == dv::ScanState::sampling);
+  // Paused between asking for a channel and the tune's result: RESUME asks again instead of listening on the old channel.
+  s.skip(t); st = s.service(t, in); CHECK(st.tune);
+  const uint32_t asked = st.tune_hz;
+  s.pause(); s.retune_result(true, t); CHECK(s.status().state == dv::ScanState::paused);
+  s.resume(t); CHECK(s.status().state == dv::ScanState::tuning);
+  st = s.service(t, in); CHECK(st.tune && st.tune_hz == asked); s.retune_result(true, t);
   in.receiver_ready = false; s.service(t, in);
   CHECK(s.status().state == dv::ScanState::failed && s.status().fail == dv::FailReason::receiver_removed);
 }
