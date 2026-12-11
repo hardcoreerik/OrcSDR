@@ -98,7 +98,7 @@ void Capture::service(uint32_t now_ms) noexcept {
 }
 
 void Capture::name(char* out, size_t cap, uint32_t index) const noexcept {
-  std::snprintf(out, cap, "/orcsdr/cap_%lu_%lukHz_%lukSps_%04lu.cu8", static_cast<unsigned long>(cfg_.utc), static_cast<unsigned long>(cfg_.center_hz / 1000u),
+  std::snprintf(out, cap, "/orcsdr/captures/cap_%lu_%lukHz_%lukSps_%04lu.cu8", static_cast<unsigned long>(cfg_.utc), static_cast<unsigned long>(cfg_.center_hz / 1000u),
                 static_cast<unsigned long>(cfg_.rate / 1000u), static_cast<unsigned long>(index));
 }
 
@@ -125,7 +125,7 @@ void Capture::write_done(bool ok) noexcept {
 }
 
 bool Capture::sidecar_path(char* out, size_t cap) const noexcept {
-  return std::snprintf(out, cap, "/orcsdr/cap_%lu_%lukHz_%lukSps.json", static_cast<unsigned long>(cfg_.utc), static_cast<unsigned long>(cfg_.center_hz / 1000u),
+  return std::snprintf(out, cap, "/orcsdr/captures/cap_%lu_%lukHz_%lukSps.json", static_cast<unsigned long>(cfg_.utc), static_cast<unsigned long>(cfg_.center_hz / 1000u),
                        static_cast<unsigned long>(cfg_.rate / 1000u)) < static_cast<int>(cap);
 }
 

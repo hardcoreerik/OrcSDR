@@ -251,6 +251,18 @@ int main() {
   const std::string expected_done = "SD_LIST_DONE count=" + std::to_string(kMaxListEntries) + " truncated=1\n";
   CHECK(g_text_out.find(expected_done) != std::string::npos);
 
+  // 8. SD_LIST also lists the folders recordings, captures, logs and screenshots go into, once each.
+  orcsdr::test_fs::reset();
+  reset_io();
+  const char* const listed[] = {"/orcsdr/FM.cfg", "/orcsdr/recordings/rec_001_FM_1.wav", "/orcsdr/captures/dviq_1_2.cu8",
+                                "/orcsdr/logs/lora_001.csv", "/orcsdr/screenshots/home.bmp"};
+  for (const char* p : listed) orcsdr::test_fs::instance().files[p] = {{1}, 1};
+  orcsdr::test_fs::instance().files["/orcsdr/db/us_fcc.orpk"] = {{1}, 1};
+  list(kHooks);
+  for (const char* p : listed) CHECK(g_text_out.find(hex_of(p)) != std::string::npos);
+  CHECK(g_text_out.find(hex_of("/orcsdr/db/us_fcc.orpk")) == std::string::npos);
+  CHECK(g_text_out.find("SD_LIST_DONE count=5\n") != std::string::npos);
+
   if (failures == 0) std::printf("sd_transfer: all checks passed\n");
   return failures == 0 ? 0 : 1;
 }

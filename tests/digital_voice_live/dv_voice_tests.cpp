@@ -595,7 +595,7 @@ static void iq_tests() {
   feed(80, 2);                                                 // 8 s after the trigger
   r.service(10001);
   CHECK(r.ready(&d, &n, name, sizeof(name)) && n == kRingBytes);   // 12 s ring, full
-  CHECK(std::strcmp(name, "/orcsdr/dviq_1795541906_152157.cu8") == 0);
+  CHECK(std::strcmp(name, "/orcsdr/captures/dviq_1795541906_152157.cu8") == 0);
   CHECK(d[0] == 1 && d[4 * kBytesPerSec - 1] == 1 && d[4 * kBytesPerSec] == 2);   // 4 s before the trigger, then 8 s after, oldest first
   CHECK(d[n - 1] == 2);                                        // newest last, post-roll included
   CHECK(r.ready(&d, &n, name, sizeof(name)) && d[n - 1] == 2); // idempotent until saving()
@@ -684,7 +684,7 @@ static void speech_tests() {
     r.service(1000 + 30 * 20 + 3000);
     const int16_t* p = nullptr; size_t n = 0; char name[72]; uint8_t h[kHeaderBytes];
     CHECK(r.ready(&p, &n, name, sizeof(name), h) && n == 4800);
-    CHECK(std::strstr(name, "/orcsdr/dmr_") == name && std::strstr(name, "_ts2_4106011.wav") != nullptr);
+    CHECK(std::strstr(name, "/orcsdr/recordings/dmr_") == name && std::strstr(name, "_ts2_4106011.wav") != nullptr);
     CHECK(std::memcmp(h, "RIFF", 4) == 0 && std::memcmp(h + 8, "WAVEfmt ", 8) == 0 && std::memcmp(h + 36, "data", 4) == 0);
     CHECK(h[24] == 0x40 && h[25] == 0x1f && h[40] == (9600 & 255) && h[41] == (9600 >> 8));   // 8000 Hz, 9600 data bytes
     CHECK(p[0] == 1000 && p[4 * 160] == 0 && p[4 * 160 + 159] == 0);                               // silent frame stored as zeros

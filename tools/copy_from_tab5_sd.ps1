@@ -58,11 +58,13 @@ try {
         $files | Sort-Object Modified, Path -Descending
         return
     }
-    if ($LatestRecording) {
-        $Path = ($files | Where-Object Path -Match '^/orcsdr/rec_.*\.wav$' |
+    function Select-LatestRecording($Listed) {
+        $found = ($Listed | Where-Object Path -Match '^/orcsdr/(recordings/)?rec_.*\.wav$' |
             Sort-Object Modified, Path -Descending | Select-Object -First 1).Path
-        if (-not $Path) { throw 'No recording WAV exists under /orcsdr/.' }
+        if (-not $found) { throw 'No recording WAV exists under /orcsdr/.' }
+        return $found
     }
+    if ($LatestRecording) { $Path = Select-LatestRecording $files }
     if ($Path -notmatch '^/orcsdr/[^.].*$' -or $Path.Contains('..') -or $Path.Contains('\')) {
         throw 'Path must be below /orcsdr/ without .. or backslashes.'
     }
@@ -74,9 +76,14 @@ try {
     }
     if (Test-Path -LiteralPath $Destination) { throw "Destination already exists: $Destination" }
 
-    $pathHex = [Convert]::ToHexString([Text.Encoding]::ASCII.GetBytes($Path)).ToLowerInvariant()
-    $serial.WriteLine("SD_GET_BEGIN $pathHex")
-    $ready = Wait-Tab5Line @('SD_GET_READY', 'SD_GET_ERROR')
+    # The Tab5 moves older recordings into recordings/ in the background, so one just listed may be gone: list again.
+    for ($attempt = 1; ; $attempt++) {
+        $pathHex = [Convert]::ToHexString([Text.Encoding]::ASCII.GetBytes($Path)).ToLowerInvariant()
+        $serial.WriteLine("SD_GET_BEGIN $pathHex")
+        $ready = Wait-Tab5Line @('SD_GET_READY', 'SD_GET_ERROR')
+        if (-not ($LatestRecording -and $ready -eq 'SD_GET_ERROR open_failed' -and $attempt -lt 3)) { break }
+        $Path = Select-LatestRecording (Get-Tab5Files)
+    }
     if ($ready.StartsWith('SD_GET_ERROR')) { throw $ready }
     if ($ready -notmatch 'bytes=(\d+)') { throw "Invalid ready response: $ready" }
     $expected = [uint64]$Matches[1]

@@ -77,6 +77,7 @@ on:
       - 'tests/serial_reset_tests.cpp'
       - 'tests/serial_ui_doc_tests.cpp'
       - 'tests/sd_paths_tests.cpp'
+      - 'tests/sd_layout_tests.cpp'
       - 'tests/hex_codec_tests.cpp'
       - 'tests/session_journal_tests.cpp'
       - 'tests/session_identity_tests.cpp'

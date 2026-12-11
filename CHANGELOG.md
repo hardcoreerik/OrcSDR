@@ -4,6 +4,12 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### SD card: recordings, captures, logs and screenshots have their own folders
+
+- `/orcsdr` no longer fills up with loose files. Audio recordings and decoded DMR speech go in `/orcsdr/recordings`, IQ and Digital Voice captures in `/orcsdr/captures`, Digital Voice logs and candidate lists and LoRa exports in `/orcsdr/logs`, and screenshots in `/orcsdr/screenshots`. Settings and single fixed-name files stay where they were.
+- Files an older version left in `/orcsdr` are moved into those folders by a low-priority background task, starting 30 seconds after boot, one at a time. It waits while recording, capturing, transferring over USB, saving, or while Digital Voice is running, and carries on after the next boot if it is interrupted. Files are renamed, never copied or deleted; a file already in the folder under the same name is not replaced (the moved one gets a number). Only names OrcSDR itself gives, matched in full, are moved, and old `.bmp` files are left where they are. FAT has no atomic rename, so a power cut in the middle of a move can leave a file listed under both names.
+- `SD_LIST` also lists the four folders, and `copy_from_tab5_sd.ps1` finds the newest recording in its new place. Scripts that fetch an older file by its old path need the new one.
+
 ### Tooling
 
 - `apps/orcsdr-tab5/ui/CLAUDE.md` loads the UI rendering rules in `AGENTS.md` next to it, so Claude Code follows the same rules as other agents there.
