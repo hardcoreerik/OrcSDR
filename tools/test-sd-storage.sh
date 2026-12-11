@@ -27,6 +27,7 @@ run() {
   printf '%s PASS; build=%s; run=%s\n' "$name" "$build_log" "$run_log" | tee -a "$summary"
 }
 run dma_buffer "$tests/sdmmc_dma_buffer_tests.cpp" -I"$tests/maps/ui_stubs"
+run save_retry "$tests/save_retry_tests.cpp"
 run write_plan "$root/tests/sd_benchmark_plan_tests.cpp"
 run lora_history "$root/tests/lora_history_tests.cpp" "$ui/lora_history.cpp" "$ui/lora_packet_log.cpp"
 run sstv_archive -DORCSDR_SSTV_TESTING -I"$tests" "$tests/sstv_archive_test.cpp" \

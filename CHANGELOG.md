@@ -4,6 +4,10 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### FM: tuning no longer freezes the screen
+
+- Fixed: every FM retune rewrote `/orcsdr/FM.cfg` on the SD card from the screen loop, which stopped the spectrum, waterfall and touch for 7 to 10 seconds on a card with a crowded `/orcsdr` folder. Tuning no longer writes the file: the last station was already remembered in the Tab5 itself. It is still written when presets are saved (after a preset scan, from the save button even if nothing changed, or from area autofill) and created at boot if it is missing. A failed preset save is now tried again every minute, up to five times, and if it still has not reached the card, the next boot keeps the new presets and writes the file again.
+
 ### Digital Voice: DISCOVER pause, LISTEN and Systems list fixes
 
 - DISCOVER PAUSE now holds through P25 trunking: a grant or the control-channel dwell timer no longer retunes while paused, and RESUME during a followed call leaves the scan paused until the call ends. PAUSE pressed while a tune is still pending retunes that channel on RESUME instead of skipping it.

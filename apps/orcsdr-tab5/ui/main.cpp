@@ -186,6 +186,7 @@
 #include "airband_audio_filter.hpp"
 #include "focus_ring.hpp"
 #include "fm_config.hpp"
+#include "save_retry.hpp"
 #include "band_profile.hpp"
 #include "home_vfo.hpp"
 #include "home_dashboard.hpp"
@@ -1346,7 +1347,7 @@ struct FmPreset {
 };
 static FmPreset fm_presets[kFmPresetCapacity];
 static int fm_preset_count = 0;
-std::atomic<bool> fm_config_save_pending{false};
+static orcsdr::PendingSave<orcsdr::fmconfig::Config> fm_config_pending;  // written to FM.cfg by loop()
 static int fm_preset_scroll_top = 0;
 static std::atomic<bool> rtl_fm_preset_scan_requested{false};
 static std::atomic<bool> rtl_fm_preset_scan_cancel{false};
@@ -4806,17 +4807,22 @@ void persist_fm_frequency(uint32_t frequency_hz) {
   if (frequency_hz == rtl_saved_fm_hz) return;
   rtl_saved_fm_hz = frequency_hz;
   // Preferences opened in load_state(); keep writes off the bulk-IQ path.
-  preferences.put_u32("sdr_fm_hz", frequency_hz);
-  fm_config_save_pending.store(true, std::memory_order_release);
-  Serial.printf("RTL_FM_SAVE frequency_hz=%u\n", frequency_hz);
+  // Not to FM.cfg: boot takes the last station from NVS, and an SD write here froze the screen for 7-10 s per tune.
+  if (preferences.put_u32("sdr_fm_hz", frequency_hz))
+    Serial.printf("RTL_FM_SAVE frequency_hz=%u\n", frequency_hz);
+  else
+    Serial.println("RTL_FM_SAVE_ERROR detail=\"station not remembered\"");
 }
+
+orcsdr::fmconfig::Config fm_config_from_runtime();
 
 void persist_fm_presets() {
   // Called only at scan completion (not the per-sample IQ path) — same tier
   // as persist_fm_frequency's NVS write.
   preferences.putBytes("fm_presets", fm_presets, sizeof(fm_presets));
   preferences.putUChar("fm_preset_count", static_cast<uint8_t>(fm_preset_count));
-  fm_config_save_pending.store(true, std::memory_order_release);
+  preferences.putBool("fm_cfg_stale", true);  // until FM.cfg holds these presets
+  fm_config_pending.put(fm_config_from_runtime());
   Serial.printf("RTL_PRESETS_SAVE count=%d\n", fm_preset_count);
 }
 
@@ -5821,13 +5827,23 @@ void load_fm_config() {
   const auto result = orcsdr::fmconfig::load(*g_sd_fs, orcsdr::fmconfig::kPath,
                                               &config, error, sizeof(error));
   if (result == orcsdr::fmconfig::LoadResult::ok) {
+    // A preset save that never reached the card: NVS has the newer list, so keep it and write the file again.
+    const bool stale = preferences.getBool("fm_cfg_stale", false);
+    if (stale) {
+      const auto kept = fm_config_from_runtime();
+      config.preset_count = kept.preset_count;
+      memcpy(config.presets_hz, kept.presets_hz, sizeof(config.presets_hz));
+    }
     apply_fm_config(config, "FM.cfg loaded");
+    if (stale) fm_config_pending.put(config);
     return;
   }
   if (result == orcsdr::fmconfig::LoadResult::missing) {
     config = fm_config_from_runtime();
-    if (orcsdr::fmconfig::save(*g_sd_fs, config, error, sizeof(error)))
+    if (orcsdr::fmconfig::save(*g_sd_fs, config, error, sizeof(error))) {
+      preferences.putBool("fm_cfg_stale", false);
       Serial.println("RTL_FM_CONFIG_CREATE path=/orcsdr/FM.cfg");
+    }
   } else {
     Serial.printf("RTL_FM_CONFIG_ERROR detail=\"%s\" retaining NVS state\n", error);
 }
@@ -14160,10 +14176,7 @@ bool apply_area_autopop(bool overwrite_confirmed, char* summary, size_t summary_
     }
     if (cfg.preset_count > 0) cfg.startup_frequency_hz = cfg.presets_hz[0];
     apply_fm_config(cfg, "FCC DB autopop");
-    if (ensure_tab5_sd() && g_sd_fs != nullptr) {
-      char err[64]{};
-      (void)orcsdr::fmconfig::save(*g_sd_fs, cfg, err, sizeof(err));
-    }
+    fm_config_pending.put(cfg);  // same writer as the preset save, so an older retry cannot overwrite this
   }
   if (res.am_applied && res.am_count > 0) {
     (void)orcsdr::am::set_presets(res.am_hz, res.am_count, overwrite_confirmed);
@@ -24215,11 +24228,13 @@ void loop() {
       }
     }
   }
-  if (fm_config_save_pending.exchange(false, std::memory_order_acq_rel)) {
+  if (orcsdr::fmconfig::Config config{}; fm_config_pending.take(millis(), config)) {
     char error[64]{};
-    const auto config = fm_config_from_runtime();
-    if (ensure_tab5_sd() && g_sd_fs != nullptr &&
-        orcsdr::fmconfig::save(*g_sd_fs, config, error, sizeof(error))) {
+    const bool saved = ensure_tab5_sd() && g_sd_fs != nullptr &&
+                       orcsdr::fmconfig::save(*g_sd_fs, config, error, sizeof(error));
+    fm_config_pending.done(saved, millis());
+    if (saved) {
+      if (fm_config_pending.idle()) preferences.putBool("fm_cfg_stale", false);
       Serial.printf("RTL_FM_CONFIG_SAVE frequency_hz=%lu presets=%u\n",
                     static_cast<unsigned long>(config.startup_frequency_hz),
                     static_cast<unsigned>(config.preset_count));

@@ -100,6 +100,9 @@ preset_hz=101700000
 ```
 
 FM presets can be entered here or found with **FM → Settings → Scan Presets**.
-The scan result is saved back to `FM.cfg`. Frequencies must be within the
+The scan result is saved back to `FM.cfg`. Tuning does not write this file:
+the last station is remembered in the Tab5's internal memory and wins at boot, so
+`startup_frequency_hz` only applies to a device that has no station remembered yet. The Tab5 remembers one on its
+first boot even if you never tune, so the value must be in the file before that first boot. Frequencies must be within the
 76-108 MHz broadcast band, including Japan's 76-95 MHz allocation. The
 previous saved file is retained as `FM.cfg.bak`.
