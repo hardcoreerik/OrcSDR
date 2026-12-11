@@ -4807,7 +4807,7 @@ void persist_fm_frequency(uint32_t frequency_hz) {
   rtl_saved_fm_hz = frequency_hz;
   // Preferences opened in load_state(); keep writes off the bulk-IQ path.
   preferences.put_u32("sdr_fm_hz", frequency_hz);
-  fm_config_save_pending.store(true, std::memory_order_release);
+  // Not to FM.cfg: boot takes the last station from NVS, and an SD write here froze the screen for 7-10 s per tune.
   Serial.printf("RTL_FM_SAVE frequency_hz=%u\n", frequency_hz);
 }
 
