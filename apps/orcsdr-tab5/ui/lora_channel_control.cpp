@@ -4,6 +4,8 @@
 #include <cstring>
 #include <iterator>
 
+#include "freertos/FreeRTOS.h"
+#include "lora_channel_power.hpp"
 #include "nvs_store.hpp"
 
 namespace orcsdr::lora_channel {
@@ -36,12 +38,52 @@ uint32_t survey_restore_hz = 0;
 uint32_t survey_frequency_hz = 0;
 bool survey_waiting_for_sample = false;
 SurveyResult survey_results[14]{};
+uint32_t survey_sample_deadline_ms = 0;
 
-void retain_survey_result(uint32_t frequency_hz, float level_dbfs) {
+// Band-limited power of the span being measured. The DSP task adds IQ blocks; the receiver task reads and re-arms. The lock covers
+// the small state only; the block sums are computed outside it.
+constexpr uint32_t kSettleMs = 300;        // after the retune returns: the PLL, the blocks still queued from the old centre (3 x 32 KB,
+                                           // about 50 ms at 960 kS/s), and margin
+constexpr uint32_t kMinSettledMs = 200;    // settled IQ needed before a span is sampled
+constexpr uint32_t kSampleWaitMs = 2500;   // a span still without settled IQ this long after its hop is sampled as it is
+portMUX_TYPE g_power_mux = portMUX_INITIALIZER_UNLOCKED;
+bool power_armed = false;
+uint32_t power_generation = 0;             // changes on each arm and disarm, so a block computed for an old span is dropped
+uint32_t power_settle_at_ms = 0;           // 0: the span's retune has not returned yet
+uint32_t power_rate_sps = 0;
+power::Sums power_sums{};
+
+void arm_power() {
+  portENTER_CRITICAL(&g_power_mux);
+  power_armed = true;
+  power_settle_at_ms = 0;
+  power_rate_sps = 0;
+  power_sums = {};
+  ++power_generation;
+  portEXIT_CRITICAL(&g_power_mux);
+}
+
+void disarm_power() {
+  portENTER_CRITICAL(&g_power_mux);
+  power_armed = false;
+  power_settle_at_ms = 0;
+  power_rate_sps = 0;
+  power_sums = {};
+  ++power_generation;
+  portEXIT_CRITICAL(&g_power_mux);
+}
+
+// Settled spans first, then by level: a span read from partial or unsettled IQ never outranks a properly measured one.
+bool ranks_above(const SurveyResult& a, const SurveyResult& b) {
+  if (a.settled != b.settled) return a.settled;
+  return a.level_dbfs > b.level_dbfs;
+}
+
+void retain_survey_result(uint32_t frequency_hz, float level_dbfs, bool settled) {
   if (survey_results_count >= std::size(survey_results)) return;
   uint8_t index = survey_results_count++;
-  survey_results[index] = {frequency_hz, level_dbfs};
-  while (index > 0 && survey_results[index].level_dbfs > survey_results[index - 1].level_dbfs) {
+  survey_results[index] = {frequency_hz, level_dbfs, settled};
+  while (index > 0 && ranks_above(survey_results[index], survey_results[index - 1])) {
     std::swap(survey_results[index], survey_results[index - 1]);
     --index;
   }
@@ -151,20 +193,25 @@ void start_survey(uint32_t restore_frequency_hz, uint32_t now_ms) {
 uint32_t cancel_survey() {
   scanning = false;
   survey_waiting_for_sample = false;
+  disarm_power();
   return survey_restore_hz;
 }
 
-SurveyStep service_survey(uint32_t now_ms, bool receiver_is_lora, float level_dbfs) {
+SurveyStep service_survey(uint32_t now_ms, bool receiver_is_lora, ChannelReading reading) {
   if (!scanning || !receiver_is_lora || now_ms < survey_next_ms) return {};
   const uint8_t spans = survey_span_count();
   SurveyStep step{};
   if (survey_waiting_for_sample) {
-    retain_survey_result(survey_frequency_hz, level_dbfs);
+    // Sample only from settled IQ. Until it arrives, wait; past the give-up time, keep what there is (the span reads settled = false).
+    if (!reading.ready && now_ms < survey_sample_deadline_ms) return {};
+    retain_survey_result(survey_frequency_hz, reading.dbfs, reading.ready);
     step.sampled_frequency_hz = survey_frequency_hz;
-    step.sampled_level_dbfs = level_dbfs;
+    step.sampled_level_dbfs = reading.dbfs;
     step.span = survey_results_count;
     step.sampled = true;
+    step.settled = reading.ready;
     survey_waiting_for_sample = false;
+    disarm_power();
     if (survey_next_span >= spans) {
       scanning = false;
       step.frequency_hz = survey_restore_hz;
@@ -182,8 +229,44 @@ SurveyStep service_survey(uint32_t now_ms, bool receiver_is_lora, float level_db
   survey_frequency_hz = frequency_hz(current.region_index, slot);
   survey_waiting_for_sample = true;
   survey_next_ms = now_ms + 750;
+  survey_sample_deadline_ms = now_ms + kSampleWaitMs;   // counted from the hop; the 750 ms earliest-sample guard above is separate
+  arm_power();   // the next settled blocks belong to this span
   step.frequency_hz = survey_frequency_hz;
   return step;
+}
+
+void note_survey_tuned(uint32_t now_ms) {
+  portENTER_CRITICAL(&g_power_mux);
+  if (power_armed && power_settle_at_ms == 0) power_settle_at_ms = now_ms + kSettleMs;
+  portEXIT_CRITICAL(&g_power_mux);
+}
+
+ChannelReading survey_channel_reading(uint32_t) {
+  portENTER_CRITICAL(&g_power_mux);
+  const bool armed = power_armed;
+  const uint32_t settle_at = power_settle_at_ms;
+  const uint32_t rate = power_rate_sps;
+  const power::Sums sums = power_sums;
+  portEXIT_CRITICAL(&g_power_mux);
+  ChannelReading reading;
+  if (!armed || sums.count == 0) return reading;
+  reading.dbfs = power::dbfs(sums);
+  // Ready once kMinSettledMs of outputs have come from after the settle point (outputs counted per span, at the stream rate).
+  reading.ready = settle_at != 0 && rate != 0 &&
+                  static_cast<uint64_t>(sums.count) * 1000u >= static_cast<uint64_t>(rate) * kMinSettledMs;
+  return reading;
+}
+
+void offer_survey_iq(const uint8_t* iq, size_t bytes, uint32_t sample_rate_sps, uint32_t now_ms) {
+  portENTER_CRITICAL(&g_power_mux);
+  const bool open = power_armed && power_settle_at_ms != 0 && now_ms >= power_settle_at_ms;
+  const uint32_t generation = power_generation;
+  portEXIT_CRITICAL(&g_power_mux);
+  if (!open) return;
+  const power::Sums block = power::accumulate_cu8(iq, bytes, power::taps_for(sample_rate_sps, kLongFastBandwidthHz));
+  portENTER_CRITICAL(&g_power_mux);
+  if (power_armed && power_generation == generation && power::merge(power_sums, block)) power_rate_sps = sample_rate_sps;
+  portEXIT_CRITICAL(&g_power_mux);
 }
 
 bool survey_active() { return scanning; }
@@ -219,10 +302,10 @@ bool self_check() {
                                    : static_cast<uint16_t>(1u + (slots - 1u) / (spans - 1u));
   const uint32_t second_hz = frequency_hz(current.region_index, second_slot);
   start_survey(current.frequency_hz, 1000);
-  const SurveyStep first = service_survey(1000, true, -90.0f);
-  const SurveyStep early = service_survey(1749, true, -60.0f);
-  const SurveyStep first_sample = service_survey(1750, true, -60.0f);
-  const SurveyStep second_sample = service_survey(2500, true, -40.0f);
+  const SurveyStep first = service_survey(1000, true, ChannelReading{false, -90.0f});
+  const SurveyStep early = service_survey(1749, true, ChannelReading{true, -60.0f});
+  const SurveyStep first_sample = service_survey(1750, true, ChannelReading{true, -60.0f});
+  const SurveyStep second_sample = service_survey(2500, true, ChannelReading{true, -40.0f});
   const bool survey_ok = first.frequency_hz == first_hz && !first.sampled &&
                          early.frequency_hz == 0 && first_sample.sampled &&
                          first_sample.sampled_frequency_hz == first_hz &&
@@ -231,9 +314,22 @@ bool self_check() {
                          survey_result(0).frequency_hz == second_hz &&
                          survey_result(0).level_dbfs == -40.0f &&
                          survey_result(1).frequency_hz == first_hz;
+  // A span that never gets settled IQ is kept at its give-up time (2.5 s after its hop at 2500 ms) and ranks after the settled
+  // spans, even when it reads louder.
+  bool unsettled_ok = true;
+  if (spans >= 3) {
+    const uint16_t third_slot = static_cast<uint16_t>(1u + 2u * (slots - 1u) / (spans - 1u));
+    const uint32_t third_hz = frequency_hz(current.region_index, third_slot);
+    const SurveyStep waiting = service_survey(4999, true, ChannelReading{false, -20.0f});
+    const SurveyStep gave_up = service_survey(5000, true, ChannelReading{false, -20.0f});
+    unsettled_ok = !waiting.sampled && gave_up.sampled && !gave_up.settled &&
+                   gave_up.sampled_frequency_hz == third_hz && survey_result_count() == 3 &&
+                   survey_result(0).frequency_hz == second_hz && survey_result(2).frequency_hz == third_hz &&
+                   !survey_result(2).settled;
+  }
   start_survey(current.frequency_hz, 3000);
   (void)cancel_survey();
-  return survey_ok && survey_result_count() == 0;
+  return survey_ok && unsettled_ok && survey_result_count() == 0;
 }
 
 }  // namespace orcsdr::lora_channel
