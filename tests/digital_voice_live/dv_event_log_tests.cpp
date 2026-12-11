@@ -58,11 +58,11 @@ void test_buffers_and_writer() {
   CHECK(log.lines() == 5);
   CHECK(!log.ready(&data, &len, name, sizeof(name), 5000));      // small and young: waits
   CHECK(log.ready(&data, &len, name, sizeof(name), 1000 + 61000)); // 60 s old: offered
-  CHECK(std::string(name) == "/orcsdr/dv_log_1795500000_0000.jsonl");
+  CHECK(std::string(name) == "/orcsdr/logs/dv_log_1795500000_0000.jsonl");
   CHECK(len > 0 && data[len - 1] == '\n');
   const std::vector<char> first(data, data + len);
   // The writer refused (busy): nothing was committed, the same segment is offered again under the same name.
-  CHECK(log.ready(&data, &len, name, sizeof(name), 1000 + 62000) && std::string(name) == "/orcsdr/dv_log_1795500000_0000.jsonl");
+  CHECK(log.ready(&data, &len, name, sizeof(name), 1000 + 62000) && std::string(name) == "/orcsdr/logs/dv_log_1795500000_0000.jsonl");
   log.saving();                                                   // the writer took it
   CHECK(!log.ready(&data, &len, name, sizeof(name), 100000));    // one segment at a time
   // Lines keep arriving into the other buffer while the first is being written; the first stays unchanged.
@@ -70,7 +70,7 @@ void test_buffers_and_writer() {
   CHECK(std::vector<char>(a.data(), a.data() + first.size()) == first || std::vector<char>(b.data(), b.data() + first.size()) == first);
   log.release(true);
   CHECK(log.segments_saved() == 1 && log.bytes_saved() == first.size());
-  CHECK(log.ready(&data, &len, name, sizeof(name), 40000 + 61000) && std::string(name) == "/orcsdr/dv_log_1795500000_0001.jsonl");
+  CHECK(log.ready(&data, &len, name, sizeof(name), 40000 + 61000) && std::string(name) == "/orcsdr/logs/dv_log_1795500000_0001.jsonl");
   CHECK(len > 0);
   log.saving(); log.release(false);
   CHECK(log.segments_failed() == 1);
@@ -90,7 +90,7 @@ void test_drops_when_both_full() {
   CHECK(added > 6 && added < 40 && log.dropped() == 40 - added);   // both buffers fill, the rest is counted as dropped, never silently lost
   const char* data = nullptr; size_t len = 0; char name[72];
   CHECK(log.ready(&data, &len, name, sizeof(name), 100));
-  CHECK(std::string(name).rfind("/orcsdr/dv_log_n", 0) == 0);     // no clock: named from the uptime
+  CHECK(std::string(name).rfind("/orcsdr/logs/dv_log_n", 0) == 0);     // no clock: named from the uptime
   log.saving();
   CHECK(!log.add(identity_entry(200), 200));                      // the other buffer is full too and the writer holds this one
   log.release(true);

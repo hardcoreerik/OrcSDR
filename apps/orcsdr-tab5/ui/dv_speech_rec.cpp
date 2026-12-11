@@ -83,7 +83,7 @@ void Recorder::finalize(uint32_t) {
   if (!any_speech_ || speech_samples_ * 1000u / kRateHz < kMinSpeechMs || pending_) { ++stats_.calls_discarded; n_ = 0; return; }
   if (truncated_) ++stats_.calls_truncated;
   const uint32_t id = epoch_ ? epoch_ : ++seq_;
-  std::snprintf(pend_name_, sizeof(pend_name_), "/orcsdr/dmr_%s%lu_ts%u_%lu.wav", epoch_ ? "" : "n", static_cast<unsigned long>(id),
+  std::snprintf(pend_name_, sizeof(pend_name_), "/orcsdr/recordings/dmr_%s%lu_ts%u_%lu.wav", epoch_ ? "" : "n", static_cast<unsigned long>(id),
                 static_cast<unsigned>(slot_), static_cast<unsigned long>(src_));
   pend_n_ = n_;
   pending_ = true;

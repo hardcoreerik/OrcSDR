@@ -44,7 +44,7 @@ recovered, or attributed.
 queue and low-priority SD writer keep writes out of USB, IQ, and rendering
 paths. Clearing the Traffic screen clears only the RAM list; it does not delete
 the saved CSV. **Export Log** on Nodes writes only the bounded recent display
-list (at most eight decoded events) to a new `/orcsdr/lora_NNN.csv`; it does not
+list (at most eight decoded events) to a new `/orcsdr/logs/lora_NNN.csv`; it does not
 enable continuous logging. CSV retains `uptime_ms` and adds `wallclock_valid`,
 `wallclock_source`, and `received_utc`. IQ capture remains explicit and is
 exported separately.
