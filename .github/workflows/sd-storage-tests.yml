@@ -7,6 +7,8 @@ on:
       - "apps/orcsdr-tab5/ui/orcsdr_storage.*"
       - "apps/orcsdr-tab5/ui/sdmmc_dma_buffer.hpp"
       - "apps/orcsdr-tab5/ui/sd_benchmark_plan.hpp"
+      - "apps/orcsdr-tab5/ui/save_retry.hpp"
+      - "apps/orcsdr-tab5/tests/save_retry_tests.cpp"
       - "apps/orcsdr-tab5/ui/main.cpp"
       - "apps/orcsdr-tab5/ui/lora_history.*"
       - "apps/orcsdr-tab5/ui/lora_packet_log.*"

@@ -186,6 +186,7 @@
 #include "airband_audio_filter.hpp"
 #include "focus_ring.hpp"
 #include "fm_config.hpp"
+#include "save_retry.hpp"
 #include "band_profile.hpp"
 #include "home_vfo.hpp"
 #include "home_dashboard.hpp"
@@ -1347,6 +1348,7 @@ struct FmPreset {
 static FmPreset fm_presets[kFmPresetCapacity];
 static int fm_preset_count = 0;
 std::atomic<bool> fm_config_save_pending{false};
+static orcsdr::SaveRetry fm_config_retry;
 static int fm_preset_scroll_top = 0;
 static std::atomic<bool> rtl_fm_preset_scan_requested{false};
 static std::atomic<bool> rtl_fm_preset_scan_cancel{false};
@@ -4806,7 +4808,8 @@ void persist_fm_frequency(uint32_t frequency_hz) {
   if (frequency_hz == rtl_saved_fm_hz) return;
   rtl_saved_fm_hz = frequency_hz;
   // Preferences opened in load_state(); keep writes off the bulk-IQ path.
-  preferences.put_u32("sdr_fm_hz", frequency_hz);
+  if (!preferences.put_u32("sdr_fm_hz", frequency_hz))
+    Serial.println("RTL_FM_SAVE_ERROR detail=\"station not remembered\"");
   // Not to FM.cfg: boot takes the last station from NVS, and an SD write here froze the screen for 7-10 s per tune.
   Serial.printf("RTL_FM_SAVE frequency_hz=%u\n", frequency_hz);
 }
@@ -4816,6 +4819,7 @@ void persist_fm_presets() {
   // as persist_fm_frequency's NVS write.
   preferences.putBytes("fm_presets", fm_presets, sizeof(fm_presets));
   preferences.putUChar("fm_preset_count", static_cast<uint8_t>(fm_preset_count));
+  fm_config_retry.reset();
   fm_config_save_pending.store(true, std::memory_order_release);
   Serial.printf("RTL_PRESETS_SAVE count=%d\n", fm_preset_count);
 }
@@ -24215,7 +24219,7 @@ void loop() {
       }
     }
   }
-  if (fm_config_save_pending.exchange(false, std::memory_order_acq_rel)) {
+  if (fm_config_retry.due(millis()) && fm_config_save_pending.exchange(false, std::memory_order_acq_rel)) {
     char error[64]{};
     const auto config = fm_config_from_runtime();
     if (ensure_tab5_sd() && g_sd_fs != nullptr &&
@@ -24223,8 +24227,11 @@ void loop() {
       Serial.printf("RTL_FM_CONFIG_SAVE frequency_hz=%lu presets=%u\n",
                     static_cast<unsigned long>(config.startup_frequency_hz),
                     static_cast<unsigned>(config.preset_count));
+      fm_config_retry.reset();
     } else {
       Serial.printf("RTL_FM_CONFIG_ERROR detail=\"%s\"\n", error);
+      // The old file would win over the new presets at the next boot: try again later.
+      if (fm_config_retry.failed(millis())) fm_config_save_pending.store(true, std::memory_order_release);
     }
   }
   if (p25_config_save_pending.exchange(false, std::memory_order_acq_rel)) {

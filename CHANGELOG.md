@@ -6,7 +6,7 @@ This is the **project-level release and current-source index**. It links the aut
 
 ### FM: tuning no longer freezes the screen
 
-- Fixed: every FM retune rewrote `/orcsdr/FM.cfg` on the SD card from the screen loop, which stopped the spectrum, waterfall and touch for 7 to 10 seconds on a card with a crowded `/orcsdr` folder. The file is now written only when the FM presets change; the last station was already remembered in the Tab5 itself.
+- Fixed: every FM retune rewrote `/orcsdr/FM.cfg` on the SD card from the screen loop, which stopped the spectrum, waterfall and touch for 7 to 10 seconds on a card with a crowded `/orcsdr` folder. Tuning no longer writes the file: the last station was already remembered in the Tab5 itself. It is still written when presets are saved (after a preset scan, from the save button even if nothing changed, or from area autofill) and created at boot if it is missing. A failed preset save is now tried again every minute, up to five times.
 
 ### Digital Voice: DISCOVER pause, LISTEN and Systems list fixes
 
