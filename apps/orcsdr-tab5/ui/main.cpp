@@ -10177,6 +10177,8 @@ static void rtl_dsp_task(void *) {
     }
     mark(dsp_stats::Stage::decoders);
     const bool level_ok = update_signal_power_from_iq(block.data, block.bytes);
+    if (block.band == RtlBand::lora)   // LoRa survey: per-channel power, only while a span waits for its sample (any rate: taps follow it)
+      orcsdr::lora_channel::offer_survey_iq(block.data, block.bytes, block.sample_rate_sps, millis());
     rtl_block_clip.reset();
     mark(dsp_stats::Stage::level);
     // POCSAG rides the shared 960 kS/s FM-band stream (no dedicated
@@ -10728,6 +10730,7 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
       last_lo_apply_ms = now_retune;
       if (te == ESP_OK) {
         last_lo_applied_hz = next;
+        orcsdr::lora_channel::note_survey_tuned(millis());   // the LoRa survey's settle window starts when the retune has returned
         /* Channel changes need a demod/RDS wipe. */
         if (force_lo || g_stream_band != RtlBand::fm) {
           rtl_audio_reset_demod_filters();
@@ -10746,6 +10749,8 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
                       rtl_ui_frequency_hz, next,
                       esp_rtl_sdr_err_to_name(te));
       }
+    } else if (desired_lo != 0 && !force_lo && desired_lo == last_lo_applied_hz) {
+      orcsdr::lora_channel::note_survey_tuned(millis());   // already on the requested centre: no retune, so the settle window starts now
     }
 
     const uint32_t ui_revision = rtl_ui_revision.load(std::memory_order_acquire);
@@ -12469,12 +12474,12 @@ void service_lora_survey(uint32_t now) {
   }
   const auto step = orcsdr::lora_channel::service_survey(
       now, g_stream_band == RtlBand::lora && lora_dashboard_on_screen(),
-      rtl_signal_dbfs.load(std::memory_order_relaxed));
+      orcsdr::lora_channel::survey_channel_reading(now));
   if (step.frequency_hz == 0) return;
   if (step.sampled) {
-    Serial.printf("RTL_LORA_SURVEY span=%u center_hz=%u level_dbfs=%.1f\n",
+    Serial.printf("RTL_LORA_SURVEY span=%u center_hz=%u level_dbfs=%.1f settled=%u\n",
                   step.span, step.sampled_frequency_hz,
-                  static_cast<double>(step.sampled_level_dbfs));
+                  static_cast<double>(step.sampled_level_dbfs), step.settled ? 1u : 0u);
   }
   RetuneLock retune_lock;   // the generation check and the hop are one step: a retune that landed after this step was computed ends the survey
   if (g_retune_generation.load(std::memory_order_acquire) != g_lora_survey_seen_generation) {
