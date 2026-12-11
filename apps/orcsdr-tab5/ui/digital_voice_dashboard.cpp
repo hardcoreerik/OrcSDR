@@ -327,7 +327,7 @@ uint32_t sys_row_sig(const ObservedSystem& y,bool selected) {
 uint32_t sys_facts_sig(const Snapshot& s,const UiState& u,unsigned count) {
   uint32_t h=2166136261u;
   h=fnv_val(h,s.evidence);h=fnv_val(h,s.db_available);h=fnv_val(h,s.db_systems);h=fnv_val(h,s.db_talkgroups);
-  h=fnv_val(h,s.db_subscribers);h=fnv_val(h,s.can_save_channel);h=fnv_val(h,count);
+  h=fnv_val(h,s.db_subscribers);h=fnv_val(h,s.can_save_channel);h=fnv_val(h,s.can_follow);h=fnv_val(h,count);
   if(count) {
     const auto& y=s.observed_systems[std::min<unsigned>(u.selected_system,count-1)];
     h=fnv_val(h,y.talkgroup_count);h=fnv_val(h,y.subscriber_count);h=fnv_val(h,y.top_talkgroup_n);h=fnv_val(h,y.top_subscriber_n);

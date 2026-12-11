@@ -676,6 +676,16 @@ int main(){
       FCHK(!(c.kind==host_stub::Prim::fill&&c.x<a.x+a.w&&c.y<a.y+146&&c.y+c.h>a.y+76));
     }
   }
+  // SYSTEMS already open: the receiver coming or going redraws the FOLLOW button.
+  {
+    Dashboard fd;lgfx::LovyanGFX fdisp;UiState fu{};fu.view=View::systems;
+    Snapshot fs{};fs.revision=1;fs.systems_available=true;fs.db_available=true;fs.db_systems=1;fs.observed_system_count=1;fs.can_follow=true;
+    auto& sys=fs.observed_systems[0];sys.protocol=Protocol::dmr;sys.evidence=Evidence::integrity_valid;sys.frequency_hz=152157500;sys.has_frequency=true;
+    host_stub::reset();FCHK(fd.present(fdisp,fs,fu,true,false));
+    fs.can_follow=false;++fs.revision;
+    host_stub::reset();FCHK(fd.present(fdisp,fs,fu,true,false));
+    FCHK(host_stub::contains("FOLLOW"));
+  }
   dashboard.leave();assert(!dashboard.active());
   std::puts("PASS 12 dashboard view/density combinations, evidence integrity, idle/overlay and geometry (recording stand-in only)");
 }
