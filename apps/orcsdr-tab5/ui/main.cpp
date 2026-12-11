@@ -10173,7 +10173,7 @@ static void rtl_dsp_task(void *) {
     }
     mark(dsp_stats::Stage::decoders);
     const bool level_ok = update_signal_power_from_iq(block.data, block.bytes);
-    if (!block.custom_rate && block.band == RtlBand::lora)   // LoRa survey: per-channel power, only while a span waits for its sample
+    if (block.band == RtlBand::lora)   // LoRa survey: per-channel power, only while a span waits for its sample (any rate: taps follow it)
       orcsdr::lora_channel::offer_survey_iq(block.data, block.bytes, block.sample_rate_sps, millis());
     rtl_block_clip.reset();
     mark(dsp_stats::Stage::level);
@@ -10745,6 +10745,8 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
                       rtl_ui_frequency_hz, next,
                       esp_rtl_sdr_err_to_name(te));
       }
+    } else if (desired_lo != 0 && !force_lo && desired_lo == last_lo_applied_hz) {
+      orcsdr::lora_channel::note_survey_tuned(millis());   // already on the requested centre: no retune, so the settle window starts now
     }
 
     const uint32_t ui_revision = rtl_ui_revision.load(std::memory_order_acquire);

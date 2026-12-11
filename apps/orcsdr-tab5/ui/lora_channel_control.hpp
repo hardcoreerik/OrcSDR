@@ -41,6 +41,7 @@ struct ChannelReading {
 struct SurveyResult {
   uint32_t frequency_hz = 0;
   float level_dbfs = -120.0f;
+  bool settled = true;    // false: the span gave up waiting for settled IQ; it ranks after every settled span
 };
 
 constexpr uint32_t kLongFastBandwidthHz = 250000;
