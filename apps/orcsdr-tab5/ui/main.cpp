@@ -4821,6 +4821,7 @@ void persist_fm_presets() {
   // as persist_fm_frequency's NVS write.
   preferences.putBytes("fm_presets", fm_presets, sizeof(fm_presets));
   preferences.putUChar("fm_preset_count", static_cast<uint8_t>(fm_preset_count));
+  preferences.putBool("fm_cfg_stale", true);  // until FM.cfg holds these presets
   fm_config_pending.put(fm_config_from_runtime());
   Serial.printf("RTL_PRESETS_SAVE count=%d\n", fm_preset_count);
 }
@@ -5826,13 +5827,23 @@ void load_fm_config() {
   const auto result = orcsdr::fmconfig::load(*g_sd_fs, orcsdr::fmconfig::kPath,
                                               &config, error, sizeof(error));
   if (result == orcsdr::fmconfig::LoadResult::ok) {
+    // A preset save that never reached the card: NVS has the newer list, so keep it and write the file again.
+    const bool stale = preferences.getBool("fm_cfg_stale", false);
+    if (stale) {
+      const auto kept = fm_config_from_runtime();
+      config.preset_count = kept.preset_count;
+      memcpy(config.presets_hz, kept.presets_hz, sizeof(config.presets_hz));
+    }
     apply_fm_config(config, "FM.cfg loaded");
+    if (stale) fm_config_pending.put(config);
     return;
   }
   if (result == orcsdr::fmconfig::LoadResult::missing) {
     config = fm_config_from_runtime();
-    if (orcsdr::fmconfig::save(*g_sd_fs, config, error, sizeof(error)))
+    if (orcsdr::fmconfig::save(*g_sd_fs, config, error, sizeof(error))) {
+      preferences.putBool("fm_cfg_stale", false);
       Serial.println("RTL_FM_CONFIG_CREATE path=/orcsdr/FM.cfg");
+    }
   } else {
     Serial.printf("RTL_FM_CONFIG_ERROR detail=\"%s\" retaining NVS state\n", error);
 }
@@ -24223,6 +24234,7 @@ void loop() {
                        orcsdr::fmconfig::save(*g_sd_fs, config, error, sizeof(error));
     fm_config_pending.done(saved, millis());
     if (saved) {
+      if (fm_config_pending.idle()) preferences.putBool("fm_cfg_stale", false);
       Serial.printf("RTL_FM_CONFIG_SAVE frequency_hz=%lu presets=%u\n",
                     static_cast<unsigned long>(config.startup_frequency_hz),
                     static_cast<unsigned>(config.preset_count));

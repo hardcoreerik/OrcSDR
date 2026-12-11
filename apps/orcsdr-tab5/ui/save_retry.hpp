@@ -50,6 +50,11 @@ class PendingSave {
     out = held_;
     return true;
   }
+  // Nothing left to write, including a copy handed over while the last write was running.
+  bool idle() {
+    const std::lock_guard<std::mutex> hold(mutex_);
+    return !fresh_ && !pending_;
+  }
   void done(bool saved, uint32_t now_ms) {
     if (saved) {
       retry_.reset();

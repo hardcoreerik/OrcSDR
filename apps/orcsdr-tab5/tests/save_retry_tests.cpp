@@ -41,5 +41,10 @@ int main() {
   save.put(2);
   save.done(true, 300000);
   assert(save.take(300001, out) && out == 2);
+  assert(!save.idle());
+  save.done(true, 300001);
+  assert(save.idle());
+  save.put(3);
+  assert(!save.idle());
   std::puts("save_retry PASS");
 }
