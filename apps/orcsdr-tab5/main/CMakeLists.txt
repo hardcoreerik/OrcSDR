@@ -113,8 +113,6 @@ idf_component_register(
         "../ui/serial_session.cpp"
         "../ui/serial_sd.cpp"
         "../ui/sd_pack_loader.cpp"
-        "../ui/sd_layout.cpp"
-        "../ui/sd_layout_task.cpp"
         "../ui/serial_reset.cpp"
         "../ui/serial_ui_doc.cpp"
         "../ui/sd_paths.cpp"

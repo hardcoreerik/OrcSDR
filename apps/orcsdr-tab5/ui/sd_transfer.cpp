@@ -152,7 +152,6 @@ void list(const Hooks& hooks) {
   size_t count = 0;
   size_t skipped = 0;
   bool truncated = false;
-  const std::lock_guard<std::mutex> hold(sd_layout::g_move_mutex);  // no file moves between two folders' walks
   // /orcsdr itself, then the folders its recordings, captures, logs and screenshots go into.
   constexpr const char* kListed[] = {sd_layout::kRoot, sd_layout::kRecordings, sd_layout::kCaptures,
                                      sd_layout::kLogs, sd_layout::kScreenshots};
@@ -246,7 +245,6 @@ void get_begin(const Hooks& hooks, const char* path_hex) {
     g_sd_transfer_active.store(false, std::memory_order_release);
     return;
   }
-  sd_layout::claim_card();  // the task must not rename it while it is open (the active flag is already set)
   g_sd_get.file = hooks.fs()->open(path, FILE_READ);
   if (!g_sd_get.file || g_sd_get.file.isDirectory()) {
     if (g_sd_get.file) g_sd_get.file.close();

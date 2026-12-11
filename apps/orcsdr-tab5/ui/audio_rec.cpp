@@ -1,5 +1,4 @@
 #include "audio_rec.hpp"
-#include "sd_layout.hpp"
 
 #include <atomic>
 #include <cstdarg>
@@ -151,7 +150,7 @@ bool stop_impl(const Hooks& hooks) {
     g_file_seq = g_file_seq % 999 + 1;
     std::snprintf(g_path, sizeof(g_path), "/orcsdr/recordings/rec_%03u_%s_%u.wav", static_cast<unsigned>(g_file_seq),
                   hooks.band_name(band), static_cast<unsigned>(g_frequency_hz.load()));
-    if (!sd_ready || !sd_layout::name_taken(g_path, hooks.exists)) {
+    if (!sd_ready || !hooks.exists(g_path)) {
       free_slot = true;
       break;
     }

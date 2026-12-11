@@ -1,5 +1,4 @@
 #include "lora_packet_log.hpp"
-#include "sd_layout.hpp"
 #include "orcsdr_storage.hpp"
 #include "lora_history.hpp"
 
@@ -121,7 +120,7 @@ bool export_snapshot(storage::FileSystem& filesystem, const Record* records, siz
   if (!filesystem.exists("/orcsdr/logs") && !filesystem.mkdir("/orcsdr/logs")) return false;
   do {
     snprintf(path, path_size, "/orcsdr/logs/lora_%03u.csv", ++*sequence);
-  } while (sd_layout::name_taken(path, [&](const char* p) { return filesystem.exists(p); }));
+  } while (filesystem.exists(path));
   storage::File file = filesystem.open(path, FILE_WRITE, true);
   if (!file) return false;
   file.print("uptime_ms,wallclock_valid,wallclock_source,received_utc,frequency_hz,from,to,packet_id,port,snr_tenths,"
