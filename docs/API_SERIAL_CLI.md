@@ -378,7 +378,7 @@ RTL_RDS_STATUS
 | `RTL_REC_SAVE` | no | re-exports the currently-held PCM buffer, useful after inserting an SD card mid-session |
 
 Capped at `kAudioRecMaxSeconds` (12s) per recording, 48 kHz mono PCM,
-written under `/orcsdr/rec_NNN_<BAND>_<HZ>.wav`.
+written under `/orcsdr/recordings/rec_NNN_<BAND>_<HZ>.wav`.
 
 ## SD card file transfer
 

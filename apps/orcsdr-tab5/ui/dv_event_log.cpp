@@ -60,8 +60,8 @@ bool Log::ready(const char** data, size_t* length, char* name, size_t name_size,
   if (data) *data = buf_[pick];
   if (length) *length = len_[pick];
   if (name && name_size) {
-    if (session_) std::snprintf(name, name_size, "/orcsdr/dv_log_%lu_%04lu.jsonl", static_cast<unsigned long>(session_), static_cast<unsigned long>(seq_));
-    else std::snprintf(name, name_size, "/orcsdr/dv_log_n%lu_%04lu.jsonl", static_cast<unsigned long>(now_ms), static_cast<unsigned long>(seq_));
+    if (session_) std::snprintf(name, name_size, "/orcsdr/logs/dv_log_%lu_%04lu.jsonl", static_cast<unsigned long>(session_), static_cast<unsigned long>(seq_));
+    else std::snprintf(name, name_size, "/orcsdr/logs/dv_log_n%lu_%04lu.jsonl", static_cast<unsigned long>(now_ms), static_cast<unsigned long>(seq_));
   }
   return true;
 }

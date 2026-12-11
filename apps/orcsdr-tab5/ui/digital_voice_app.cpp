@@ -156,7 +156,7 @@ struct State {
   uint8_t slow_head = 0;   // worst time of each part of tick(): speech save, candidates, persistence, scanner, refresh, draw   // how often the main loop reaches this screen
   uint64_t rv_total[8]{};
   uint32_t led_utc[64]{};                      // UTC of the last note, 0 = clock not valid
-  // Candidate log: the ledger written to /orcsdr/dv_cand_<utc>.csv (one file per session, never overwritten by a later one) so sync-level findings survive a restart.
+  // Candidate log: the ledger written to /orcsdr/logs/dv_cand_<utc>.csv (one file per session, never overwritten by a later one) so sync-level findings survive a restart.
   bool cand_dirty = false, cand_saving = false;
   uint32_t cand_last_ms = 0, cand_saves = 0, cand_failures = 0, cand_session_utc = 0;
   bool visit_sync_logged = false, visit_counted = false;
@@ -2552,7 +2552,7 @@ void service_candidates(State& st, bool final_flush) {
   if (!g_cand_buf) return;
   if (st.cand_session_utc == 0) st.cand_session_utc = g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0;
   char path[48];
-  std::snprintf(path, sizeof(path), "/orcsdr/dv_cand_%lu.csv", static_cast<unsigned long>(st.cand_session_utc ? st.cand_session_utc : 1u));
+  std::snprintf(path, sizeof(path), "/orcsdr/logs/dv_cand_%lu.csv", static_cast<unsigned long>(st.cand_session_utc ? st.cand_session_utc : 1u));
   const size_t n = candidates_csv(st, g_cand_buf, kCandBytes);
   if (g_hooks.file_save(path, nullptr, 0, g_cand_buf, n)) { st.cand_saving = true; st.cand_dirty = false; st.cand_last_ms = now(); }     // writer busy: tried again next tick
 }
@@ -2843,14 +2843,14 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
     }
     const char* why = capture_begin(st, static_cast<uint32_t>(std::llround(mhz * 1e6)), rate, static_cast<uint32_t>(secs));
     if (why) std::snprintf(line, sizeof(line), "RTL_DV_CAPTURE_REFUSED %s", why);
-    else std::snprintf(line, sizeof(line), "RTL_DV_CAPTURE_OK started (files /orcsdr/cap_*.cu8 + .json; status: RTL_DV CAPTURE STATUS)");
+    else std::snprintf(line, sizeof(line), "RTL_DV_CAPTURE_OK started (files /orcsdr/captures/cap_*.cu8 + .json; status: RTL_DV CAPTURE STATUS)");
     write_line(line);
     ++st.snapshot.revision;
     return true;
   }
   if (std::strcmp(arg, "CANDIDATES") == 0) {            // the session ledger (every channel that showed activity, with the best evidence), and where it is saved
     char line[160];
-    std::snprintf(line, sizeof(line), "RTL_DV_CANDIDATES n=%u saves=%lu failures=%lu saving=%d dirty=%d file=/orcsdr/dv_cand_%lu.csv", static_cast<unsigned>(st.led_n), static_cast<unsigned long>(st.cand_saves),
+    std::snprintf(line, sizeof(line), "RTL_DV_CANDIDATES n=%u saves=%lu failures=%lu saving=%d dirty=%d file=/orcsdr/logs/dv_cand_%lu.csv", static_cast<unsigned>(st.led_n), static_cast<unsigned long>(st.cand_saves),
                   static_cast<unsigned long>(st.cand_failures), st.cand_saving ? 1 : 0, st.cand_dirty ? 1 : 0, static_cast<unsigned long>(st.cand_session_utc));
     write_line(line);
     for (uint8_t i = 0; i < st.led_n; ++i) {

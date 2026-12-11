@@ -119,6 +119,7 @@
 #include "sd_pack_loader.hpp"
 #include "serial_reset.hpp"
 #include "serial_ui_doc.hpp"
+#include "sd_layout.hpp"
 #include "sd_paths.hpp"
 #include "sd_transfer.hpp"
 #include "iq_transfer_engine.hpp"
@@ -5566,6 +5567,7 @@ bool ensure_tab5_sd() {
     g_sd_fs = &orcsdr::storage::filesystem();
     g_sd_ready = true;
     Serial.println("RTL_REC_SD ready bus=sdmmc");
+    orcsdr::sd_layout::start();  // moves files an older version left loose in /orcsdr into their folders
     return true;
   }
   Serial.println("RTL_REC_SD missing_or_fail");
@@ -6985,21 +6987,22 @@ bool iq_rec_stop_and_export() {
     return finish(false);
   }
   g_sd_fs->mkdir("/orcsdr");
+  g_sd_fs->mkdir(orcsdr::sd_layout::kCaptures);
   char path[96];
   do {
     ++g_iq_rec_file_seq;
     if (g_iq_rec_kind.load(std::memory_order_acquire) == IqCaptureKind::lora) {
-      snprintf(path, sizeof(path), "/orcsdr/iq_%03u_%lu_sf%u_bw%u.orciq",
+      snprintf(path, sizeof(path), "/orcsdr/captures/iq_%03u_%lu_sf%u_bw%u.orciq",
                static_cast<unsigned>(g_iq_rec_file_seq),
                static_cast<unsigned long>(g_iq_rec_frequency_hz),
                static_cast<unsigned>(g_iq_rec_sf),
                static_cast<unsigned>(g_iq_rec_bandwidth_hz));
     } else {
-      snprintf(path, sizeof(path), "/orcsdr/iq_%03u_p25_%lu.orciq",
+      snprintf(path, sizeof(path), "/orcsdr/captures/iq_%03u_p25_%lu.orciq",
                static_cast<unsigned>(g_iq_rec_file_seq),
                static_cast<unsigned long>(g_iq_rec_frequency_hz));
     }
-  } while (g_sd_fs->exists(path));
+  } while (orcsdr::sd_layout::name_taken(path, [](const char* p) { return g_sd_fs->exists(p); }));
   File file = g_sd_fs->open(path, FILE_WRITE, true);
   if (!file) return finish(false);
   file.write(reinterpret_cast<const uint8_t*>("ORCIQ01\0"), 8);
@@ -7067,6 +7070,7 @@ bool p25_replay(const char* path) {
     Serial.println("RTL_P25_REPLAY_ERROR sd_unavailable");
     return false;
   }
+  orcsdr::sd_layout::claim_card();  // no rename of a file while it is open
   File file = g_sd_fs->open(path, FILE_READ);
   uint8_t header[36]{};
   if (!file || file.read(header, sizeof(header)) != sizeof(header) ||
@@ -15612,6 +15616,7 @@ void open_digital_voice_dashboard() {
   app.save_plan = [](const char* csv) { preferences.putString("dv_plan", csv); };
   app.replay_open = [](const char* path) {
     if (!ensure_tab5_sd() || g_sd_fs == nullptr) return false;
+    orcsdr::sd_layout::claim_card();  // no rename of a file while it is open
     dv_replay_file() = g_sd_fs->open(path, FILE_READ);
     return static_cast<bool>(dv_replay_file());
   };
@@ -23835,7 +23840,15 @@ void service_lora_screen_leave(uint32_t now) {
   }
 }
 
+// Moving old files into folders waits while one of these wants the card. Read here, on the task that owns them.
+static bool sd_card_wanted() {
+  return orcsdr::sd_writer::shared().busy() || orcsdr::sd_transfer::active() ||
+         g_iq_rec_active.load(std::memory_order_acquire) || orcsdr::audio_rec::active() || orcsdr::audio_rec::saving() ||
+         orcsdr::digital_voice_app::active() || orcsdr::digital_voice_app::in_background();
+}
+
 void loop() {
+  orcsdr::sd_layout::publish_busy(sd_card_wanted());
   static uint32_t previous_loop_ms = 0;
   const uint32_t loop_started_ms = millis();
   if (previous_loop_ms != 0 && loop_started_ms - previous_loop_ms >= 500)

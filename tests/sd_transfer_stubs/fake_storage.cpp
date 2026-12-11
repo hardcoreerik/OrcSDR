@@ -7,6 +7,15 @@
 
 namespace orcsdr::storage {
 
+namespace {
+bool has_files_under(const std::string& folder) {
+  const std::string prefix = folder + "/";
+  for (const auto& kv : test_fs::instance().files)
+    if (kv.first.rfind(prefix, 0) == 0) return true;
+  return false;
+}
+}  // namespace
+
 struct File::State {
   std::string path;
   bool is_dir = false;
@@ -96,15 +105,15 @@ File File::openNextFile() {
 File FileSystem::open(const char* path, const char* mode, bool) const {
   if (!path) return {};
   auto& fs = test_fs::instance();
-  if (std::strcmp(path, "/orcsdr") == 0) {
+  if (std::strcmp(path, "/orcsdr") == 0 || has_files_under(path)) {
     auto s = std::make_shared<File::State>();
     s->path = path;
     s->is_dir = true;
-    if (!fs.dir_order.empty()) {
+    if (!fs.dir_order.empty() && std::strcmp(path, "/orcsdr") == 0) {
       s->dir_entries = fs.dir_order;
     } else {
       for (const auto& kv : fs.files) {
-        if (kv.first.rfind("/orcsdr/", 0) == 0) s->dir_entries.push_back(kv.first);
+        if (kv.first.substr(0, kv.first.rfind('/')) == path) s->dir_entries.push_back(kv.first);
       }
     }
     return File{std::move(s)};
@@ -128,7 +137,7 @@ File FileSystem::open(const char* path, const char* mode, bool) const {
 bool FileSystem::exists(const char* path) const {
   if (!path) return false;
   if (std::strcmp(path, "/orcsdr") == 0) return !test_fs::instance().fail_exists_or_mkdir;
-  return test_fs::instance().files.count(path) > 0;
+  return test_fs::instance().files.count(path) > 0 || has_files_under(path);
 }
 
 EntryStatus FileSystem::status(const char* path) const {
