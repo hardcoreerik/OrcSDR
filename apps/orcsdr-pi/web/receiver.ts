@@ -1,0 +1,253 @@
+// The live receiver behind the web server: the librtlsdr port in ../src, the
+// dongle it holds, the IQ it streams, and the rtl_tcp server a client can take it
+// over from.
+//
+// The C++ side owns the socket. This file owns the contract: it starts
+// `orcsdr-pi-bridge --bridge-port N`, reads one JSON status line per poll, writes
+// the commands the UI sends, and pulls IQ for the spectrum and the audio.
+//
+// Nothing here is validated on hardware yet. The bridge protocol mirrors the
+// Tab5's web_console contract, so the UI cannot tell the difference until a Pi is
+// actually running it.
+
+import net from 'node:net';
+import { spawn, type ChildProcess } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { ComplexFft, peakDecimateDbToUint8 } from './web/src/dsp/sdrEngine.ts';
+
+export const WEB_ROOT = path.dirname(fileURLToPath(import.meta.url));
+export const BRIDGE_BINARY = process.env.ORCSDR_PI_BRIDGE ?? path.join(WEB_ROOT, '..', 'build', 'orcsdr-pi-bridge');
+const BRIDGE_PORT_MIN = 47800;
+const BRIDGE_PORT_SPAN = 100;
+
+export interface BridgeStatus {
+  present: boolean;
+  product: string;
+  manufacturer: string;
+  serial: string;
+  tuner: string;
+  tuner_type: number;
+  gain_count: number;
+  frequency_hz: number;
+  sample_rate_sps: number;
+  ppm: number;
+  gain_tenths_db: number;
+  gain_manual: boolean;
+  agc: boolean;
+  bias_tee: boolean;
+  rtl_tcp: {
+    enabled: boolean;
+    bind: string;
+    port: number;
+    state: string;
+    client_active: boolean;
+    clients_accepted: number;
+    clients_refused: number;
+    commands_unsupported: number;
+    bytes_sent: number;
+    iq_overrun_bytes: number;
+  };
+  samples_delivered: number;
+  last_error: string;
+}
+
+// A command is one line of plain text. The literals match the Tab5's
+// POST /api/action contract; the key=value forms are the Pi's own, for the
+// controls the Tab5 reaches through its serial CLI.
+export function encodeBridgeCommand(text: string): string {
+  return text.replace(/[\r\n]/g, '') + '\n';
+}
+
+export class ReceiverBridge {
+  private socket: net.Socket | null = null;
+  private child: ChildProcess | null = null;
+  private lastStatus: BridgeStatus | null = null;
+  private pending = '';
+  private iqChunks: Buffer[] = [];
+  private iqBytes = 0;
+  private readonly iqLimit: number;
+  private readonly bridgePort: number;
+  private started = false;
+
+  constructor(options: { port?: number; binary?: string; iqLimitBytes?: number } = {}) {
+    this.bridgePort = options.port ?? BRIDGE_PORT_MIN + Math.floor(Math.random() * BRIDGE_PORT_SPAN);
+    this.iqLimit = options.iqLimitBytes ?? 4 * 1024 * 1024;
+    if (options.binary) process.env.ORCSDR_PI_BRIDGE = options.binary;
+  }
+
+  running(): boolean {
+    return this.socket !== null && !this.socket.destroyed;
+  }
+
+  port(): number {
+    return this.bridgePort;
+  }
+
+  // Starts the bridge and connects to it. Resolves with the first status line, or
+  // rejects when the process exits or says nothing in time.
+  async start(timeoutMs = 5000): Promise<BridgeStatus | null> {
+    if (this.started) return this.lastStatus;
+    this.started = true;
+    const binary = process.env.ORCSDR_PI_BRIDGE ?? BRIDGE_BINARY;
+    // Extra flags (bridge port, rtl_tcp, device) ride in ORCSDR_PI_BRIDGE_ARGS.
+    const extraArgs = (process.env.ORCSDR_PI_BRIDGE_ARGS ?? '')
+      .split(/\s+/)
+      .filter((part) => part.length > 0);
+    this.child = spawn(binary, ['--bridge-port', String(this.bridgePort), ...extraArgs], {
+      detached: false,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    this.child.on('error', (err) => {
+      console.error('OrcSDR receiver bridge:', err.message);
+    });
+    this.child.on('exit', () => {
+      this.socket?.destroy();
+      this.socket = null;
+    });
+    await delay(150);  // let the bridge fork before connecting
+    return await this.connect(timeoutMs);
+  }
+
+  private connect(timeoutMs: number): Promise<BridgeStatus | null> {
+    return new Promise((resolve, reject) => {
+      const socket = net.createConnection({ host: '127.0.0.1', port: this.bridgePort });
+      socket.setNoDelay(true);
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        reject(new Error(`bridge did not answer on port ${this.bridgePort}`));
+      }, timeoutMs);
+
+      // The bridge takes a few seconds to open the dongle and bind its socket
+      // (rtlsdr_read_async blocks the bridge's main thread until it is
+      // cancelled), so the first connect is usually refused. Keep retrying
+      // until the deadline instead of failing on the first one.
+      const attempt = () => {
+        if (settled) return;
+        socket.connect({ host: '127.0.0.1', port: this.bridgePort });
+      };
+      socket.on('error', (err: NodeJS.ErrnoException) => {
+        if (settled) return;
+        if (err.code === 'ECONNREFUSED' || err.code === 'ECONNRESET' || err.code === 'ENETUNREACH') {
+          setTimeout(attempt, 500);
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        socket.destroy();
+        reject(err);
+      });
+
+      socket.on('connect', () => {
+        this.socket = socket;
+      });
+      socket.on('data', (chunk: Buffer) => {
+        this.onData(chunk);
+        if (!settled && this.lastStatus !== null) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(this.lastStatus);
+        }
+      });
+      socket.on('close', () => {
+        if (this.socket === socket) this.socket = null;
+      });
+    });
+  }
+
+  private onData(chunk: Buffer): void {
+    this.pending += chunk.toString('utf8');
+    let newline = this.pending.indexOf('\n');
+    while (newline >= 0) {
+      const line = this.pending.slice(0, newline);
+      this.pending = this.pending.slice(newline + 1);
+      newline = this.pending.indexOf('\n');
+      this.onLine(line);
+    }
+    if (this.pending.length > 64 * 1024) this.pending = this.pending.slice(-32 * 1024);
+  }
+
+  private onLine(line: string): void {
+    // The bridge's write_line appends a newline after the payload, and
+    // status::json already ends with one, so status lines can arrive framed
+    // with a NUL and a doubled newline. Trim the framing, not the text.
+    const text = line.replace(/[\x00\r\n]/g, '').trim();
+    if (text.length === 0) return;
+    if (text.startsWith('IQ ')) {
+      const base64 = text.slice(3);
+      if (!/^[A-Za-z0-9+/=]+$/.test(base64)) return;
+      const buf = Buffer.from(base64, 'base64');
+      this.iqChunks.push(buf);
+      this.iqBytes += buf.length;
+      while (this.iqBytes > this.iqLimit && this.iqChunks.length > 1) {
+        this.iqBytes -= this.iqChunks[0].length;
+        this.iqChunks.shift();
+      }
+      return;
+    }
+    if (!text.startsWith('{')) return;
+    try {
+      this.lastStatus = JSON.parse(text) as BridgeStatus;
+    } catch {
+      // A line that is not JSON is a protocol error; keep the last good status.
+    }
+  }
+
+  // The last status line the bridge sent.
+  status(): BridgeStatus | null {
+    return this.lastStatus;
+  }
+
+  command(text: string): void {
+    if (this.socket === null || this.socket.destroyed) return;
+    this.socket.write(encodeBridgeCommand(text));
+  }
+
+  // IQ the bridge has delivered since the last call, capped at `maxBytes`.
+  readIq(maxBytes: number): Buffer {
+    const out = Buffer.concat(this.iqChunks);
+    this.iqChunks = [];
+    this.iqBytes = 0;
+    return out.length > maxBytes ? out.subarray(0, maxBytes) : out;
+  }
+
+  stop(): void {
+    this.socket?.destroy();
+    this.socket = null;
+    this.child?.kill();
+    this.child = null;
+  }
+}
+
+// Spectrum bins from live IQ: one FFT over the newest blocks the bridge has
+// delivered, peak-decimated onto the bin count. The same framing the preview
+// stream uses, so the client cannot tell real from simulated until it looks at
+// /api/preview/state.
+export function spectrumFromIq(
+  iq: Buffer,
+  bins: number,
+  sampleRateSps: number,
+  spanHz: number,
+  fftSize = 2048,
+): Uint8Array {
+  const fft = new ComplexFft(fftSize);
+  const windowBytes = fftSize * 2 * 2;  // two Welch windows
+  const block = new Uint8Array(windowBytes);
+  if (iq.length < windowBytes) {
+    block.set(iq);
+  } else {
+    block.set(iq.subarray(iq.length - windowBytes));
+  }
+  const spec = fft.computeCu8Spectrum(block, 2);
+  const out = new Uint8Array(bins);
+  peakDecimateDbToUint8(spec.smoothDb, sampleRateSps, spanHz, bins, -105, 95, out);
+  return out;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
