@@ -13,6 +13,11 @@ This is the **project-level release and current-source index**. It links the aut
 - Fixed: the rtl_tcp server thread now starts before the blocking stream start (it never ran otherwise and port 1234 never bound), each `run_server()` clears a latched stop first (a set stop made it bind-then-exit in a tight spin), and a rtl_tcp client disconnecting no longer stops the always-on main-thread stream.
 - Fixed IQ routing: the bridge sink feeds the app's IQ ring unconditionally and mirrors to the rtl_tcp client copy only while a server session owns the receiver, so the local `IQ?` control command returns data again.
 - Fixed: `ServerBackend::now_ms()` called an unqualified `now_ms()` that resolved to the member itself (class scope hides the anonymous-namespace helper), compiling to an infinite self-branch; the rtl_tcp session's first `now_ms()` call spun a core at 100% and hung shutdown on the server-thread join. The helper is now named `monotonic_ms()`.
+- The console reports the hardware it has: `/api/preview/state` no longer hardcodes
+  `simulated`/`hardware_attached`, it follows the bridge, so with the dongle attached
+  the UI comes up in device mode (Device LAN badge, no simulated-preview banner) and
+  the spectrum, VFO and tuning run on the real receiver while the decode panels stay
+  simulated until native decoders land on the Pi.
 - Pi-side setup documented in `apps/orcsdr-pi/README.md`: kernel-module blacklist for `dvb_usb_rtl28xxu` (the HAT instruction page prescribes the same; the DVB driver otherwise claims the dongle's interface at boot), a udev rule that restarts the service after the dongle re-enumerates, and `rtl-usb-reset.sh` for a manual USBDEVFS_RESET. The HAT's instruction page is kept in `artifacts/pi-aio-doc/`.
 
 ### FM: tuning no longer freezes the screen

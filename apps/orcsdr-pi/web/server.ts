@@ -1427,12 +1427,17 @@ function buildPreviewStatePayload(): Record<string, unknown> {
   const dspJitter = Math.round(42 + 4 * Math.sin(now / 1700));
   const ringJitter = Math.round(28 + 6 * Math.cos(now / 2100));
 
+  // The UI keys its whole real-vs-simulated mode off `simulated` here, so it has
+  // to follow the bridge: attached and answering means the spectrum, VFO and
+  // tuning are the real dongle even though the decode panels are still sim.
+  const live = bridgeStatus !== null && bridge.running();
   return {
-    simulated: true,
-    hardware_attached: false,
-    deployment_profile: 'preview-sim',
-    notice:
-      'Simulated preview backend running in AI Studio (no ESP32-P4 or RTL-SDR USB hardware attached).',
+    simulated: !live,
+    hardware_attached: live,
+    deployment_profile: live ? 'pi-bridge' : 'preview-sim',
+    notice: live
+      ? `Live RTL-SDR bridge attached (${bridgeStatus?.manufacturer ?? 'RTL-SDR'} ${bridgeStatus?.product ?? ''} at ${bridgeStatus?.frequency_hz ?? 0} Hz); decode panels stay simulated until native decoders land on the Pi.`
+      : 'Simulated preview backend running in AI Studio (no ESP32-P4 or RTL-SDR USB hardware attached).',
     fm: {
       broadcast_standard: state.fm.broadcast_standard,
       presets_hz: state.fm.presets_hz,
