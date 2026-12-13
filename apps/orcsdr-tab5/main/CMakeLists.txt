@@ -505,3 +505,13 @@ foreach(_source IN LISTS _orcsdr_sources)
             -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables)
     endif()
 endforeach()
+
+# Local receiver experiment only. No codec included in normal builds.
+if(ORC_HD_CODEC)
+    set(hd_src "${CMAKE_CURRENT_LIST_DIR}/../../../tools/hd_tab5_live/main/live.cpp")
+    target_sources(${COMPONENT_LIB} PRIVATE "${hd_src}")
+    target_link_libraries(${COMPONENT_LIB} PRIVATE idf::faad)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE ORC_HD_DASH)
+    set_source_files_properties("${hd_src}" PROPERTIES COMPILE_OPTIONS "-O3"
+        COMPILE_DEFINITIONS "HD_SPEAKER;HD_STORE_PATH;HD_PIE_RATE")
+endif()

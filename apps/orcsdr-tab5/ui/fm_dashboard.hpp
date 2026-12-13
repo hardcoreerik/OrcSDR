@@ -5,7 +5,11 @@
 
 namespace orcsdr::fm {
 
-enum class View : uint8_t { listen, spectrum, station_rds, rf_health, settings, count };
+enum class View : uint8_t { listen, spectrum, station_rds, rf_health,
+#ifdef ORC_HD_DASH
+  hd_radio,
+#endif
+  settings, count };
 
 struct Snapshot {
   uint32_t frequency_hz = 0;
@@ -74,6 +78,9 @@ enum class ActionKind : uint8_t {
   open_device_settings,
   exit_to_browse,
   step_cycle_previous,
+#ifdef ORC_HD_DASH
+  hd_action,
+#endif
 };
 
 struct Action {

@@ -1,5 +1,8 @@
 #include "focus_nav.hpp"
 #include "fm_dashboard.hpp"
+#ifdef ORC_HD_DASH
+#include "hd_clip.hpp"
+#endif
 
 #include "dashboard_audio_control.hpp"
 #include "fm_config.hpp"
@@ -31,7 +34,7 @@ constexpr uint16_t kMuted = 0x8c71;
 constexpr uint16_t kGrid = 0x2945;
 constexpr int kHeaderH = 132;
 constexpr int kTabsY = 630;
-constexpr int kTabW = 256;
+constexpr int kTabW = 1280 / static_cast<int>(View::count);
 constexpr uint32_t kFmMinHz = fmconfig::kMinFrequencyHz;
 constexpr uint32_t kFmMaxHz = fmconfig::kMaxFrequencyHz;
 constexpr int kSpectrumX = 46;
@@ -51,7 +54,7 @@ struct GainLayout {
   int slider_w;
 };
 
-static_assert(static_cast<uint8_t>(View::count) == 5);
+static_assert(static_cast<uint8_t>(View::count) <= 6);
 
 Snapshot g_snapshot{};
 View g_view = View::listen;
@@ -160,12 +163,25 @@ void draw_gear(int cx, int cy, uint16_t color) {
   }
 }
 
+#ifdef ORC_HD_DASH
+ui::RedrawGuard source_badge;
+void draw_source(){
+  const char* state=hd_clip::status();
+  if(!source_badge.changed(ui::Signature().add(state)))return;
+  M5.Display.fillRect(526,88,325,28,kBg);
+  text(state,530,102,hd_clip::playing()?kGreen:kCyan,2,middle_left);
+}
+#endif
 void draw_header() {
   M5.Display.fillRect(0, 0, 1280, kHeaderH, kBg);
   M5.Display.drawFastHLine(8, kHeaderH - 1, 1264, kCyan);
   audio_header::draw_brand("FM BROADCAST");
   M5.Display.drawFastVLine(365, 25, 82, kCyan);
   draw_radio_icon(456, 70, kCyan);
+#ifdef ORC_HD_DASH
+  source_badge.invalidate();
+  draw_source();
+#endif
   text("FM Broadcast", 530, 66, TFT_WHITE, 4, middle_left);
   M5.Display.drawFastVLine(865, 25, 82, kCyan);
   audio_header::draw(g_audio_control, g_snapshot.volume, g_snapshot.sound_enabled,
@@ -192,17 +208,32 @@ void draw_tab_icon(View view, int cx, int cy, uint16_t color) {
     const int16_t ys[] = {0, 0, -18, 20, -24, 12, 0, 0};
     for (int i = 1; i < 8; ++i)
       M5.Display.drawLine(cx + xs[i - 1], cy + ys[i - 1], cx + xs[i], cy + ys[i], color);
-  } else draw_gear(cx, cy, color);
+  }
+#ifdef ORC_HD_DASH
+  else if (view == View::hd_radio) {
+    M5.Display.drawRoundRect(cx-25, cy-18, 50, 36, 6, color);
+    text("HD", cx, cy, color, 2);
+  }
+#endif
+  else draw_gear(cx, cy, color);
 }
 
-void draw_tabs() {
+void draw_tabs(View previous = View::count) {
   static constexpr const char* names[] = {
-      "LISTEN", "SPECTRUM", "STATION / RDS", "RF HEALTH", "SETTINGS"};
+      "LISTEN", "SPECTRUM",
+#ifdef ORC_HD_DASH
+      "RDS", "RF HEALTH", "HD RADIO",
+#else
+      "STATION / RDS", "RF HEALTH",
+#endif
+      "SETTINGS"};
   for (uint8_t i = 0; i < static_cast<uint8_t>(View::count); ++i) {
     const int x = i * kTabW;
+    const int width = i+1 == static_cast<int>(View::count) ? 1280-x : kTabW;
     const bool selected = i == static_cast<uint8_t>(g_view);
-    M5.Display.fillRect(x, kTabsY, kTabW, 90, selected ? 0x0a43 : kPanel);
-    M5.Display.drawRect(x, kTabsY, kTabW, 90, selected ? kCyan : kGrid);
+    if (previous != View::count && !selected && i != static_cast<uint8_t>(previous)) continue;
+    M5.Display.fillRect(x, kTabsY, width, 90, selected ? 0x0a43 : kPanel);
+    M5.Display.drawRect(x, kTabsY, width, 90, selected ? kCyan : kGrid);
     draw_tab_icon(static_cast<View>(i), x + 52, kTabsY + 43,
                   selected ? (i == 0 ? kGreen : kCyan) : TFT_WHITE);
     text(names[i], x + 92, kTabsY + 45, selected ? kCyan : TFT_WHITE, 2, middle_left);
@@ -533,7 +564,11 @@ void draw_spectrum_dynamic() {
   draw_gain_control(true);
 }
 
+ui::RedrawGuard station_info, station_level, station_status;
 void draw_station_static() {
+  station_info.invalidate();
+  station_level.invalidate();
+  station_status.invalidate();
   card(24, 140, 1232, 125);
   card(24, 280, 280, 330);
   label("NOW PLAYING", 44, 298);
@@ -542,7 +577,7 @@ void draw_station_static() {
   card(956, 280, 300, 98);
   label("STEREO STATUS", 976, 298);
   card(956, 390, 300, 98);
-  label("PILOT STATUS", 976, 408);
+  label("RDS CARRIER", 976, 408);
   card(956, 500, 300, 110);
   label("DECODER STATUS", 976, 518);
   const char* tags[] = {"PS", "RT", "PI", "PTY"};
@@ -555,60 +590,75 @@ void draw_station_static() {
 }
 
 void draw_station_dynamic() {
-  char value[40];
-  M5.Display.fillRect(44, 159, 1170, 86, kPanel);
-  snprintf(value, sizeof(value), "%.1f MHz", g_snapshot.frequency_hz / 1000000.0);
-  text(value, 55, 202, TFT_WHITE, 6, middle_left);
-  text(g_snapshot.program_service[0] ? g_snapshot.program_service : "—",
-       575, 190, TFT_WHITE, 4, middle_left);
-  text(g_snapshot.radio_text[0] ? g_snapshot.radio_text : "RDS station data unavailable",
-       575, 226, TFT_WHITE, 2, middle_left);
-
-  M5.Display.fillRect(45, 335, 238, 250, kPanel);
-  for (int i = 0; i < 11; ++i) {
-    const float wave = sinf(i * 1.7f) * 0.5f + 0.5f;
-    const int h = 20 + static_cast<int>(wave * 100 * std::clamp((g_snapshot.left_dbfs + 40) / 40, 0.0f, 1.0f));
-    M5.Display.fillRect(58 + i * 19, 475 - h, 12, h, i < 8 ? kGreen : kGrid);
+  using ui::Signature;
+  if (station_info.changed(Signature().add(g_snapshot.frequency_hz)
+          .add(g_snapshot.program_service).add(g_snapshot.radio_text)
+          .add(g_snapshot.pi_code).add(g_snapshot.program_type))) {
+    char value[40];
+    M5.Display.fillRect(44, 159, 1190, 92, kPanel);
+    snprintf(value, sizeof(value), "%.1f MHz", g_snapshot.frequency_hz / 1000000.0);
+    text(value, 55, 202, TFT_WHITE, 6, middle_left);
+    text(g_snapshot.program_service[0] ? g_snapshot.program_service : "--",
+         575, 180, TFT_WHITE, 4, middle_left);
+    const char* rt = g_snapshot.radio_text;
+    wrapped_centered(*rt ? rt : "RDS station data unavailable", 900, 215, 650, 18, 2, TFT_WHITE, 2);
+    M5.Display.fillRect(36, 490, 256, 108, kPanel);
+    wrapped_centered(*rt ? rt : "Waiting for RadioText", 164, 507, 252, 20, 5, TFT_WHITE, 2);
+    const char* values[] = {g_snapshot.program_service, rt, g_snapshot.pi_code, g_snapshot.program_type};
+    const int ys[] = {345, 415, 495, 565};
+    for (int i = 0; i < 4; ++i) {
+      M5.Display.fillRect(410, ys[i] - 25, 505, 50, kPanel);
+      const char* field = *values[i] ? values[i] : "--";
+      if (i == 1) wrapped_centered(field, 662, 406, 500, 18, 2, TFT_WHITE, 2);
+      else text(field, 425, ys[i], TFT_WHITE, 3, middle_left);
+    }
   }
-  text(g_snapshot.radio_text[0] ? g_snapshot.radio_text : "Waiting for RadioText",
-       164, 555, TFT_WHITE, 2);
-
-  const char* values[] = {
-      g_snapshot.program_service[0] ? g_snapshot.program_service : "—",
-      g_snapshot.radio_text[0] ? g_snapshot.radio_text : "—",
-      g_snapshot.pi_code[0] ? g_snapshot.pi_code : "—",
-      g_snapshot.program_type[0] ? g_snapshot.program_type : "—"};
-  const int ys[] = {345, 415, 495, 565};
-  M5.Display.fillRect(410, 315, 505, 285, kPanel);
-  for (int i = 0; i < 4; ++i) text(values[i], 425, ys[i], TFT_WHITE, i == 1 ? 2 : 3, middle_left);
-
-  M5.Display.fillRect(975, 330, 260, 260, kPanel);
-  text(g_snapshot.stereo ? "Stereo" : "Mono", 1100, 348,
-       g_snapshot.stereo ? kGreen : kMuted, 4);
-  text(g_snapshot.rds_carrier ? "Present" : "Searching", 1100, 458,
-       g_snapshot.rds_carrier ? kGreen : kMuted, 3);
-  text(g_snapshot.rds_locked ? "Locked" : "Searching", 1100, 567,
-       g_snapshot.rds_locked ? kGreen : kMuted, 3);
+  const int level = static_cast<int>(100 * std::clamp((g_snapshot.left_dbfs + 40) / 40, 0.0f, 1.0f));
+  if (station_level.changed(Signature().add(level))) {
+    for (int i = 0; i < 11; ++i) {
+      const int h = 20 + static_cast<int>((sinf(i * 1.7f) * 0.5f + 0.5f) * level);
+      M5.Display.fillRect(58 + i * 19, 354, 12, 121 - h, kPanel);
+      M5.Display.fillRect(58 + i * 19, 475 - h, 12, h, i < 8 ? kGreen : kGrid);
+    }
+  }
+  if (station_status.changed(Signature().add(g_snapshot.stereo)
+          .add(g_snapshot.rds_carrier).add(g_snapshot.rds_locked))) {
+    for (int y : {348, 458, 567}) M5.Display.fillRect(975, y - 19, 260, 38, kPanel);
+    text(g_snapshot.stereo ? "Stereo" : "Mono", 1100, 348,
+         g_snapshot.stereo ? kGreen : kMuted, 4);
+    text(g_snapshot.rds_carrier ? "Present" : "Searching", 1100, 458,
+         g_snapshot.rds_carrier ? kGreen : kMuted, 3);
+    text(g_snapshot.rds_locked ? "Locked" : "Searching", 1100, 567,
+         g_snapshot.rds_locked ? kGreen : kMuted, 3);
+  }
 }
 
-void health_card(int x, int y, int w, int h, const char* title, const char* value,
-                 bool healthy) {
-  card(x, y, w, h);
-  text(title, x + w / 2, y + 24, kCyan, 2);
-  text(value, x + w / 2, y + 70, healthy ? kGreen : kYellow, 3);
+ui::RedrawGuard health_fields[12];
+
+void health_card(int index, int x, int y, int w, int h,
+                 const char* value, bool healthy) {
+  if (!health_fields[index].changed(ui::Signature().add(value).add(healthy))) return;
+  M5.Display.fillRect(x + 8, y + 48, w - 16, 43, kPanel);
+  text(value, x + w / 2, y + 70, healthy ? kGreen : kYellow, index == 3 ? 2 : 3);
   M5.Display.drawCircle(x + w - 30, y + h - 28, 15, healthy ? kGreen : kYellow);
 }
 
 void draw_health_static() {
-  card(24, 140, 445, 135);
-  card(481, 140, 335, 135);
-  card(828, 140, 428, 135);
-  const int xs[] = {24, 326, 628, 930};
-  for (int i = 0; i < 4; ++i) {
-    card(xs[i], 290, 290, 112);
-    card(xs[i], 414, 290, 112);
-  }
+  for (auto& field : health_fields) field.invalidate();
+  auto frame = [](int x, int y, int w, int h, const char* title) {
+    card(x, y, w, h);
+    text(title, x + w / 2, y + 24, kCyan, 2);
+  };
+  frame(24, 140, 445, 135, "FREQUENCY");
+  frame(481, 140, 335, 135, "STATUS");
+  frame(828, 140, 428, 135, "STATION");
+  const char* titles[] = {"SAMPLE RATE  kS/s", "USB OVERRUNS", "CONSUMER DROPS",
+                          "AUDIO UNDERRUNS", "DSP MAX TIME", "AUDIO RING PRESSURE",
+                          "WI-FI STATE", "DRIVER STATE"};
+  for (int i = 0; i < 8; ++i)
+    frame(24 + (i % 4) * 302, 290 + (i / 4) * 124, 290, 112, titles[i]);
   card(24, 538, 1232, 72);
+  text("LAST ERROR", 50, 574, kCyan, 2, middle_left);
 }
 
 void draw_health_dynamic() {
@@ -616,13 +666,13 @@ void draw_health_dynamic() {
   snprintf(a, sizeof(a), "%.1f MHz", g_snapshot.frequency_hz / 1000000.0);
   snprintf(b, sizeof(b), "%s", g_snapshot.running ? "RUNNING" : "STOPPED");
   snprintf(c, sizeof(c), "%s", g_snapshot.program_service[0] ? g_snapshot.program_service : "—");
-  health_card(24, 140, 445, 135, "FREQUENCY", a, g_snapshot.running);
-  health_card(481, 140, 335, 135, "STATUS", b, g_snapshot.running);
-  health_card(828, 140, 428, 135, "STATION", c, g_snapshot.rds_locked);
+  health_card(0, 24, 140, 445, 135, a, g_snapshot.running);
+  health_card(1, 481, 140, 335, 135, b, g_snapshot.running);
+  health_card(2, 828, 140, 428, 135, c, g_snapshot.rds_locked);
 
   const int xs[] = {24, 326, 628, 930};
   char values[8][40];
-  snprintf(values[0], sizeof(values[0]), "%.1f / %.1f kS/s",
+  snprintf(values[0], sizeof(values[0]), "%.1f / %.1f",
            g_snapshot.effective_sps / 1000.0, g_snapshot.target_sps / 1000.0);
   snprintf(values[1], sizeof(values[1]), "%lu", static_cast<unsigned long>(g_snapshot.usb_overruns));
   snprintf(values[2], sizeof(values[2]), "%lu", static_cast<unsigned long>(g_snapshot.consumer_drops));
@@ -633,9 +683,6 @@ void draw_health_dynamic() {
   else strlcpy(values[5], "N/A", sizeof(values[5]));
   strlcpy(values[6], g_snapshot.wifi_connected ? "Connected" : "Offline", sizeof(values[6]));
   strlcpy(values[7], g_snapshot.driver_ready ? "Ready" : "Waiting", sizeof(values[7]));
-  const char* titles[] = {"EFFECTIVE SAMPLE RATE", "USB OVERRUNS", "CONSUMER DROPS",
-                          "AUDIO UNDERRUNS", "DSP MAX TIME", "AUDIO RING PRESSURE",
-                          "WI-FI STATE", "DRIVER STATE"};
   const bool good[] = {
       g_snapshot.effective_sps >= g_snapshot.target_sps * 95 / 100,
       g_snapshot.usb_overruns == 0, g_snapshot.consumer_drops == 0,
@@ -643,20 +690,18 @@ void draw_health_dynamic() {
       g_snapshot.audio_ring_pressure_percent < 0 || g_snapshot.audio_ring_pressure_percent < 80,
       true, g_snapshot.driver_ready};
   for (int i = 0; i < 4; ++i) {
-    health_card(xs[i], 290, 290, 112, titles[i], values[i], good[i]);
-    health_card(xs[i], 414, 290, 112, titles[i + 4], values[i + 4], good[i + 4]);
+    health_card(i + 3, xs[i], 290, 290, 112, values[i], good[i]);
+    health_card(i + 7, xs[i], 414, 290, 112, values[i + 4], good[i + 4]);
   }
-  M5.Display.fillRect(42, 552, 1190, 44, kPanel);
-  text("LAST ERROR", 50, 574, kCyan, 2, middle_left);
-  text(g_snapshot.last_error[0] ? g_snapshot.last_error : "—", 320, 574, TFT_WHITE, 2, middle_left);
-  M5.Display.fillRect(300, 552, 800, 44, kPanel);
   const char* detail = g_snapshot.last_error[0] ? g_snapshot.last_error
                        : !g_snapshot.driver_ready ? "RTL-SDR waiting"
                        : g_snapshot.consumer_drops ? "IQ consumer drops recorded"
                        : g_snapshot.usb_overruns ? "USB overruns recorded"
                        : "No driver error";
-  text(detail, 320, 574, TFT_WHITE, 2, middle_left);
   const bool overall = good[0] && good[1] && good[2] && good[3] && good[4] && good[7];
+  if (!health_fields[11].changed(ui::Signature().add(detail).add(overall))) return;
+  M5.Display.fillRect(300, 552, 850, 44, kPanel);
+  text(detail, 320, 574, TFT_WHITE, 2, middle_left);
   text(overall ? "GOOD" : "CHECK", 1140, 574, overall ? kGreen : kYellow, 4, middle_right);
 }
 
@@ -698,9 +743,41 @@ void draw_keypad() {
   freq_keypad::draw(kHeaderH, kBg, "ENTER FM FREQUENCY", "76.0 - 108.0", "MHz", g_entry);
 }
 
-void draw_view_static() {
+#ifdef ORC_HD_DASH
+ui::RedrawGuard hd_fields;
+void draw_hd_static() {
+  hd_fields.invalidate();
+  card(24,150,372,342);
+  card(412,150,844,342);
+  label("STATION ART",48,182);
+  label("NOW PLAYING",440,182);
+  draw_radio_icon(208,292,kCyan);
+  text("No image received",210,414,kMuted,2);
+  const char* keys[]={"AUTO / HD1","HD2  EXTRA","ANALOG FM"};
+  for(int i=0;i<3;++i)button(24+i*416,512,400,94,keys[i],kCyan,false);
+}
+void draw_hd_dynamic(){
+  const auto data=hd_clip::frequency()==g_snapshot.frequency_hz && hd_clip::pending()
+      ?hd_clip::info():hd_clip::Info{};
+  const char* state=hd_clip::status();
+  if(!hd_fields.changed(ui::Signature().add(state).add(g_snapshot.frequency_hz)
+      .add(data.name).add(data.title).add(data.artist).add(data.album)
+      .add(data.services).add(g_snapshot.sound_enabled)))return;
+  M5.Display.fillRect(432,212,802,257,kPanel);
+  char buf[70];
+  snprintf(buf,sizeof(buf),"%s  %.1f MHz   %s",data.name,g_snapshot.frequency_hz/1e6,state);
+  text(buf,440,235,kGreen,3,middle_left);
+  wrapped_centered(data.title[0]?data.title:"Waiting for program data",834,286,774,28,2,TFT_WHITE,3);
+  text(data.artist,440,354,kCyan,2,middle_left);
+  text(data.album,440,396,kMuted,2,middle_left);
+  text(g_snapshot.sound_enabled?(data.services&2?"HD1 + HD2 detected":"Main program"):"Sound muted",
+       440,450,kCyan,2,middle_left);
+}
+#endif
+void draw_view_static(View previous = View::count) {
   M5.Display.clearScrollRect();
-  M5.Display.fillRect(0, kHeaderH, 1280, 720 - kHeaderH, kBg);
+  if (previous != View::count) draw_tabs(previous);
+  M5.Display.fillRect(0, kHeaderH, 1280, (g_keypad ? 720 : kTabsY) - kHeaderH, kBg);
   if (g_keypad) {
     draw_keypad();
     return;
@@ -710,10 +787,13 @@ void draw_view_static() {
     case View::spectrum: draw_spectrum_static(); break;
     case View::station_rds: draw_station_static(); break;
     case View::rf_health: draw_health_static(); break;
+#ifdef ORC_HD_DASH
+    case View::hd_radio: draw_hd_static(); break;
+#endif
     case View::settings: draw_settings_static(); break;
     default: break;
   }
-  draw_tabs();
+  if (previous == View::count) draw_tabs();
 }
 
 void draw_dynamic() {
@@ -723,6 +803,9 @@ void draw_dynamic() {
     case View::spectrum: draw_spectrum_dynamic(); break;
     case View::station_rds: draw_station_dynamic(); break;
     case View::rf_health: draw_health_dynamic(); break;
+#ifdef ORC_HD_DASH
+    case View::hd_radio: draw_hd_dynamic(); break;
+#endif
     case View::settings: draw_settings_dynamic(); break;
     default: break;
   }
@@ -745,13 +828,15 @@ void enter(const Snapshot& snapshot) {
 }
 
 void leave() {
+#ifdef ORC_HD_DASH
+  hd_clip::cancel();
+#endif
   M5.Display.clearScrollRect();
   g_active = false;
 }
 
 void draw() {
   if (!g_active) return;
-  M5.Display.fillScreen(kBg);
   draw_header();
   draw_view_static();
   draw_dynamic();
@@ -763,6 +848,10 @@ void update(const Snapshot& snapshot) {
                               snapshot.volume != g_snapshot.volume ||
                               snapshot.sound_enabled != g_snapshot.sound_enabled;
   g_snapshot = snapshot;
+#ifdef ORC_HD_DASH
+  if(hd_clip::pending() && (!snapshot.sound_enabled || snapshot.frequency_hz!=hd_clip::frequency() ||
+      snapshot.preset_scanning || snapshot.recording))hd_clip::cancel();
+#endif
   const uint32_t now = millis();
   if (header_changed || audio_header::service_timeout(g_audio_control, now))
     audio_header::draw(g_audio_control, g_snapshot.volume, g_snapshot.sound_enabled,
@@ -770,6 +859,9 @@ void update(const Snapshot& snapshot) {
   if (g_view == View::listen && !g_keypad) service_vu(now, false);
   if (now - g_last_dynamic_ms < 150) return;
   g_last_dynamic_ms = now;
+#ifdef ORC_HD_DASH
+  if(!g_keypad)draw_source();
+#endif
   draw_dynamic();
 }
 
@@ -885,11 +977,17 @@ Action handle_touch(int32_t x, int32_t y) {
   if (y >= kTabsY) {
     const uint8_t next = std::min<uint8_t>(x / kTabW, static_cast<uint8_t>(View::count) - 1);
     if (next != static_cast<uint8_t>(g_view)) {
+      const View previous = g_view;
       g_view = static_cast<View>(next);
-      draw();
+      draw_view_static(previous);
+      draw_dynamic();
     }
     return {};
   }
+#ifdef ORC_HD_DASH
+  if(g_view==View::hd_radio && y>=512 && y<606 && x>=24 && x<1256 && (x-24)%416<400)
+    return {ActionKind::hd_action,x>=856?4u:x>=440?2u:1u};
+#endif
   if (g_view == View::listen || g_view == View::spectrum || g_view == View::settings) {
     const GainLayout layout = gain_layout();
     if (hit(x, y, layout.auto_x, layout.auto_y, layout.auto_w, layout.auto_h))
@@ -991,7 +1089,8 @@ void show_documentation_view(View requested, const Snapshot& snapshot,
 }
 
 bool self_check() {
-  return static_cast<uint8_t>(View::count) == 5 && kFmMinHz < kFmMaxHz &&
+  return static_cast<uint8_t>(View::count) == static_cast<uint8_t>(View::settings)+1 &&
+         kFmMinHz < kFmMaxHz &&
          kSpectrumX + kSpectrumW <= 1280 && kTabsY < 720 &&
          gain_layout().slider_x + gain_layout().slider_w <= 1280 &&
          audio_header::self_check();

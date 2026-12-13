@@ -177,7 +177,11 @@
 #include "scan_engine.hpp"
 #include "cb_dashboard.hpp"
 #include "fm_dashboard.hpp"
+#ifdef ORC_HD_DASH
+#include "hd_clip.hpp"
+#endif
 #include "dsp_stats.hpp"
+#include "fm_deadline.hpp"
 #include "freq_keypad.hpp"
 #include "text_editor.hpp"
 #include "tab5_keyboard.hpp"
@@ -467,7 +471,7 @@ constexpr float kNfmDeemphK = 0.08f;
 constexpr uint8_t kFmRfDecim = 4;
 constexpr uint8_t kFmAudioDecim = 5;
 /*
- * FM stereo recovery, all at the 240 kS/s discriminator rate.
+ * FM stereo recovery at the 240 or 256 kS/s discriminator rate.
  *
  * The composite (MPX) that falls out of the discriminator carries
  *   0-15 kHz  L+R      19 kHz  pilot      23-53 kHz  L-R (DSB-SC on 38 kHz)
@@ -940,6 +944,7 @@ struct RtlAudioState {
    * recovery is a separate, larger follow-up once this stage is verified
    * against a real broadcast. */
   float rds_bp_y1 = 0, rds_bp_y2 = 0;
+  bool rds_wide_mpx = false;
   float rds_env = 0;
   bool rds_carrier_present = false;
 
@@ -995,6 +1000,7 @@ void rtl_dsp_request_reset(uint32_t bits) {
 }
 
 void rtl_rds_reset_now() {
+  rtl_audio.rds_wide_mpx = false;
   rtl_audio.rds_bp_y1 = 0;
   rtl_audio.rds_bp_y2 = 0;
   rtl_audio.rds_env = 0;
@@ -1108,6 +1114,8 @@ void rtl_audio_reset_demod_filters_now() {
 
 void rtl_audio_reset_demod_filters() { rtl_dsp_request_reset(kRtlResetDemod); }
 
+static orcsdr::dsp::FmDeadline fm_deadline;
+
 // DSP task only: apply pending resets at a block boundary.
 void rtl_dsp_apply_reset_requests() {
   const uint32_t bits = rtl_dsp_reset_requests.exchange(0, std::memory_order_acq_rel);
@@ -1115,7 +1123,10 @@ void rtl_dsp_apply_reset_requests() {
 #if ORCSDR_DSP_AB
   rtl_dsp_resets_applied.fetch_add(1, std::memory_order_relaxed);
 #endif
-  if (bits & kRtlResetFull) rtl_audio = {};
+  if (bits & kRtlResetFull) {
+    rtl_audio = {};
+    fm_deadline.reset();
+  }
   if (bits & kRtlResetDemod) {
     rtl_audio_reset_demod_filters_now();
   } else if (bits & kRtlResetRds) {
@@ -4184,7 +4195,7 @@ void queue_audio_samples_unfiltered(int16_t* audio, size_t audio_count);
 #if ORCSDR_DSP_AB
 void rds_process_mpx_sample(float phase, float pilot_y0 = 0.0f);
 #endif
-void rds_process_mpx_block(const float* mpx, const float* pilot, size_t n);
+void rds_process_mpx_block(const float* mpx, const float* pilot, size_t n, bool wide_mpx = false);
 // One IQ block of 240 kS/s MPX for RDS (2.4 MS/s gives ~1640 per block).
 constexpr size_t kRdsMpxBlockMax = 2048;
 EXT_RAM_BSS_ATTR float rds_mpx_block[kRdsMpxBlockMax];
@@ -9045,11 +9056,11 @@ void rds_renorm_nco(float& i, float& q, float& inc_cos, float& inc_sin,
   inc_sin = sinf(omega);
 }
 
-/* RDS consumes 240 kS/s MPX in blocks (after the FM loop) with its front-end
+/* RDS consumes 240 or 256 kS/s MPX in blocks (after the FM loop) with its front-end
  * state in locals. RDS shares no state with the FM demodulator, so this is
  * identical to feeding it sample by sample, without a call and a round trip
  * through rtl_audio for every MPX sample. pilot is only used by the A/B harness. */
-void rds_process_mpx_block(const float* mpx, const float* pilot, size_t n) {
+void rds_process_mpx_block(const float* mpx, const float* pilot, size_t n, bool wide_mpx) {
 #if ORCSDR_DSP_AB
   if (n && dsp_ab_take_mpx(mpx[0], pilot ? pilot[0] : 0.0f)) {
     for (size_t k = 1; k < n; ++k) (void)dsp_ab_take_mpx(mpx[k], pilot ? pilot[k] : 0.0f);
@@ -9058,6 +9069,19 @@ void rds_process_mpx_block(const float* mpx, const float* pilot, size_t n) {
 #else
   (void)pilot;
 #endif
+  // Live 2.56 MS/s uses 256 kS/s MPX. Replay and the 240 kS/s family
+  // retain the original constants. Never carry symbol history across rates.
+  const float nominal = wide_mpx ? kRdsNcoNominal * (15.0f / 16.0f) : kRdsNcoNominal;
+  const float chip_inc = wide_mpx ? kRdsChipInc24 * (15.0f / 16.0f) : kRdsChipInc24;
+  const float bp_cos = wide_mpx ? 0.33185329f : kRdsBpTwoRCos;
+  const float bp_r2 = wide_mpx ? 0.94196258f : kRdsBpR2;
+  if (rtl_audio.rds_wide_mpx != wide_mpx) {
+    rtl_rds_reset_now();
+    rtl_audio.rds_wide_mpx = wide_mpx;
+    rtl_audio.rds_nco_omega = nominal;
+    rtl_audio.rds_nco_inc_cos = cosf(nominal);
+    rtl_audio.rds_nco_inc_sin = sinf(nominal);
+  }
   float bp_y1 = rtl_audio.rds_bp_y1, bp_y2 = rtl_audio.rds_bp_y2;
   float env = rtl_audio.rds_env;
   float nco_i = rtl_audio.rds_nco_i, nco_q = rtl_audio.rds_nco_q;
@@ -9069,7 +9093,7 @@ void rds_process_mpx_block(const float* mpx, const float* pilot, size_t n) {
   auto slicer_decim = rtl_audio.rds_slicer_decim;
   for (size_t k = 0; k < n; ++k) {
     const float phase = mpx[k];
-    const float rds_bp0 = phase + kRdsBpTwoRCos * bp_y1 - kRdsBpR2 * bp_y2;
+    const float rds_bp0 = phase + bp_cos * bp_y1 - bp_r2 * bp_y2;
     bp_y2 = bp_y1;
     bp_y1 = rds_bp0;
     env += kRdsEnvK * (fabsf(rds_bp0) - env);
@@ -9089,7 +9113,7 @@ void rds_process_mpx_block(const float* mpx, const float* pilot, size_t n) {
     for (RdsTimingTrack& timing : rtl_audio.rds_timing) {
       timing.chip_i_sum += vi;
       timing.chip_q_sum += vq;
-      timing.chip_phase += kRdsChipInc24;
+      timing.chip_phase += chip_inc;
       if (timing.chip_phase < 1.0f) continue;
       timing.chip_phase -= 1.0f;
       const float chip_i = timing.chip_i_sum;
@@ -9100,8 +9124,8 @@ void rds_process_mpx_block(const float* mpx, const float* pilot, size_t n) {
         first_dump = false;
         const float pwr = chip_i * chip_i + chip_q * chip_q + 1.0e-9f;
         omega += 1.2e-6f * (chip_i * chip_q) / pwr;
-        if (omega < kRdsNcoNominal - 0.00035f) omega = kRdsNcoNominal - 0.00035f;
-        if (omega > kRdsNcoNominal + 0.00035f) omega = kRdsNcoNominal + 0.00035f;
+        if (omega < nominal - 0.00035f) omega = nominal - 0.00035f;
+        if (omega > nominal + 0.00035f) omega = nominal + 0.00035f;
       }
       if (timing.have_prev_chip) {
         RdsHypothesis& h = timing.hyp[(timing.chip_index - 1u) & 1u];
@@ -9158,8 +9182,8 @@ void rds_publish_state() {
   RdsSelection selection = rds_select();
   if (selection.locked) rtl_audio.rds_had_block_lock = true;
   const RdsHypothesis& best = *selection.best;
-  const bool have_text = rtl_rds_ps[0] != '\0' || rtl_rds_pi.load(std::memory_order_relaxed) != 0;
-  rtl_rds_block_locked.store(selection.locked || have_text, std::memory_order_relaxed);
+  // Retain decoded text for display, but report only live synchronization.
+  rtl_rds_block_locked.store(selection.locked, std::memory_order_relaxed);
   rtl_rds_good_blocks.store(best.good_blocks, std::memory_order_relaxed);
   rtl_rds_total_blocks.store(best.total_blocks, std::memory_order_relaxed);
 }
@@ -9258,14 +9282,20 @@ __attribute__((noinline)) void demodulate_fm(const uint8_t* iq, size_t bytes, fl
   uint32_t clipped_pairs = 0;
   uint32_t rds_cycles = 0;
   size_t rds_mpx_n = 0;
-  const auto rds_flush = [&rds_mpx_n, &rds_cycles]() {
+  const bool wide_mpx = sample_rate_sps == orcsdr::rtl_rate_plan::kStream2p56M;
+  // Same resonator design and bandwidth as the 240 kS/s path, at 256 kS/s.
+  const float pilot_cos = wide_mpx ? 1.72067953f : kPilotTwoRCos;
+  const float pilot_r2 = wide_mpx ? 0.92772431f : kPilotR2;
+  const float sub_cos = wide_mpx ? 1.10367465f : kSubTwoRCos;
+  const float sub_r2 = wide_mpx ? 0.85815938f : kSubR2;
+  const auto rds_flush = [&rds_mpx_n, &rds_cycles, wide_mpx]() {
 #if ORCSDR_DSP_STAGE_TIMING
     const uint32_t t0 = esp_cpu_get_cycle_count();
 #endif
 #if ORCSDR_DSP_AB
-    rds_process_mpx_block(rds_mpx_block, rds_pilot_block, rds_mpx_n);
+    rds_process_mpx_block(rds_mpx_block, rds_pilot_block, rds_mpx_n, wide_mpx);
 #else
-    rds_process_mpx_block(rds_mpx_block, nullptr, rds_mpx_n);
+    rds_process_mpx_block(rds_mpx_block, nullptr, rds_mpx_n, wide_mpx);
 #endif
 #if ORCSDR_DSP_STAGE_TIMING
     rds_cycles += esp_cpu_get_cycle_count() - t0;
@@ -9340,7 +9370,7 @@ __attribute__((noinline)) void demodulate_fm(const uint8_t* iq, size_t bytes, fl
       if (wbfm) {
         /* All-pole resonator at 19 kHz: output is the newest y[n] itself. */
         const float pilot_y0 =
-            phase + kPilotTwoRCos * pilot_y1 - kPilotR2 * pilot_y2;
+            phase + pilot_cos * pilot_y1 - pilot_r2 * pilot_y2;
         pilot_y2 = pilot_y1;
         pilot_y1 = pilot_y0;
 
@@ -9361,7 +9391,7 @@ __attribute__((noinline)) void demodulate_fm(const uint8_t* iq, size_t bytes, fl
          */
         const float pilot_sq = pilot_y0 * pilot_y0;
         const float sub_y0 =
-            pilot_sq + kSubTwoRCos * sub_y1 - kSubR2 * sub_y2;
+            pilot_sq + sub_cos * sub_y1 - sub_r2 * sub_y2;
         sub_y2 = sub_y1;
         sub_y1 = sub_y0;
 
@@ -10065,6 +10095,9 @@ static void on_rtl_driver_event(esp_rtl_sdr_event_t event, const void *payload, 
     case ESP_RTL_SDR_EVT_IQ_BLOCK_EX: {
       const auto *iq = orcsdr::rtl_acq::block(event, payload);   // exactly one of the two events per block
       if (iq == nullptr || iq->data == nullptr || iq->bytes == 0) break;
+#ifdef ORC_HD_DASH
+      if (hd_clip::feed(iq)) break;
+#endif
       // A connected rtl_tcp client owns the dongle: its IQ goes to the network, not the DSP.
       if (orcsdr::rtl_tcp_server::offer_iq(iq->data, iq->bytes)) break;
       const size_t n =
@@ -10174,6 +10207,8 @@ static void rtl_dsp_task(void *) {
       }
       mark(dsp_stats::Stage::other);
       dsp_stats::block_done(elapsed_us, block.bytes / 2, queue_depth);
+      if (block.band == RtlBand::fm)
+        fm_deadline.observe(dsp_started_us, elapsed_us, block.bytes, block.sample_rate_sps);
       (void)xQueueSend(rtl_free_q, &block.slot, portMAX_DELAY);
       vTaskDelay(1);
       last_idle_ms = millis();
@@ -10331,6 +10366,8 @@ static void rtl_dsp_task(void *) {
                previous_max, dsp_elapsed_us, std::memory_order_relaxed)) {
     }
     dsp_stats::block_done(dsp_elapsed_us, block.bytes / 2, queue_depth);
+    if (block.band == RtlBand::fm)
+      fm_deadline.observe(dsp_started_us, dsp_elapsed_us, block.bytes, block.sample_rate_sps);
     (void)xQueueSend(rtl_free_q, &block.slot, portMAX_DELAY);
 #if ORCSDR_DSP_AB
     dsp_ab_run_if_requested();
@@ -10658,6 +10695,10 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
   uint32_t last_lo_applied_hz =
       band == RtlBand::fm ? rtl_fm_command_lo_hz(frequency_hz) : frequency_hz;
   uint32_t last_lo_apply_ms = 0;
+#ifdef ORC_HD_DASH
+  static uint32_t last_hd_probe=0;
+  uint32_t settled_at=millis(),settled_hz=frequency_hz;
+#endif
   bool auto_fm_scanning = false;
   uint32_t auto_fm_frequency_hz = kRtlFmMinHz + kRtlFmAutoStepHz / 2;
   uint32_t auto_fm_sample_at_ms = 0;
@@ -10668,6 +10709,20 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
   while (!rtl_stop_requested.load(std::memory_order_acquire) &&
          (remote ? orcsdr::rtl_tcp_source::alive()
                  : g_rtl_device_ready.load(std::memory_order_acquire))) {
+#ifdef ORC_HD_DASH
+    if(!remote && band==RtlBand::fm && orcsdr::fm::active()){
+      const uint32_t tuned=rtl_requested_frequency_hz.load();
+      if(settled_hz!=tuned){settled_hz=tuned;settled_at=millis();last_hd_probe=0;}
+      if(hd_clip::pending())last_hd_probe=tuned;
+      if(tuned && last_hd_probe!=tuned && millis()-settled_at>2400 &&
+          hd_clip::automatic() && rtl_audio_enabled.load() && !auto_fm_scanning &&
+          !rtl_fm_preset_scan_active.load() && !g_dead_air_replay.load() &&
+          esp_rtl_sdr_get_profile(g_rtl)==ESP_RTL_SDR_PROFILE_BLOG_V4L){
+        last_hd_probe=tuned;
+        if(hd_clip::request(1,tuned))rtl_stop_requested=true;
+      }
+    }
+#endif
     /* Touch + hot retune on this task (not in IQ callback): responsive STOP/FREQ. */
     if (orcsdr::settings::active()) {
       vTaskDelay(pdMS_TO_TICKS(20));
@@ -10961,6 +11016,24 @@ static void rtl_driver_app_task(void *) {
       Serial.printf("RTL_TCP_BOOT_START server=%s:%u queued=%d\n", orcsdr::rtl_tcp_source::host(),
                     static_cast<unsigned>(orcsdr::rtl_tcp_source::port()), queued ? 1 : 0);
     }
+#ifdef ORC_HD_DASH
+    if (hd_clip::pending()) {
+      if (rtl_capture_state.load()==RtlCaptureState::failed || !rtl_device_ready() ||
+          radio_io_paused() || g_rtl_server_owner.load() || !rtl_audio_enabled.load())
+        hd_clip::cancel();
+      const auto volume=rtl_live_volume.load();
+      if (!M5.Speaker.isRunning() && !ensure_speaker_running(volume)) hd_clip::cancel();
+      M5.Speaker.setChannelVolume(1,std::min(volume,kRtlSpeakerHardwareMax));
+      M5.Speaker.setChannelVolume(2,std::min(volume,kRtlSpeakerHardwareMax));
+      hd_clip::service(g_rtl);
+      if (!hd_clip::pending() && rtl_ui_active.load() && rtl_requested_band.load()==RtlBand::fm &&
+          !rtl_capture_requested.load() && !radio_io_paused() && !g_rtl_server_owner.load()) {
+        rtl_stop_requested=false;
+        rtl_capture_requested=true;
+      }
+      continue;
+    }
+#endif
     if (rtl_device_ready() && !radio_io_paused() &&
         !g_rtl_server_owner.load(std::memory_order_acquire) &&
         rtl_capture_requested.exchange(false, std::memory_order_acq_rel)) {
@@ -11780,6 +11853,12 @@ orcsdr::fm::Snapshot fm_dashboard_snapshot() {
       rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running;
   snapshot.driver_ready = rtl_device_ready();
   snapshot.stereo = rtl_stereo_locked.load(std::memory_order_relaxed);
+#ifdef ORC_HD_DASH
+  if(hd_clip::pending()){
+    snapshot.running=true;
+    snapshot.stereo=hd_clip::playing();
+  }
+#endif
   snapshot.rds_carrier = rtl_rds_carrier_present.load(std::memory_order_relaxed);
   snapshot.rds_locked = rtl_rds_block_locked.load(std::memory_order_relaxed);
   {
@@ -11834,17 +11913,16 @@ orcsdr::fm::Snapshot fm_dashboard_snapshot() {
   snapshot.audio_underruns = rtl_audio.dropped_chunks +
       rtl_audio_ring_overruns.load(std::memory_order_relaxed) +
       rtl_audio_submit_failures.load(std::memory_order_relaxed);
-  constexpr uint32_t kIqBlockPeriodUs =
-      static_cast<uint32_t>((32768ull / 2ull) * 1000000ull / kRtlSampleRateSps);
-  snapshot.dsp_percent = std::min<uint32_t>(999,
-      rtl_dsp_block_us_max.load(std::memory_order_relaxed) * 100u /
-          kIqBlockPeriodUs);
+  snapshot.dsp_percent = snapshot.running ? fm_deadline.percent() : 0;
   return snapshot;
 }
 
 void handle_fm_dashboard_action(const orcsdr::fm::Action& action) {
   using orcsdr::fm::ActionKind;
   auto tune = [](uint32_t hz) {
+#ifdef ORC_HD_DASH
+    hd_clip::cancel();
+#endif
     const uint32_t frequency = rtl_clamp_frequency(RtlBand::fm, hz);
     if (rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running)
       request_hot_retune(frequency);
@@ -11852,6 +11930,15 @@ void handle_fm_dashboard_action(const orcsdr::fm::Action& action) {
       queue_local_rtl_listen(RtlBand::fm, frequency);
   };
   switch (action.kind) {
+#ifdef ORC_HD_DASH
+    case ActionKind::hd_action:
+      hd_clip::set_auto(action.value!=4);
+      if(action.value==4){hd_clip::cancel();break;}
+      if (!rtl_audio_enabled.load() || !rtl_device_ready() || radio_io_paused() ||
+          g_rtl_server_owner.load() || g_dead_air_replay.load() || rtl_choose_source()==orcsdr::source::Active::remote_tcp) break;
+      if(hd_clip::request(action.value,rtl_ui_frequency_hz)) rtl_stop_requested=true;
+      break;
+#endif
     case ActionKind::tune_hz:
       Serial.printf("RTL_FM_ENTER display=%u\n",
                     static_cast<unsigned>(action.value));
@@ -19533,6 +19620,9 @@ constexpr UiDocScreen kUiDocScreens[] = {
     {"fm.spectrum", "live,demo"},
     {"fm.station-rds", "live,demo"},
     {"fm.rf-health", "live,demo"},
+#ifdef ORC_HD_DASH
+    {"fm.hd-radio", "live"},
+#endif
     {"fm.settings", "demo"},
     {"adsb.radar", "live"},
     {"adsb.list", "live"},
@@ -19608,7 +19698,7 @@ size_t ui_doc_prefix_count(const char* prefix) {
 }
 
 bool ui_doc_self_check() {
-  if (static_cast<uint8_t>(orcsdr::fm::View::count) != 5 ||
+  if (static_cast<uint8_t>(orcsdr::fm::View::count) != static_cast<uint8_t>(orcsdr::fm::View::settings)+1 ||
       static_cast<uint8_t>(orcsdr::settings::Section::count) != 10 ||
       ui_doc_prefix_count("fm.") != static_cast<uint8_t>(orcsdr::fm::View::count) ||
       ui_doc_prefix_count("settings.") !=
@@ -19728,7 +19818,11 @@ orcsdr::settings::State ui_doc_settings_state() {
 
 bool ui_doc_view_for_suffix(const char* suffix, orcsdr::fm::View* view) {
   static constexpr const char* names[] = {"listen", "spectrum", "station-rds",
-                                           "rf-health", "settings"};
+                                           "rf-health",
+#ifdef ORC_HD_DASH
+                                           "hd-radio",
+#endif
+                                           "settings"};
   for (uint8_t i = 0; i < std::size(names); ++i)
     if (strcmp(suffix, names[i]) == 0) {
       *view = static_cast<orcsdr::fm::View>(i);
@@ -23110,6 +23204,22 @@ void process_command(char* command) {
   if (orcsdr::serial_scope::handle_command(command, authenticated, kSerialScopeHooks)) return;
   if (orcsdr::serial_keyboard::handle_command(command, authenticated, kSerialKeyboardHooks)) return;
   if (orcsdr::serial_ui_status::handle_command(command, authenticated, kSerialUiStatusHooks)) return;
+#ifdef ORC_HD_DASH
+  if (authenticated && !strncmp(command,"RTL_FM HD ",10)) {
+    const char* args=command+10;
+    const char* names[]={"STATUS","1","2","FM","STOP"};
+    for(unsigned i=0;i<5;++i) if(!strcmp(args,names[i])){
+      if(i && orcsdr::fm::active())handle_fm_dashboard_action({orcsdr::fm::ActionKind::hd_action,i>=3?4u:i});
+      const auto meta=hd_clip::info();
+      Serial.printf("RTL_FM_HD state=%s busy=%d live=%d hd=%u hz=%u frames=%u gaps=%u name=%s services=%u title=%s artist=%s\n",
+           hd_clip::status(),hd_clip::pending(),hd_clip::playing(),hd_clip::program(),unsigned(hd_clip::frequency()),
+           hd_clip::frames(),hd_clip::underruns(),meta.name,meta.services,meta.title,meta.artist);
+      return;
+    }
+    Serial.println("RTL_FM_HD invalid");
+    return;
+  }
+#endif
   if (orcsdr::serial_verbosity::handle_command(command, authenticated, kSerialVerbosityHooks)) return;
   if (strncmp(command, "RTL_TCP", 7) == 0 && (command[7] == '\0' || command[7] == ' ' || command[7] == '\t')) {
     char reply[320];

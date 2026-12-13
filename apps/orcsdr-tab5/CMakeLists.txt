@@ -43,6 +43,9 @@ if(NOT usb_recovery_result EQUAL 0)
 endif()
 list(APPEND EXTRA_COMPONENT_DIRS "${usb_recovery_component}")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+if(ORC_HD_CODEC)
+    list(APPEND EXTRA_COMPONENT_DIRS "${ORC_HD_CODEC}")
+endif()
 project(orcsdr_tab5)
 
 execute_process(COMMAND ${PYTHON} "${CMAKE_CURRENT_LIST_DIR}/tools/check-orcmaps-pin.py"
