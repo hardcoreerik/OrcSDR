@@ -333,8 +333,11 @@ RDS_TIMING chip_rate=... mu=... symbols_sec=... correction_ppm=... freq_off=...
 ```
 
 `i_lpf`/`q_lpf` are the complex 57 kHz baseband before carrier-independent
-differential pairing. `timing_correction_ppm` reports the measured RTL sample
-clock calibration (`-10` on the accepted fixture); `nco_freq_off` is retained
+differential pairing. `timing_chip_rate` and `timing_correction_ppm` report the
+closed chip-timing loop (`rds_phy.cpp`): the chip rate it runs at and the
+station's chip clock offset against the dongle's, as measured (a few ppm on a
+TCXO dongle; it wanders by tens of ppm on a short or noisy capture).
+`pilot_pll` is always 0: there is no pilot PLL. `nco_freq_off` is retained
 for protocol compatibility and currently reports zero. The driver/audio fields
 are explicit, on-demand stream-continuity counters. `symbols_sec` should read
 close to 2375 (the RDS biphase chip rate, not the final 1187.5 bit/s information

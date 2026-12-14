@@ -86,6 +86,7 @@
 #include "memory_reclaim.hpp"
 #include "buffer_claim.hpp"
 #include "rds_capture.hpp"
+#include "rds_phy.hpp"
 #include "audio_rec.hpp"
 #include "sd_writer.hpp"
 #include "memory_ledger.hpp"
@@ -492,208 +493,21 @@ constexpr float kStereoEnvK = 0.00014f;
 /** Pilot is nominally 8-10% of peak deviation; latch well below that. */
 constexpr float kStereoLockOn = 0.016f;
 constexpr float kStereoLockOff = 0.009f;
-/** 57 kHz RDS subcarrier, ~2.4 kHz half-BW (matches the actual ~4.8 kHz
- * occupied RDS signal — narrowed from an initial 4 kHz Stage-1-only guess
- * after Stage 2 block sync failed to converge on real air; a too-wide
- * bandpass was inflating the carrier-energy estimate): r=0.960923,
- * θ=1.492257. */
-constexpr float kRdsBpTwoRCos = 0.151988f;
-constexpr float kRdsBpR2 = 0.938155f;
-constexpr float kRdsEnvK = 0.00014f;
 /** RDS is a much smaller fraction of deviation than the pilot; threshold is
  * provisional until verified against a real broadcast. */
 constexpr float kRdsCarrierOn = 0.006f;
 constexpr float kRdsCarrierOff = 0.0035f;
-/*
- * RDS PHY (redsea / sdr-j-fm). After FM demod the data is Manchester
- * (biphase) at 2375 chips/s on a 57 kHz carrier. Integrating a whole
- * 1187.5 bit cancels +A/-A and never locks, even with a strong dipole.
- * Mix 57 kHz, LPF, dump at the chip rate, difference consecutive chips,
- * then XOR. No Serial and no sinf in the IQ callback.
- */
-constexpr float kPilotNcoNominal = 0.497419f;    /* 2*pi*19000/240000 */
-constexpr float kRdsNcoNominal = 1.492257f;      /* 2*pi*57000/240000 */
-constexpr int kRdsNcoRecalcSamples = 64;
-constexpr float kPilotPllLpfK = 0.005236f;
-constexpr float kPilotPllBeta = 4.0e-6f;
-constexpr float kPilotPllLockOn = 0.012f;
-constexpr float kPilotPllLockOff = 0.006f;
-constexpr float kRdsSymLpfK = 0.0993f;           /* ~4 kHz, keeps Manchester ±1.2 kHz */
-constexpr float kRdsChipRateCorrectionPpm = -10.0f;
-constexpr float kRdsBitRateHz = 1187.5f;
-constexpr int kRdsSlicerDecim = 10;              /* 240 kS/s → 24 kS/s */
-constexpr float kRdsSlicerRateHz = 24000.0f;
-constexpr float kRdsBitInc =
-    (kRdsBitRateHz / kRdsSlicerRateHz) * (1.0f + kRdsChipRateCorrectionPpm * 1.0e-6f);
-constexpr float kRdsChipInc = (2375.0f / 240000.0f) * (1.0f + kRdsChipRateCorrectionPpm * 1.0e-6f);
-constexpr float kRdsChipInc24 =
-    (2375.0f / kRdsSlicerRateHz) * (1.0f + kRdsChipRateCorrectionPpm * 1.0e-6f);
-constexpr float kRdsCostasAlpha = 0.012f;
-constexpr size_t kRdsTimingTracks = 4;
+/* RDS PHY, chip timing and block sync live in rds_phy.cpp; main.cpp keeps the group decode (text) and the
+ * carrier/lock publishing. */
 constexpr uint32_t kRdsMpxRateHz = kRtlSampleRateSps / kFmRfDecim;
 constexpr float kRdsMpxToInt16 = 32767.0f / 3.14159265358979323846f;
 constexpr float kRdsInt16ToMpx = 1.0f / kRdsMpxToInt16;
 static_assert(kRdsMpxRateHz == 240000, "RDS MPX file format requires 240 kS/s");
 static_assert(kRdsMpxRateHz == orcsdr::rds_capture::kRateHz, "rds_capture.hpp assumes the MPX rate");
-/* RDS/RBDS generator polynomial x^10+x^8+x^7+x^5+x^4+x^3+1, and the five
- * offset words (IEC 62106). Verified by direct polynomial-division check
- * against all five before this was written into demodulate_fm. */
-constexpr uint32_t kRdsGenPoly = 0b10110111001;  /* 11 bits, degree 10 explicit */
-constexpr uint16_t kRdsOffsetA = 0x0FC;
-constexpr uint16_t kRdsOffsetB = 0x198;
-constexpr uint16_t kRdsOffsetC = 0x168;
-constexpr uint16_t kRdsOffsetCp = 0x350;         /* C', used in version-B groups */
-constexpr uint16_t kRdsOffsetD = 0x1B4;
-constexpr int kRdsBadBlocksBeforeUnlock = 32;
-
-/** One candidate bit-alignment hypothesis for RDS block sync. Chip pairing
- * has a 1-chip (half-bit) ambiguity that can't be resolved analytically —
- * two of these run in parallel, offset by one chip, and whichever achieves
- * sustained CRC lock first is the correct alignment. Standard technique for
- * this exact ambiguity, not a workaround. */
-struct RdsHypothesis {
-  uint32_t shift_reg = 0;
-  int bit_fill = 0;               /* caps at 26: "do we have a full window yet" */
-  bool have_prev_pair = false;
-  float prev_pair_i = 0;
-  float prev_pair_q = 0;
-  bool have_prev_match = false;
-  int prev_match_type = 0;        /* 0=A,1=B,2=C/C',3=D */
-  uint32_t prev_match_bitpos = 0;
-  int streak = 0;
-  bool locked = false;
-  int next_expected_type = 0;
-  uint32_t next_expected_bitpos = 0;
-  int bad_block_streak = 0;
-  uint32_t bit_pos = 0;
-  uint16_t group_info[4] = {0, 0, 0, 0};
-  bool group_info_valid[4] = {false, false, false, false};
-  uint32_t good_blocks = 0;
-  uint32_t total_blocks = 0;
-};
+static_assert(kRdsMpxRateHz == orcsdr::rds_phy::kMpxRateHz, "rds_phy.hpp assumes the MPX rate");
+using RdsHypothesis = orcsdr::rds_phy::Hypothesis;
 
 void rds_try_finish_group(RdsHypothesis& hypothesis);
-
-struct RdsTimingTrack {
-  float chip_i_sum = 0;
-  float chip_q_sum = 0;
-  float prev_chip_i = 0;
-  float prev_chip_q = 0;
-  float chip_phase = 0;
-  bool have_prev_chip = false;
-  uint32_t chip_index = 0;
-  RdsHypothesis hyp[2];
-};
-
-/** Binary polynomial division of a 26-bit RDS block by the generator poly.
- * For an error-free received block, this equals the offset word used at
- * the transmitter (A/B/C/C'/D) — verified against all five in Python
- * before this was written (see phasing.md's RDS Stage 2 notes). */
-uint16_t rds_syndrome(uint32_t block26) {
-  uint32_t reg = block26 & 0x3FFFFFFu;
-  for (int deg = 25; deg >= 10; --deg) {
-    if (reg & (1u << deg)) reg ^= kRdsGenPoly << (deg - 10);
-  }
-  return static_cast<uint16_t>(reg & 0x3FFu);
-}
-
-/** Classify a syndrome as block type 0=A,1=B,2=C/C',3=D, or -1 for no match. */
-int rds_offset_match(uint16_t syn) {
-  if (syn == kRdsOffsetA) return 0;
-  if (syn == kRdsOffsetB) return 1;
-  if (syn == kRdsOffsetC || syn == kRdsOffsetCp) return 2;
-  if (syn == kRdsOffsetD) return 3;
-  return -1;
-}
-
-/**
- * Feed one differentially-decoded data bit into a block-sync hypothesis.
- *
- * Search mode (not yet locked): checks the syndrome at every bit position.
- * Four consecutive matches in A->B->C(C')->D order at exactly 26-bit
- * spacing declares lock. Positional mode (locked): only checks the syndrome
- * at the next expected 26-bit boundary — cheaper, and gives a clean BLER
- * count (attempted vs. matched) since every expected position is counted
- * whether or not the block checks out. Drops back to search mode after a
- * sustained 32-block failure burst (~0.67 s), not a short noisy-air fade.
- */
-void rds_hypothesis_feed(RdsHypothesis& h, bool bit) {
-  h.shift_reg = ((h.shift_reg << 1) | (bit ? 1u : 0u)) & 0x3FFFFFFu;
-  if (h.bit_fill < 26) ++h.bit_fill;
-  ++h.bit_pos;
-  if (h.bit_fill < 26) return;
-
-  if (!h.locked) {
-    const int match_type = rds_offset_match(rds_syndrome(h.shift_reg));
-    if (match_type >= 0) {
-      if (h.have_prev_match && (h.bit_pos - h.prev_match_bitpos == 26) &&
-          match_type == (h.prev_match_type + 1) % 4) {
-        ++h.streak;
-      } else {
-        h.streak = 1;
-      }
-      h.prev_match_type = match_type;
-      h.prev_match_bitpos = h.bit_pos;
-      h.have_prev_match = true;
-      if (match_type == 0) {
-        h.group_info_valid[1] = false;
-        h.group_info_valid[2] = false;
-        h.group_info_valid[3] = false;
-      }
-      h.group_info[match_type] = static_cast<uint16_t>(h.shift_reg >> 10);
-      h.group_info_valid[match_type] = true;
-      rds_try_finish_group(h);
-      if (h.streak >= 4) {
-        h.locked = true;
-        h.next_expected_type = (match_type + 1) % 4;
-        h.next_expected_bitpos = h.bit_pos + 26;
-        h.bad_block_streak = 0;
-        h.good_blocks = static_cast<uint32_t>(h.streak);
-        h.total_blocks = static_cast<uint32_t>(h.streak);
-      }
-    }
-  } else if (h.bit_pos == h.next_expected_bitpos) {
-    const uint16_t syn = rds_syndrome(h.shift_reg);
-    bool ok = false;
-    switch (h.next_expected_type) {
-      case 0: ok = (syn == kRdsOffsetA); break;
-      case 1: ok = (syn == kRdsOffsetB); break;
-      case 2: ok = (syn == kRdsOffsetC || syn == kRdsOffsetCp); break;
-      default: ok = (syn == kRdsOffsetD); break;
-    }
-    ++h.total_blocks;
-    if (ok) {
-      ++h.good_blocks;
-      h.bad_block_streak = 0;
-      if (h.next_expected_type == 0) {
-        h.group_info_valid[1] = false;
-        h.group_info_valid[2] = false;
-        h.group_info_valid[3] = false;
-      }
-      h.group_info[h.next_expected_type] = static_cast<uint16_t>(h.shift_reg >> 10);
-      h.group_info_valid[h.next_expected_type] = true;
-      rds_try_finish_group(h);
-    } else {
-      ++h.bad_block_streak;
-      h.group_info_valid[0] = false;
-      h.group_info_valid[1] = false;
-      h.group_info_valid[2] = false;
-      h.group_info_valid[3] = false;
-      if (h.bad_block_streak >= kRdsBadBlocksBeforeUnlock) {
-        h.locked = false;
-        h.streak = 0;
-        h.have_prev_match = false;
-        /* Without this, good/total stayed frozen at whatever they were
-         * when lock was lost, making a stale past episode look like a
-         * live 60%-ish BLER forever instead of showing search is ongoing. */
-        h.good_blocks = 0;
-        h.total_blocks = 0;
-      }
-    }
-    h.next_expected_type = (h.next_expected_type + 1) % 4;
-    h.next_expected_bitpos = h.bit_pos + 26;
-  }
-}
 /*
  * Dashboard FFT: 2048 bins @ 2.4 MS/s = 1.17 kHz/bin.
  * Buffers live in PSRAM so ESP-IDF can still reserve its early DMA pool.
@@ -934,37 +748,11 @@ struct RtlAudioState {
   float deemphasis_l = 0, deemphasis_r = 0;
   float dc_l = 0, dc_r = 0;
 
-  /* ---- RDS carrier detect (Stage 1 — no bit/block sync yet) ---- */
-  /** 57 kHz resonator on the same pre-mono-LPF composite tap the pilot/sub
-   * decoders use. Detects RDS subcarrier *presence*, not lock — full symbol
-   * recovery is a separate, larger follow-up once this stage is verified
-   * against a real broadcast. */
-  float rds_bp_y1 = 0, rds_bp_y2 = 0;
-  float rds_env = 0;
+  /* ---- RDS (rds_phy.hpp: 57 kHz front end, chip timing loop, block sync). A value-initialised State is a reset
+   * one, so `rtl_audio = {}` on stream start leaves the four timing tracks spread a quarter chip apart. ---- */
+  orcsdr::rds_phy::State rds;
   bool rds_carrier_present = false;
-
-  /* ---- RDS Stage 2 — 3x-pilot LO + biphase/differential block recovery ---- */
-  float rds_p_nco_i = 1.0f, rds_p_nco_q = 0.0f;
-  float rds_p_omega = kPilotNcoNominal;
-  float rds_p_inc_cos = 1.0f, rds_p_inc_sin = 0.0f;
-  int rds_p_recalc_counter = 0;
-  float rds_p_i = 0, rds_p_q = 0;
-  bool rds_pilot_pll_locked = false;
-  float rds_nco_i = 1.0f, rds_nco_q = 0.0f;
-  float rds_nco_omega = kRdsNcoNominal;
-  float rds_nco_inc_cos = 1.0f, rds_nco_inc_sin = 0.0f;
-  int rds_nco_recalc_counter = 0;
-  float rds_i_lpf = 0, rds_q_lpf = 0;
-  float rds_i_lpf2 = 0, rds_q_lpf2 = 0;
-  float rds_pilot_d1 = 0, rds_pilot_d2 = 0, rds_pilot_d3 = 0;
-  float rds_costas_i = 1.0f, rds_costas_q = 0.0f;
-  float rds_costas_omega = 0.0f;
-  float rds_costas_inc_cos = 1.0f, rds_costas_inc_sin = 0.0f;
-  int rds_costas_recalc = 0;
-  int rds_slicer_decim = 0;
-  RdsTimingTrack rds_timing[kRdsTimingTracks];
   bool rds_had_block_lock = false;
-  uint32_t rds_diag_chip_count = 0;
 };
 
 RtlAudioState rtl_audio;
@@ -995,79 +783,15 @@ void rtl_dsp_request_reset(uint32_t bits) {
 }
 
 void rtl_rds_reset_now() {
-  rtl_audio.rds_bp_y1 = 0;
-  rtl_audio.rds_bp_y2 = 0;
-  rtl_audio.rds_env = 0;
+  orcsdr::rds_phy::reset(rtl_audio.rds);
   rtl_audio.rds_carrier_present = false;
-  rtl_audio.rds_p_nco_i = 1.0f;
-  rtl_audio.rds_p_nco_q = 0.0f;
-  rtl_audio.rds_p_omega = kPilotNcoNominal;
-  rtl_audio.rds_p_inc_cos = cosf(kPilotNcoNominal);
-  rtl_audio.rds_p_inc_sin = sinf(kPilotNcoNominal);
-  rtl_audio.rds_p_recalc_counter = 0;
-  rtl_audio.rds_p_i = 0;
-  rtl_audio.rds_p_q = 0;
-  rtl_audio.rds_pilot_pll_locked = false;
-  rtl_audio.rds_nco_i = 1.0f;
-  rtl_audio.rds_nco_q = 0.0f;
-  rtl_audio.rds_nco_omega = kRdsNcoNominal;
-  rtl_audio.rds_nco_inc_cos = cosf(kRdsNcoNominal);
-  rtl_audio.rds_nco_inc_sin = sinf(kRdsNcoNominal);
-  rtl_audio.rds_nco_recalc_counter = 0;
-  rtl_audio.rds_i_lpf = 0;
-  rtl_audio.rds_q_lpf = 0;
-  rtl_audio.rds_i_lpf2 = 0;
-  rtl_audio.rds_q_lpf2 = 0;
-  rtl_audio.rds_pilot_d1 = 0;
-  rtl_audio.rds_pilot_d2 = 0;
-  rtl_audio.rds_pilot_d3 = 0;
-  rtl_audio.rds_costas_i = 1.0f;
-  rtl_audio.rds_costas_q = 0.0f;
-  rtl_audio.rds_costas_omega = 0.0f;
-  rtl_audio.rds_costas_inc_cos = 1.0f;
-  rtl_audio.rds_costas_inc_sin = 0.0f;
-  rtl_audio.rds_costas_recalc = 0;
-  rtl_audio.rds_slicer_decim = 0;
-  for (size_t index = 0; index < kRdsTimingTracks; ++index) {
-    rtl_audio.rds_timing[index] = RdsTimingTrack();
-    rtl_audio.rds_timing[index].chip_phase =
-        static_cast<float>(index) / static_cast<float>(kRdsTimingTracks);
-  }
   rtl_audio.rds_had_block_lock = false;
-  rtl_audio.rds_diag_chip_count = 0;
   rds_clear_text();
 }
 
-struct RdsSelection {
-  const RdsHypothesis* best = nullptr;
-  bool locked = false;
-  int parity_streak[2] = {0, 0};
-  float chip_phase = 0;
-};
+using RdsSelection = orcsdr::rds_phy::Selection;
 
-RdsSelection rds_select() {
-  RdsSelection result;
-  for (const RdsTimingTrack& timing : rtl_audio.rds_timing) {
-    for (size_t parity = 0; parity < 2; ++parity) {
-      const RdsHypothesis& candidate = timing.hyp[parity];
-      if (candidate.streak > result.parity_streak[parity]) {
-        result.parity_streak[parity] = candidate.streak;
-      }
-      const bool better = result.best == nullptr ||
-                          (candidate.locked && !result.best->locked) ||
-                          (candidate.locked == result.best->locked &&
-                           (candidate.good_blocks > result.best->good_blocks ||
-                            (candidate.good_blocks == result.best->good_blocks &&
-                             candidate.streak > result.best->streak)));
-      if (better) {
-        result.best = &candidate;
-        result.chip_phase = timing.chip_phase;
-      }
-      result.locked = result.locked || candidate.locked;
-    }
-  }
-  return result;
-}
+RdsSelection rds_select() { return orcsdr::rds_phy::select(rtl_audio.rds); }
 
 
 /** Soft reset of FM/NFM filter memory after LO change (keep AGC/fade partially). */
@@ -7199,7 +6923,7 @@ bool rds_replay(const char* path) {
     Serial.printf("RTL_RDS_REPLAY_AB feed=%s state_hash=%08lx chips=%lu\n",
                   dsp_ab_replay_per_sample ? "sample" : "block",
                   static_cast<unsigned long>(hash),
-                  static_cast<unsigned long>(rtl_audio.rds_diag_chip_count));
+                  static_cast<unsigned long>(rtl_audio.rds.diag_chip_count));
   }
 #endif
   Serial.printf("RTL_RDS_REPLAY_DONE path=\"%s\" samples=%u seconds=%.3f\n", path,
@@ -9030,21 +8754,6 @@ void p25_voice_task(void*) {
   }
 }
 
-void rds_renorm_nco(float& i, float& q, float& inc_cos, float& inc_sin,
-                    float omega, int& recalc) {
-  const float new_i = i * inc_cos - q * inc_sin;
-  const float new_q = i * inc_sin + q * inc_cos;
-  i = new_i;
-  q = new_q;
-  if (++recalc < kRdsNcoRecalcSamples) return;
-  recalc = 0;
-  const float mag = sqrtf(i * i + q * q) + 1.0e-9f;
-  i /= mag;
-  q /= mag;
-  inc_cos = cosf(omega);
-  inc_sin = sinf(omega);
-}
-
 /* RDS consumes 240 kS/s MPX in blocks (after the FM loop) with its front-end
  * state in locals. RDS shares no state with the FM demodulator, so this is
  * identical to feeding it sample by sample, without a call and a round trip
@@ -9058,84 +8767,7 @@ void rds_process_mpx_block(const float* mpx, const float* pilot, size_t n) {
 #else
   (void)pilot;
 #endif
-  float bp_y1 = rtl_audio.rds_bp_y1, bp_y2 = rtl_audio.rds_bp_y2;
-  float env = rtl_audio.rds_env;
-  float nco_i = rtl_audio.rds_nco_i, nco_q = rtl_audio.rds_nco_q;
-  float inc_cos = rtl_audio.rds_nco_inc_cos, inc_sin = rtl_audio.rds_nco_inc_sin;
-  float omega = rtl_audio.rds_nco_omega;
-  auto recalc_counter = rtl_audio.rds_nco_recalc_counter;
-  float i_lpf = rtl_audio.rds_i_lpf, q_lpf = rtl_audio.rds_q_lpf;
-  float i_lpf2 = rtl_audio.rds_i_lpf2, q_lpf2 = rtl_audio.rds_q_lpf2;
-  auto slicer_decim = rtl_audio.rds_slicer_decim;
-  for (size_t k = 0; k < n; ++k) {
-    const float phase = mpx[k];
-    const float rds_bp0 = phase + kRdsBpTwoRCos * bp_y1 - kRdsBpR2 * bp_y2;
-    bp_y2 = bp_y1;
-    bp_y1 = rds_bp0;
-    env += kRdsEnvK * (fabsf(rds_bp0) - env);
-
-    rds_renorm_nco(nco_i, nco_q, inc_cos, inc_sin, omega, recalc_counter);
-    i_lpf += kRdsSymLpfK * (phase * nco_i - i_lpf);
-    q_lpf += kRdsSymLpfK * (phase * nco_q - q_lpf);
-    i_lpf2 += kRdsSymLpfK * (i_lpf - i_lpf2);
-    q_lpf2 += kRdsSymLpfK * (q_lpf - q_lpf2);
-
-    if (++slicer_decim < kRdsSlicerDecim) continue;
-    slicer_decim = 0;
-
-    const float vi = i_lpf2;
-    const float vq = q_lpf2;
-    bool first_dump = true;
-    for (RdsTimingTrack& timing : rtl_audio.rds_timing) {
-      timing.chip_i_sum += vi;
-      timing.chip_q_sum += vq;
-      timing.chip_phase += kRdsChipInc24;
-      if (timing.chip_phase < 1.0f) continue;
-      timing.chip_phase -= 1.0f;
-      const float chip_i = timing.chip_i_sum;
-      const float chip_q = timing.chip_q_sum;
-      timing.chip_i_sum = 0.0f;
-      timing.chip_q_sum = 0.0f;
-      if (first_dump) {
-        first_dump = false;
-        const float pwr = chip_i * chip_i + chip_q * chip_q + 1.0e-9f;
-        omega += 1.2e-6f * (chip_i * chip_q) / pwr;
-        if (omega < kRdsNcoNominal - 0.00035f) omega = kRdsNcoNominal - 0.00035f;
-        if (omega > kRdsNcoNominal + 0.00035f) omega = kRdsNcoNominal + 0.00035f;
-      }
-      if (timing.have_prev_chip) {
-        RdsHypothesis& h = timing.hyp[(timing.chip_index - 1u) & 1u];
-        const float pair_i = chip_i - timing.prev_chip_i;
-        const float pair_q = chip_q - timing.prev_chip_q;
-        if (h.have_prev_pair) {
-          const bool data_bit = pair_i * h.prev_pair_i + pair_q * h.prev_pair_q < 0.0f;
-          rds_hypothesis_feed(h, data_bit);
-        }
-        h.prev_pair_i = pair_i;
-        h.prev_pair_q = pair_q;
-        h.have_prev_pair = true;
-      }
-      timing.prev_chip_i = chip_i;
-      timing.prev_chip_q = chip_q;
-      timing.have_prev_chip = true;
-      ++timing.chip_index;
-      ++rtl_audio.rds_diag_chip_count;
-    }
-  }
-  rtl_audio.rds_bp_y1 = bp_y1;
-  rtl_audio.rds_bp_y2 = bp_y2;
-  rtl_audio.rds_env = env;
-  rtl_audio.rds_nco_i = nco_i;
-  rtl_audio.rds_nco_q = nco_q;
-  rtl_audio.rds_nco_inc_cos = inc_cos;
-  rtl_audio.rds_nco_inc_sin = inc_sin;
-  rtl_audio.rds_nco_omega = omega;
-  rtl_audio.rds_nco_recalc_counter = recalc_counter;
-  rtl_audio.rds_i_lpf = i_lpf;
-  rtl_audio.rds_q_lpf = q_lpf;
-  rtl_audio.rds_i_lpf2 = i_lpf2;
-  rtl_audio.rds_q_lpf2 = q_lpf2;
-  rtl_audio.rds_slicer_decim = slicer_decim;
+  orcsdr::rds_phy::process(rtl_audio.rds, mpx, n, rds_try_finish_group);
 }
 
 #if ORCSDR_DSP_AB  // per-sample feed, kept for the A/B harness and replay A/B
@@ -9146,11 +8778,11 @@ void rds_process_mpx_sample(float phase, float pilot_y0) {
 
 void rds_publish_state() {
   if (rtl_audio.rds_carrier_present) {
-    if (rtl_audio.rds_env < kRdsCarrierOff) rtl_audio.rds_carrier_present = false;
-  } else if (rtl_audio.rds_env > kRdsCarrierOn) {
+    if (rtl_audio.rds.env < kRdsCarrierOff) rtl_audio.rds_carrier_present = false;
+  } else if (rtl_audio.rds.env > kRdsCarrierOn) {
     rtl_audio.rds_carrier_present = true;
   }
-  rtl_rds_signal_dbfs.store(20.0f * log10f(rtl_audio.rds_env + 1.0e-6f),
+  rtl_rds_signal_dbfs.store(20.0f * log10f(rtl_audio.rds.env + 1.0e-6f),
                             std::memory_order_relaxed);
   rtl_rds_carrier_present.store(rtl_audio.rds_carrier_present,
                                 std::memory_order_relaxed);
@@ -9183,7 +8815,7 @@ void rds_log_status() {
       rtl_rds_pi.load(std::memory_order_relaxed), rtl_rds_ps, rtl_rds_rt,
       static_cast<unsigned long>(best.good_blocks),
       static_cast<unsigned long>(best.total_blocks), selection.parity_streak[0],
-      selection.parity_streak[1], static_cast<double>(rtl_audio.rds_i_lpf2));
+      selection.parity_streak[1], static_cast<double>(rtl_audio.rds.i_lpf2));
   if (!serial_verbosity_at(SerialVerbosity::trace)) return;
   const float bler = best.total_blocks > 0
                          ? 100.0f * (1.0f - static_cast<float>(best.good_blocks) /
@@ -9199,23 +8831,23 @@ void rds_log_status() {
       static_cast<unsigned long>(best.total_blocks), selection.locked,
       selection.parity_streak[0], selection.locked, selection.parity_streak[1],
       0.0,
-      static_cast<double>(rtl_audio.rds_i_lpf),
-      static_cast<double>(rtl_audio.rds_q_lpf),
-      static_cast<double>(rtl_audio.rds_env), best.group_info[0], best.group_info[1],
+      static_cast<double>(rtl_audio.rds.i_lpf),
+      static_cast<double>(rtl_audio.rds.q_lpf),
+      static_cast<double>(rtl_audio.rds.env), best.group_info[0], best.group_info[1],
       best.group_info[2], best.group_info[3]);
 
-  const float effective_chip_rate = kRdsChipInc * kRdsMpxRateHz;
+  const float effective_chip_rate = orcsdr::rds_phy::chip_rate_hz(rtl_audio.rds);
   const float symbols_per_sec =
-      rtl_audio.rds_diag_chip_count * 1000.0f / static_cast<float>(elapsed_ms);
+      rtl_audio.rds.diag_chip_count * 1000.0f / static_cast<float>(elapsed_ms);
   Serial.printf(
       "RDS_TIMING chip_rate=%.2f mu=%.3f symbols_sec=%.1f correction_ppm=%.1f "
       "freq_off=%.9f\n",
       static_cast<double>(effective_chip_rate),
       static_cast<double>(selection.chip_phase),
       static_cast<double>(symbols_per_sec),
-      static_cast<double>(kRdsChipRateCorrectionPpm),
+      static_cast<double>(orcsdr::rds_phy::rate_ppm(rtl_audio.rds)),
       0.0);
-  rtl_audio.rds_diag_chip_count = 0;
+  rtl_audio.rds.diag_chip_count = 0;
 }
 
 /**
@@ -22077,14 +21709,14 @@ static constexpr orcsdr::serial_rds::Hooks kSerialRdsHooks{
       status.total_blocks = best.total_blocks;
       status.parity_streak[0] = selection.parity_streak[0];
       status.parity_streak[1] = selection.parity_streak[1];
-      status.pilot_pll_locked = rtl_audio.rds_pilot_pll_locked;
+      status.pilot_pll_locked = false;  // there is no pilot PLL; the field stays in the line for its readers
       status.ps = rtl_rds_ps;
       status.rt = rtl_rds_rt;
       status.pi = rtl_rds_pi.load(std::memory_order_relaxed);
-      status.chip_rate = kRdsChipInc * kRdsMpxRateHz;
-      status.chip_rate_correction_ppm = kRdsChipRateCorrectionPpm;
-      status.i_lpf = rtl_audio.rds_i_lpf2;
-      status.q_lpf = rtl_audio.rds_q_lpf2;
+      status.chip_rate = orcsdr::rds_phy::chip_rate_hz(rtl_audio.rds);
+      status.chip_rate_correction_ppm = orcsdr::rds_phy::rate_ppm(rtl_audio.rds);
+      status.i_lpf = rtl_audio.rds.i_lpf2;
+      status.q_lpf = rtl_audio.rds.q_lpf2;
       status.chip_phase = selection.chip_phase;
       for (int i = 0; i < 4; ++i) status.group_info[i] = best.group_info[i];
       status.driver_overruns = metrics.overruns;

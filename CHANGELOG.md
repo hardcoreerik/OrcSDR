@@ -4,6 +4,13 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### FM: the station name no longer drops out every 25 to 30 seconds
+
+- Fixed: on a strong station (KRVM 91.9 MHz) RDS lost block lock every 25 to 30 seconds, and the station name and PI cleared a few seconds later. There were two causes. Starting the stream reset the receiver state with `rtl_audio = {}`, which put all four RDS timing tracks on the same phase instead of a quarter chip apart; only a retune spread them again. The chip clock also ran open loop at a fixed -10 ppm, so that single phase slid through the chip about once every 1/(2375 x offset) seconds: good reception, then errors, then several seconds with nothing decodable.
+- The RDS chip clock is now a closed loop. A Gardner timing detector compares each chip with the mid-chip sample from the track half a chip away and steers all four tracks together, so they keep their spacing and follow whatever clock offset the dongle has (tested from -120 to +200 ppm). It needs neither carrier phase nor block lock. A default-constructed RDS state is now a fully reset one, so a stream start can no longer collapse the tracks.
+- The RDS physical layer and block sync moved out of `main.cpp` into `rds_phy.cpp` (about 400 lines out of `main.cpp`), with a host test, `tests/rds_phy_tests.cpp`. The test reproduces the fault on a synthetic station 15 ppm from the old clock (3 losses and 7.7 s dead stretches in 90 s) and shows the fix holding lock with no losses; `--long` runs 5-minute cases. Given capture files, it replays them (`--ppm`, `--open-loop`, `--one-phase`). On ten archived KZEL captures stretched by 60 ppm, the old behaviour lost lock in nine and the closed loop in none, with as many or more good blocks.
+- `RTL_RDS_STATUS`: `timing_chip_rate` and `timing_correction_ppm` now report the loop's live chip rate and measured offset instead of the fixed constant. `pilot_pll` stays in the line but is always 0: there is no pilot PLL (its state was declared and never driven), and it says nothing about stereo.
+
 ### FM: tuning no longer freezes the screen
 
 - Fixed: every FM retune rewrote `/orcsdr/FM.cfg` on the SD card from the screen loop, which stopped the spectrum, waterfall and touch for 7 to 10 seconds on a card with a crowded `/orcsdr` folder. Tuning no longer writes the file: the last station was already remembered in the Tab5 itself. It is still written when presets are saved (after a preset scan, from the save button even if nothing changed, or from area autofill) and created at boot if it is missing. A failed preset save is now tried again every minute, up to five times, and if it still has not reached the card, the next boot keeps the new presets and writes the file again.

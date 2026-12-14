@@ -99,6 +99,7 @@ idf_component_register(
         "../ui/sd_writer_device.cpp"
         "../ui/pager_sd_task.cpp"
         "../ui/rds_capture.cpp"
+        "../ui/rds_phy.cpp"
         "../ui/audio_rec.cpp"
         "../ui/serial_display_bench.cpp"
         "../ui/serial_rec.cpp"
