@@ -40,7 +40,8 @@ def cases(logs, raw_dir):
                                       (222, 4, 6), (17500, 1, 6)):
                 changed = bytearray(raw)
                 changed[offset] ^= bit
-                yield changed, f"reject {code}"
+                # A one-byte header error is within RS(96,88) correction.
+                yield changed, reference(raw) if code == 3 else f"reject {code}"
 
 
 def check(binary, logs, raw_dir):

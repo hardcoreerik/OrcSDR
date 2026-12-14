@@ -9,6 +9,7 @@ This is the **project-level release and current-source index**. It links the aut
 - Live acquisition: lower reference-sync limits and no timing-quality gate on the dashboard build; dominant-sideband selection, small timing corrections and gain control instead of a fixed tuner gain.
 - Short fades: after a confirmed lock, up to two windows without a decode are held (faded symbols become FEC erasures) instead of discarding the whole P1 frame.
 - Station metadata, service guide, AAS/LOT artwork and logo handling, stage counters and new host checks (holdover, erasure, pilots, AAS, images, services, soak).
+- Audio transport: service headers are now corrected (RS(96,88), up to four byte errors) instead of only checked, so a few residual bit errors no longer discard a 1.5 s frame.
 - Tab5 COM17 bench: KRVM 91.9 MHz HD1 played with 26/26 P1 frames valid and one buffer underrun. No long soak yet; experimental, not in default builds.
 
 ### FM: tuning no longer freezes the screen

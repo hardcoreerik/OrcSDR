@@ -36,6 +36,90 @@ inline bool clean(const uint8_t* header){
     return true;
 }
 
+// RS(96,88) over GF(256), polynomial 0x11d, roots alpha^1..alpha^8.
+// header[j] is the coefficient of x^j. Correct up to four byte errors in
+// place; the result is accepted only if every syndrome is zero afterwards.
+namespace rs {
+struct Field {
+    uint8_t exp[512],log[256];
+    Field(){
+        unsigned v=1;
+        for(unsigned i=0;i<255;++i){
+            exp[i]=exp[i+255]=uint8_t(v);
+            log[v]=uint8_t(i);
+            v<<=1;
+            if(v&256)v^=0x11d;
+        }
+        exp[510]=exp[511]=exp[0];
+        log[0]=0;
+    }
+    uint8_t mul(uint8_t a,uint8_t b)const{return a&&b?exp[log[a]+log[b]]:0;}
+    uint8_t div(uint8_t a,uint8_t b)const{return a?exp[log[a]+255-log[b]]:0;}
+};
+inline const Field& field(){static const Field f;return f;}
+}
+
+inline bool repair(uint8_t* header){
+    constexpr int n=96,t=4;
+    const auto& f=rs::field();
+    uint8_t s[2*t];
+    bool zero=true;
+    for(int i=0;i<2*t;++i){
+        uint8_t v=0;
+        const uint8_t a=f.exp[i+1];
+        for(int j=n-1;j>=0;--j)v=uint8_t(f.mul(v,a)^header[j]);
+        s[i]=v;
+        zero&=!v;
+    }
+    if(zero)return true;
+    // Berlekamp-Massey.
+    uint8_t lambda[2*t+1]{1},prior[2*t+1]{1},next[2*t+1];
+    int degree=0,shift=1;
+    uint8_t last=1;
+    for(int k=0;k<2*t;++k){
+        uint8_t d=s[k];
+        for(int i=1;i<=degree;++i)d^=f.mul(lambda[i],s[k-i]);
+        if(!d){++shift;continue;}
+        const uint8_t scale=f.div(d,last);
+        for(int i=0;i<=2*t;++i)next[i]=lambda[i];
+        for(int i=0;i+shift<=2*t;++i)next[i+shift]^=f.mul(scale,prior[i]);
+        if(2*degree<=k){
+            for(int i=0;i<=2*t;++i)prior[i]=lambda[i];
+            degree=k+1-degree;last=d;shift=1;
+        }else ++shift;
+        for(int i=0;i<=2*t;++i)lambda[i]=next[i];
+    }
+    if(degree>t)return false;
+    for(int i=degree+1;i<=2*t;++i)if(lambda[i])return false;
+    // Omega = S(x) * Lambda(x) mod x^2t, S(x)=s0 + s1 x + ...
+    uint8_t omega[2*t]{};
+    for(int i=0;i<2*t;++i)for(int j=0;j<=i && j<=degree;++j)omega[i]^=f.mul(lambda[j],s[i-j]);
+    // Chien search over the 96 used positions, then Forney (first root 1).
+    int positions[t],found=0;
+    uint8_t values[t];
+    for(int j=0;j<n;++j){
+        const uint8_t inverse=f.exp[(255-j)%255];
+        uint8_t v=0,p=1;
+        for(int i=0;i<=degree;++i){v^=f.mul(lambda[i],p);p=f.mul(p,inverse);}
+        if(v)continue;
+        if(found==degree)return false;
+        uint8_t num=0,den=0;p=1;
+        for(int i=0;i<2*t;++i){num^=f.mul(omega[i],p);p=f.mul(p,inverse);}
+        p=1;
+        for(int i=1;i<=degree;i+=2){den^=f.mul(lambda[i],p);p=f.mul(p,f.mul(inverse,inverse));}
+        if(!den)return false;
+        positions[found]=j;values[found]=f.div(num,den);
+        ++found;
+    }
+    if(found!=degree)return false;
+    uint8_t fixed[n];
+    for(int j=0;j<n;++j)fixed[j]=header[j];
+    for(int i=0;i<found;++i)fixed[positions[i]]^=values[i];
+    if(!clean(fixed))return false;
+    for(int j=0;j<n;++j)header[j]=fixed[j];
+    return true;
+}
+
 inline bool intact(const uint8_t* p,size_t n){
     uint8_t crc=255;
     for(size_t i=0;i<n;++i){
@@ -59,7 +143,7 @@ inline bool valid_audio_end(size_t end,bool damaged_last){
     return end==fixed || (!damaged_last && end<fixed && fixed-end<96);
 }
 
-inline Status parse_compact(const uint8_t* data,size_t dst,Index& out,bool allow_erasures){
+inline Status parse_compact(uint8_t* data,size_t dst,Index& out,bool allow_erasures){
     out={};
     if(!data || dst!=payload_size)return Status::size;
     constexpr size_t fixed=payload_size-219;
@@ -67,8 +151,8 @@ inline Status parse_compact(const uint8_t* data,size_t dst,Index& out,bool allow
     size_t base=0;
     while(base+96<=fixed){
         if(candidate.count==8)return Status::extent;
-        const auto* h=data+base;
-        if(!clean(h)) return Status::header;
+        auto* h=data+base;
+        if(!repair(h)) return Status::header;
         unsigned count=(h[12]>>1)&63;
         // Packet boundaries are independent for each service. A frame
         // may start or end exactly on an audio unit boundary.
