@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "serial_auth.hpp"
 #include "serial_session.hpp"
 
 namespace {
@@ -118,6 +119,13 @@ bool g_authenticated = false;
 bool g_hmac_fails = false;
 uint32_t g_revision = 0, g_dropped = 3, g_next_sequence = 10;
 std::string g_ssid, g_password;
+uint32_t g_now_ms = 1000;                    // the hook clock for the AUTH challenge
+uint8_t g_fill_nonce[16] = {};               // what the fill hook writes into a challenge
+orcsdr::SerialAuthChallenge g_challenge;     // the same class main.cpp owns behind the hooks
+
+void fill_challenge_nonce(uint8_t* out, size_t length) {
+  for (size_t i = 0; i < length; ++i) out[i] = g_fill_nonce[i % 16];
+}
 
 const orcsdr::serial_session::Hooks kHooks = [] {
   orcsdr::serial_session::Hooks h;
@@ -160,6 +168,9 @@ const orcsdr::serial_session::Hooks kHooks = [] {
   h.clear_dropped_events = [] { g_dropped = 0; g_calls.push_back("clear_dropped"); };
   h.next_sequence = [] { return g_next_sequence; };
   h.acknowledge = [](uint32_t s) { g_calls.push_back("ack " + std::to_string(s)); };
+  h.auth_challenge_issue = [] { g_challenge.issue(g_now_ms, fill_challenge_nonce); };
+  h.auth_challenge_nonce = []() -> const uint8_t* { return g_challenge.nonce(); };
+  h.auth_challenge_offer = [](const uint8_t* n) { return g_challenge.offer(n, g_now_ms); };
   return h;
 }();
 
@@ -203,7 +214,7 @@ int main() {
   CHECK(g_out.rfind("PAIR_LOCKED\n", 0) == 0);   // hosts reading one line still see PAIR_LOCKED
   CHECK(memcmp(g_key, key.data(), 32) == 0);
 
-  // AUTH.
+  // AUTH (issue #263: the nonce must answer the device's live challenge).
   const std::vector<uint8_t> nonce = key_of(7);   // first 16 bytes used
   const std::vector<uint8_t> n16(nonce.begin(), nonce.begin() + 16);
   std::vector<uint8_t> host_in = bytes("host");
@@ -212,17 +223,62 @@ int main() {
   device_in.insert(device_in.end(), n16.begin(), n16.end());
   const std::string good_auth = "AUTH " + hex(n16) + " " + hex(hmac(key, host_in));
 
+  // Malformed AUTH fails before the challenge check.
   CHECK(run("AUTH " + hex(n16), false) && g_out == "AUTH_INVALID\n");
   CHECK(run("AUTH 00 " + hex(hmac(key, host_in)), false) && g_out == "AUTH_INVALID\n");
-  CHECK(run("AUTH " + hex(n16) + " " + hex(hmac(other, host_in)), false) && g_out == "AUTH_DENIED\n");
+
+  // Well-formed AUTH with no live challenge (the module starts fresh).
+  CHECK(run(good_auth, false) && g_out == "AUTH_CHALLENGE_REQUIRED\n");
+
+  // AUTH_CHALLENGE issues the device nonce. A different nonce stays required,
+  // and the wrong candidate leaves the live challenge intact.
+  std::memcpy(g_fill_nonce, n16.data(), 16);
+  CHECK(run("AUTH_CHALLENGE", false) && g_out == "AUTH_CHALLENGE " + hex(n16) + "\n");
+  CHECK(calls().empty());
+  std::vector<uint8_t> wrong_n16(n16);
+  wrong_n16[0] ^= 0xFF;
+  CHECK(run("AUTH " + hex(wrong_n16) + " " + hex(hmac(key, host_in)), false) &&
+        g_out == "AUTH_CHALLENGE_REQUIRED\n");
+
+  // Matching nonce, wrong key: the challenge is consumed by the match, then DENIED.
+  CHECK(run("AUTH " + hex(n16) + " " + hex(hmac(other, host_in)), false) &&
+        g_out == "AUTH_DENIED\n");
   CHECK(!g_authenticated && calls().empty());
+
+  // HMAC failure: AUTH_ERROR (the challenge was already consumed by the match).
+  std::memcpy(g_fill_nonce, n16.data(), 16);
+  run("AUTH_CHALLENGE", false);
   g_hmac_fails = true;
   CHECK(run(good_auth, false) && g_out == "AUTH_ERROR\n" && !g_authenticated);
   g_hmac_fails = false;
-  // Ended with "\n" through write(), as Serial.println() (OrcConsole) did; never an empty write_line().
+
+  // An expired challenge is cleared by the offer and required again.
+  std::memcpy(g_fill_nonce, n16.data(), 16);
+  run("AUTH_CHALLENGE", false);
+  g_now_ms += orcsdr::SerialAuthChallenge::kDefaultTtlMs + 1;
+  CHECK(run(good_auth, false) && g_out == "AUTH_CHALLENGE_REQUIRED\n");
+
+  // The happy path: issue, answer, signed session. Ended with "\n" through
+  // write(), as Serial.println() (OrcConsole) did; never an empty write_line().
+  std::memcpy(g_fill_nonce, n16.data(), 16);
+  CHECK(run("AUTH_CHALLENGE", false) && g_out == "AUTH_CHALLENGE " + hex(n16) + "\n");
   CHECK(run(good_auth, false) && g_out == "AUTH_OK " + hex(hmac(key, device_in)) + "\n");
   CHECK(g_empty_line_writes == 0);
   CHECK(g_authenticated && calls() == "auth on;session_started;");
+
+  // The issue #263 replay: the identical AUTH line is required again, and the
+  // replay does not sign the live session out.
+  CHECK(run(good_auth, false) && g_out == "AUTH_CHALLENGE_REQUIRED\n");
+  CHECK(g_authenticated);
+
+  // Re-issue replaces the pending challenge.
+  std::memcpy(g_fill_nonce, n16.data(), 16);
+  CHECK(run("AUTH_CHALLENGE", false));
+  const std::vector<uint8_t> replacement(16, 0x5A);
+  std::memcpy(g_fill_nonce, replacement.data(), 16);
+  CHECK(run("AUTH_CHALLENGE", false) && g_out == "AUTH_CHALLENGE " + hex(replacement) + "\n");
+  CHECK(run(good_auth, false) && g_out == "AUTH_CHALLENGE_REQUIRED\n");
+
   g_paired = false;
   CHECK(!run(good_auth, false) && g_out.empty());   // not paired: not this route
   g_paired = true;

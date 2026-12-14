@@ -114,8 +114,15 @@ function Connect-Authenticated {
   $paired = Read-LineUntil { param($v) $v -match '^PAIR_' } 5
   if ($paired -notmatch '^PAIR_OK$') { throw "Pairing failed or key mismatch: $paired" }
 
-  $nonce = [byte[]]::new(16)
-  [Security.Cryptography.RandomNumberGenerator]::Fill($nonce)
+  # The nonce must come from the device (issue #263): AUTH_CHALLENGE issues
+  # a single-use nonce and AUTH answers it, so a captured AUTH line cannot
+  # be replayed.
+  $script:serial.WriteLine('AUTH_CHALLENGE')
+  $challenge = Read-LineUntil { param($v) $v -match '^AUTH_CHALLENGE ' } 5
+  if ($challenge -notmatch '^AUTH_CHALLENGE ([0-9a-f]{32})$') {
+    throw "Device authentication challenge failed: $challenge"
+  }
+  $nonce = [Convert]::FromHexString($Matches[1])
   $hmac = [Security.Cryptography.HMACSHA256]::new($script:key)
   try {
     $proof = $hmac.ComputeHash([byte[]]([Text.Encoding]::ASCII.GetBytes('host') + $nonce))

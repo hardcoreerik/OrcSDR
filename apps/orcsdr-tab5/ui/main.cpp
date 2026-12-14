@@ -10,9 +10,7 @@
 #include <esp_app_desc.h>
 #include <esp_system.h>
 #include <esp_wifi.h>
-#if ORCSDR_ORCDIAL
 #include <esp_random.h>
-#endif
 #include <esp_chip_info.h>
 #include <esp_flash.h>
 #include <esp_psram.h>
@@ -115,6 +113,7 @@
 #include "serial_digimodes.hpp"
 #include "serial_splash.hpp"
 #include "serial_session.hpp"
+#include "serial_auth.hpp"
 #include "serial_sd.hpp"
 #include "sd_pack_loader.hpp"
 #include "serial_reset.hpp"
@@ -2273,6 +2272,9 @@ uint32_t last_power_draw_ms = 0;
 bool was_pressed = false;
 bool paired = false;
 bool authenticated = false;
+// Device-issued single-use nonce for the PAIR/AUTH session (issue #263); owned
+// behind the serial_session hooks. See serial_auth.hpp and docs/API_SERIAL_CLI.md.
+orcsdr::SerialAuthChallenge serial_auth_challenge;
 bool ui_documentation_mode = false;
 bool offline_transition_handled = false;
 orcsdr::NvsStore preferences;
@@ -23040,6 +23042,13 @@ static constexpr orcsdr::serial_session::Hooks kSerialSessionHooks{
     [] { orcsdr::session_journal::clear_dropped_events(kSessionJournalHooks); },
     [] { return orcsdr::session_journal::journal().next_sequence; },
     [](uint32_t sequence) { orcsdr::session_journal::acknowledge(kSessionJournalHooks, sequence); },
+    [] {
+      serial_auth_challenge.issue(millis(), [](uint8_t* out, size_t length) {
+        esp_fill_random(out, length);
+      });
+    },
+    []() -> const uint8_t* { return serial_auth_challenge.nonce(); },
+    [](const uint8_t* nonce) { return serial_auth_challenge.offer(nonce, millis()); },
 };
 
 // RTL_STOP, RTL_CAPTURE / RTL_LISTEN and RTL_VOLUME (serial_radio.cpp): the receiver state stays here.

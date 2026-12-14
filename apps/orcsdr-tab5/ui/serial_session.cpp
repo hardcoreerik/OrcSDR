@@ -48,6 +48,17 @@ bool handle_command(char* command, bool authenticated, const Hooks& hooks) {
     }
     return true;
   }
+  // AUTH_CHALLENGE issues the single-use nonce that AUTH must answer (issue #263:
+  // a host-chosen nonce was replayable because the device never tracked nonces).
+  // Open query like PING; it changes no radio state. The challenge state lives in
+  // main.cpp behind the hooks (docs/SERIAL_COMMAND_MODULES.md).
+  if (strcmp(command, "AUTH_CHALLENGE") == 0) {
+    hooks.auth_challenge_issue();
+    hooks.write("AUTH_CHALLENGE ");
+    hooks.write_hex(hooks.auth_challenge_nonce(), kAuthNonceSize);
+    hooks.write(kLineEnd);
+    return true;
+  }
   if (strncmp(command, "AUTH ", 5) == 0 && hooks.paired()) {
     uint8_t nonce[16];
     uint8_t host_proof[32];
@@ -62,6 +73,12 @@ bool handle_command(char* command, bool authenticated, const Hooks& hooks) {
     if (!hooks.decode_hex(command + 5, nonce, sizeof(nonce)) ||
         !hooks.decode_hex(proof_hex, host_proof, sizeof(host_proof))) {
       hooks.write_line("AUTH_INVALID");
+      return true;
+    }
+    // The nonce must be the device's live challenge: single-use and expiry-bounded,
+    // so a captured AUTH line cannot be replayed.
+    if (!hooks.auth_challenge_offer(nonce)) {
+      hooks.write_line("AUTH_CHALLENGE_REQUIRED");
       return true;
     }
     uint8_t host_input[sizeof("host") - 1 + sizeof(nonce)];

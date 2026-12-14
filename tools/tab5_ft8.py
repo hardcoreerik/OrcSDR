@@ -21,7 +21,6 @@ import hmac
 import re
 import hashlib
 import os
-import secrets
 import sys
 import time
 
@@ -72,10 +71,20 @@ class Tab5:
         reply = self.read_until(("PAIR_OK", "PAIR_LOCKED", "PAIR_INVALID"), 5, echo=False)
         if not any("PAIR_OK" in r for r in reply):
             raise SystemExit("pairing failed (device response omitted)")
-        nonce = secrets.token_bytes(16)
+        # The nonce must come from the device (issue #263): AUTH_CHALLENGE
+        # issues a single-use nonce and AUTH answers it, so a captured AUTH
+        # line cannot be replayed.
+        self.send("AUTH_CHALLENGE")
+        reply = self.read_until(("AUTH_CHALLENGE ", "AUTH_INVALID", "AUTH_ERROR"), 5, echo=False)
+        challenge = [r for r in reply if r.startswith("AUTH_CHALLENGE ")]
+        if not challenge:
+            raise SystemExit("device challenge failed (device response omitted)")
+        nonce = bytes.fromhex(challenge[0].split()[1])
         proof = hmac.new(key, b"host" + nonce, hashlib.sha256).digest()
         self.send("AUTH %s %s" % (nonce.hex(), proof.hex()))
-        reply = self.read_until(("AUTH_OK", "AUTH_DENIED", "AUTH_ERROR", "AUTH_INVALID"), 5, echo=False)
+        reply = self.read_until(
+            ("AUTH_OK", "AUTH_DENIED", "AUTH_ERROR", "AUTH_INVALID", "AUTH_CHALLENGE_REQUIRED"),
+            5, echo=False)
         ok = [r for r in reply if "AUTH_OK " in r]
         if not ok:
             raise SystemExit("authentication failed (device response omitted)")

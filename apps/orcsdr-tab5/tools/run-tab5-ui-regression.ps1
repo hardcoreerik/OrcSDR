@@ -247,14 +247,20 @@ function Connect-Authenticated {
   $pair = Send-And-Wait ('PAIR ' + $keyText) '^PAIR_(?:OK|LOCKED|INVALID)$'
   if ($pair -ne 'PAIR_OK') { throw "Device pairing failed: $pair" }
 
-  $nonce = [byte[]]::new(16)
-  [Security.Cryptography.RandomNumberGenerator]::Fill($nonce)
+  # The nonce must come from the device (issue #263): AUTH_CHALLENGE issues
+  # a single-use nonce and AUTH answers it, so a captured AUTH line cannot
+  # be replayed.
+  $challenge = Send-And-Wait 'AUTH_CHALLENGE' '^AUTH_CHALLENGE [0-9a-f]+$'
+  if ($challenge -notmatch '^AUTH_CHALLENGE ([0-9a-f]{32})$') {
+    throw "Device authentication challenge failed: $challenge"
+  }
+  $nonce = [Convert]::FromHexString($Matches[1])
   $hmac = [Security.Cryptography.HMACSHA256]::new($key)
   try {
     $hostProof = $hmac.ComputeHash([byte[]]([Text.Encoding]::ASCII.GetBytes('host') + $nonce))
     $reply = Send-And-Wait (
       'AUTH ' + [Convert]::ToHexString($nonce) + ' ' + [Convert]::ToHexString($hostProof)
-    ) '^AUTH_(?:OK|DENIED|ERROR|INVALID)'
+    ) '^AUTH_(?:OK|DENIED|ERROR|INVALID|CHALLENGE_REQUIRED)'
     if ($reply -notmatch '^AUTH_OK ([0-9A-Fa-f]{64})$') {
       throw "Device authentication failed: $reply"
     }
