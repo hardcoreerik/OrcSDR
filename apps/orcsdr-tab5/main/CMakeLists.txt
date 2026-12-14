@@ -111,6 +111,7 @@ idf_component_register(
         "../ui/serial_digimodes.cpp"
         "../ui/serial_splash.cpp"
         "../ui/serial_session.cpp"
+        "../ui/serial_auth.cpp"
         "../ui/serial_sd.cpp"
         "../ui/sd_pack_loader.cpp"
         "../ui/sd_layout.cpp"

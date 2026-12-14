@@ -106,10 +106,17 @@ class Tab5:
         pair = self.wait(("PAIR_OK", "PAIR_LOCKED", "PAIR_INVALID"))
         if pair != "PAIR_OK":
             raise RuntimeError("Pairing failed; supply the key already paired with this Tab5")
-        nonce = secrets.token_bytes(16)
+        # The nonce must come from the device (issue #263): AUTH_CHALLENGE
+        # issues a single-use nonce and AUTH answers it, so a captured AUTH
+        # line cannot be replayed.
+        self.send("AUTH_CHALLENGE")
+        challenge = self.wait(("AUTH_CHALLENGE ", "AUTH_INVALID", "AUTH_ERROR"))
+        if not challenge.startswith("AUTH_CHALLENGE "):
+            raise RuntimeError("Device challenge failed (device response omitted)")
+        nonce = bytes.fromhex(challenge.split()[1])
         host = hmac.new(key, b"host" + nonce, hashlib.sha256).hexdigest()
         self.send(f"AUTH {nonce.hex()} {host}")
-        reply = self.wait(("AUTH_OK ", "AUTH_DENIED", "AUTH_ERROR", "AUTH_INVALID"))
+        reply = self.wait(("AUTH_OK ", "AUTH_DENIED", "AUTH_ERROR", "AUTH_INVALID", "AUTH_CHALLENGE_REQUIRED"))
         expected = hmac.new(key, b"device" + nonce, hashlib.sha256).hexdigest()
         if reply != f"AUTH_OK {expected}":
             raise RuntimeError("Device authentication failed (device response omitted)")

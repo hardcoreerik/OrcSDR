@@ -4,6 +4,14 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Serial AUTH: device-issued challenge (nonce replay fix)
+
+- **Security fix (issue #263):** `AUTH <nonce> <proof>` accepted any valid HMAC of a host-chosen nonce and the device never stored, expired or rejected a nonce it had seen, so one captured `AUTH` line could be replayed for a signed-in session — which could then approve `PREPARE_FLASH` for any digest. The handshake now starts with `AUTH_CHALLENGE` (an open query, like `PING`): the device issues a 16-byte random nonce, and `AUTH` must answer that live challenge. The challenge is single-use and expires after 120 s; a missing, expired or already-used nonce replies `AUTH_CHALLENGE_REQUIRED`. Re-issuing `AUTH_CHALLENGE` replaces any pending challenge.
+- **Protocol change:** the repository serial clients changed with it — `tools/tab5_ft8.py` and `tools/help_media.py` (which nearly every Python tool imports), plus `run-tab5-ui-regression.ps1`, `run-p25-validation.ps1`, `run-pocsag-validation.ps1` and `run-tab5-boot-cycles.py`. An older client that sends only `AUTH` is now rejected until updated.
+- **Implementation:** the challenge state is `orcsdr::SerialAuthChallenge` in `apps/orcsdr-tab5/ui/serial_auth.{hpp,cpp}`, owned by `main.cpp` and reached from `serial_session.cpp` through three hooks, keeping the session module stateless per `docs/SERIAL_COMMAND_MODULES.md`.
+- **Verified:** host regressions `tests/serial_auth_tests.cpp` (standalone plus wired into `tools/test-tab5-cadence-history.sh`) and the reworked AUTH section of `tests/serial_session_tests.cpp` (optimized plus ASan/UBSan) cover single-use consumption, replay rejection, inclusive TTL boundary and expiry clearing, custom TTL, re-issue replacement, wrong-nonce survival, and 32-bit `millis()` wraparound. Native ESP-IDF 5.5.4 build via `tools/build-tab5-idf.ps1` (1839 steps, zero errors), flashed application-only to the owner Tab5 on COM39 (`orcsdr_tab5.bin` SHA-256 `C14FF71BD25ED7BAB20076C99F422DE5456AC7688D939AB2395C4160F48D8AEA`), and verified over serial on that unit: `AUTH_OK` on the device challenge with a matching device signature; **the identical `AUTH` line replayed returned `AUTH_CHALLENGE_REQUIRED`**; a fresh challenge re-authenticated; and a host-chosen nonce never issued by the device was refused. `run-tab5-ui-regression.ps1 -Port COM39 -Run` then passed `mode=RUN pass=1` with the handshake verified in-harness. **Not yet verified:** packaged-release-image verification.
+- **Docs:** the `API_SERIAL_CLI.md` auth model, `SERIAL_COMMAND_MODULES.md`, and repaired double-encoded punctuation in `API_SERIAL_CLI.md` found while editing it.
+
 ### FM: tuning no longer freezes the screen
 
 - Fixed: every FM retune rewrote `/orcsdr/FM.cfg` on the SD card from the screen loop, which stopped the spectrum, waterfall and touch for 7 to 10 seconds on a card with a crowded `/orcsdr` folder. Tuning no longer writes the file: the last station was already remembered in the Tab5 itself. It is still written when presets are saved (after a preset scan, from the save button even if nothing changed, or from area autofill) and created at boot if it is missing. A failed preset save is now tried again every minute, up to five times, and if it still has not reached the card, the next boot keeps the new presets and writes the file again.
@@ -491,7 +499,7 @@ The sections below shipped in v0.7.0. The dated "Unreleased" entries further dow
 - **Also:** shortened "No inference from missing encryption bits" on Live, which was cut off at the panel edge.
 - **Scan list:** the saved scan list had been overwritten with one frequency by the live-hunt test scripts, so the scan sat on 152.1575 MHz. Restored on the Tab5 to 152.1575, 152.685, 152.345 and 153.068 MHz. The test scripts still use `RTL_DV PLAN`, which replaces the saved list; they should not run against a unit used for scanning.
 
-## Unreleased � NXDN: real-air replay results, opaque SACCH reassembly, fetcher fix � 2026-11-25
+## Unreleased � NXDN: real-air replay results, opaque SACCH reassembly, fetcher fix � 2026-11-25
 
 ## Unreleased — NXDN: real-air replay results, opaque SACCH reassembly, fetcher fix — 2026-11-25
 

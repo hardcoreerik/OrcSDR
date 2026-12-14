@@ -191,9 +191,17 @@ def authenticate(p4, key_hex):
     r = command(p4, "PAIR " + key_hex, r"^PAIR_(OK|LOCKED|INVALID)$")
     if r != "PAIR_OK":
         raise RuntimeError(f"PAIR failed: {r}")
-    nonce = secrets.token_bytes(16)
+    # The nonce must come from the device (issue #263): AUTH_CHALLENGE
+    # issues a single-use nonce and AUTH answers it, so a captured AUTH
+    # line cannot be replayed.
+    challenge = command(p4, "AUTH_CHALLENGE", r"^AUTH_CHALLENGE [0-9a-f]+$", 5)
+    m = re.match(r"^AUTH_CHALLENGE ([0-9a-f]{32})$", challenge or "")
+    if not m:
+        raise RuntimeError("AUTH_CHALLENGE failed")
+    nonce = bytes.fromhex(m.group(1))
     proof = hmac.new(key, b"host" + nonce, hashlib.sha256).hexdigest()
-    reply = command(p4, f"AUTH {nonce.hex()} {proof}", r"^AUTH_(OK|DENIED|ERROR|INVALID)")
+    reply = command(p4, f"AUTH {nonce.hex()} {proof}",
+                    r"^AUTH_(OK [0-9A-Fa-f]{64}|DENIED|ERROR|INVALID|CHALLENGE_REQUIRED)$")
     m = re.match(r"^AUTH_OK ([0-9A-Fa-f]{64})$", reply or "")
     if not m:
         raise RuntimeError("AUTH failed")
