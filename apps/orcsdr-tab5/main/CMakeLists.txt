@@ -507,11 +507,21 @@ foreach(_source IN LISTS _orcsdr_sources)
 endforeach()
 
 # Local receiver experiment only. No codec included in normal builds.
-if(ORC_HD_CODEC)
+# ORC_HD_RECEIVER builds the HD receiver from our own code only: no audio
+# decoder, intact packets play as silence (tools/hd_tab5_live/main/hd_codec.hpp).
+if(ORC_HD_CODEC AND ORC_HD_RECEIVER)
+    message(FATAL_ERROR "Set ORC_HD_CODEC or ORC_HD_RECEIVER, not both")
+endif()
+if(ORC_HD_CODEC OR ORC_HD_RECEIVER)
     set(hd_src "${CMAKE_CURRENT_LIST_DIR}/../../../tools/hd_tab5_live/main/live.cpp")
+    set(hd_defs "HD_SPEAKER;HD_STORE_PATH;HD_PIE_RATE")
     target_sources(${COMPONENT_LIB} PRIVATE "${hd_src}")
-    target_link_libraries(${COMPONENT_LIB} PRIVATE idf::faad)
+    if(ORC_HD_CODEC)
+        target_link_libraries(${COMPONENT_LIB} PRIVATE idf::faad)
+    else()
+        list(APPEND hd_defs HD_NO_CODEC)
+    endif()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE ORC_HD_DASH)
     set_source_files_properties("${hd_src}" PROPERTIES COMPILE_OPTIONS "-O3"
-        COMPILE_DEFINITIONS "HD_SPEAKER;HD_STORE_PATH;HD_PIE_RATE")
+        COMPILE_DEFINITIONS "${hd_defs}")
 endif()

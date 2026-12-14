@@ -66,6 +66,11 @@ struct Monitor {
 static EXT_RAM_BSS_ATTR Monitor bridge;
 static std::atomic<unsigned> wanted{1},output_service{};
 static void publish_live(int seq,int guard){
+    // Share of soft values below 16 of 127, in tenths of a percent.
+    hd_log("HD_SOFT seq=%d weak=%u symbols=%u shift=%u\n",seq,
+           capture.symbols?unsigned(uint64_t(capture.weak)*1000/(720ull*capture.symbols)):0u,
+           capture.symbols,capture.shift_peak);
+    capture.weak=capture.symbols=capture.shift_peak=0;
     Frame msg{seq,guard};
     if(!cancelled && xQueueSend(fec_queue,&msg,0)!=pdTRUE) capture.stalled=true;
 }
@@ -76,6 +81,22 @@ static void live_report(const Report& r){
     fft+=r.fft;
     channel+=r.channel;
     total+=r.timing_us+r.reference_us;
+    // One line per 16 windows (one P1 frame): sync quality and drift.
+    static float best_lo,best_hi,hz_lo,hz_hi,resid_lo,resid_hi;
+    static unsigned first_offset,held,unlocked;
+    if(r.sequence%512==31){
+        best_lo=best_hi=r.result.best;hz_lo=hz_hi=r.result.hz;
+        resid_lo=resid_hi=r.estimate.residual;
+        first_offset=r.estimate.offset;held=unlocked=0;
+    }
+    best_lo=std::min(best_lo,r.result.best);best_hi=std::max(best_hi,r.result.best);
+    hz_lo=std::min(hz_lo,r.result.hz);hz_hi=std::max(hz_hi,r.result.hz);
+    resid_lo=std::min(resid_lo,r.estimate.residual);resid_hi=std::max(resid_hi,r.estimate.residual);
+    held+=r.held;unlocked+=!r.lock;
+    if(r.sequence%512==511)
+        hd_log("HD_WIN seq=%d best=%.3f..%.3f hz=%.1f..%.1f offset=%u..%u resid=%.1f..%.1f held=%u unlocked=%u\n",
+               r.sequence,best_lo,best_hi,hz_lo,hz_hi,first_offset,r.estimate.offset,
+               resid_lo,resid_hi,held,unlocked);
     if(r.sequence%512==511)
         hd_log("HD_PRIMARY seq=%d sync_us=%u fft_us=%u channel_us=%u work_us=%u stack=%d\n",
                r.sequence,timing,fft,channel,total,r.watermark);
@@ -148,18 +169,19 @@ static void decode_audio(void*){
     bool allocation_attempted=false,art_checked=false;
     hd_recovery::Admission admission;
     unsigned guide_age=0,text_age=0;
-    NeAACDecHandle h=nullptr;
+    hd_codec::Decoder h;
     unsigned profile_frame=0,internal_before=0,external_before=0;
     uint8_t packet[AudioUnits::capacity+64]{};
-    unsigned pos=0,frac=0,service=0,fade_in=0;
+    unsigned pos=0,service=0,fade_in=0;
+    // Output level matches the old straight-line path, which halved it.
+    hd_audio::Resampler resampler{.5f};
     int16_t last[2]{};
     int16_t prev[2]{};
     for(;;){
         int index;
         xQueueReceive(aac_queue,&index,portMAX_DELAY);
         if(index<0){
-            if(h) NeAACDecClose(h);
-            h=nullptr;pos=frac=fade_in=0;prev[0]=prev[1]=last[0]=last[1]=0;text={};
+            h.close();pos=fade_in=0;resampler.reset();prev[0]=prev[1]=last[0]=last[1]=0;text={};
             admission={};ready_to_play=false;
             guide={};guide_age=text_age=0;
             aas.reset();image={};art_checked=false;publish_art({});
@@ -179,9 +201,9 @@ static void decode_audio(void*){
                 pos=0;
                 written=w+1;
             }
-            frac=0;fade_in=96;
+            resampler.reset();fade_in=96;
             prev[0]=prev[1]=last[0]=last[1]=0;
-            NeAACDecClose(h);h=nullptr;text={};aas.reset();image={};art_checked=false;publish_art({});
+            h.close();text={};aas.reset();image={};art_checked=false;publish_art({});
             allocation_attempted=image_data!=nullptr;
             clear_logo();
         }
@@ -191,8 +213,7 @@ static void decode_audio(void*){
             profile_frame=0;
             internal_before=heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
             external_before=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-            h=NeAACDecOpen();
-            if(!h || NeAACDecInitHDC(&h)){cancelled=true;continue;}
+            if(!h.open()){cancelled=true;continue;}
             units.reset(1,selected.load());
             text.reset(1,service);
             text_age=0;
@@ -209,10 +230,10 @@ static void decode_audio(void*){
             if(data){
                 memcpy(packet,data,size);
                 memset(packet+size,0,64);
-                NeAACDecFrameInfo f{};
                 const auto tick_start=audio_ticks.load(std::memory_order_relaxed);
                 const auto codec_start=esp_timer_get_time();
-                raw=static_cast<int16_t*>(NeAACDecDecode(h,&f,packet,size));
+                const auto f=h.decode(packet,size);
+                raw=const_cast<int16_t*>(f.pcm);
                 const auto cost=unsigned(esp_timer_get_time()-codec_start);
                 codec_ticks+=audio_ticks.load(std::memory_order_relaxed)-tick_start;
                 if(profile && raw && f.samples && !pcm_location)
@@ -222,7 +243,7 @@ static void decode_audio(void*){
                 if(f.error)return false;
                 ++valid_units;
                 if(!f.samples)return true;
-                if(!raw || f.channels!=2 || f.samplerate!=44100 || f.samples!=4096)return false;
+                if(!raw || f.channels!=2 || f.rate!=44100 || f.samples!=4096)return false;
             }else{
                 ++erasures;
                 last[0]=prev[0];last[1]=prev[1];
@@ -238,16 +259,16 @@ static void decode_audio(void*){
                     else current[c]=raw[i+c]*(96-int(fade_in))/96;
                 }
                 if(raw && fade_in)--fade_in;
-                while(frac<160){
+                auto emit=[&](int16_t l,int16_t r){
                     if(!pos && w-played.load()>=buffers)return false;
                     auto* dst=audio_ring[w%buffers]+pos;
-                    for(int c=0;c<2;++c)
-                        dst[c]=(prev[c]*(160-int(frac))+current[c]*int(frac))/320;
+                    dst[0]=l;dst[1]=r;
                     pos+=2;
                     if(pos==block_frames*2){audio_blocks[w%buffers]={service,pos};pos=0;written=++w;}
-                    frac+=147;
-                }
-                frac-=160;prev[0]=current[0];prev[1]=current[1];
+                    return true;
+                };
+                if(!resampler.push(int16_t(current[0]),int16_t(current[1]),emit))return false;
+                prev[0]=current[0];prev[1]=current[1];
             }
             pcm_us+=unsigned(esp_timer_get_time()-pcm_start);
             return true;
@@ -262,7 +283,7 @@ static void decode_audio(void*){
             hd_log("HD_DECODE service=%u frame=%u wall_us=%u codec_us=%u sampled_us=%u units=%u handle=%u pcm=%u internal_before=%u internal_after=%u external_before=%u external_after=%u\n",
                    service,++profile_frame,unsigned(frame_us),codec_us,
                    unsigned(uint64_t(codec_ticks)*1000000/configTICK_RATE_HZ),valid_units,
-                   esp_ptr_external_ram(h)?2u:1u,pcm_location,internal_before,
+                   esp_ptr_external_ram(h.handle())?2u:1u,pcm_location,internal_before,
                    unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)),
                    external_before,unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
         }

@@ -39,7 +39,8 @@ static void hd_log(const char* format,...){
 #include "program_image.hpp"
 #include "image_format.hpp"
 #endif
-#include "neaacdec.h"
+#include "hd_codec.hpp"
+#include "resampler.hpp"
 #endif
 #ifdef HD_CONCURRENT
 #include "transport.hpp"

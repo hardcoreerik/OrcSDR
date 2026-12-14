@@ -9,6 +9,9 @@ This is the **project-level release and current-source index**. It links the aut
 - Live acquisition: lower reference-sync limits and no timing-quality gate on the dashboard build; dominant-sideband selection, small timing corrections and gain control instead of a fixed tuner gain.
 - Short fades: after a confirmed lock, up to two windows without a decode are held (faded symbols become FEC erasures) instead of discarding the whole P1 frame.
 - Station metadata, service guide, AAS/LOT artwork and logo handling, stage counters and new host checks (holdover, erasure, pilots, AAS, images, services, soak).
+- Codec-free receiver build: `-DORC_HD_RECEIVER=ON` builds HD from our own code only, with no audio decoder linked; intact packets play as silence so transport, erasures and buffering are measured unchanged (`tools/hd_tab5_live/main/hd_codec.hpp`).
+- Audio output: 44.1 to 48 kHz conversion now uses a 48-tap polyphase windowed-sinc resampler instead of straight-line interpolation; flat to 18 kHz with SINAD above 83 dB, against 20 dB at 10 kHz before (`check_resampler.cpp`).
+- Diagnostics: per-frame `HD_WIN` (sync score, frequency, timing drift) and `HD_SOFT` (share of low-confidence soft values) lines.
 - Audio transport: service headers are now corrected (RS(96,88), up to four byte errors) instead of only checked, so a few residual bit errors no longer discard a 1.5 s frame.
 - Tab5 COM17 bench: KRVM 91.9 MHz HD1 played with 26/26 P1 frames valid and one buffer underrun. No long soak yet; experimental, not in default builds.
 

@@ -31,6 +31,10 @@ struct Capture {
     // symbols in the same window can already start the next bank.
     int pending_end=-1;
     unsigned broken=0;
+#ifdef ORC_HD_DASH
+    // Per-bank soft-value health: values near zero carry little evidence.
+    unsigned weak=0,symbols=0,shift_peak=0;
+#endif
     int ends[capture_limit]{};
     bool stalled=false;
     // Where this window started writing, so a held window can be erased.
@@ -136,7 +140,14 @@ struct Capture {
         for(int i=0;i<720;i++){
             const float x=std::clamp(points[i]*scale,-127.f,127.f);
             out[layout::physical(720*index+i)]=int(x+(x<0?-.5f:.5f));
+#ifdef ORC_HD_DASH
+            weak+=std::abs(x)<16.f;
+#endif
         }
+#ifdef ORC_HD_DASH
+        ++symbols;
+        shift_peak=std::max(shift_peak,unsigned(std::abs(shift)));
+#endif
         last=guard;
         if(++next==512){pending_end=guard;next=0;}
     }
