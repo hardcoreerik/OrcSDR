@@ -119,7 +119,7 @@ bool g_authenticated = false;
 bool g_hmac_fails = false;
 uint32_t g_revision = 0, g_dropped = 3, g_next_sequence = 10;
 std::string g_ssid, g_password;
-uint32_t g_now_ms = 1000;                    // the hook clock for the AUTH challenge
+uint64_t g_now_ms = 1000;                    // the hook clock for the AUTH challenge
 uint8_t g_fill_nonce[16] = {};               // what the fill hook writes into a challenge
 orcsdr::SerialAuthChallenge g_challenge;     // the same class main.cpp owns behind the hooks
 
@@ -235,6 +235,9 @@ int main() {
   std::memcpy(g_fill_nonce, n16.data(), 16);
   CHECK(run("AUTH_CHALLENGE", false) && g_out == "AUTH_CHALLENGE " + hex(n16) + "\n");
   CHECK(calls().empty());
+  // Near-miss lines must not consume or replace the pending challenge.
+  CHECK(!run("AUTH_CHALLENGEX", false) && g_out.empty());
+  CHECK(!run("AUTH_CHALLENGE_X", false) && g_out.empty());
   std::vector<uint8_t> wrong_n16(n16);
   wrong_n16[0] ^= 0xFF;
   CHECK(run("AUTH " + hex(wrong_n16) + " " + hex(hmac(key, host_in)), false) &&

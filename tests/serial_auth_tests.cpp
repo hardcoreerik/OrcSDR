@@ -109,14 +109,21 @@ int main() {
   check(!challenge.offer(previous, 9000), "superseded nonce is rejected");
   check(challenge.offer(candidate, 9000), "new nonce is accepted");
 
-  // 8. millis() wraparound: issued just before the 32-bit counter wraps and
-  //    offered shortly after, inside the TTL.
-  challenge.issue(0xFFFFFFF0u, fill_counter);
+  // 8. The clock is 64-bit. Values straddling the old 32-bit wrap point are
+  //    judged by true elapsed time, and a challenge left pending for one full
+  //    32-bit cycle does not resurrect (CodeRabbit review of PR #306).
+  challenge.issue(0xFFFFFF00ull, fill_counter);
   std::memcpy(candidate, challenge.nonce(), kNonce);
-  check(challenge.offer(candidate, 0x00000100u), "wraparound inside TTL is accepted");
-  challenge.issue(0xFFFFFFF0u, fill_counter);
+  check(challenge.offer(candidate, 0xFFFFFF00ull + 256),
+        "timely offer either side of the old wrap point is accepted");
+  challenge.issue(0xFFFFFF00ull, fill_counter);
   std::memcpy(candidate, challenge.nonce(), kNonce);
-  check(!challenge.offer(candidate, 0x00100000u), "wraparound past TTL is rejected");
+  check(!challenge.offer(candidate, 0xFFFFFF00ull + 0x100000),
+        "past TTL either side of the old wrap point is rejected");
+  challenge.issue(1000, fill_counter);
+  std::memcpy(candidate, challenge.nonce(), kNonce);
+  check(!challenge.offer(candidate, 1000ull + 0x100000000ull + 100),
+        "a pending challenge does not resurrect after a full counter cycle");
 
   // 9. clear() before any offer deactivates without consuming.
   challenge.issue(1000, fill_counter);

@@ -2275,6 +2275,19 @@ bool authenticated = false;
 // Device-issued single-use nonce for the PAIR/AUTH session (issue #263); owned
 // behind the serial_session hooks. See serial_auth.hpp and docs/API_SERIAL_CLI.md.
 orcsdr::SerialAuthChallenge serial_auth_challenge;
+
+// A 64-bit monotonic clock for the challenge. millis() wraps every ~49.7 days;
+// with a 32-bit elapsed comparison a challenge left pending for one full cycle
+// would compute a small elapsed time and validate again (CodeRabbit review of
+// PR #306). Accumulating unsigned deltas across the wrap is exact.
+uint64_t serial_auth_now_ms() {
+  static uint64_t accumulated = 0;
+  static uint32_t last = 0;
+  const uint32_t now = millis();
+  accumulated += static_cast<uint32_t>(now - last);
+  last = now;
+  return accumulated;
+}
 bool ui_documentation_mode = false;
 bool offline_transition_handled = false;
 orcsdr::NvsStore preferences;
@@ -23043,12 +23056,12 @@ static constexpr orcsdr::serial_session::Hooks kSerialSessionHooks{
     [] { return orcsdr::session_journal::journal().next_sequence; },
     [](uint32_t sequence) { orcsdr::session_journal::acknowledge(kSessionJournalHooks, sequence); },
     [] {
-      serial_auth_challenge.issue(millis(), [](uint8_t* out, size_t length) {
+      serial_auth_challenge.issue(serial_auth_now_ms(), [](uint8_t* out, size_t length) {
         esp_fill_random(out, length);
       });
     },
     []() -> const uint8_t* { return serial_auth_challenge.nonce(); },
-    [](const uint8_t* nonce) { return serial_auth_challenge.offer(nonce, millis()); },
+    [](const uint8_t* nonce) { return serial_auth_challenge.offer(nonce, serial_auth_now_ms()); },
 };
 
 // RTL_STOP, RTL_CAPTURE / RTL_LISTEN and RTL_VOLUME (serial_radio.cpp): the receiver state stays here.

@@ -201,7 +201,7 @@ def authenticate(p4, key_hex):
     nonce = bytes.fromhex(m.group(1))
     proof = hmac.new(key, b"host" + nonce, hashlib.sha256).hexdigest()
     reply = command(p4, f"AUTH {nonce.hex()} {proof}",
-                    r"^AUTH_(OK|DENIED|ERROR|INVALID|CHALLENGE_REQUIRED)$")
+                    r"^AUTH_(OK [0-9A-Fa-f]{64}|DENIED|ERROR|INVALID|CHALLENGE_REQUIRED)$")
     m = re.match(r"^AUTH_OK ([0-9A-Fa-f]{64})$", reply or "")
     if not m:
         raise RuntimeError("AUTH failed")

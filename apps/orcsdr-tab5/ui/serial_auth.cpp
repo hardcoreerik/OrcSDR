@@ -4,16 +4,16 @@
 
 namespace orcsdr {
 
-void SerialAuthChallenge::issue(uint32_t now_ms, FillNonce fill) {
+void SerialAuthChallenge::issue(uint64_t now_ms, FillNonce fill) {
   if (fill != nullptr) fill(nonce_, kNonceBytes);
   issued_ms_ = now_ms;
   active_ = true;
 }
 
-bool SerialAuthChallenge::offer(const uint8_t* candidate, uint32_t now_ms,
+bool SerialAuthChallenge::offer(const uint8_t* candidate, uint64_t now_ms,
                                 uint32_t ttl_ms) {
   if (!active_ || candidate == nullptr) return false;
-  if (static_cast<uint32_t>(now_ms - issued_ms_) > ttl_ms) {
+  if (now_ms - issued_ms_ > ttl_ms) {
     clear();
     return false;
   }
