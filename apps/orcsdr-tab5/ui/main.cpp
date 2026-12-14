@@ -2276,17 +2276,12 @@ bool authenticated = false;
 // behind the serial_session hooks. See serial_auth.hpp and docs/API_SERIAL_CLI.md.
 orcsdr::SerialAuthChallenge serial_auth_challenge;
 
-// A 64-bit monotonic clock for the challenge. millis() wraps every ~49.7 days;
-// with a 32-bit elapsed comparison a challenge left pending for one full cycle
-// would compute a small elapsed time and validate again (CodeRabbit review of
-// PR #306). Accumulating unsigned deltas across the wrap is exact.
+// A 64-bit monotonic clock for the challenge, in milliseconds. millis() wraps
+// every ~49.7 days and is only sampled when the hooks run, so accumulating its
+// deltas could alias after enough unsampled wraps; esp_timer_get_time() is a
+// native 64-bit microsecond counter from boot (CodeRabbit review of PR #306).
 uint64_t serial_auth_now_ms() {
-  static uint64_t accumulated = 0;
-  static uint32_t last = 0;
-  const uint32_t now = millis();
-  accumulated += static_cast<uint32_t>(now - last);
-  last = now;
-  return accumulated;
+  return static_cast<uint64_t>(esp_timer_get_time() / 1000);
 }
 bool ui_documentation_mode = false;
 bool offline_transition_handled = false;

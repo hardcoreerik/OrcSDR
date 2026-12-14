@@ -3,7 +3,7 @@
 // this replaced. The proofs are real HMAC-SHA256 values: this file carries its own SHA-256, checked first against
 // RFC 4231 test case 2, so a host tool written from docs/API_SERIAL_CLI.md computes the same bytes.
 // Build with g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -Iapps/orcsdr-tab5/ui, from the
-// repository root: tests/serial_session_tests.cpp apps/orcsdr-tab5/ui/serial_session.cpp
+// repository root: tests/serial_session_tests.cpp apps/orcsdr-tab5/ui/serial_session.cpp apps/orcsdr-tab5/ui/serial_auth.cpp
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
