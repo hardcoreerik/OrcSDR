@@ -17,6 +17,7 @@
 #include <esp_attr.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -633,76 +634,151 @@ void draw_station_dynamic() {
   }
 }
 
-ui::RedrawGuard health_fields[12];
-
-void health_card(int index, int x, int y, int w, int h,
-                 const char* value, bool healthy) {
-  if (!health_fields[index].changed(ui::Signature().add(value).add(healthy))) return;
-  M5.Display.fillRect(x + 8, y + 48, w - 16, 43, kPanel);
-  text(value, x + w / 2, y + 70, healthy ? kGreen : kYellow, index == 3 ? 2 : 3);
-  M5.Display.drawCircle(x + w - 30, y + h - 28, 15, healthy ? kGreen : kYellow);
-}
+ui::RedrawGuard health_fields[24];
+struct HealthHistory {
+  uint32_t hz=0, start=0, seq=0, received=0;
+  bool hd=false, valid=false;
+  uint8_t bars[60]{}, drawn[60]{};
+  void sample(uint32_t now) {
+    bool digital=false;
+    uint32_t frame=0, value=g_snapshot.dsp_percent;
+#ifdef ORC_HD_DASH
+    digital=g_snapshot.hd_active;
+    if(digital){
+      frame=g_snapshot.decode_seq;
+      value=(std::min<uint32_t>(g_snapshot.decode_ms,2000)*80+743)/1486;
+      if(g_snapshot.decode_ms>1486 && value==80)++value;
+    }
+#endif
+    if(!valid || hd!=digital || hz!=g_snapshot.frequency_hz || (digital && frame<seq)){
+      memset(bars,0,sizeof bars);
+      start=now; seq=0; valid=true; hd=digital; hz=g_snapshot.frequency_hz;
+    }
+    const uint32_t steps=(now-start)/1000;
+    if(steps){
+      const auto shift=std::min<uint32_t>(60,steps);
+      memmove(bars,bars+shift,60-shift);
+      memset(bars+60-shift,0,shift);
+      start+=steps*1000;
+    }
+    if(g_snapshot.running && (!digital || (frame && frame!=seq))){
+      received=now;
+      bars[59]=uint8_t(std::max<uint32_t>(bars[59],std::min<uint32_t>(99,value)));
+    }
+    seq=frame;
+  }
+} history;
 
 void draw_health_static() {
-  for (auto& field : health_fields) field.invalidate();
-  auto frame = [](int x, int y, int w, int h, const char* title) {
-    card(x, y, w, h);
-    text(title, x + w / 2, y + 24, kCyan, 2);
-  };
-  frame(24, 140, 445, 135, "FREQUENCY");
-  frame(481, 140, 335, 135, "STATUS");
-  frame(828, 140, 428, 135, "STATION");
-  const char* titles[] = {"SAMPLE RATE  kS/s", "USB OVERRUNS", "CONSUMER DROPS",
-                          "AUDIO UNDERRUNS", "DSP MAX TIME", "AUDIO RING PRESSURE",
-                          "WI-FI STATE", "DRIVER STATE"};
-  for (int i = 0; i < 8; ++i)
-    frame(24 + (i % 4) * 302, 290 + (i / 4) * 124, 290, 112, titles[i]);
-  card(24, 538, 1232, 72);
-  text("LAST ERROR", 50, 574, kCyan, 2, middle_left);
+  for(auto& f:health_fields)f.invalidate();
+  memset(history.drawn,255,sizeof history.drawn);
+  card(24,146,1232,80);
+  card(24,240,770,255);
+  card(808,240,448,255);
+  text("USB INPUT",740,171,kMuted,2,middle_left);
+  text("TARGET",987,171,kMuted,2,middle_left);
+  text("LAST 60 S",649,267,kMuted,2,middle_left);
+  text("-60 S",46,474,kMuted,2,middle_left);
+  text("-30 S",385,474,kMuted,2,middle_left);
+  text("NOW",733,474,TFT_WHITE,2,middle_left);
+  const char* names[]={"USB OVERRUNS","IQ DROPS","AUDIO GAPS","DRIVER"};
+  for(int i=0;i<4;++i){
+    const int x=24+311*i;
+    card(x,509,299,82);
+    text(names[i],x+20,530,kCyan,2,middle_left);
+  }
 }
 
 void draw_health_dynamic() {
-  char a[48], b[48], c[48];
-  snprintf(a, sizeof(a), "%.1f MHz", g_snapshot.frequency_hz / 1000000.0);
-  snprintf(b, sizeof(b), "%s", g_snapshot.running ? "RUNNING" : "STOPPED");
-  snprintf(c, sizeof(c), "%s", g_snapshot.program_service[0] ? g_snapshot.program_service : "—");
-  health_card(0, 24, 140, 445, 135, a, g_snapshot.running);
-  health_card(1, 481, 140, 335, 135, b, g_snapshot.running);
-  health_card(2, 828, 140, 428, 135, c, g_snapshot.rds_locked);
-
-  const int xs[] = {24, 326, 628, 930};
-  char values[8][40];
-  snprintf(values[0], sizeof(values[0]), "%.1f / %.1f",
-           g_snapshot.effective_sps / 1000.0, g_snapshot.target_sps / 1000.0);
-  snprintf(values[1], sizeof(values[1]), "%lu", static_cast<unsigned long>(g_snapshot.usb_overruns));
-  snprintf(values[2], sizeof(values[2]), "%lu", static_cast<unsigned long>(g_snapshot.consumer_drops));
-  snprintf(values[3], sizeof(values[3]), "%lu", static_cast<unsigned long>(g_snapshot.audio_underruns));
-  snprintf(values[4], sizeof(values[4]), "%lu%%", static_cast<unsigned long>(g_snapshot.dsp_percent));
-  if (g_snapshot.audio_ring_pressure_percent >= 0)
-    snprintf(values[5], sizeof(values[5]), "%ld%%", static_cast<long>(g_snapshot.audio_ring_pressure_percent));
-  else strlcpy(values[5], "N/A", sizeof(values[5]));
-  strlcpy(values[6], g_snapshot.wifi_connected ? "Connected" : "Offline", sizeof(values[6]));
-  strlcpy(values[7], g_snapshot.driver_ready ? "Ready" : "Waiting", sizeof(values[7]));
-  const bool good[] = {
-      g_snapshot.effective_sps >= g_snapshot.target_sps * 95 / 100,
-      g_snapshot.usb_overruns == 0, g_snapshot.consumer_drops == 0,
-      g_snapshot.audio_underruns == 0, g_snapshot.dsp_percent < 80,
-      g_snapshot.audio_ring_pressure_percent < 0 || g_snapshot.audio_ring_pressure_percent < 80,
-      true, g_snapshot.driver_ready};
-  for (int i = 0; i < 4; ++i) {
-    health_card(i + 3, xs[i], 290, 290, 112, values[i], good[i]);
-    health_card(i + 7, xs[i], 414, 290, 112, values[i + 4], good[i + 4]);
+  history.sample(millis());
+  const auto& s=g_snapshot;
+  bool hd=history.hd;
+  char buf[60];
+  auto field=[](unsigned i,int x,int y,int w,const char* v,uint16_t color,int z=2){
+    if(!health_fields[i].changed(ui::Signature().add(v).add(color).add(z)))return;
+    const int h=z*8+2;
+    M5.Display.fillRect(x,y-h/2,w,h,kPanel);
+    M5.Display.setClipRect(x,y-h/2,w,h);
+    text(v,x,y,color,z,middle_left);
+    M5.Display.clearClipRect();
+  };
+  snprintf(buf,sizeof buf,"%.1f MHz",s.frequency_hz/1e6);
+  field(0,46,186,248,buf,TFT_WHITE,4);
+  const char* state=!s.running?"STOPPED":s.stereo?"FM / STEREO":"FM / MONO";
+#ifdef ORC_HD_DASH
+  if(hd)state=hd_clip::status();
+#endif
+  snprintf(buf,sizeof buf,"%.8s%s%s",hd?"":s.program_service,!hd && s.program_service[0]?" / ":"",state);
+  field(1,307,186,421,buf,s.running?kGreen:kYellow,strlen(buf)>23?2:3);
+  for(int i=0;i<2;++i){
+    const auto rate=i?s.target_sps:s.effective_sps;
+    snprintf(buf,sizeof buf,"%.1f kS/s",rate/1000.);
+    field(2+i,i?987:740,198,i?174:230,rate?buf:"--",TFT_WHITE);
   }
-  const char* detail = g_snapshot.last_error[0] ? g_snapshot.last_error
-                       : !g_snapshot.driver_ready ? "RTL-SDR waiting"
-                       : g_snapshot.consumer_drops ? "IQ consumer drops recorded"
-                       : g_snapshot.usb_overruns ? "USB overruns recorded"
-                       : "No driver error";
-  const bool overall = good[0] && good[1] && good[2] && good[3] && good[4] && good[7];
-  if (!health_fields[11].changed(ui::Signature().add(detail).add(overall))) return;
-  M5.Display.fillRect(300, 552, 850, 44, kPanel);
-  text(detail, 320, 574, TFT_WHITE, 2, middle_left);
-  text(overall ? "GOOD" : "CHECK", 1140, 574, overall ? kGreen : kYellow, 4, middle_right);
+  const bool rate_ok=s.target_sps && s.effective_sps>=s.target_sps*.95;
+  snprintf(buf,sizeof buf,"%.0f%%",100.*s.effective_sps/std::max<uint32_t>(1,s.target_sps));
+  field(4,1170,186,76,s.target_sps?buf:"--",rate_ok?kGreen:kYellow);
+  field(5,46,267,460,hd?"HD DECODE TIME":"DSP MAX TIME",kCyan);
+  snprintf(buf,sizeof buf,"%u%%",unsigned(s.dsp_percent));
+  bool measured=s.running,warn=s.dsp_percent>80;
+  int fill=s.running?int(std::clamp((s.relative_dbfs+90.f)*20/90,0.f,20.f)):0;
+  char reading[32],requested[12]{},speaker[12]{},errors[32]{};
+  snprintf(reading,sizeof reading,"%.1f dBFS",double(s.relative_dbfs));
+#ifdef ORC_HD_DASH
+  if(hd){
+    measured=s.decode_seq!=0 && millis()-history.received<3000;warn=measured && s.decode_ms>1486;
+    snprintf(buf,sizeof buf,"%u ms",unsigned(s.decode_ms));
+    fill=int(s.hd_buffer);
+    snprintf(reading,sizeof reading,"%d / 14",fill);
+    snprintf(requested,sizeof requested,"HD%u",unsigned(s.hd_requested));
+    snprintf(speaker,sizeof speaker,"HD%u",unsigned(s.hd_speaker));
+    if(!s.hd_speaker)strcpy(speaker,"--");
+    snprintf(errors,sizeof errors,"%u / %u",unsigned(s.hd_damaged),unsigned(s.hd_rejected));
+  }
+#endif
+  field(6,46,311,248,measured?buf:"--",warn?kYellow:TFT_WHITE,4);
+  field(7,314,311,452,hd?"1486 ms FRAME BUDGET":"80% WARNING LEVEL",kYellow);
+  for(int i=0;i<60;++i){
+    const int v=history.bars[i],x=48+12*i;
+    if(history.drawn[i]==v)continue;
+    history.drawn[i]=v;
+    M5.Display.fillRect(x,355,9,99,kPanel);
+    if(v)M5.Display.fillRect(x,454-v,9,v,v>80?kYellow:kGreen);
+    if(v<80)M5.Display.drawFastHLine(x,374,9,kYellow);
+  }
+  field(8,831,267,408,hd?"DIGITAL AUDIO":"ANALOG AUDIO",kCyan);
+  field(9,831,306,215,hd?"PCM BUFFER":"RELATIVE LEVEL",TFT_WHITE);
+  field(10,1060,306,177,s.running?reading:"--",hd && fill<2?kYellow:kGreen);
+  if(health_fields[11].changed(ui::Signature().add(hd).add(fill))){
+    M5.Display.fillRect(831,327,405,20,kPanel);
+    const int pitch=hd?29:20;
+    for(int i=0;i<(hd?14:20);++i)
+      M5.Display.fillRect(831+i*pitch,327,pitch-4,20,i<fill?kGreen:0x2945);
+  }
+  field(12,831,378,204,hd?"REQUESTED":"RDS CARRIER",kMuted);
+  field(13,831,416,204,hd?"SPEAKER":"RDS SYNC",kMuted);
+  field(14,831,454,204,hd?"LOST UNIT/FRAME":"STEREO PILOT",kMuted);
+  field(15,1040,378,196,hd?requested:s.rds_carrier?"PRESENT":"--",TFT_WHITE);
+  field(16,1040,416,196,hd?speaker:s.rds_locked?"LOCKED":"SEARCH",
+        hd?(speaker[0]=='-'?kMuted:kGreen):s.rds_locked?kGreen:kYellow);
+  field(17,1040,454,196,hd?errors:s.stereo?"LOCKED":"--",
+        hd?(strcmp(errors,"0 / 0")?kYellow:kGreen):s.stereo?kGreen:kMuted);
+  const uint32_t counts[]={s.usb_overruns,s.consumer_drops,s.audio_underruns};
+  for(int i=0;i<3;++i){
+    snprintf(buf,sizeof buf,"%u",unsigned(counts[i]));
+    field(18+i,44+311*i,565,250,buf,counts[i]?kYellow:kGreen,3);
+  }
+  field(21,977,565,250,s.driver_ready?"READY":"WAITING",s.driver_ready?kGreen:kYellow,3);
+  if(health_fields[22].changed(ui::Signature().add(s.last_error).add(s.wifi_connected)
+                               .add(s.audio_ring_pressure_percent).add(hd))){
+    M5.Display.fillRect(24,595,1232,28,kBg);
+    text(s.last_error[0]?s.last_error:"No driver error",44,609,s.last_error[0]?kYellow:kMuted,2,middle_left);
+    text(s.wifi_connected?"WI-FI CONNECTED":"WI-FI OFFLINE",977,609,kMuted,2,middle_left);
+    if(!hd && s.audio_ring_pressure_percent>=0){
+      snprintf(buf,sizeof buf,"AUDIO RING %d%%",int(s.audio_ring_pressure_percent));
+      text(buf,510,609,kMuted,2,middle_left);
+    }
+  }
 }
 
 void draw_settings_static() {
@@ -745,24 +821,91 @@ void draw_keypad() {
 
 #ifdef ORC_HD_DASH
 ui::RedrawGuard hd_fields;
+ui::RedrawGuard hd_keys;
+unsigned highlighted_hd=0;
+unsigned hd_key_program[9]{},hd_key_count=0;
+int hd_key_x(unsigned i){return 24+int(i*1232/hd_key_count);}
+void draw_hd_keys(unsigned packets,unsigned requested){
+  const unsigned mask=packets?packets|1u:3u;
+  const bool layout=hd_keys.changed(ui::Signature().add(mask));
+  if(!layout && highlighted_hd==requested)return;
+  const unsigned previous=highlighted_hd;
+  highlighted_hd=requested;
+  if(layout){
+    hd_key_count=0;
+    for(unsigned i=0;i<8;++i)
+      if(mask&(1u<<i))hd_key_program[hd_key_count++]=i+1;
+    hd_key_program[hd_key_count++]=0;
+    M5.Display.fillRect(24,512,1232,94,kBg);
+  }
+  for(unsigned i=0;i<hd_key_count;++i){
+    const auto id=hd_key_program[i];
+    if(!layout && (!id || (id!=previous && id!=requested)))continue;
+    char key[16];
+    snprintf(key,sizeof key,"HD%u",id);
+    const char* label=!id?"ANALOG FM":id==1 && hd_key_count<=5?"AUTO / HD1":
+                      id==2 && hd_key_count<=5?"HD2  EXTRA":key;
+    button(hd_key_x(i),512,hd_key_x(i+1)-hd_key_x(i)-8,94,label,kCyan,id && requested==id);
+  }
+}
+ui::RedrawGuard hd_art,art_title;
+// Match results to the exact image revision, including service switches.
+std::atomic<unsigned> last_art_drawn{},last_art_failed{};
+void draw_hd_art(unsigned revision){
+  if(!hd_art.changed(ui::Signature().add(revision)))return;
+  auto art=hd_clip::acquire_art(revision);
+  auto& lcd=M5.Display;
+  lcd.fillRect(76,212,268,268,kPanel);
+  bool drawn=false;
+  if(art.bytes && art.width && art.height){
+    const float scale=std::min(1.f,268.f/std::max(art.width,art.height));
+    const int x=210-int(art.width*scale)/2;
+    const int y=346-int(art.height*scale)/2;
+    lcd.setClipRect(76,212,268,268);
+    drawn=art.png?lcd.drawPng(art.bytes,art.size,x,y,268,268,0,0,scale,scale)
+                 :lcd.drawJpg(art.bytes,art.size,x,y,268,268,0,0,scale,scale);
+    lcd.clearClipRect();
+  }
+  if(art.bytes){
+    if(drawn){
+      last_art_failed=0;
+      last_art_drawn=revision;
+    }else{
+      last_art_drawn=0;
+      last_art_failed=revision;
+    }
+  }
+  hd_clip::release_art(art);
+  if(!drawn){
+    if(revision)lcd.fillRect(76,212,268,268,kPanel);
+    draw_radio_icon(208,292,kCyan);
+    text(revision?"Image unavailable":"No image received",210,414,kMuted,2);
+  }
+}
 void draw_hd_static() {
   hd_fields.invalidate();
   card(24,150,372,342);
   card(412,150,844,342);
-  label("STATION ART",48,182);
+  art_title.invalidate();
   label("NOW PLAYING",440,182);
-  draw_radio_icon(208,292,kCyan);
-  text("No image received",210,414,kMuted,2);
-  const char* keys[]={"AUTO / HD1","HD2  EXTRA","ANALOG FM"};
-  for(int i=0;i<3;++i)button(24+i*416,512,400,94,keys[i],kCyan,false);
+  hd_art.invalidate();
+  hd_keys.invalidate();
+  hd_key_count=0;
 }
 void draw_hd_dynamic(){
   const auto data=hd_clip::frequency()==g_snapshot.frequency_hz && hd_clip::pending()
       ?hd_clip::info():hd_clip::Info{};
   const char* state=hd_clip::status();
+  draw_hd_keys(data.packet_services,g_snapshot.hd_requested);
+  if(art_title.changed(ui::Signature().add(data.station_logo))){
+    M5.Display.fillRect(44,163,308,36,kPanel);
+    label(data.station_logo?"STATION LOGO":"STATION ART",48,182);
+  }
+  draw_hd_art(data.art_revision);
   if(!hd_fields.changed(ui::Signature().add(state).add(g_snapshot.frequency_hz)
       .add(data.name).add(data.title).add(data.artist).add(data.album)
-      .add(data.services).add(g_snapshot.sound_enabled)))return;
+      .add(data.services).add(data.guide_services).add(data.packet_services)
+      .add(g_snapshot.sound_enabled)))return;
   M5.Display.fillRect(432,212,802,257,kPanel);
   char buf[70];
   snprintf(buf,sizeof(buf),"%s  %.1f MHz   %s",data.name,g_snapshot.frequency_hz/1e6,state);
@@ -770,7 +913,15 @@ void draw_hd_dynamic(){
   wrapped_centered(data.title[0]?data.title:"Waiting for program data",834,286,774,28,2,TFT_WHITE,3);
   text(data.artist,440,354,kCyan,2,middle_left);
   text(data.album,440,396,kMuted,2,middle_left);
-  text(g_snapshot.sound_enabled?(data.services&2?"HD1 + HD2 detected":"Main program"):"Sound muted",
+  const unsigned listed=data.services|data.guide_services|data.packet_services;
+  strcpy(buf,"Detected");
+  for(unsigned i=0;i<8;++i){
+    if(!(listed&(1u<<i)))continue;
+    char label[8];
+    snprintf(label,sizeof label," HD%u",i+1);
+    strlcat(buf,label,sizeof buf);
+  }
+  text(!g_snapshot.sound_enabled?"Sound muted":listed?buf:"Waiting for service list",
        440,450,kCyan,2,middle_left);
 }
 #endif
@@ -816,8 +967,17 @@ uint16_t waterfall_color(float level) {
 }
 
 }  // namespace
+#ifdef ORC_HD_DASH
+const char* artwork_status(unsigned revision){
+  if(!revision)return "none";
+  if(last_art_drawn==revision)return "drawn";
+  if(last_art_failed==revision)return "failed";
+  return "pending";
+}
+#endif
 
 void enter(const Snapshot& snapshot) {
+  history.valid=false;
   g_snapshot = snapshot;
   g_view = View::listen;
   g_active = true;
@@ -859,6 +1019,7 @@ void update(const Snapshot& snapshot) {
   if (g_view == View::listen && !g_keypad) service_vu(now, false);
   if (now - g_last_dynamic_ms < 150) return;
   g_last_dynamic_ms = now;
+  if(g_view!=View::rf_health || g_keypad)history.sample(now);
 #ifdef ORC_HD_DASH
   if(!g_keypad)draw_source();
 #endif
@@ -985,8 +1146,12 @@ Action handle_touch(int32_t x, int32_t y) {
     return {};
   }
 #ifdef ORC_HD_DASH
-  if(g_view==View::hd_radio && y>=512 && y<606 && x>=24 && x<1256 && (x-24)%416<400)
-    return {ActionKind::hd_action,x>=856?4u:x>=440?2u:1u};
+  if(g_view==View::hd_radio && y>=512 && y<606){
+    for(unsigned i=0;i<hd_key_count;++i)
+      if(x>=hd_key_x(i) && x<hd_key_x(i+1)-8)
+        return {ActionKind::hd_action,hd_key_program[i]};
+    return {};
+  }
 #endif
   if (g_view == View::listen || g_view == View::spectrum || g_view == View::settings) {
     const GainLayout layout = gain_layout();

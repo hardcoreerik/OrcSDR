@@ -1,4 +1,7 @@
 #pragma once
+#ifdef ORC_HD_DASH
+#include "pilots.hpp"
+#endif
 #define HD_P1_EMBEDDED
 #include "../../hd_p1_replay.cpp"
 
@@ -30,6 +33,27 @@ struct Capture {
     unsigned broken=0;
     int ends[capture_limit]{};
     bool stalled=false;
+    // Where this window started writing, so a held window can be erased.
+    int mark=0, mark_bank=0;
+    static int8_t* bank_at(int number){
+        const int slot=number%capture_limit;
+#ifdef HD_SPEAKER
+        return slot<2 ? target_workspace->bank[slot].data() : extra_banks[slot-2].data();
+#else
+        return target_workspace->bank[slot%2].data();
+#endif
+    }
+    // A zero soft value is an erasure: the FEC gets no evidence, not a guess.
+    void erase_window(){
+        const int now=count+(pending_end>=0);
+        for(int b=mark_bank;b<=now;++b){
+            const int from=b==mark_bank?mark:0, to=b==now?next:512;
+            if(from>=to) continue;
+            auto* out=bank_at(b);
+            for(int i=720*from;i<720*to;++i) out[layout::physical(i)]=0;
+        }
+        mark=next;mark_bank=now;
+    }
     void discard(){
         if(next || pending_end>=0) ++broken;
         next=0;last=orientation=pending_end=-1;
@@ -69,14 +93,27 @@ struct Capture {
         };
         float magnitude=0;
         int pos=0;
+#ifdef ORC_HD_DASH
+        sis::Z refs[11];
+#endif
         for(int group=0;group<20;++group){
             const int lo=group<10?-546+19*group:356+19*(group-10);
             auto pilot=[&](int k){
                 const auto a=read(k)*float(sis::Decoder::sign(k,index%32,index/32));
                 return primary_fft::Plan::mul(a,sis::Z(.5f,-.5f));
             };
+#ifdef ORC_HD_DASH
+            const int column=group%10;
+            if(!column){
+                for(int j=0;j<=10;++j)refs[j]=pilot(lo+19*j);
+                hd_pilots::smooth(refs);
+            }
+            const auto first=refs[column];
+            const auto step=(refs[column+1]-first)*(1.f/19);
+#else
             const auto first=pilot(lo);
             const auto step=(pilot(lo+19)-first)*(1.f/19);
+#endif
             for(int d=1;d<=18;++d){
                 const auto value=primary_fft::Plan::mul(read(lo+d),std::conj(first+step*float(d)));
                 points[pos++]=value.real();
@@ -104,7 +141,9 @@ struct Capture {
         if(++next==512){pending_end=guard;next=0;}
     }
     void finish(bool locked,int side){
-        if(!locked || (last>=0 && side!=orientation)){discard();return;}
+        if(!locked || (last>=0 && side!=orientation)){
+            discard();mark=0;mark_bank=count;return;
+        }
         if(pending_end>=0){
 #ifdef ORC_HD_DASH
             publish_live(count++,pending_end);
@@ -119,6 +158,7 @@ struct Capture {
             if(count==capture_limit) last=orientation=-1;
 #endif
         }
+        mark=next;mark_bank=count;
     }
 };
 static Capture capture;

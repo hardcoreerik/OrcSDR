@@ -1208,7 +1208,16 @@ static char rtl_rds_ps_pending[4][2]{};
 static uint8_t rtl_rds_ps_hits[4]{};
 static char rtl_rds_rt[65]{};
 static std::atomic<uint32_t> rtl_rds_rt_mask{0};
-static bool rtl_rds_rt_ab = false;
+static bool rtl_rds_rt_ab = false, rtl_rds_rt_short = false;
+static uint8_t rtl_rds_rt_pending[64]{};
+static uint32_t rds_idle_samples = 0, rds_text_idle_samples = 0;
+
+void rds_reset_radiotext() {
+  rds_text_idle_samples = 0;
+  memset(rtl_rds_rt_pending, 0, sizeof(rtl_rds_rt_pending));
+  rtl_rds_rt_mask.store(0, std::memory_order_relaxed);
+  rtl_rds_rt[0] = 0;
+}
 static uint8_t rtl_rds_pty = 0;
 static uint8_t rtl_rds_pty_pending = 0;
 static uint8_t rtl_rds_pty_hits = 0;
@@ -1229,12 +1238,13 @@ const char* rds_pty_name(uint8_t pty) {
 }
 
 void rds_clear_text() {
+  rds_idle_samples = 0;
   memset(rtl_rds_ps, 0, sizeof(rtl_rds_ps));
   memset(rtl_rds_ps_pending, 0, sizeof(rtl_rds_ps_pending));
   memset(rtl_rds_ps_hits, 0, sizeof(rtl_rds_ps_hits));
-  memset(rtl_rds_rt, 0, sizeof(rtl_rds_rt));
+  rds_reset_radiotext();
+  rtl_rds_rt_short = false;
   rtl_rds_ps_mask.store(0, std::memory_order_relaxed);
-  rtl_rds_rt_mask.store(0, std::memory_order_relaxed);
   rtl_rds_pi.store(0, std::memory_order_relaxed);
   rtl_rds_rt_ab = false;
   rtl_rds_pty = 0;
@@ -1242,9 +1252,27 @@ void rds_clear_text() {
   rtl_rds_pty_hits = 0;
 }
 
+// Count actual MPX samples so the hold time is independent of block size.
+// Allow momentary fades. Other groups cannot keep obsolete RadioText alive.
+void rds_age_text(size_t n, bool wide) {
+  const uint32_t rate = wide ? 256000u : 240000u;
+  if (!rtl_rds_pi.load(std::memory_order_relaxed)) return;
+  if (n >= 10u * rate - rds_idle_samples) {
+    rds_clear_text();
+    return;
+  }
+  rds_idle_samples += uint32_t(n);
+  if (n >= 30u * rate - rds_text_idle_samples) rds_reset_radiotext();
+  else rds_text_idle_samples += uint32_t(n);
+}
+
 void rds_decode_group(uint16_t block_a, uint16_t block_b, uint16_t block_c,
                       uint16_t block_d, bool have_c) {
-  if (block_a != 0) rtl_rds_pi.store(block_a, std::memory_order_relaxed);
+  if (!block_a) return;
+  rds_idle_samples = 0;
+  const auto previous_pi = rtl_rds_pi.load(std::memory_order_relaxed);
+  if (previous_pi && previous_pi != block_a) rds_clear_text();
+  rtl_rds_pi.store(block_a, std::memory_order_relaxed);
   const uint8_t group_type = static_cast<uint8_t>((block_b >> 12) & 0x0F);
   const bool version_b = ((block_b >> 11) & 0x1) != 0;
   /* Every group carries PTY in B. One flipped/wrong-hyp B used to jump
@@ -1273,11 +1301,16 @@ void rds_decode_group(uint16_t block_a, uint16_t block_b, uint16_t block_c,
       rtl_rds_ps_hits[seg] = 1;
     }
     if (rtl_rds_ps_hits[seg] >= 2) {
-      rtl_rds_ps[seg * 2] = c0;
-      rtl_rds_ps[seg * 2 + 1] = c1;
-      rtl_rds_ps[8] = '\0';
+      // Keep the last complete station label until all four pairs agree.
       const uint8_t prev = rtl_rds_ps_mask.load(std::memory_order_relaxed);
-      const uint8_t mask = static_cast<uint8_t>(prev | (1u << seg));
+      uint8_t mask = 0;
+      for (unsigned i = 0; i < 4; ++i) {
+        if (rtl_rds_ps_hits[i] >= 2) mask |= 1u << i;
+      }
+      if (mask == 15 && memcmp(rtl_rds_ps, rtl_rds_ps_pending, 8) != 0) {
+        memcpy(rtl_rds_ps, rtl_rds_ps_pending, 8);
+        rtl_rds_ps[8] = '\0';
+      }
       rtl_rds_ps_mask.store(mask, std::memory_order_relaxed);
       if (mask != prev && serial_verbosity_at(SerialVerbosity::debug)) {
         Serial.printf("RTL_RDS_PS pi=%04X ps=\"%s\" mask=%X pty=%u\n", block_a,
@@ -1285,36 +1318,42 @@ void rds_decode_group(uint16_t block_a, uint16_t block_b, uint16_t block_c,
       }
     }
   } else if (group_type == 2) {
-    const bool ab_flag = ((block_b >> 4) & 0x1) != 0;
-    if (ab_flag != rtl_rds_rt_ab) {
-      memset(rtl_rds_rt, 0, sizeof(rtl_rds_rt));
-      rtl_rds_rt_mask.store(0, std::memory_order_relaxed);
-      rtl_rds_rt_ab = ab_flag;
+    // IEC 62106-2 section 6.3. Keep the raw CR until all preceding
+    // segments are present. 2B carries only the two bytes in block D.
+    if (!version_b && !have_c) return;
+    rds_text_idle_samples = 0;
+    const bool ab = (block_b & 0x10) != 0;
+    const unsigned seg = block_b & 15;
+    const unsigned width = version_b ? 2 : 4;
+    const unsigned at = seg * width;
+    const uint8_t bytes[] = {uint8_t(block_c >> 8), uint8_t(block_c),
+                             uint8_t(block_d >> 8), uint8_t(block_d)};
+    const auto* part = bytes + (4 - width);
+    const uint32_t bit = 1u << seg;
+    auto mask = rtl_rds_rt_mask.load(std::memory_order_relaxed);
+    if (ab != rtl_rds_rt_ab || version_b != rtl_rds_rt_short ||
+        ((mask & bit) && memcmp(rtl_rds_rt_pending + at, part, width))) {
+      rds_reset_radiotext();
+      rtl_rds_rt_ab = ab;
+      rtl_rds_rt_short = version_b;
+      mask = 0;
     }
-    const uint8_t seg = static_cast<uint8_t>(block_b & 0x0F);
-    uint32_t mask = rtl_rds_rt_mask.load(std::memory_order_relaxed);
-    const uint32_t prev = mask;
-    if (!version_b) {
-      if (!have_c) return;
-      const size_t at = static_cast<size_t>(seg) * 4;
-      if (at + 3 < sizeof(rtl_rds_rt) - 1) {
-        rtl_rds_rt[at] = rds_printable(static_cast<uint8_t>(block_c >> 8));
-        rtl_rds_rt[at + 1] = rds_printable(static_cast<uint8_t>(block_c));
-        rtl_rds_rt[at + 2] = rds_printable(static_cast<uint8_t>(block_d >> 8));
-        rtl_rds_rt[at + 3] = rds_printable(static_cast<uint8_t>(block_d));
-        mask |= (1u << seg);
-      }
-    } else {
-      const size_t at = static_cast<size_t>(seg) * 2;
-      if (at + 1 < sizeof(rtl_rds_rt) - 1) {
-        rtl_rds_rt[at] = rds_printable(static_cast<uint8_t>(block_d >> 8));
-        rtl_rds_rt[at + 1] = rds_printable(static_cast<uint8_t>(block_d));
-        mask |= (1u << seg);
-      }
-    }
-    rtl_rds_rt[64] = '\0';
+    if (mask & bit) return;
+    memcpy(rtl_rds_rt_pending + at, part, width);
+    mask |= bit;
     rtl_rds_rt_mask.store(mask, std::memory_order_relaxed);
-    if (mask != prev && rtl_rds_rt[0] && serial_verbosity_at(SerialVerbosity::debug)) {
+    unsigned length = 0;
+    while (length < width * 16) {
+      if (!(mask & (1u << (length / width)))) return;
+      if (rtl_rds_rt_pending[length] == 0x0d) break;
+      ++length;
+    }
+    char complete[65]{};
+    for (unsigned i = 0; i < length; ++i) complete[i] = rds_printable(rtl_rds_rt_pending[i]);
+    while (length && complete[length - 1] == ' ') complete[--length] = 0;
+    if (strcmp(complete, rtl_rds_rt) == 0) return;
+    memcpy(rtl_rds_rt, complete, sizeof(complete));
+    if (serial_verbosity_at(SerialVerbosity::debug)) {
       Serial.printf("RTL_RDS_RT pi=%04X rt=\"%s\"\n", block_a, rtl_rds_rt);
     }
   }
@@ -5121,6 +5160,13 @@ void apply_speaker_volume(uint8_t volume) {
   const uint8_t physical_volume = rtl_ui_band == RtlBand::p25 ? std::min(volume, kRtlSpeakerHardwareMax) : volume;
   M5.Speaker.setVolume(physical_volume);
   M5.Speaker.setChannelVolume(0, physical_volume);
+#ifdef ORC_HD_DASH
+  if (hd_clip::pending()) {
+    const auto hd_volume=std::min(volume,kRtlSpeakerHardwareMax);
+    M5.Speaker.setChannelVolume(1,hd_volume);
+    M5.Speaker.setChannelVolume(2,hd_volume);
+  }
+#endif
 }
 
 uint32_t g_speaker_retry_ms = 0;
@@ -5338,6 +5384,10 @@ void schedule_rtl_audio_settings_persist() {
 
 void set_rtl_audio_user_enabled(bool enabled) {
   rtl_audio_user_enabled.store(enabled, std::memory_order_release);
+#ifdef ORC_HD_DASH
+  // A serial mute must take effect even when the FM view isn't updating.
+  if (!enabled && hd_clip::pending()) hd_clip::cancel(true);
+#endif
   settings_sound_default = enabled;
   preferences.putBool("set_sound", enabled);
   g_speaker_retry_ms = 0;
@@ -9082,6 +9132,7 @@ void rds_process_mpx_block(const float* mpx, const float* pilot, size_t n, bool 
     rtl_audio.rds_nco_inc_cos = cosf(nominal);
     rtl_audio.rds_nco_inc_sin = sinf(nominal);
   }
+  rds_age_text(n, wide_mpx);
   float bp_y1 = rtl_audio.rds_bp_y1, bp_y2 = rtl_audio.rds_bp_y2;
   float env = rtl_audio.rds_env;
   float nco_i = rtl_audio.rds_nco_i, nco_q = rtl_audio.rds_nco_q;
@@ -9182,7 +9233,7 @@ void rds_publish_state() {
   RdsSelection selection = rds_select();
   if (selection.locked) rtl_audio.rds_had_block_lock = true;
   const RdsHypothesis& best = *selection.best;
-  // Retain decoded text for display, but report only live synchronization.
+  // Report live synchronization separately from the brief text hold.
   rtl_rds_block_locked.store(selection.locked, std::memory_order_relaxed);
   rtl_rds_good_blocks.store(best.good_blocks, std::memory_order_relaxed);
   rtl_rds_total_blocks.store(best.total_blocks, std::memory_order_relaxed);
@@ -10696,7 +10747,6 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
       band == RtlBand::fm ? rtl_fm_command_lo_hz(frequency_hz) : frequency_hz;
   uint32_t last_lo_apply_ms = 0;
 #ifdef ORC_HD_DASH
-  static uint32_t last_hd_probe=0;
   uint32_t settled_at=millis(),settled_hz=frequency_hz;
 #endif
   bool auto_fm_scanning = false;
@@ -10712,13 +10762,11 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
 #ifdef ORC_HD_DASH
     if(!remote && band==RtlBand::fm && orcsdr::fm::active()){
       const uint32_t tuned=rtl_requested_frequency_hz.load();
-      if(settled_hz!=tuned){settled_hz=tuned;settled_at=millis();last_hd_probe=0;}
-      if(hd_clip::pending())last_hd_probe=tuned;
-      if(tuned && last_hd_probe!=tuned && millis()-settled_at>2400 &&
+      if(settled_hz!=tuned){settled_hz=tuned;settled_at=millis();}
+      if(tuned && !hd_clip::pending() && millis()-settled_at>2400 && hd_clip::can_probe(tuned) &&
           hd_clip::automatic() && rtl_audio_enabled.load() && !auto_fm_scanning &&
           !rtl_fm_preset_scan_active.load() && !g_dead_air_replay.load() &&
           esp_rtl_sdr_get_profile(g_rtl)==ESP_RTL_SDR_PROFILE_BLOG_V4L){
-        last_hd_probe=tuned;
         if(hd_clip::request(1,tuned))rtl_stop_requested=true;
       }
     }
@@ -11020,12 +11068,16 @@ static void rtl_driver_app_task(void *) {
     if (hd_clip::pending()) {
       if (rtl_capture_state.load()==RtlCaptureState::failed || !rtl_device_ready() ||
           radio_io_paused() || g_rtl_server_owner.load() || !rtl_audio_enabled.load())
-        hd_clip::cancel();
+        hd_clip::cancel(!rtl_audio_user_enabled.load());
       const auto volume=rtl_live_volume.load();
       if (!M5.Speaker.isRunning() && !ensure_speaker_running(volume)) hd_clip::cancel();
       M5.Speaker.setChannelVolume(1,std::min(volume,kRtlSpeakerHardwareMax));
       M5.Speaker.setChannelVolume(2,std::min(volume,kRtlSpeakerHardwareMax));
-      hd_clip::service(g_rtl);
+      hd_clip::service(g_rtl,rtl_fm_gain_auto_enabled.load());
+      // HD reprograms the tuner. Re-evaluate the analog level on return
+      // even if this frequency already completed a SMART gain search.
+      if (rtl_fm_gain_auto_enabled.load(std::memory_order_relaxed))
+        rtl_fm_gain_auto_restart.store(true, std::memory_order_release);
       if (!hd_clip::pending() && rtl_ui_active.load() && rtl_requested_band.load()==RtlBand::fm &&
           !rtl_capture_requested.load() && !radio_io_paused() && !g_rtl_server_owner.load()) {
         rtl_stop_requested=false;
@@ -11914,6 +11966,20 @@ orcsdr::fm::Snapshot fm_dashboard_snapshot() {
       rtl_audio_ring_overruns.load(std::memory_order_relaxed) +
       rtl_audio_submit_failures.load(std::memory_order_relaxed);
   snapshot.dsp_percent = snapshot.running ? fm_deadline.percent() : 0;
+#ifdef ORC_HD_DASH
+  if (hd_clip::pending() && hd_clip::frequency()==snapshot.frequency_hz) {
+    const auto info=hd_clip::info();
+    snapshot.hd_active=true;
+    snapshot.decode_ms=info.decode_ms;
+    snapshot.decode_seq=info.decode_seq;
+    snapshot.hd_buffer=hd_clip::buffered_blocks();
+    snapshot.hd_requested=hd_clip::requested_program();
+    snapshot.hd_speaker=hd_clip::playing()?hd_clip::program():0;
+    snapshot.hd_damaged=hd_clip::missing_units();
+    snapshot.hd_rejected=hd_clip::invalid_frames();
+    snapshot.audio_underruns=hd_clip::underruns();
+  }
+#endif
   return snapshot;
 }
 
@@ -11932,8 +11998,8 @@ void handle_fm_dashboard_action(const orcsdr::fm::Action& action) {
   switch (action.kind) {
 #ifdef ORC_HD_DASH
     case ActionKind::hd_action:
-      hd_clip::set_auto(action.value!=4);
-      if(action.value==4){hd_clip::cancel();break;}
+      hd_clip::set_auto(action.value!=0);
+      if(action.value==0){hd_clip::cancel();break;}
       if (!rtl_audio_enabled.load() || !rtl_device_ready() || radio_io_paused() ||
           g_rtl_server_owner.load() || g_dead_air_replay.load() || rtl_choose_source()==orcsdr::source::Active::remote_tcp) break;
       if(hd_clip::request(action.value,rtl_ui_frequency_hz)) rtl_stop_requested=true;
@@ -16994,6 +17060,7 @@ __attribute__((noinline)) void load_state() {  // 576-byte frame; kept out of se
   strlcpy(settings_location_label, location_label.c_str(), sizeof(settings_location_label));
   strlcpy(settings_map_pack, map_pack.c_str(), sizeof(settings_map_pack));
   rtl_ui_volume = preferences.getUChar("set_volume", kRtlVolumeDefault);
+  rtl_requested_volume.store(rtl_ui_volume, std::memory_order_release);
   rtl_live_volume.store(rtl_ui_volume, std::memory_order_release);
   rtl_graphics_enabled.store(settings_graphics_default, std::memory_order_release);
   M5.Display.setBrightness(settings_brightness);
@@ -19359,7 +19426,21 @@ void handle_sdr_touch(int32_t x, int32_t y) {
     return;
   }
   if (rtl_ui_band == RtlBand::fm && orcsdr::fm::active()) {
-    handle_fm_dashboard_action(orcsdr::fm::handle_touch(x, y));
+#ifdef ORC_HD_DASH
+    // Tab changes draw synchronously. Share core 0 with the priority-2
+    // decoder during this one paint, leaving input and output above both.
+    const UBaseType_t prior = uxTaskPriorityGet(nullptr);
+    const bool share = hd_clip::playing() && prior < 2;
+    const int64_t started = esp_timer_get_time();
+    if (share) vTaskPrioritySet(nullptr, 2);
+#endif
+    const auto action = orcsdr::fm::handle_touch(x, y);
+#ifdef ORC_HD_DASH
+    const auto paint_us = unsigned(esp_timer_get_time() - started);
+    if (share) vTaskPrioritySet(nullptr, prior);
+    if (share) Serial.printf("HD_TOUCH paint_us=%u\n", paint_us);
+#endif
+    handle_fm_dashboard_action(action);
     return;
   }
 
@@ -23207,13 +23288,37 @@ void process_command(char* command) {
 #ifdef ORC_HD_DASH
   if (authenticated && !strncmp(command,"RTL_FM HD ",10)) {
     const char* args=command+10;
-    const char* names[]={"STATUS","1","2","FM","STOP"};
-    for(unsigned i=0;i<5;++i) if(!strcmp(args,names[i])){
-      if(i && orcsdr::fm::active())handle_fm_dashboard_action({orcsdr::fm::ActionKind::hd_action,i>=3?4u:i});
+    if(!strcmp(args,"SERVICES")){
       const auto meta=hd_clip::info();
-      Serial.printf("RTL_FM_HD state=%s busy=%d live=%d hd=%u hz=%u frames=%u gaps=%u name=%s services=%u title=%s artist=%s\n",
-           hd_clip::status(),hd_clip::pending(),hd_clip::playing(),hd_clip::program(),unsigned(hd_clip::frequency()),
-           hd_clip::frames(),hd_clip::underruns(),meta.name,meta.services,meta.title,meta.artist);
+      const unsigned listed=meta.guide_services|meta.services|meta.packet_services;
+      for(unsigned i=0;i<8;++i){
+        const unsigned bit=1u<<i;
+        if(!(listed&bit))continue;
+        Serial.printf("RTL_FM_HD_SERVICE hd=%u sis=%u sig=%u packets=%u art=%u logo=%u type=%d label=%s\n",
+                      i+1,unsigned(bool(meta.services&bit)),unsigned(bool(meta.guide_services&bit)),
+                      unsigned(bool(meta.packet_services&bit)),unsigned(bool(meta.images&bit)),
+                      unsigned(bool(meta.logos&bit)),(meta.guide_services&bit)?int(meta.types[i]):-1,
+                      meta.labels[i]);
+      }
+      Serial.printf("RTL_FM_HD_SERVICES mask=%u\n",listed);
+      return;
+    }
+    const char* names[]={"STATUS","1","2","3","4","5","6","7","8","FM","STOP"};
+    for(unsigned i=0;i<11;++i) if(!strcmp(args,names[i])){
+      if(i>=3 && i<=8 && !(hd_clip::info().packet_services&(1u<<(i-1)))){
+        Serial.printf("RTL_FM_HD unavailable hd=%u\n",i);
+        return;
+      }
+      if(i && orcsdr::fm::active())handle_fm_dashboard_action({orcsdr::fm::ActionKind::hd_action,i>8?0u:i});
+      const auto meta=hd_clip::info();
+      const bool hd_live=hd_clip::playing();
+      const auto hd_program=hd_clip::program();
+      Serial.printf("RTL_FM_HD state=%s busy=%d live=%d hd=%u hz=%u frames=%u gaps=%u erased=%u rejected=%u requested=%u speaker_hd=%u name=%s services=%u sig=%u images=%u logos=%u facility=%u type1=%u type2=%u label1=%s label2=%s art_port=%u art_id=%d art_bytes=%u station_logo=%d art_render=%s title=%s artist=%s album=%s genre=%s\n",
+           hd_clip::status(),hd_clip::pending(),hd_live,hd_program,unsigned(hd_clip::frequency()),
+           hd_clip::frames(),hd_clip::underruns(),hd_clip::missing_units(),hd_clip::invalid_frames(),
+           hd_clip::requested_program(),hd_live?hd_program:0u,meta.name,meta.services,meta.guide_services,
+           meta.images,meta.logos,meta.facility,unsigned(meta.types[0]),unsigned(meta.types[1]),
+           meta.labels[0],meta.labels[1],unsigned(meta.art_port),meta.art_id,meta.art_bytes,int(meta.station_logo),orcsdr::fm::artwork_status(meta.art_revision),meta.title,meta.artist,meta.album,meta.genre);
       return;
     }
     Serial.println("RTL_FM_HD invalid");

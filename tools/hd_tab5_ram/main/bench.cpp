@@ -10,6 +10,7 @@
 #ifdef HD_LIVE
 #include "../../hd_tab5_live/main/sis.hpp"
 #include "../../hd_tab5_live/main/primary.hpp"
+#include "../../hd_tab5_live/main/holdover.hpp"
 #endif
 #ifndef HD_HOST
 #include "freertos/FreeRTOS.h"
@@ -35,17 +36,52 @@ static_assert(N==primary_fft::length);
 static HD_SCRATCH primary_fft::Plan plan;
 static HD_SCRATCH C x[N], previous[17][22];
 static HD_SCRATCH float votes[17][36];
+#ifdef ORC_HD_DASH
+static HD_SCRATCH float lower_votes[17][36];
+#endif
 static HD_SCRATCH Timing timing;
 static std::atomic<int> writable{H/S};
-struct Result { int number=-1, epoch=0; float hz=0, best=0; };
+enum class SyncStage { timing, score, margin, weak_bit, parity, valid };
+struct Result {
+    int number=-1, epoch=0;
+    float hz=0, best=0;
+    SyncStage stage=SyncStage::timing;
+#ifdef ORC_HD_DASH
+    float lower=0,upper=0;
+    int bin=0,phase=0;
+#endif
+};
 
 #ifdef HD_LIVE
 static HD_SCRATCH sis::Decoder station;
 static float predicted_hz;
 #endif
 
+#ifdef ORC_HD_DASH
+// Written only on the primary DSP task. One report per 32 symbols.
+static unsigned fft_us, channel_us;
+#endif
+// Reference-sync acceptance. The live receiver uses lower limits: over 3000
+// noise-only windows the best score never passed 0.25. The RAM bench keeps the
+// limits its recorded references were produced with.
+#ifdef ORC_HD_DASH
+constexpr float sync_score=.40f, sync_margin=.08f, sync_bit=.05f;
+// Missing decodes tolerated after a confirmed lock (32 symbols, 93 ms each).
+constexpr int hold_windows=2;
+#else
+constexpr float sync_score=.72f, sync_margin=.08f, sync_bit=.35f;
+constexpr int hold_windows=0;
+#endif
 Result observe(int end, const Timing::Estimate& e) {
+#ifdef ORC_HD_DASH
+    fft_us=channel_us=0;
+#endif
+#ifdef ORC_HD_DASH
+    // No timing-quality gate here: it rejects windows that sync still decodes.
+    if (end < H) return {};
+#else
     if (end < H || e.strength < .12f || e.prominence < 3) return {};
+#endif
     const int start=end-N-((end-N-int(e.offset)-56)%S)-36*S;
     const C step=std::polar(1.f,float(-2*pi*e.residual/rate));
     C rotation[17];
@@ -76,10 +112,20 @@ Result observe(int end, const Timing::Estimate& e) {
 #else
         if(j<32) writable.store(end/S+j+1,std::memory_order_release);
 #endif
+#ifdef ORC_HD_DASH
+        const auto fft_start=esp_timer_get_time();
+#endif
         plan.transform(x);
+#ifdef ORC_HD_DASH
+        const auto channel_start=esp_timer_get_time();
+        fft_us+=unsigned(channel_start-fft_start);
+#endif
 #ifdef HD_LIVE
         station.collect(start+j*S-56,x,e.residual,predicted_hz);
         capture.collect(start+j*S-56,x,e.residual,predicted_hz,station);
+#ifdef ORC_HD_DASH
+        channel_us+=unsigned(esp_timer_get_time()-channel_start);
+#endif
 #endif
         for(int k=low;k<high;k++){
             float sum=0;
@@ -90,6 +136,9 @@ Result observe(int end, const Timing::Estimate& e) {
                     const C d=cur*std::conj(previous[k][p])*rotation[k];
                     sum+=d.real()/std::max(1e-12f,std::sqrt(std::norm(d)));
                 }
+#ifdef ORC_HD_DASH
+                if(j && p==10)lower_votes[k][j-1]=sum/11;
+#endif
                 previous[k][p]=cur;
             }
             if(j) votes[k][j-1]=sum/22;
@@ -97,26 +146,60 @@ Result observe(int end, const Timing::Estimate& e) {
     }
     constexpr int sync[]={-1,-2,3,4,-5,6,-9,14,-21,-22};
     float best=-2,second=-2;
+#ifdef ORC_HD_DASH
+    float best_lower=0,best_upper=0;
+    int selected_side=0;
+#endif
     int shift=0,key=0;
     for(int k=low;k<high;k++) for(int i=0;i<32;i++){
         float score=0;
         for(int v:sync) score+=(v<0?-1:1)*votes[k][(i+std::abs(v))%32];
         score/=10;
+#ifdef ORC_HD_DASH
+        // Use a single side only when it clears a higher bar and the
+        // combined references support the same bin and symbol phase.
+        float lower=0;
+        for(int v:sync)lower+=(v<0?-1:1)*lower_votes[k][(i+std::abs(v))%32];
+        lower/=10;
+        const float upper=2*score-lower;
+        int side=0;
+        if(score>=.22f && std::abs(upper-lower)>.20f && std::max(upper,lower)>=.46f){
+            side=upper>lower?1:-1;
+            score=std::max(upper,lower)-.06f;
+        }
+        if(score>best){best_lower=lower;best_upper=upper;selected_side=side;}
+#endif
         if(score>best){second=best;best=score;key=k;shift=i;}
         else second=std::max(second,score);
     }
-    if(best<.72f || best-second<.08f) return {};
+    Result candidate{-1,0,0,best,SyncStage::score};
+#ifdef ORC_HD_DASH
+    candidate.lower=best_lower;
+    candidate.upper=best_upper;
+    candidate.bin=key-8;
+    candidate.phase=((start+S-56+shift*S+B)%B+S/2)/S%32;
+#endif
+    if(best<sync_score) return candidate;
+    if(best-second<sync_margin) {candidate.stage=SyncStage::margin;return candidate;}
     const int pos=(shift+16)%32;
     int number=0, parity=0;
     for(int i=0;i<5;i++){
-        const float v=votes[key][pos+i];
-        if(std::abs(v)<.35f) return {};
+        float v=votes[key][pos+i];
+#ifdef ORC_HD_DASH
+        if(selected_side<0)v=lower_votes[key][pos+i];
+        if(selected_side>0)v=2*v-lower_votes[key][pos+i];
+#endif
+        if(std::abs(v)<sync_bit) {candidate.stage=SyncStage::weak_bit;return candidate;}
         parity^=v<0;
         if(i<4) number=number*2+(v<0);
     }
-    if(parity) return {};
+    if(parity) {candidate.stage=SyncStage::parity;return candidate;}
     const int epoch=(start+S-56+(pos-16-number*32)*S+F)%F;
-    return {number,epoch,float(e.residual+(key-8)*rate/N),best};
+    candidate.number=number;
+    candidate.epoch=epoch;
+    candidate.hz=float(e.residual+(key-8)*rate/N);
+    candidate.stage=SyncStage::valid;
+    return candidate;
 }
 
 #ifndef HD_LIVE

@@ -4,6 +4,13 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### HD Radio (experimental, codex/hd-radio-dsp)
+
+- Live acquisition: lower reference-sync limits and no timing-quality gate on the dashboard build; dominant-sideband selection, small timing corrections and gain control instead of a fixed tuner gain.
+- Short fades: after a confirmed lock, up to two windows without a decode are held (faded symbols become FEC erasures) instead of discarding the whole P1 frame.
+- Station metadata, service guide, AAS/LOT artwork and logo handling, stage counters and new host checks (holdover, erasure, pilots, AAS, images, services, soak).
+- Tab5 COM17 bench: KRVM 91.9 MHz HD1 played with 26/26 P1 frames valid and one buffer underrun. No long soak yet; experimental, not in default builds.
+
 ### FM: tuning no longer freezes the screen
 
 - Fixed: every FM retune rewrote `/orcsdr/FM.cfg` on the SD card from the screen loop, which stopped the spectrum, waterfall and touch for 7 to 10 seconds on a card with a crowded `/orcsdr` folder. Tuning no longer writes the file: the last station was already remembered in the Tab5 itself. It is still written when presets are saved (after a preset scan, from the save button even if nothing changed, or from area autofill) and created at boot if it is missing. A failed preset save is now tried again every minute, up to five times, and if it still has not reached the card, the next boot keeps the new presets and writes the file again.

@@ -22,6 +22,11 @@ struct Snapshot {
   uint32_t consumer_drops = 0;
   uint32_t audio_underruns = 0;
   uint32_t dsp_percent = 0;
+#ifdef ORC_HD_DASH
+  bool hd_active = false;
+  uint32_t decode_ms = 0, decode_seq = 0, hd_buffer = 0;
+  uint32_t hd_requested = 0, hd_speaker = 0, hd_damaged = 0, hd_rejected = 0;
+#endif
   int32_t audio_ring_pressure_percent = -1;
   int32_t battery_percent = -1;
   float relative_dbfs = -90.0f;
@@ -88,6 +93,9 @@ struct Action {
   uint32_t value = 0;
 };
 
+#ifdef ORC_HD_DASH
+const char* artwork_status(unsigned revision);
+#endif
 void enter(const Snapshot& snapshot);
 void leave();
 void draw();

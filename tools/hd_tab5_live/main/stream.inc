@@ -1,10 +1,27 @@
 // Four interleaver banks, three FEC outputs and a bounded PCM ring.
 // Only queue indices cross tasks. A bank cannot be reused until traceback ends.
 static std::atomic<bool> cancelled{}, receiving{}, audible{};
+static std::atomic<bool> ready_to_play{};
+static std::atomic<unsigned> erasures{}, rejected{};
 static std::atomic<unsigned> frames_ok{}, written{}, played{}, gaps{}, selected{1};
 static std::atomic<const char*> phase{"FM"};
 static hd_clip::Info metadata;
 static portMUX_TYPE meta_lock=portMUX_INITIALIZER_UNLOCKED;
+// One display reader may retain the immutable image across a service switch.
+// Only pointer exchanges happen under meta_lock. Free displaced storage outside.
+static hd_clip::Artwork published_art{};
+static const uint8_t* reading_art=nullptr;
+static unsigned art_serial=0;
+static void publish_art(hd_clip::Artwork next){
+    portENTER_CRITICAL(&meta_lock);
+    auto* old=published_art.bytes;
+    if(old==reading_art)old=nullptr;
+    published_art=next;
+    if(!++art_serial)++art_serial;
+    metadata.art_revision=next.bytes?art_serial:0;
+    portEXIT_CRITICAL(&meta_lock);
+    if(old)heap_caps_free(const_cast<uint8_t*>(old));
+}
 static QueueHandle_t fec_queue,aac_queue;
 static SemaphoreHandle_t drained;
 struct Frame {int sequence,guard;};
@@ -13,7 +30,7 @@ static Payload* payloads;
 static constexpr unsigned buffers=14, block_frames=16384;
 using Sound=int16_t[block_frames*2];
 static Sound* audio_ring;
-static unsigned service_tag[buffers];
+static hd_recovery::Block audio_blocks[buffers];
 static std::atomic<unsigned> read_payload{};
 // Mono FM monitor from the same IQ samples while the HD decoder locks.
 // 744187.5 / 3 -> 248062.5, then 256/1323 to the speaker rate.
@@ -39,7 +56,7 @@ struct Monitor {
             clock-=1323;
             audio[slot][pos++]=int16_t(std::clamp(average*14500.f,-29000.f,29000.f));
             if(pos==1536){
-                if(!audible && M5.Speaker.isPlaying(1)<2 &&
+                if(!cancelled && !audible && M5.Speaker.isPlaying(1)<2 &&
                    M5.Speaker.playRaw(audio[slot],1536,48000,false,1,1,false))slot=(slot+1)%3;
                 pos=0;
             }
@@ -53,6 +70,15 @@ static void publish_live(int seq,int guard){
     if(!cancelled && xQueueSend(fec_queue,&msg,0)!=pdTRUE) capture.stalled=true;
 }
 static void live_report(const Report& r){
+    static unsigned timing,fft,channel,total;
+    if(r.sequence%512==31)timing=fft=channel=total=0;
+    timing+=r.timing_us;
+    fft+=r.fft;
+    channel+=r.channel;
+    total+=r.timing_us+r.reference_us;
+    if(r.sequence%512==511)
+        hd_log("HD_PRIMARY seq=%d sync_us=%u fft_us=%u channel_us=%u work_us=%u stack=%d\n",
+               r.sequence,timing,fft,channel,total,r.watermark);
     if(r.lock && r.info.name[0]){
         portENTER_CRITICAL(&meta_lock);
         memcpy(metadata.name,r.info.name,sizeof(metadata.name)-1);
@@ -78,15 +104,20 @@ static void correct_frames(void*){
         auto& bank=slot<2?target_workspace->bank[slot]:extra_banks[slot-2];
         Job job;
         auto start=esp_timer_get_time();
+        int64_t split=start;
         while(job.running() && !cancelled){
             job.step(bank);
+            if(job.done==segments)split=esp_timer_get_time();
             if(!(job.done%12))vTaskDelay(1);
         }
         consumed=msg.sequence+1;
         if(cancelled)continue;
-        printf("HD_FEC seq=%d valid=%d ms=%u\n",msg.sequence,int(job.ready()),unsigned((esp_timer_get_time()-start)/1000));
-        if(!job.ready()){printf("HD_SKIP fec\n");continue;}
-        if(put-read_payload.load()>=3){printf("HD_FAIL codec_late\n");cancelled=true;continue;}
+        const auto finish=esp_timer_get_time();
+        hd_log("HD_FEC seq=%d valid=%d ms=%u forward_us=%u trace_us=%u stack=%u\n",
+               msg.sequence,int(job.ready()),unsigned((finish-start)/1000),unsigned(split-start),
+               unsigned(finish-split),unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+        if(!job.ready()){hd_log("HD_SKIP fec\n");continue;}
+        if(put-read_payload.load()>=3){hd_log("HD_FAIL codec_late\n");cancelled=true;continue;}
         int index=put%3;
         auto& out=payloads[index];
         if(msg.guard<previous)offset+=int64_t(38)*512*32*S;
@@ -101,79 +132,262 @@ static void decode_audio(void*){
     using namespace hd_transport;
     AudioUnits units;
     ProgramText text;
+    Guide guide{};
+    AasStream aas{};
+    ProgramImage image{};
+    ProgramLogo logo{};
+    uint8_t* logo_data=nullptr;
+    bool showing_logo=false,logo_checked=false,logo_attempted=false;
+    auto clear_logo=[&](){
+        logo={};
+        if(logo_data)heap_caps_free(logo_data);
+        logo_data=nullptr;
+        showing_logo=logo_checked=logo_attempted=false;
+    };
+    uint8_t* image_data=nullptr;
+    bool allocation_attempted=false,art_checked=false;
+    hd_recovery::Admission admission;
+    unsigned guide_age=0,text_age=0;
     NeAACDecHandle h=nullptr;
+    unsigned profile_frame=0,internal_before=0,external_before=0;
     uint8_t packet[AudioUnits::capacity+64]{};
-    unsigned pos=0,frac=0,service=0;
+    unsigned pos=0,frac=0,service=0,fade_in=0;
+    int16_t last[2]{};
     int16_t prev[2]{};
     for(;;){
         int index;
         xQueueReceive(aac_queue,&index,portMAX_DELAY);
         if(index<0){
             if(h) NeAACDecClose(h);
-            h=nullptr;pos=frac=0;prev[0]=prev[1]=0;text={};
+            h=nullptr;pos=frac=fade_in=0;prev[0]=prev[1]=last[0]=last[1]=0;text={};
+            admission={};ready_to_play=false;
+            guide={};guide_age=text_age=0;
+            aas.reset();image={};art_checked=false;publish_art({});
+            clear_logo();
+            if(image_data)heap_caps_free(image_data);
+            image_data=nullptr;allocation_attempted=false;
             xSemaphoreGive(drained);
             continue;
         }
         if(cancelled)continue;
         if(h && service!=wanted){
-            NeAACDecClose(h);h=nullptr;text={};
+            // A partial ring slot already belongs to the outgoing program.
+            // Publish its exact length before resetting interpolation state.
+            if(pos){
+                const unsigned w=written.load();
+                audio_blocks[w%buffers]=hd_recovery::finish_service(audio_ring[w%buffers],pos,service);
+                pos=0;
+                written=w+1;
+            }
+            frac=0;fade_in=96;
+            prev[0]=prev[1]=last[0]=last[1]=0;
+            NeAACDecClose(h);h=nullptr;text={};aas.reset();image={};art_checked=false;publish_art({});
+            allocation_attempted=image_data!=nullptr;
+            clear_logo();
         }
         if(!h){
             service=wanted;
             selected=service;
+            profile_frame=0;
+            internal_before=heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+            external_before=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
             h=NeAACDecOpen();
             if(!h || NeAACDecInitHDC(&h)){cancelled=true;continue;}
             units.reset(1,selected.load());
+            text.reset(1,service);
+            text_age=0;
         }
         auto start=esp_timer_get_time();
+        unsigned valid_units=0,codec_us=0,pcm_us=0,peak_us=0;
+        unsigned codec_ticks=0,pcm_location=0;
+        const bool profile=profile_frame<3 && sampling.load();
         auto sink=[&](uint8_t,const uint8_t* data,size_t size){
             if(cancelled)return false;
-            vTaskDelay(1);
-            memcpy(packet,data,size);
-            memset(packet+size,0,64);
-            NeAACDecFrameInfo f{};
-            auto* raw=static_cast<int16_t*>(NeAACDecDecode(h,&f,packet,size));
-            if(f.error)return false;
-            if(!f.samples)return true;
-            if(!raw || f.channels!=2 || f.samplerate!=44100 || f.samples!=4096)return false;
+            // Leave two scheduler ticks for core 0 control and display work.
+            vTaskDelay(2);
+            int16_t* raw=nullptr;
+            if(data){
+                memcpy(packet,data,size);
+                memset(packet+size,0,64);
+                NeAACDecFrameInfo f{};
+                const auto tick_start=audio_ticks.load(std::memory_order_relaxed);
+                const auto codec_start=esp_timer_get_time();
+                raw=static_cast<int16_t*>(NeAACDecDecode(h,&f,packet,size));
+                const auto cost=unsigned(esp_timer_get_time()-codec_start);
+                codec_ticks+=audio_ticks.load(std::memory_order_relaxed)-tick_start;
+                if(profile && raw && f.samples && !pcm_location)
+                    pcm_location=esp_ptr_external_ram(raw)?2:1;
+                codec_us+=cost;
+                peak_us=std::max(peak_us,cost);
+                if(f.error)return false;
+                ++valid_units;
+                if(!f.samples)return true;
+                if(!raw || f.channels!=2 || f.samplerate!=44100 || f.samples!=4096)return false;
+            }else{
+                ++erasures;
+                last[0]=prev[0];last[1]=prev[1];
+                fade_in=96;
+            }
             // Keep interpolation state across packets. Never fade between frames.
+            const auto pcm_start=esp_timer_get_time();
             unsigned w=written.load();
-            for(unsigned i=0;i<f.samples;i+=2){
+            for(unsigned i=0;i<4096;i+=2){
+                int current[2];
+                for(int c=0;c<2;++c){
+                    if(!raw)current[c]=last[c]*std::max(0,95-int(i/2))/96;
+                    else current[c]=raw[i+c]*(96-int(fade_in))/96;
+                }
+                if(raw && fade_in)--fade_in;
                 while(frac<160){
                     if(!pos && w-played.load()>=buffers)return false;
                     auto* dst=audio_ring[w%buffers]+pos;
                     for(int c=0;c<2;++c)
-                        dst[c]=(prev[c]*(160-int(frac))+raw[i+c]*int(frac))/320;
+                        dst[c]=(prev[c]*(160-int(frac))+current[c]*int(frac))/320;
                     pos+=2;
-                    if(pos==block_frames*2){service_tag[w%buffers]=service;pos=0;written=++w;}
+                    if(pos==block_frames*2){audio_blocks[w%buffers]={service,pos};pos=0;written=++w;}
                     frac+=147;
                 }
-                frac-=160;prev[0]=raw[i];prev[1]=raw[i+1];
+                frac-=160;prev[0]=current[0];prev[1]=current[1];
             }
+            pcm_us+=unsigned(esp_timer_get_time()-pcm_start);
             return true;
         };
         auto& p=payloads[index];
         Index accepted{};
-        const auto result=units.push(1,p.guard,p.bytes,sizeof(p.bytes),sink,&accepted);
+        const auto result=units.push(1,p.guard,p.bytes,sizeof(p.bytes),sink,&accepted,true);
+        const auto frame_us=esp_timer_get_time()-start;
+        if(profile){
+            // Placement codes: 0 unknown, 1 internal, 2 external. Heap
+            // snapshots include concurrent tasks. Never log addresses.
+            hd_log("HD_DECODE service=%u frame=%u wall_us=%u codec_us=%u sampled_us=%u units=%u handle=%u pcm=%u internal_before=%u internal_after=%u external_before=%u external_after=%u\n",
+                   service,++profile_frame,unsigned(frame_us),codec_us,
+                   unsigned(uint64_t(codec_ticks)*1000000/configTICK_RATE_HZ),valid_units,
+                   esp_ptr_external_ram(h)?2u:1u,pcm_location,internal_before,
+                   unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)),
+                   external_before,unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+        }
         if(result==AudioUnits::Result::ok){
+            // Silence inserted for CRC failures cannot establish live service.
+            if(!valid_units){++rejected;cancelled=true;continue;}
+            if(!ready_to_play){
+                const auto decision=admission.observe(frame_us);
+                if(decision==hd_recovery::Decision::decline){
+                    hd_log("HD_FAIL insufficient_decode_rate\n");
+                    cancelled=true;
+                    continue;
+                }
+                if(decision==hd_recovery::Decision::start)ready_to_play=true;
+            }
             ++frames_ok;
             const auto& first=accepted.service[0];
             const auto& second=accepted.service[1];
-            if(!first.leading_fragment || !first.trailing_fragment || !second.leading_fragment || !second.trailing_fragment)
-                printf("HD_ALIGNED %d%d %d%d\n",first.leading_fragment,first.trailing_fragment,second.leading_fragment,second.trailing_fragment);
-            const auto& svc=accepted.service[selected.load()-1];
-            if(text.feed(p.bytes+svc.psd,svc.first-svc.psd)){
-                portENTER_CRITICAL(&meta_lock);
-                strcpy(metadata.title,text.title);strcpy(metadata.artist,text.artist);strcpy(metadata.album,text.album);
-                portEXIT_CRITICAL(&meta_lock);
+            if(first.count && second.count && (!first.leading_fragment || !first.trailing_fragment || !second.leading_fragment || !second.trailing_fragment))
+                hd_log("HD_ALIGNED %d%d %d%d\n",first.leading_fragment,first.trailing_fragment,second.leading_fragment,second.trailing_fragment);
+            const auto& svc=accepted.service[service-1];
+            if(svc.damaged)hd_log("HD_ERASURE service=%u total=%u\n",service,erasures.load());
+            const auto& final_service=accepted.service[accepted.last];
+            const auto stop=end(p.bytes,final_service,final_service.count-1);
+            if(stop!=accepted.tail)hd_log("HD_PADDING bytes=%u\n",unsigned(accepted.tail-stop));
+            ++text_age;
+            text.push(1,p.guard,p.bytes,svc,[&](const Text&){text_age=0;});
+            const auto now=uint32_t(esp_timer_get_time()/1000);
+            const int expected=text_age<12?text.art_id:-1;
+            auto associate=[&](){
+                image.select(guide,service,expected,now);
+                logo.select(guide,service,now);
+                if(logo_checked && !logo.complete_bytes()){
+                    if(showing_logo)publish_art({});
+                    showing_logo=logo_checked=false;
+                }
+                if(art_checked && !image.complete_bytes()){
+                    if(!showing_logo)publish_art({});
+                    art_checked=false;
+                    allocation_attempted=image_data!=nullptr;
+                }
+            };
+            const bool refreshed=aas.push(guide,p.guard,p.bytes+accepted.tail,
+                payload_size-accepted.tail,[&](uint16_t port,const uint8_t* data,size_t n){
+                    associate();
+                    if(logo.accepts(port) && !logo_checked){
+                        if(!logo_attempted){
+                            logo_attempted=true;
+                            logo_data=static_cast<uint8_t*>(heap_caps_malloc(
+                                ImageObject::limit,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+                        }
+                        if(logo_data)logo.receive(logo_data,ImageObject::limit,now,port,data,n);
+                    }
+                    if(art_checked)return;
+                    if(!image.accepts(port))return;
+                    if(!allocation_attempted){
+                        allocation_attempted=true;
+                        image_data=static_cast<uint8_t*>(heap_caps_malloc(
+                            ImageObject::limit,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+                    }
+                    if(image_data)image.receive(image_data,ImageObject::limit,now,port,data,n);
+                });
+            if(refreshed)guide_age=0;
+            else if(++guide_age>=8)guide={};
+            associate();
+            hd_clip::Artwork pending_art{};
+            if(!art_checked && image.complete_bytes()){
+                art_checked=true;
+                const auto& obj=image.object;
+                const auto shape=inspect_image(image_data,obj.size,obj.mime);
+                if(shape.allowed()){
+                    pending_art={image_data,obj.size,shape.width,shape.height,obj.mime==ImageObject::png};
+                    image_data=nullptr;
+                    showing_logo=false;
+                    logo_checked=false;
+                }
             }
+            // Never share a mutable collector with the display reader.
+            if(!pending_art.bytes && !logo_checked && logo.complete_bytes() &&
+               (!art_checked || image_data)){
+                logo_checked=true;
+                const auto& obj=logo.object;
+                const auto shape=inspect_image(logo_data,obj.size,obj.mime);
+                if(shape.allowed()){
+                    auto* copy=static_cast<uint8_t*>(heap_caps_malloc(
+                        obj.size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+                    if(copy){
+                        memcpy(copy,logo_data,obj.size);
+                        pending_art={copy,obj.size,shape.width,shape.height,obj.mime==ImageObject::png};
+                        showing_logo=true;
+                    }
+                }
+            }
+            portENTER_CRITICAL(&meta_lock);
+            metadata.art_service=service;
+            metadata.station_logo=showing_logo;
+            metadata.decode_ms=unsigned((frame_us+500)/1000);
+            metadata.decode_seq=frames_ok.load();
+            metadata.guide_services=guide.services;
+            metadata.packet_services=accepted.mask;
+            metadata.images=guide.images;
+            metadata.logos=guide.logos;
+            metadata.art_port=guide.art_port[service-1];
+            metadata.art_bytes=image.complete_bytes();
+            memcpy(metadata.labels,guide.names,sizeof(metadata.labels));
+            memcpy(metadata.types,guide.type,sizeof(metadata.types));
+            if(!text_age){
+                metadata.text_service=service;
+                metadata.art_id=text.art_id;
+                strcpy(metadata.title,text.title);strcpy(metadata.artist,text.artist);
+                strcpy(metadata.album,text.album);strcpy(metadata.genre,text.genre);
+            }else if(text_age>=12 || metadata.text_service!=service){
+                metadata.text_service=0;
+            }
+            portEXIT_CRITICAL(&meta_lock);
+            if(pending_art.bytes)publish_art(pending_art);
         }else if(!cancelled){
-            printf("HD_INVALID code=%d\n",int(result));
+            ++rejected;
+            hd_log("HD_INVALID code=%d\n",int(result));
             if(result==AudioUnits::Result::busy)cancelled=true;
         }
         ++read_payload;
-        printf("HD_AUDIO frames=%u ms=%u queue=%u\n",frames_ok.load(),
-               unsigned((esp_timer_get_time()-start)/1000),written.load()-played.load());
+        hd_log("HD_AUDIO frames=%u ms=%u queue=%u codec_us=%u pcm_us=%u peak_us=%u stack=%u\n",
+               frames_ok.load(),unsigned((esp_timer_get_time()-start)/1000),written.load()-played.load(),
+               codec_us,pcm_us,peak_us,unsigned(uxTaskGetStackHighWaterMark(nullptr)));
     }
 }
 static bool prepare_audio(){
@@ -186,6 +400,6 @@ static bool prepare_audio(){
     drained=xSemaphoreCreateBinary();
     if(!space||!payloads||!audio_ring||!fec_queue||!aac_queue||!drained)return false;
     extra_banks=new(space) Bank[2];
-    return xTaskCreatePinnedToCoreWithCaps(correct_frames,"hd_fec",8192,nullptr,2,nullptr,1,caps)==pdPASS &&
-           xTaskCreatePinnedToCoreWithCaps(decode_audio,"hd_audio",131072,nullptr,2,nullptr,0,caps)==pdPASS;
+    return xTaskCreatePinnedToCoreWithCaps(correct_frames,"hd_fec",8192,nullptr,2,&hd_tasks[2],1,caps)==pdPASS &&
+           xTaskCreatePinnedToCoreWithCaps(decode_audio,"hd_audio",131072,nullptr,2,&hd_tasks[3],0,caps)==pdPASS;
 }

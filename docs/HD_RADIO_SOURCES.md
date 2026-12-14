@@ -32,6 +32,15 @@ Pinned upstream nrsc5 revision 33f891201616a7c2d85a51c1beef651d475b5381. These a
 
 The [FM constants](https://github.com/theori-io/nrsc5/blob/33f891201616a7c2d85a51c1beef651d475b5381/src/defines.h) give 2048 + 112 samples per symbol. At the [native FM rate](https://github.com/theori-io/nrsc5/blob/33f891201616a7c2d85a51c1beef651d475b5381/include/nrsc5.h) that is 344.53125 symbols/s or 2.9025 ms per symbol. A 32-symbol batch spans about 92.88 ms. This is signal time, not available CPU time. Measure burst processing and buffer traffic as well as sustained throughput. These sizes exclude FFT workspace, additional decoder state, HDC, stacks, input conversion and the existing application. They are neither an embedded minimum nor a memory reservation.
 
+## Analog RadioText
+
+The group 2A and 2B segment mapping, text flag and end marker follow
+[IEC 62106-2:2021, section 6.3](https://www.fm-rds.org/rds-stuff/iec-62106-2-2021.pdf#page=26).
+The publication and expiry logic is independently implemented. No standard
+text or tables are included. OrcSDR currently maps unsupported characters
+to spaces. Its ten-second group inactivity and thirty-second RadioText
+inactivity limits are receiver choices measured in processed MPX samples.
+
 ## Integrated receiver follow-up
 
 The [nrsc5 frame parser](https://github.com/theori-io/nrsc5/blob/master/src/frame.c)
@@ -41,4 +50,30 @@ was reviewed for metadata and future artwork research. Credit the nrsc5
 contributors under the [project license](https://github.com/theori-io/nrsc5/blob/master/LICENSE).
 The Tab5 stream and parsing changes were independently written. No third-party
 codec sources or binaries are bundled. The [Artist Experience overview](https://hdradio.com/broadcasters/engineering-support/artist-experience/)
-describes optional station images. Image transfer remains unimplemented.
+describes optional station images. Live image transfer remains unverified.
+
+The experimental receiver reads a short service guide immediately on the
+observed KRVM fixed subchannel. After block alignment it can also assemble
+CRC-checked AAS packets across successive frames in this layout. This covers audio service names, types and
+advertised image ports. The independent collector in
+`tools/hd_tab5_live/main/image_object.hpp` reassembles an image from
+validated packet payloads. Its 64 KiB limit, 90 seconds without a new fragment and 15 minute completed song art lifetime are
+local memory and freshness policies. Before the HD panel tries M5GFX decoding, the receiver checks the
+container and dimensions (up to 512 pixels per side, baseline JPEG or
+8-bit non-interlaced RGB/RGBA PNG). Only the 268 pixel square artwork
+area changes on an image update. Successful on-device decoding and
+display are still unverified. The receiver matches the selected service,
+SIG port and PSD XHDR identifier before accepting artwork. Its serial
+`art_bytes` count only indicates transport completion. The selected service can also supply a cached station logo via SIG.
+`station_logo=1` identifies a published fallback logo. It does not confirm rendering.
+Song, logo and display copies each use up to 64 KiB of PSRAM on demand.
+A retained display lease during replacement brings peak object storage to
+256 KiB plus M5GFX decoder workspace, which still needs measurement.
+Synthetic tests exercise transport only. They do not verify broadcast art.
+
+Interoperability references include nrsc5's
+[fragment size](https://github.com/theori-io/nrsc5/blob/master/src/output.h),
+[packet field layout](https://github.com/theori-io/nrsc5/blob/master/src/output.c)
+and [media identifiers](https://github.com/theori-io/nrsc5/blob/master/include/nrsc5.h).
+The project license above applies to the reference implementation. No source
+from that implementation is linked into this collector.

@@ -15,7 +15,7 @@ def reference(raw):
     digest = 2166136261
     for byte in data:
         digest = ((digest ^ byte) * 16777619) & 0xFFFFFFFF
-    fields = ["ok", digest, len(data) - 219, 22]
+    fields = ["ok", digest, len(data) - 219, len(programs)]
     base = 0
     for p, wire in zip(programs, streams, strict=True):
         pos = base + 1 + data[base+13]

@@ -23,8 +23,9 @@ int main(){
         // Fingerprint the entire compacted payload, including unparsed tail.
         uint32_t digest=2166136261u;
         for(size_t i=0;i<payload_size;++i) digest=(digest^raw[i])*16777619u;
-        std::printf("ok %u %u %zu",digest,unsigned(info.tail),sizeof(info));
+        std::printf("ok %u %u %u",digest,unsigned(info.tail),unsigned(info.count));
         for(const auto& s:info.service){
+            if(!s.number)continue;
             std::printf(" %u %u %u %u %u %u %u",unsigned(s.number),unsigned(s.pdu),
                         unsigned(s.sequence),unsigned(s.count),unsigned(s.base),
                         unsigned(s.psd),unsigned(s.first));

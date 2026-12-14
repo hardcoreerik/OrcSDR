@@ -12,6 +12,10 @@ struct Report {
     bool lock;
 #ifdef HD_LIVE
     sis::Info info{};
+#ifdef ORC_HD_DASH
+    unsigned fft=0,channel=0;
+    bool held=false;
+#endif
 #endif
 };
 constexpr int windows=24;
@@ -27,6 +31,9 @@ static unsigned checksum(Pair* data) {
 
 static void consumer(void*) {
     Result prev;
+#ifdef HD_LIVE
+    hd_hold::State hold;
+#endif
     int next=0, elapsed=0, errors=0;
     for(;;){
         Input in;
@@ -37,6 +44,7 @@ static void consumer(void*) {
             prev={};
 #ifdef HD_LIVE
             station.clear();
+            hold={};
 #endif
             next=elapsed=errors=0;
         }
@@ -68,7 +76,19 @@ static void consumer(void*) {
             continue;
         }
 #ifdef ORC_HD_DASH
-        if(refresh) tracked=timing.estimate();
+        if(refresh){
+            auto measured=timing.estimate();
+            // Smooth small estimates only after a real block. A large
+            // discontinuity must reach the existing lock checks unchanged.
+            if(prev.number>=0){
+                const int delta=(int(measured.offset)-int(tracked.offset)+S+S/2)%S-S/2;
+                if(std::abs(delta)<=56 && std::abs(measured.residual-tracked.residual)<=60){
+                    measured.offset=unsigned((int(tracked.offset)+S+delta/3)%S);
+                    measured.residual=(2*tracked.residual+measured.residual)/3;
+                }
+            }
+            tracked=measured;
+        }
         auto e=tracked;
 #else
         auto e=timing.estimate();
@@ -79,23 +99,36 @@ static void consumer(void*) {
         // Offset 57 puts the earliest FFT near the oldest retained pair.
         if(in.stress) e={57,1,4,6};
 #ifdef HD_LIVE
-        predicted_hz=prev.hz;
+        predicted_hz=hold.locked?hold.hz:prev.hz;
 #endif
         const auto cur=observe(end,e);
 
         writable.store(in.sequence+33,std::memory_order_release);
+#ifdef HD_LIVE
+        const auto verdict=hold.judge(prev,cur,F,hold_windows);
+        const bool lock=verdict==hd_hold::Verdict::lock;
+        sis::Info info{};
+        if(verdict==hd_hold::Verdict::hold){
+            // Station state and the partial frame stay; nothing is published.
+            capture.erase_window();
+        }else{
+            info=station.finish(end,cur.number<0?-1:cur.epoch,lock);
+            capture.finish(lock,station.last_side);
+        }
+#else
         const int dt=std::abs(cur.epoch-prev.epoch);
         const bool lock=prev.number>=0 && cur.number==(prev.number+1)%16 &&
             std::min(dt,F-dt)<=24 && std::abs(cur.hz-prev.hz)<=30;
-#ifdef HD_LIVE
-        const auto info=station.finish(end,cur.number<0?-1:cur.epoch,lock);
-        capture.finish(lock,station.last_side);
 #endif
         const auto finish=esp_timer_get_time();
         Report r{in.sequence,elapsed,int(finish-mid),errors,xPortGetCoreID(),
                  int(uxTaskGetStackHighWaterMark(nullptr)),finish,e,cur,lock};
 #ifdef HD_LIVE
         r.info=info;
+#ifdef ORC_HD_DASH
+        r.held=verdict==hd_hold::Verdict::hold;
+        r.fft=fft_us;r.channel=channel_us;
+#endif
 #endif
         xQueueSend(reports,&r,portMAX_DELAY);
         prev=cur;

@@ -11,9 +11,11 @@ struct Service {
     uint16_t base,psd,first;
     uint8_t number,pdu,sequence,count;
     bool leading_fragment,trailing_fragment;
+    uint64_t damaged=0;
 };
 struct Index {
-    Service service[2];
+    Service service[8];
+    uint8_t count,mask,last;
     uint16_t tail;
 };
 
@@ -49,7 +51,70 @@ inline size_t end(const uint8_t* data,const Service& s,unsigned j){
     return size_t(s.base)+1+read16(data+s.base+14+2*j);
 }
 
-inline Status parse(uint8_t* data,size_t size,Index& out){
+// The fixed channel is anchored to the end of this multiplex. A short
+// unused gap cannot carry another 96-byte service header. Never let a
+// damaged final packet move the boundary or consume fixed-channel data.
+inline bool valid_audio_end(size_t end,bool damaged_last){
+    constexpr size_t fixed=payload_size-219;
+    return end==fixed || (!damaged_last && end<fixed && fixed-end<96);
+}
+
+inline Status parse_compact(const uint8_t* data,size_t dst,Index& out,bool allow_erasures){
+    out={};
+    if(!data || dst!=payload_size)return Status::size;
+    constexpr size_t fixed=payload_size-219;
+    Index candidate{};
+    size_t base=0;
+    while(base+96<=fixed){
+        if(candidate.count==8)return Status::extent;
+        const auto* h=data+base;
+        if(!clean(h)) return Status::header;
+        unsigned count=(h[12]>>1)&63;
+        // Packet boundaries are independent for each service. A frame
+        // may start or end exactly on an audio unit boundary.
+        if((h[8]&63) || !(h[12]&128) || count<2 || count>63)return Status::profile;
+        const unsigned ext=14+count*2;
+        const unsigned first=unsigned(h[13])+1;
+        if(base+first>=fixed || ext+3>first)return Status::extent;
+        if((h[ext]&0xf0)!=0x90)return Status::profile;
+        const unsigned i=(h[ext]>>1)&7;
+        if(candidate.mask&(1u<<i))return Status::profile;
+        candidate.mask|=1u<<i;
+        candidate.last=i;
+        ++candidate.count;
+        unsigned type=ext+1+2*(h[ext]&1);
+        if(type+2>first || (h[type]&0xfe)!=0xa0)return Status::profile;
+        auto& s=candidate.service[i];
+        s.leading_fragment=h[11]&2;
+        s.trailing_fragment=h[11]&4;
+        s.base=uint16_t(base);
+        s.psd=uint16_t(base+type+2);
+        s.first=uint16_t(base+h[13]+1);
+        s.number=uint8_t(i+1);
+        s.pdu=uint8_t((h[8]>>6)|((h[9]&1)<<2));
+        s.sequence=uint8_t((h[11]>>3)|((h[12]&1)<<5));
+        s.count=uint8_t(count);
+        size_t pos=s.first;
+        for(unsigned j=0;j<count;++j){
+            const size_t stop=end(data,s,j);
+            if(stop<=pos+1 || stop>fixed) return Status::locator;
+            if(!intact(data+pos,stop-pos)){
+                if(!allow_erasures)return Status::crc;
+                s.damaged|=uint64_t(1)<<j;
+            }
+            pos=stop;
+        }
+        base=pos;
+    }
+    if(!candidate.count)return Status::extent;
+    const auto& last=candidate.service[candidate.last];
+    if(!valid_audio_end(base,(last.damaged>>(last.count-1))&1))return Status::extent;
+    candidate.tail=uint16_t(payload_size-219);
+    out=candidate;
+    return Status::ok;
+}
+
+inline Status parse(uint8_t* data,size_t size,Index& out,bool allow_erasures=false){
     out={};
     if(!data || size!=frame_size) return Status::size;
     constexpr size_t start=116176/8,stride=1248/8;
@@ -76,44 +141,6 @@ inline Status parse(uint8_t* data,size_t size,Index& out){
         }
     }
     if(dst!=payload_size || bits) return Status::size;
-    Index candidate{};
-    size_t base=0;
-    for(unsigned i=0;i<2;++i){
-        if(base+96>dst) return Status::extent;
-        const auto* h=data+base;
-        if(!clean(h)) return Status::header;
-        unsigned count=(h[12]>>1)&63;
-        // Packet boundaries are independent for each service. A frame
-        // may start or end exactly on an audio unit boundary.
-        if((h[8]&63) || !(h[12]&128) || count<2 || count>63)return Status::profile;
-        const unsigned ext=14+count*2;
-        const unsigned first=unsigned(h[13])+1;
-        if(base+first>=dst || ext+3>first)return Status::extent;
-        if((h[ext]&0xfe)!=(0x90+i*2))return Status::profile;
-        unsigned type=ext+1+2*(h[ext]&1);
-        if(type+2>first || (h[type]&0xfe)!=0xa0)return Status::profile;
-        auto& s=candidate.service[i];
-        s.leading_fragment=h[11]&2;
-        s.trailing_fragment=h[11]&4;
-        s.base=uint16_t(base);
-        s.psd=uint16_t(base+type+2);
-        s.first=uint16_t(base+h[13]+1);
-        s.number=uint8_t(i+1);
-        s.pdu=uint8_t((h[8]>>6)|((h[9]&1)<<2));
-        s.sequence=uint8_t((h[11]>>3)|((h[12]&1)<<5));
-        s.count=uint8_t(count);
-        size_t pos=s.first;
-        for(unsigned j=0;j<count;++j){
-            const size_t stop=end(data,s,j);
-            if(stop<=pos+1 || stop>dst) return Status::locator;
-            if(!intact(data+pos,stop-pos)) return Status::crc;
-            pos=stop;
-        }
-        base=pos;
-    }
-    if(dst-base!=219) return Status::extent;
-    candidate.tail=uint16_t(base);
-    out=candidate;
-    return Status::ok;
+    return parse_compact(data,dst,out,allow_erasures);
 }
 }
