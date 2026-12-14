@@ -260,12 +260,13 @@ order	guard	match	auth	deny
 258	#if ORCSDR_DSP_AB	prefix[22]:"RTL_RDS_REPLAY_SAMPLE "	none	-
 259	-	exact:"RTL_RDS_STATUS"	none	-
 260	-	prefix[5]:"PAIR "	none	-
-261	-	prefix[5]:"AUTH "	inside	-
-262	-	exact:"PING"	condition	-
-263	-	prefix[14]:"PREPARE_FLASH "	condition	-
-264	-	prefix[9]:"SET_WIFI "	condition	-
-265	-	prefix[15]:"INSTALL_STATUS "	condition	-
-266	-	prefix[11]:"ROTATE_KEY "	condition	-
-267	-	exact:"TEST_PRESSURE"	condition	-
-268	-	exact:"PRESSURE_ACK"	condition	-
-269	-	prefix[4]:"ACK "	condition	-
+261	-	exact:"AUTH_CHALLENGE"	none	-
+262	-	prefix[5]:"AUTH "	inside	-
+263	-	exact:"PING"	condition	-
+264	-	prefix[14]:"PREPARE_FLASH "	condition	-
+265	-	prefix[9]:"SET_WIFI "	condition	-
+266	-	prefix[15]:"INSTALL_STATUS "	condition	-
+267	-	prefix[11]:"ROTATE_KEY "	condition	-
+268	-	exact:"TEST_PRESSURE"	condition	-
+269	-	exact:"PRESSURE_ACK"	condition	-
+270	-	prefix[4]:"ACK "	condition	-
