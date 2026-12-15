@@ -2,6 +2,13 @@
 #ifdef ORC_HD_DASH
 #include "pilots.hpp"
 #endif
+// Adaptive channel tracking is on in the dashboard build; HD_CE_OFF compares.
+#if defined(ORC_HD_DASH) && !defined(HD_CE_OFF) && !defined(HD_CE_TRACK)
+#define HD_CE_TRACK
+#endif
+#ifdef HD_CE_TRACK
+#include "channel_track.hpp"
+#endif
 #define HD_P1_EMBEDDED
 #include "../../hd_p1_replay.cpp"
 
@@ -23,6 +30,14 @@ static void publish_frame(int index);
 #else
 constexpr int capture_limit=2;
 #endif
+#ifdef HD_CE_TRACK
+// About 740 bytes: keep it out of internal RAM. Reset at the start of each run.
+static EXT_RAM_BSS_ATTR hd_channel::Tracker tracker;
+static int tracker_shift;
+#endif
+#ifdef HD_SOFT_STATS
+static bool soft_start_anywhere=false;   // test bed: recording replay only
+#endif
 // The producer owns a bank until lock is confirmed for the final window.
 struct Capture {
     float points[720];
@@ -34,6 +49,9 @@ struct Capture {
 #ifdef ORC_HD_DASH
     // Per-bank soft-value health: values near zero carry little evidence.
     unsigned weak=0,symbols=0,shift_peak=0;
+#endif
+#ifdef HD_SOFT_STATS
+    double soft_abs=0,soft_sq=0;long long soft_n=0;   // test bed only
 #endif
     int ends[capture_limit]{};
     bool stalled=false;
@@ -79,6 +97,11 @@ struct Capture {
         const int index=seq%512;
         if(last>=0 && (std::abs(guard-last-symbol)>24 || orientation!=decoder.last_side || next!=index))
             discard();
+#ifdef HD_SOFT_STATS
+        // Test bed only: a recording shorter than a frame may never reach a
+        // frame start after lock, so begin wherever lock first lands.
+        if(soft_start_anywhere && next==0 && last<0) next=index;
+#endif
         if(index!=next) return;
 #ifdef HD_CONCURRENT
         // Even speculative writes across a window boundary require ownership.
@@ -110,6 +133,12 @@ struct Capture {
             const int column=group%10;
             if(!column){
                 for(int j=0;j<=10;++j)refs[j]=pilot(lo+19*j);
+#ifdef HD_CE_TRACK
+                // A new run (after discard or restart) or a new bin shift
+                // starts fresh: old history belongs to another channel view.
+                if(!group && (last<0 || shift!=tracker_shift)){tracker.reset();tracker_shift=shift;}
+                tracker.track(group/10,refs);
+#endif
                 hd_pilots::smooth(refs);
             }
             const auto first=refs[column];
@@ -142,6 +171,9 @@ struct Capture {
             out[layout::physical(720*index+i)]=int(x+(x<0?-.5f:.5f));
 #ifdef ORC_HD_DASH
             weak+=std::abs(x)<16.f;
+#endif
+#ifdef HD_SOFT_STATS
+            soft_abs+=std::abs(x);soft_sq+=x*x;++soft_n;
 #endif
         }
 #ifdef ORC_HD_DASH
