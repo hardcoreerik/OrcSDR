@@ -125,7 +125,9 @@ struct Profile {
     std::vector<Tap> taps;
     double doppler_hz;   // 0 = static taps
     double cfo_hz=0;
+    double cut=0;        // >0: the station goes off air at this fraction
 };
+static size_t cut_sample;   // first sample with no station, 0 = never
 
 static const std::vector<Profile> profiles={
     {"awgn",{{0,0}},0},
@@ -138,6 +140,8 @@ static const std::vector<Profile> profiles={
     {"urban20",{{0,0},{2,-3},{5,-6},{9,-10},{14,-15}},20},
     {"urban60",{{0,0},{2,-3},{5,-6},{9,-10},{14,-15}},60},
     {"echo30",{{0,0},{30,-3}},10},   // strong late echo, deep notches
+    {"cut",{{0,0}},0,0,.5},          // off air halfway: no lock may survive
+    {"cutf10",{{0,0}},10,0,.5},
 };
 
 struct Fading {
@@ -203,6 +207,7 @@ static std::vector<int16_t> transmit(const Profile& p,double esn0_db,unsigned se
     const double sigma=std::sqrt(clean_power*2048/(kOccupied*2*snr));
     std::normal_distribution<double> noise(0,sigma);
     std::vector<int16_t> out(clean.size()*2);
+    cut_sample=p.cut>0?size_t(p.cut*double(clean.size())):0;
     std::vector<std::complex<double>> g(p.taps.size());
     double phase=0;
     const double step=2*pi*p.cfo_hz/double(rate);
@@ -217,6 +222,7 @@ static std::vector<int16_t> transmit(const Profile& p,double esn0_db,unsigned se
             if(i>=d)y+=g[k]*std::complex<double>(clean[i-d].real(),clean[i-d].imag());
         }
         if(step!=0){y*=std::polar(1.0,phase);phase+=step;}
+        if(cut_sample && i>=cut_sample)y=0;
         out[2*i]=int16_t(std::clamp(y.real()+noise(rng),-32767.0,32767.0));
         out[2*i+1]=int16_t(std::clamp(y.imag()+noise(rng),-32767.0,32767.0));
     }
@@ -224,7 +230,7 @@ static std::vector<int16_t> transmit(const Profile& p,double esn0_db,unsigned se
 }
 
 struct Tally {
-    int published=0,verified=0,locks=0,windows=0;
+    int published=0,verified=0,locks=0,windows=0,late=0;
     long long bits=0,errors=0,erased=0;
     double m1=0,m2=0;long long mn=0;
     double snr_db()const{
@@ -251,6 +257,8 @@ static int xQueueSend(QueueHandle_t,const void* in,int){
     const auto& r=*static_cast<const Report*>(in);
     ++tally.windows;
     if(r.lock)++tally.locks;
+    // A lock judged on a window that began after the station went off air.
+    if(r.lock && cut_sample && size_t(next_symbol-37)*S>cut_sample)++tally.late;
     static const bool verbose=std::getenv("CB_VERBOSE")!=nullptr;
     if(verbose)
         std::printf("w %4d lock=%d held=%d number=%2d stage=%d best=%.3f hz=%+.1f next=%3d broken=%u pub=%d\n",
@@ -335,9 +343,10 @@ int main(int argc,char** argv){
             for(int s=1;s<=seeds;s++){
                 const auto data=transmit(p,e,unsigned(s));
                 run(data);
-                std::printf("%-9s %6.1f %4d %5d %5d %8.3f %7.2f %5d  proxy %.2f\n",p.name,e,s,tally.locks,
+                std::printf("%-9s %6.1f %4d %5d %5d %8.3f %7.2f %5d  proxy %.2f late %d confirmed %u\n",p.name,e,s,tally.locks,
                     tally.published,tally.bits?100.0*tally.errors/tally.bits:0,
-                    tally.bits?1000.0*tally.erased/tally.bits:0,tally.verified,tally.snr_db());
+                    tally.bits?1000.0*tally.erased/tally.bits:0,tally.verified,tally.snr_db(),tally.late,confirmed);
+                confirmed=0;
                 std::fflush(stdout);
                 pub+=tally.published;good+=tally.verified;
                 bits+=tally.bits;errors+=tally.errors;erased+=tally.erased;

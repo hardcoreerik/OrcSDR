@@ -100,6 +100,10 @@ static void consumer(void*) {
         if(in.stress) e={57,1,4,6};
 #ifdef HD_LIVE
         predicted_hz=hold.locked?hold.hz:prev.hz;
+#ifdef ORC_HD_DASH
+        expected_number=hold.locked?(hold.number+hold.held+1)%16:-1;
+        expected_epoch=hold.epoch;
+#endif
 #endif
         const auto cur=observe(end,e);
 

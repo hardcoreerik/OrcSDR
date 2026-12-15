@@ -56,6 +56,12 @@ struct Result {
 static HD_SCRATCH sis::Decoder station;
 static float predicted_hz;
 #endif
+#ifdef ORC_HD_DASH
+// While locked: the block number and frame start the next window should show.
+// -1 when there is no lock to extend. HD_SYNC_PLAIN turns the check off.
+static int expected_number=-1, expected_epoch=0;
+static unsigned confirmed;   // windows renewed by the expected-block check
+#endif
 
 #ifdef ORC_HD_DASH
 // Written only on the primary DSP task. One report per 32 symbols.
@@ -179,8 +185,44 @@ Result observe(int end, const Timing::Estimate& e) {
     candidate.bin=key-8;
     candidate.phase=((start+S-56+shift*S+B)%B+S/2)/S%32;
 #endif
-    if(best<sync_score) return candidate;
-    if(best-second<sync_margin) {candidate.stage=SyncStage::margin;return candidate;}
+#if defined(ORC_HD_DASH) && !defined(HD_SYNC_PLAIN)
+    // A blind decode failed, but a lock predicts one block number at one
+    // symbol phase. Test only that candidate: the sync pattern must clear a
+    // level noise never reached even as the best of all 544 candidates, and
+    // the five block bits together must agree with the expected number.
+    // This only extends a lock that blind decodes established.
+    auto confirm=[&](Result failed){
+        if(expected_number<0 || high-low!=1) return failed;
+        const int d=((expected_epoch-(start+S-56))%F+F)%F;
+        const int k=(d+S/2)/S;
+        if(std::abs(d-k*S)>24) return failed;
+        const int at=(k+16+32*expected_number)%512;
+        if(at>31) return failed;
+        float score=0;
+        for(int v:sync) score+=(v<0?-1:1)*votes[low][(at+16+std::abs(v))%32];
+        score/=10;
+        float agree=0;
+        int parity=0;
+        for(int i=0;i<5;i++){
+            const int bit=i<4?(expected_number>>(3-i))&1:parity;
+            if(i<4) parity^=bit;
+            agree+=bit?-votes[low][at+i]:votes[low][at+i];
+        }
+        if(score<.25f || agree<5*sync_bit) return failed;
+        Result r=failed;
+        r.number=expected_number;
+        r.epoch=(start+S-56+(at-16-expected_number*32)*S+F)%F;
+        r.hz=float(e.residual+(low-8)*rate/N);
+        r.best=score;
+        r.stage=SyncStage::valid;
+        ++confirmed;
+        return r;
+    };
+#else
+    auto confirm=[](Result failed){return failed;};
+#endif
+    if(best<sync_score) return confirm(candidate);
+    if(best-second<sync_margin) {candidate.stage=SyncStage::margin;return confirm(candidate);}
     const int pos=(shift+16)%32;
     int number=0, parity=0;
     for(int i=0;i<5;i++){
@@ -189,11 +231,11 @@ Result observe(int end, const Timing::Estimate& e) {
         if(selected_side<0)v=lower_votes[key][pos+i];
         if(selected_side>0)v=2*v-lower_votes[key][pos+i];
 #endif
-        if(std::abs(v)<sync_bit) {candidate.stage=SyncStage::weak_bit;return candidate;}
+        if(std::abs(v)<sync_bit) {candidate.stage=SyncStage::weak_bit;return confirm(candidate);}
         parity^=v<0;
         if(i<4) number=number*2+(v<0);
     }
-    if(parity) {candidate.stage=SyncStage::parity;return candidate;}
+    if(parity) {candidate.stage=SyncStage::parity;return confirm(candidate);}
     const int epoch=(start+S-56+(pos-16-number*32)*S+F)%F;
     candidate.number=number;
     candidate.epoch=epoch;
