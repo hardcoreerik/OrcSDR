@@ -110,7 +110,12 @@ static void consumer(void*) {
         sis::Info info{};
         if(verdict==hd_hold::Verdict::hold){
             // Station state and the partial frame stay; nothing is published.
+            // The dashboard keeps the held window's symbols: the timing has
+            // not moved, and fade-aware soft values already weaken a faded
+            // symbol. HD_HOLD_ERASE restores the old erasure for comparison.
+#if !defined(ORC_HD_DASH) || defined(HD_HOLD_ERASE)
             capture.erase_window();
+#endif
         }else{
             info=station.finish(end,cur.number<0?-1:cur.epoch,lock);
             capture.finish(lock,station.last_side);

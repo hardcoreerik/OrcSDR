@@ -130,9 +130,11 @@ struct Profile {
 static const std::vector<Profile> profiles={
     {"awgn",{{0,0}},0},
     {"flat5",{{0,0}},5},             // whole-band Rayleigh fade, walking/slow car
+    {"flat10",{{0,0}},10},           // about 115 km/h at 92 MHz
     {"flat20",{{0,0}},20},
     {"static3",{{0,0},{4,-4},{11,-9}},0},   // frequency-selective, no motion
     {"urban5",{{0,0},{2,-3},{5,-6},{9,-10},{14,-15}},5},
+    {"urban10",{{0,0},{2,-3},{5,-6},{9,-10},{14,-15}},10},
     {"urban20",{{0,0},{2,-3},{5,-6},{9,-10},{14,-15}},20},
     {"urban60",{{0,0},{2,-3},{5,-6},{9,-10},{14,-15}},60},
     {"echo30",{{0,0},{30,-3}},10},   // strong late echo, deep notches
@@ -249,6 +251,11 @@ static int xQueueSend(QueueHandle_t,const void* in,int){
     const auto& r=*static_cast<const Report*>(in);
     ++tally.windows;
     if(r.lock)++tally.locks;
+    static const bool verbose=std::getenv("CB_VERBOSE")!=nullptr;
+    if(verbose)
+        std::printf("w %4d lock=%d held=%d number=%2d stage=%d best=%.3f hz=%+.1f next=%3d broken=%u pub=%d\n",
+            r.sequence/32,int(r.lock),int(r.held),r.result.number,int(r.result.stage),r.result.best,
+            r.result.hz,capture.next,capture.broken,tally.published);
     return pdTRUE;
 }
 namespace {

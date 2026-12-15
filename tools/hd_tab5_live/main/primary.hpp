@@ -9,6 +9,10 @@
 #ifdef HD_CE_TRACK
 #include "channel_track.hpp"
 #endif
+// Fade-aware soft values are on in the dashboard build; HD_SOFT_PER_SYMBOL compares.
+#if defined(ORC_HD_DASH) && !defined(HD_SOFT_PER_SYMBOL) && !defined(HD_SOFT_CSI)
+#define HD_SOFT_CSI
+#endif
 #define HD_P1_EMBEDDED
 #include "../../hd_p1_replay.cpp"
 
@@ -46,6 +50,9 @@ struct Capture {
     // symbols in the same window can already start the next bank.
     int pending_end=-1;
     unsigned broken=0;
+#ifdef HD_SOFT_CSI
+    float level=0;unsigned levels=0;
+#endif
 #ifdef ORC_HD_DASH
     // Per-bank soft-value health: values near zero carry little evidence.
     unsigned weak=0,symbols=0,shift_peak=0;
@@ -79,6 +86,9 @@ struct Capture {
     void discard(){
         if(next || pending_end>=0) ++broken;
         next=0;last=orientation=pending_end=-1;
+#ifdef HD_SOFT_CSI
+        level=0;levels=0;
+#endif
     }
     void collect(int guard,const sis::Z* bins,float residual,float predicted,
                  const sis::Decoder& decoder){
@@ -155,8 +165,16 @@ struct Capture {
             }
         }
         if(!std::isfinite(magnitude) || magnitude<=0){discard();return;}
+#ifdef HD_SOFT_CSI
+        // A slow level, not a per-symbol one: a symbol in a fade keeps its
+        // smaller values, so the decoder trusts it less. A plain mean over the
+        // first 256 symbols of a run, then about 0.75 s of memory.
+        level+=(magnitude-level)/float(levels<256?++levels:256);
+        const float scale=(720.f*48)/level;
+#else
         // Per-symbol normalization lets us release FFT data immediately.
         const float scale=(720.f*48)/magnitude;
+#endif
         const int slot=(count+(pending_end>=0))%capture_limit;
 #ifdef ORC_HD_DASH
         if(count+(pending_end>=0)-consumed.load()>=capture_limit){stalled=true;return;}
