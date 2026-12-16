@@ -45,9 +45,11 @@ struct Admission {
 struct BufferWatch {
     uint32_t last_audio=0;
     bool started=false;
-    bool expired(uint32_t elapsed,bool playing,unsigned gaps){
+    // Underruns alone never end a session: playback rebuffers. Only a long
+    // stretch with no audio at all does.
+    bool expired(uint32_t elapsed,bool playing){
         if(playing){started=true;last_audio=elapsed;}
-        return gaps>=3 || elapsed-last_audio >= (started?8000u:16000u);
+        return elapsed-last_audio >= (started?8000u:16000u);
     }
 };
 

@@ -172,7 +172,7 @@ static void decode_audio(void*){
     hd_codec::Decoder h;
     unsigned profile_frame=0,internal_before=0,external_before=0;
     uint8_t packet[AudioUnits::capacity+64]{};
-    unsigned pos=0,service=0,fade_in=0;
+    unsigned pos=0,service=0,fade_in=0,dead_frames=0;
     // Output level matches the old straight-line path, which halved it.
     hd_audio::Resampler resampler{.5f};
     int16_t last[2]{};
@@ -181,7 +181,7 @@ static void decode_audio(void*){
         int index;
         xQueueReceive(aac_queue,&index,portMAX_DELAY);
         if(index<0){
-            h.close();pos=fade_in=0;resampler.reset();prev[0]=prev[1]=last[0]=last[1]=0;text={};
+            h.close();pos=fade_in=dead_frames=0;resampler.reset();prev[0]=prev[1]=last[0]=last[1]=0;text={};
             admission={};ready_to_play=false;
             guide={};guide_age=text_age=0;
             aas.reset();image={};art_checked=false;publish_art({});
@@ -213,7 +213,7 @@ static void decode_audio(void*){
             profile_frame=0;
             internal_before=heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
             external_before=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-            if(!h.open()){cancelled=true;continue;}
+            if(!h.open()){hd_log("HD_FAIL codec_open\n");cancelled=true;continue;}
             units.reset(1,selected.load());
             text.reset(1,service);
             text_age=0;
@@ -289,7 +289,20 @@ static void decode_audio(void*){
         }
         if(result==AudioUnits::Result::ok){
             // Silence inserted for CRC failures cannot establish live service.
-            if(!valid_units){++rejected;cancelled=true;continue;}
+            // Once playing, a dead frame is heard as silence; give up only
+            // after about 30 s of them in a row.
+            if(!valid_units){
+                ++rejected;
+                if(!ready_to_play || ++dead_frames>=20){
+                    hd_log("HD_FAIL no_valid_units frames=%u\n",dead_frames);
+                    cancelled=true;
+                    continue;
+                }
+                hd_log("HD_SKIP units\n");
+                ++read_payload;
+                continue;
+            }
+            dead_frames=0;
             if(!ready_to_play){
                 const auto decision=admission.observe(frame_us);
                 if(decision==hd_recovery::Decision::decline){

@@ -82,6 +82,8 @@ bool pending(){return command.load()!=0;}
 void cancel(bool muted){
     if(!pending())return;
     if(muted)muted_stop=true;
+    // The caller address names the UI path (addr2line on the ELF).
+    if(!user_stop)hd_log("HD_CANCEL muted=%d caller=%p\n",int(muted),__builtin_return_address(0));
     user_stop=true;
     cancelled=true;
     phase="HD STOPPING";
@@ -145,7 +147,6 @@ void service(esp_rtl_sdr_handle_t device,bool automatic_gain){
     while(worker && !user_stop){
         hd_recovery::BufferWatch watch;
         unsigned queued=0;
-        const unsigned prior_gaps=gaps.load();
         const auto start=esp_timer_get_time();
         auto next_sample=start+5000000;
         xTaskNotifyGive(worker);
@@ -156,7 +157,8 @@ void service(esp_rtl_sdr_handle_t device,bool automatic_gain){
                 next_sample+=5000000;
             }
             if(watch.expired(uint32_t((esp_timer_get_time()-start)/1000),
-                             playing(),gaps.load()-prior_gaps)){
+                             playing())){
+                hd_log("HD_FAIL no_audio queued=%u gaps=%u\n",queued,gaps.load());
                 cancelled=true;
                 continue;
             }
@@ -172,7 +174,6 @@ void service(esp_rtl_sdr_handle_t device,bool automatic_gain){
             }
             if(audible && !slots){
                 ++gaps;audible=false;
-                if(gaps.load()-prior_gaps>=3)cancelled=true;
                 hd_log("HD_FAIL underrun queued=%u\n",queued);
                 phase="HD BUFFERING";
                 continue;
