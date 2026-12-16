@@ -12,6 +12,6 @@ Do not share message text or addresses. Send only the status values and screen p
 | Never locks | Signal too weak, wrong frequency, or a strong neighbour 12.5 kHz away |
 | Locks, many uncorrectable codewords | Weak or distorted signal, or gain overload |
 | Locks, valid codewords, no messages | Only idle words or unreadable addresses were received |
-| Messages shown with odd symbols | National character set |
+| Messages shown with odd symbols | Tap CHARSET until accented letters read correctly (new pages only) |
 
 Over USB, `RTL_POCSAG STATUS` prints the same counters without message text.

@@ -24,4 +24,5 @@ Not established: which of these the reporter met. Their screen photo, SD card an
   `catalog_security/download_actions_test.cpp` covers each blocked reason.
 - Tab5 (COM39): catalog check succeeds over Wi-Fi and the download page lists the one world pack, the
   world-only note and both buttons.
+- Found on that Tab5: the card already held the pack with no local record, so Download failed. Now adopted.
 - Not tested: a full 543 MB download, interrupted-download resume, and reboot persistence on hardware.

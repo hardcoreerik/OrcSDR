@@ -125,6 +125,12 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
         mode == 0 ? "AUTO" : mode == 1 ? "NORMAL" : "INVERTED");
     return true;
   }
+  if (strncmp(command, "RTL_POCSAG_SET_CHARSET ", 23) == 0 && authenticated) {
+    const char* applied = hooks.set_charset ? hooks.set_charset(command + 23) : nullptr;
+    if (applied) say(hooks, "RTL_POCSAG_SET_CHARSET_OK charset=%s\n", applied);
+    else hooks.write_line("RTL_POCSAG_SET_CHARSET_INVALID use ASCII|FRENCH|GERMAN|SWEDISH|DANISH");
+    return true;
+  }
   if (strncmp(command, "RTL_POCSAG_TUNE ", 16) == 0 && authenticated) {
     char* end = nullptr;
     const unsigned long parsed = strtoul(command + 16, &end, 10);

@@ -882,7 +882,12 @@ size_t format_lcd_utf8(const char* utf8, size_t utf8_len,
           seq = 4;
         }
       }
-      if (ok) {
+      if (ok && cp >= 0xA0u && cp <= 0xFFu) {  // the pager's Latin-1 fonts draw these
+        if (w + seq >= out_cap) break;
+        std::memcpy(out + w, utf8 + i, seq);
+        w += seq;
+        i += seq;
+      } else if (ok) {
         if (out_unrenderable) *out_unrenderable = true;
         char tok[16];
         const int n = std::snprintf(tok, sizeof(tok), "U+%04lX", static_cast<unsigned long>(cp));

@@ -215,6 +215,7 @@
 #include "p25_config.hpp"
 #include "p25_decoder.hpp"
 #include "p25_voice.hpp"
+#include "pager_charset.hpp"
 #include "pocsag_dashboard.hpp"
 #include "pocsag_decoder_core.hpp"
 #include "pocsag_keys.hpp"
@@ -1452,6 +1453,7 @@ static uint32_t pocsag_config_frequency_hz = kPocsagFallbackHz;
 static orcsdr::pocsag::HomeVfo pocsag_home_vfo;
 static std::atomic<uint16_t> pocsag_baud_bps{0};  // 0 = AUTO
 static std::atomic<uint8_t> pocsag_polarity_mode{0};  // 0=AUTO,1=NORMAL,2=INVERTED
+static std::atomic<uint8_t> pocsag_charset{0};        // orcsdr::pager_charset::Charset, saved as "poc_charset"
 // Set whenever RTL_POCSAG_SET_BAUD/_SET_POLARITY changes either atomic above;
 // consumed once by the DSP task (which owns pocsag_decoder_instance) so the
 // actual Decoder::configure() call -- and the reset() it performs -- only
@@ -2874,6 +2876,7 @@ bool set_pocsag_autolog_enabled(bool enabled) {
 
 void pocsag_autolog_load_settings() {
   pocsag_autolog_enabled = preferences.getBool("pocsag_autolog", true);
+  pocsag_charset.store(preferences.getUChar("poc_charset", 0));
   const uint8_t b = preferences.getUChar("pocsag_al_batch", 10u);
   pocsag_autolog_batch_size = (b >= 1u && b <= static_cast<uint8_t>(kPocsagAutoLogQueueCap)) ? b : 10u;
 }
@@ -3147,6 +3150,13 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   if (was_decrypted) {
     slot.text_length = dec_len;
     memcpy(slot.text, pocsag_decrypt_scratch, dec_len + 1u);
+  } else if (const auto charset = static_cast<orcsdr::pager_charset::Charset>(pocsag_charset.load(std::memory_order_relaxed));
+             charset != orcsdr::pager_charset::Charset::ascii && !msg.is_flex &&
+             msg.type != orcsdr::pocsag::MessageType::numeric) {
+    bool cut = false;
+    slot.text_length = static_cast<uint16_t>(orcsdr::pager_charset::to_utf8(
+        charset, msg.text, msg.text_length, slot.text, sizeof(slot.text), &cut));
+    slot.truncated = slot.truncated || cut;
   } else {
     slot.text_length = msg.text_length;
     memcpy(slot.text, msg.text, sizeof(slot.text));
@@ -3198,7 +3208,7 @@ void print_pocsag_status() {
       "RTL_POCSAG_STATUS lock=%u baud=%u inverted=%u frequency_hz=%lu tuned_hz=%lu scanning=%u "
       "batches=%lu sync_losses=%lu codewords=%lu valid=%lu corrected=%lu corrected_bits=%lu "
       "uncorrectable=%lu parity_failures=%lu messages=%lu truncated=%lu incomplete=%lu "
-      "sync_misses=%lu addresses_dropped=%lu narrow=%u in_channel=%.2f",
+      "sync_misses=%lu addresses_dropped=%lu narrow=%u in_channel=%.2f charset=%s",
       static_cast<unsigned>(stats.lock), static_cast<unsigned>(stats.detected_baud),
       stats.inverted ? 1u : 0u, static_cast<unsigned long>(pocsag_config_frequency_hz),
       static_cast<unsigned long>(rtl_requested_frequency_hz.load(std::memory_order_acquire)),
@@ -3217,7 +3227,8 @@ void print_pocsag_status() {
       static_cast<unsigned long>(stats.messages_incomplete),
       static_cast<unsigned long>(stats.sync_misses),
       static_cast<unsigned long>(stats.addresses_dropped), stats.narrow_filter ? 1u : 0u,
-      static_cast<double>(stats.in_channel_ratio));
+      static_cast<double>(stats.in_channel_ratio),
+      orcsdr::pager_charset::name(static_cast<orcsdr::pager_charset::Charset>(pocsag_charset.load())));
   if (stats.flex_has_ssid) {
     Serial.printf(" lid=%u cov=%u", static_cast<unsigned>(stats.flex_lid),
                   static_cast<unsigned>(stats.flex_cov));
@@ -7866,6 +7877,7 @@ void draw_pocsag_dashboard(bool static_panel) {
   pocsag_dashboard_settings.home_vfo_frequency_hz = pocsag_home_vfo.frequency_hz();
   pocsag_dashboard_settings.baud_bps = pocsag_baud_bps.load(std::memory_order_relaxed);
   pocsag_dashboard_settings.polarity_mode = pocsag_polarity_mode.load(std::memory_order_relaxed);
+  pocsag_dashboard_settings.charset = pocsag_charset.load(std::memory_order_relaxed);
   publish_pocsag_snapshot(millis());
   if (!orcsdr::pocsag::active()) orcsdr::pocsag::enter(pocsag_dashboard_settings);
   else if (static_panel) orcsdr::pocsag::draw();
@@ -19262,6 +19274,7 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       const auto& settings = orcsdr::pocsag::settings();
       pocsag_baud_bps.store(settings.baud_bps, std::memory_order_relaxed);
       pocsag_polarity_mode.store(settings.polarity_mode, std::memory_order_relaxed);
+      if (pocsag_charset.exchange(settings.charset) != settings.charset) preferences.putUChar("poc_charset", settings.charset);
       pocsag_config_apply_pending.store(true, std::memory_order_release);
     } else if (action == orcsdr::pocsag::Action::tune_requested) {
       pocsag_monitor_mode.store(0, std::memory_order_release);
@@ -19811,6 +19824,7 @@ __attribute__((noinline)) bool ui_doc_render(const char* screen_id, bool demo) {
     pocsag_dashboard_settings.home_vfo_frequency_hz = pocsag_home_vfo.frequency_hz();
     pocsag_dashboard_settings.baud_bps = pocsag_baud_bps.load(std::memory_order_relaxed);
     pocsag_dashboard_settings.polarity_mode = pocsag_polarity_mode.load(std::memory_order_relaxed);
+    pocsag_dashboard_settings.charset = pocsag_charset.load(std::memory_order_relaxed);
     publish_pocsag_snapshot(millis());
     if (demo) orcsdr::pocsag::load_demo_snapshot(pocsag_config_frequency_hz);   // illustrative, badged by ui_doc_badge()
     orcsdr::pocsag::enter(pocsag_dashboard_settings);
@@ -21706,6 +21720,13 @@ static constexpr orcsdr::serial_pocsag::Hooks kSerialPocsagHooks{
     [](uint8_t mode) {
       pocsag_polarity_mode.store(mode, std::memory_order_relaxed);
       pocsag_config_apply_pending.store(true, std::memory_order_release);
+    },
+    [](const char* wanted) -> const char* {
+      orcsdr::pager_charset::Charset charset;
+      if (!orcsdr::pager_charset::parse(wanted, &charset)) return nullptr;
+      pocsag_charset.store(static_cast<uint8_t>(charset));
+      preferences.putUChar("poc_charset", static_cast<uint8_t>(charset));
+      return orcsdr::pager_charset::name(charset);
     },
     [](uint32_t frequency_hz) -> uint32_t {
       const uint32_t clamped = rtl_clamp_frequency(RtlBand::pocsag, frequency_hz);

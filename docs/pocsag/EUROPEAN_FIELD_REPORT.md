@@ -18,8 +18,8 @@ level and location are not known. Nothing below has been confirmed against that 
 
 - A neighbour 12.5 kHz away and 20 dB stronger blocks reception completely (the channel filter passes about
   +/-10 kHz). At 25 kHz spacing a neighbour 40 dB stronger is rejected.
-- National 7-bit character variants are not mapped. French text on the NF Z 62-010 variant shows é, è, à, ç, ù as
-  `{ } @ \ |`. The message is still shown.
+- National characters are off by default: set CHARSET on the SIGNAL tab (FR, DE, SE, DK). On US, French NF Z 62-010
+  text shows é, è, à, ç, ù as `{ } @ \ |`.
 - WATCH holds at most 8 frequencies. FIND PAGERS reads a longer list from `/orcsdr/pocsag_scan.cfg`; it visits one
   channel at a time, so a page sent on another channel is missed.
 

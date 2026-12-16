@@ -29,7 +29,7 @@ g++ -std=c++17 -O2 -Iapps/orcsdr-tab5/ui -Iapps/orcsdr-tab5/core -Itests tools/p
 | Forced NORMAL or INVERTED on a standard transmitter, before | none recovered |
 | Forced, after | all recovered at 12 dB |
 
-Not measured: CPU and memory cost (no DSP stage changed), false messages on noise alone.
+CPU, memory, noise-only and multimon-ng results: `docs/testing/POCSAG_REGRESSION_RESULTS.md`.
 
 ## ESP32-P4 device checks (Tab5 on COM39, RTL-SDR V3c class dongle)
 

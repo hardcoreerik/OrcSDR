@@ -4,7 +4,7 @@
 //
 // SNR is carrier power over noise power in a 12.5 kHz bandwidth.
 //
-// Build and run: tools/test-pocsag-sweep.sh (stages), or see that script for the compile line.
+// Build and run: see docs/pocsag/PERFORMANCE_RESULTS.md.
 #include <algorithm>
 #include <array>
 #include <cmath>

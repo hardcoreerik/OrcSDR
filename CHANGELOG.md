@@ -2,6 +2,16 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: pager signal readings
+
+- Added: the pager SIGNAL tab shows OFFSET (tuning error) and ADDR LOST; polarity buttons read NORM and INV.
+- Fixed: `tools/pocsag_inject.py` builds again.
+
+## Unreleased: national characters on pagers
+
+- Added: a CHARSET button on the pager SIGNAL tab (US, FR, DE, SE, DK) and `RTL_POCSAG_SET_CHARSET`, so accented
+  letters sent in a national 7-bit variant show as letters. The default is unchanged (US ASCII).
+
 ## Unreleased: map already on the SD card
 
 - Fixed: downloading a map that the card already held, with no record of it on this device (another Tab5, a hand

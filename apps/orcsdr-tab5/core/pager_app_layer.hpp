@@ -196,7 +196,7 @@ ProfileDecodeResult apply_inspect_profile(InspectProfile profile,
                                           char* out_text, size_t out_text_cap,
                                           uint8_t* scratch_bytes, size_t scratch_cap);
 
-// Formats length-delimited UTF-8 for firmware fonts covering ASCII 0x20..0x7E:
+// Formats length-delimited UTF-8 for firmware fonts covering ASCII 0x20..0x7E and Latin-1 0xA0..0xFF:
 // control bytes (including embedded NUL) become <XX>, and codepoints > 0x7E
 // become U+XXXX (setting *out_unrenderable = true) rather than disappearing.
 size_t format_lcd_utf8(const char* utf8, size_t utf8_len,

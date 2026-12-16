@@ -33,6 +33,10 @@ Hooks make_hooks() {
   hooks.request_scan_stop = [] { g_log.push_back("C:scan_stop"); };
   hooks.set_baud = [](uint16_t baud) { g_log.push_back("C:baud " + std::to_string(baud)); };
   hooks.set_polarity = [](uint8_t mode) { g_log.push_back("C:polarity " + std::to_string(mode)); };
+  hooks.set_charset = [](const char* name) -> const char* {
+    g_log.push_back(std::string("C:charset ") + name);
+    return std::string(name) == "french" ? "FRENCH" : nullptr;
+  };
   hooks.print_messages = [] { g_log.push_back("C:messages"); };
   hooks.tune = [](uint32_t hz) -> uint32_t {
     g_log.push_back("C:tune " + std::to_string(hz));
@@ -230,6 +234,12 @@ int main() {
     CHECK(handle_command(bad, true, hooks));
     EXPECT({"L:RTL_POCSAG_TUNE_INVALID usage: RTL_POCSAG_TUNE <HZ>"});
   }
+
+  CHECK(handle_command("RTL_POCSAG_SET_CHARSET french", true, hooks));
+  EXPECT({"C:charset french", "W:RTL_POCSAG_SET_CHARSET_OK charset=FRENCH\n"});
+  CHECK(handle_command("RTL_POCSAG_SET_CHARSET klingon", true, hooks));
+  EXPECT({"C:charset klingon", "L:RTL_POCSAG_SET_CHARSET_INVALID use ASCII|FRENCH|GERMAN|SWEDISH|DANISH"});
+  CHECK(!handle_command("RTL_POCSAG_SET_CHARSET french", false, hooks));
 
   // Anything else is left to the dispatcher: exact matches stay exact, the prefixes need their trailing space.
   for (const char* other : {"RTL_POCSAG", "RTL_POCSAG ", "RTL_POCSAG STATUS ", "RTL_POCSAG STATUSX", "RTL_POCSAG_STATUS",
