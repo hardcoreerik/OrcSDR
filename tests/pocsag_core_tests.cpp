@@ -60,7 +60,8 @@ uint32_t encode_word(uint32_t info) {
   return word | parity;
 }
 
-void test_iq(float offset_hz, int phase_samples, bool inverted, int samples_per_bit = 800) {
+void test_iq(float offset_hz, int phase_samples, bool inverted, int samples_per_bit = 800,
+             bool forced = false) {
   using namespace orcsdr::pocsag;
   std::vector<bool> bits;
   auto word = [&](uint32_t w) { for (int b = 31; b >= 0; --b) bits.push_back((w >> b) & 1); };
@@ -78,6 +79,8 @@ void test_iq(float offset_hz, int phase_samples, bool inverted, int samples_per_
   for (int i = 3; i < 16; ++i) word(kIdleWord);
   word(kSyncWord);
   Decoder decoder;
+  if (forced) decoder.configure(samples_per_bit == 800 ? Baud::b1200 : samples_per_bit == 1875 ? Baud::b512 : Baud::b2400,
+                                inverted ? Polarity::inverted : Polarity::normal);
   struct Capture { unsigned count = 0; Message message{}; } capture;
   std::array<uint8_t, 4096> iq{};
   size_t used = 0;
@@ -97,9 +100,13 @@ void test_iq(float offset_hz, int phase_samples, bool inverted, int samples_per_
   for (bool bit : bits)
     for (int i = 0; i < samples_per_bit; ++i) sample(offset_hz + ((bit != inverted) ? -4500 : 4500));
   while (used) sample(offset_hz + 4500);
-  std::printf("IQ offset=%.0f phase=%d inverted=%d sync=%u messages=%u text=%s\n",
-      offset_hz, phase_samples, inverted, decoder.stats().batches_synced, capture.count, capture.message.text);
+  std::printf("IQ offset=%.0f phase=%d inverted=%d sync=%u messages=%u text=%s reported=%d\n",
+      offset_hz, phase_samples, inverted, decoder.stats().batches_synced, capture.count, capture.message.text, capture.message.inverted);
+  std::fflush(stdout);
   CHECK(capture.count == 1);
+  // Beyond the channel filter (about +/-10 kHz) one tone folds in the filtered path, which flips the reported
+  // polarity of a correct decode, so the label is only checked inside it.
+  if (std::fabs(offset_hz) <= 6000) CHECK(capture.message.inverted == inverted);
   CHECK(capture.message.capcode == 1234560);
   CHECK(std::strncmp(capture.message.text, "TEST", 4) == 0);
 }
@@ -192,10 +199,16 @@ void test_golden_numeric_and_functions() {
     CHECK(c.messages[0].format_inferred);
   }
   {
-    Decoder d;   // function 0 is numeric by the standard, so an alpha payload there is not guessed
+    Decoder d;   // function 0 is numeric by the standard, but several networks send text there
     auto c = run_golden("function0_alpha_payload", 32, true, &d);
+    CHECK(c.messages.size() == 1);
+    EXPECT_TEXT(c.messages[0], 1234563, 0, MessageType::alpha, "PAGE ME NOW");
+    CHECK(c.messages[0].format_inferred);
+    Decoder n;   // a real numeric page on function 0 stays numeric, urgency and brackets included
+    c = run_golden("numeric_every_symbol", 32, true, &n);
     CHECK(c.messages.size() == 1 && c.messages[0].type == MessageType::numeric);
-    Decoder e;   // ...unless the network profile says function 0 carries text
+    CHECK(!c.messages[0].format_inferred);
+    Decoder e;   // a network profile can still pin the format
     e.set_function_format(0, Format::alpha);
     c = run_golden("function0_alpha_payload", 32, true, &e);
     CHECK(c.messages.size() == 1);
@@ -592,6 +605,10 @@ int main() {
   test_iq(13500, 451, true);
   test_iq(6000, 123, false, 792);
   test_iq(-6000, 451, true, 808);
+  test_iq(0, 0, false, 800, true);    // forced NORMAL must hear a standard transmitter
+  test_iq(0, 317, true, 800, true);
+  test_iq(0, 0, false, 1875, true);
+  test_iq(0, 0, false, 400, true);
   test_neighbour_channel(25000.0f, 60);
   test_neighbour_channel(-25000.0f, 60);
   test_neighbour_channel(50000.0f, 100);

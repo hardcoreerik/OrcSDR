@@ -4,6 +4,13 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Pager: POCSAG polarity, function-0 text and receiver gain
+
+- Fixed: **POLARITY NORMAL and INVERT were the wrong way round.** ITU-R M.584 sends a 1 as the lower frequency; the decoder treated that as inverted, so forcing NORMAL decoded nothing from a standards-conforming transmitter. AUTO was unaffected. Pages from such transmitters are now reported as NORMAL.
+- Fixed: a page on **function 0** was always rendered as digits, so networks that send text there showed unreadable numbers. It is now shown as text when the payload clearly reads as text (at least five characters, mostly letters and spaces, and not a plausible number); otherwise it stays numeric as before.
+- Fixed: entering the pager kept whatever manual tuner gain the previous dashboard had set. It now starts from the tuner's own AGC, as LoRa does; a gain chosen while in the pager is kept.
+- Added: `tools/pocsag_sweep.cpp`, a seeded host sweep (offset, noise, deviation, clock error, drift, level, adjacent channel, impulses, preamble, late start) using the independently encoded golden vectors.
+
 ### Serial AUTH: device-issued challenge (nonce replay fix)
 
 - **Security fix (issue #263):** `AUTH <nonce> <proof>` accepted any valid HMAC of a host-chosen nonce and the device never stored, expired or rejected a nonce it had seen, so one captured `AUTH` line could be replayed for a signed-in session — which could then approve `PREPARE_FLASH` for any digest. The handshake now starts with `AUTH_CHALLENGE` (an open query, like `PING`): the device issues a 16-byte random nonce, and `AUTH` must answer that live challenge. The challenge is single-use and expires after 120 s; a missing, expired or already-used nonce replies `AUTH_CHALLENGE_REQUIRED`. Re-issuing `AUTH_CHALLENGE` replaces any pending challenge.

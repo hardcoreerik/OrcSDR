@@ -249,7 +249,7 @@ def main() -> None:
 
     pages = expected_pages(a.pages)
     bits = bench.bits_for(pages)
-    carrier = burst(bits, a.baud, not a.inverted, a.offset_hz, a.deviation_hz, a.drift_hz_per_s)
+    carrier = burst(bits, a.baud, a.inverted, a.offset_hz, a.deviation_hz, a.drift_hz_per_s)
     burst_s = len(carrier) / DECODER_FS
     total_s = LEAD_S + burst_s + TAIL_S
     if total_s > file_s:
@@ -296,7 +296,7 @@ def main() -> None:
             row["stats"] = d["stats"]
             row["snr_db"] = snr
         if a.multimon:
-            other = run_multimon([f.with_suffix(".raw") for f in files], None if a.auto_baud else a.baud, not a.inverted)
+            other = run_multimon([f.with_suffix(".raw") for f in files], None if a.auto_baud else a.baud, a.inverted)
             for path, row in zip(files, meta_rows):
                 row["multimon"] = score(other[path.with_suffix(".raw").name], sent_pages)
         if not a.keep_iq:
