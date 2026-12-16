@@ -17216,7 +17216,8 @@ bool queue_local_rtl_listen(RtlBand band, uint32_t frequency_hz,
   // inherit that band's manual gain (airband, ADS-B, P25, CB left a fixed gain
   // behind). Start from the tuner's own AGC; coming back from Home keeps the
   // band (rtl_ui_band is unchanged) and with it any gain chosen in LoRa.
-  if (band == RtlBand::lora && rtl_ui_band != RtlBand::lora &&
+  // The pager has no gain policy either and was inheriting the same way.
+  if ((band == RtlBand::lora || band == RtlBand::pocsag) && rtl_ui_band != band &&
       rtl_has_device_capability(ESP_RTL_SDR_CAP_GAIN_AUTO)) {
     (void)esp_rtl_sdr_set_tuner_gain_mode(g_rtl, ESP_RTL_SDR_GAIN_MODE_AUTO);
     lora_gain_guard_release();  // a fresh LoRa session starts from the tuner AGC
