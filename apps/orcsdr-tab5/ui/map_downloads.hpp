@@ -36,6 +36,18 @@ inline bool can_retry(const Snapshot& s) {
 inline bool can_reset(const Snapshot& s) {
   return !s.busy&&s.pending;
 }
+// Why a tap on Download (or Check Catalog, with for_download false) cannot act now; nullptr when it can.
+inline const char* blocked_reason(const Snapshot& s,bool for_download) {
+  if(s.busy)return "A map operation is already running.";
+  if(s.pending)return "A saved install is unfinished. Use Retry or Reset Stuck.";
+  if(!s.configured)return "Map downloads are not configured in this build.";
+  if(!s.connected)return "Wi-Fi not connected. Connect in Network settings first.";
+  if(!for_download)return nullptr;
+  if(!s.catalog_ready)return "Press Check Catalog first.";
+  if(!s.sd_available)return "SD card not detected. Insert a card, then Check Catalog.";
+  if(!s.count)return "No map packages are available.";
+  return nullptr;
+}
 void begin();
 bool snapshot(Snapshot*);
 bool entry(size_t index,Entry*);

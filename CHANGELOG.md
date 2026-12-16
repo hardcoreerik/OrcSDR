@@ -4,6 +4,12 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Local maps: a download that cannot start now says why
+
+- Fixed: **DOWNLOAD/RESUME and CHECK CATALOG were simply missing** when they could not act (offline, no SD card, catalog not fetched). Both are now shown, and a tap explains what is needed.
+- The download page fetches the catalog when it opens. Catalog and install failures name the cause (network, server refusal, SD card, verification).
+- The page says when only world maps are published. The production catalog has no regional packs yet: see `docs/maps/DOWNLOAD_RELIABILITY_AUDIT.md`.
+
 ### Pager: POCSAG polarity, function-0 text and receiver gain
 
 - Fixed: **POLARITY NORMAL and INVERT were the wrong way round.** ITU-R M.584 sends a 1 as the lower frequency; the decoder treated that as inverted, so forcing NORMAL decoded nothing from a standards-conforming transmitter. AUTO was unaffected. Pages from such transmitters are now reported as NORMAL.

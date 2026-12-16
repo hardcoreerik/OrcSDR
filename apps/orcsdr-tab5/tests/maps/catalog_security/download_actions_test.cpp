@@ -1,5 +1,6 @@
 #include "map_downloads.hpp"
 #include <cstdio>
+#include <cstring>
 namespace d=orcsdr::maps::downloads;
 int main() {
  int failures=0;
@@ -17,5 +18,10 @@ int main() {
  s={};s.phase=d::Phase::failed;s.pending=true;check(d::can_reset(s),"stuck saved install can be reset");
  s.busy=true;check(!d::can_reset(s),"reset not offered during an active job");
  s={};s.phase=d::Phase::failed;check(!d::can_reset(s),"nothing to reset without a saved install");
+ s={};check(d::blocked_reason(s,true)!=nullptr,"unconfigured download explains itself");
+ s.configured=true;check(std::strstr(d::blocked_reason(s,false),"Wi-Fi"),"offline catalog check names Wi-Fi");
+ s.connected=true;check(!d::blocked_reason(s,false)&&std::strstr(d::blocked_reason(s,true),"Check Catalog"),"download before catalog");
+ s.catalog_ready=true;s.count=1;check(std::strstr(d::blocked_reason(s,true),"SD card"),"missing SD is named");
+ s.sd_available=true;check(!d::blocked_reason(s,true),"ready download is not blocked");
  std::printf("RESULT: download actions %s\n",failures?"FAIL":"PASS");return failures?1:0;
 }
