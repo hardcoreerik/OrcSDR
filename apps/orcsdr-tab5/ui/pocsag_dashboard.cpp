@@ -1521,7 +1521,8 @@ SigKeys compute_sig_keys(const Snapshot& snapshot) {
   h = mix(h, (s.flex_has_time ? 0x100000u : 0u) | (static_cast<uint32_t>(s.flex_hour) << 12) |
                  (static_cast<uint32_t>(s.flex_min) << 6) | s.flex_sec);
   k.health = h;
-  k.ctl = mix(mix(2166136261u, g_settings.baud_bps), static_cast<uint32_t>(g_settings.polarity_mode));
+  k.ctl = mix(mix(mix(2166136261u, g_settings.baud_bps), static_cast<uint32_t>(g_settings.polarity_mode)),
+              g_settings.charset);
   k.valid = true;
   return k;
 }
@@ -4381,6 +4382,8 @@ void load_demo_snapshot(uint32_t frequency_hz) {
   snap.revision = 1;
   g_live = true;
 }
+
+void set_charset(uint8_t charset) { g_settings.charset = charset; }
 
 const Settings& settings() { return g_settings; }
 

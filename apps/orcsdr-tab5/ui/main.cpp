@@ -19272,10 +19272,13 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       pocsag_ui_force_publish.store(true, std::memory_order_release);
     } else if (action == orcsdr::pocsag::Action::settings_changed) {
       const auto& settings = orcsdr::pocsag::settings();
-      pocsag_baud_bps.store(settings.baud_bps, std::memory_order_relaxed);
-      pocsag_polarity_mode.store(settings.polarity_mode, std::memory_order_relaxed);
-      if (pocsag_charset.exchange(settings.charset) != settings.charset) preferences.putUChar("poc_charset", settings.charset);
-      pocsag_config_apply_pending.store(true, std::memory_order_release);
+      // A charset tap must not restart the decoder: that drops the page being received.
+      const bool baud_changed = pocsag_baud_bps.exchange(settings.baud_bps) != settings.baud_bps;
+      const bool polarity_changed = pocsag_polarity_mode.exchange(settings.polarity_mode) != settings.polarity_mode;
+      if (baud_changed || polarity_changed) pocsag_config_apply_pending.store(true, std::memory_order_release);
+      if (pocsag_charset.exchange(settings.charset) != settings.charset &&
+          !preferences.putUChar("poc_charset", settings.charset))
+        Serial.println("RTL_POCSAG_CHARSET_NOT_SAVED");
     } else if (action == orcsdr::pocsag::Action::tune_requested) {
       pocsag_monitor_mode.store(0, std::memory_order_release);
       if (pocsag_fast_scanner.active()) {
@@ -21721,11 +21724,12 @@ static constexpr orcsdr::serial_pocsag::Hooks kSerialPocsagHooks{
       pocsag_polarity_mode.store(mode, std::memory_order_relaxed);
       pocsag_config_apply_pending.store(true, std::memory_order_release);
     },
-    [](const char* wanted) -> const char* {
+    [](const char* wanted, bool* saved) -> const char* {
       orcsdr::pager_charset::Charset charset;
       if (!orcsdr::pager_charset::parse(wanted, &charset)) return nullptr;
       pocsag_charset.store(static_cast<uint8_t>(charset));
-      preferences.putUChar("poc_charset", static_cast<uint8_t>(charset));
+      *saved = preferences.putUChar("poc_charset", static_cast<uint8_t>(charset));
+      orcsdr::pocsag::set_charset(static_cast<uint8_t>(charset));
       return orcsdr::pager_charset::name(charset);
     },
     [](uint32_t frequency_hz) -> uint32_t {

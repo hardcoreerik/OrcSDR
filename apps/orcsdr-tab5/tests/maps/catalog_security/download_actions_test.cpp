@@ -23,5 +23,6 @@ int main() {
  s.connected=true;check(!d::blocked_reason(s,false)&&std::strstr(d::blocked_reason(s,true),"Check Catalog"),"download before catalog");
  s.catalog_ready=true;s.count=1;check(std::strstr(d::blocked_reason(s,true),"SD card"),"missing SD is named");
  s.sd_available=true;check(!d::blocked_reason(s,true),"ready download is not blocked");
+ s.connected=false;check(!d::blocked_reason(s,true),"install from saved files is not blocked offline");
  std::printf("RESULT: download actions %s\n",failures?"FAIL":"PASS");return failures?1:0;
 }

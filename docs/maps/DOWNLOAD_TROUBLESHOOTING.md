@@ -2,7 +2,7 @@
 
 1. A microSD card with room for the pack (the world pack is 543 MB).
 2. Wi-Fi with internet access.
-3. Settings > Data & Maps > LOCAL MAPS > DOWNLOAD MAPS. The list loads by itself; CHECK CATALOG reloads it.
+3. Settings > Data & Maps > LOCAL MAPS > GET MAPS. The list loads by itself; CHECK CATALOG reloads it.
 4. Select a map, then DOWNLOAD/RESUME. If it cannot start, the line below the buttons says why.
 
 Only world maps are published at present. Country and regional packs are not available yet.

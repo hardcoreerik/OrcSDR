@@ -199,6 +199,40 @@ int main() {
       CHECK(host::direct.empty());
     }
   }
+  // SIGNAL: each new reading repaints on its own, and only when it changes. The charset button does the same.
+  {
+    (void)handle_touch((4 * 1280) / 5 + 100, 683);
+    Snapshot sig = make(560);
+    sig.decoder_stats.detected_baud = 1200;
+    host::now_ms += 1500;
+    set_live_snapshot(sig);
+    update();
+    const auto step = [&](const char* shown) {
+      ++sig.revision;
+      host::now_ms += 1100;
+      set_live_snapshot(sig);
+      host::reset();
+      update();
+      CHECK(host::full_clears == 0 && content_shows(shown));
+      ++sig.revision;
+      host::now_ms += 1100;
+      set_live_snapshot(sig);
+      host::reset();
+      update();
+      CHECK(host::full_clears == 0 && content_pictures() == 0 && host::direct.empty());
+    };
+    sig.decoder_stats.frequency_offset_hz = 420.0f;
+    step("+400 Hz");
+    sig.decoder_stats.frequency_offset_hz = -1310.0f;
+    step("-1300 Hz");
+    sig.decoder_stats.addresses_dropped = 7;
+    step("7");
+    for (const char* label : {"DE", "SE"}) {
+      set_charset(label[0] == 'D' ? 2 : 3);
+      step(label);
+    }
+    set_charset(0);
+  }
   CHECK(interaction_check());
   // A tap on a Signal row that is still blank on screen selects nothing, even though a newer snapshot has an entry for it.
   {

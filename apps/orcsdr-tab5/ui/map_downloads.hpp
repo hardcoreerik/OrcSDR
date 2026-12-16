@@ -41,8 +41,8 @@ inline const char* blocked_reason(const Snapshot& s,bool for_download) {
   if(s.busy)return "A map operation is already running.";
   if(s.pending)return "A saved install is unfinished. Use Retry or Reset Stuck.";
   if(!s.configured)return "Map downloads are not configured in this build.";
-  if(!s.connected)return "Wi-Fi not connected. Connect in Network settings first.";
-  if(!for_download)return nullptr;
+  // Only the catalog check needs Wi-Fi here: an install can finish from files already on the card.
+  if(!for_download)return s.connected?nullptr:"Wi-Fi not connected. Connect in Network settings first.";
   if(!s.catalog_ready)return "Press Check Catalog first.";
   if(!s.sd_available)return "SD card not detected. Insert a card, then Check Catalog.";
   if(!s.count)return "No map packages are available.";

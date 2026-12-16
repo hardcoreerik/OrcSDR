@@ -388,6 +388,14 @@ int main(int argc,char** argv){
         "matching map already on the card is adopted without a download");
   check(delivery::load(unowned,&state)==delivery::Error::none&&state.pending.product.empty()&&
         state.owned.size()==1&&state.owned[0].manifest==target,"adopted map is recorded as installed");
+  // A hand copy has no staging directory; an interrupted adoption must still be retryable.
+  std::filesystem::remove_all(testfs::path(paths.directory.c_str()));
+  DeliveryStore cut;trusted(cut);cut.fail_at=3;Stream copied;
+  check(install_pack(cut,copied).error==install::Error::state,"hand copy adoption interrupted at ownership commit");
+  cut.fail_at=0;
+  check(install::resume(fs,cut,buffer.data(),buffer.size(),{}).error==install::Error::none&&copied.opens==0&&
+        delivery::load(cut,&state)==delivery::Error::none&&state.pending.product.empty()&&state.owned.size()==1,
+        "interrupted hand copy adoption completes on retry");
   const auto installed_archive=target.substr(0,target.size()-14)+".pmtiles";
   check(fs.remove(installed_archive.c_str()),"simulate missing owned archive without deleting metadata");
   Stream repair_missing;

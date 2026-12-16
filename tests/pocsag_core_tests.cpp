@@ -208,6 +208,19 @@ void test_golden_numeric_and_functions() {
     c = run_golden("numeric_every_symbol", 32, true, &n);
     CHECK(c.messages.size() == 1 && c.messages[0].type == MessageType::numeric);
     CHECK(!c.messages[0].format_inferred);
+    // A short numeric page with the urgency symbol, padded with spaces, also reads as "U*H!K".
+    {
+      const uint32_t words[] = {kSyncWord, encode_word((1234560u >> 3) << 2), encode_word(0x100000u | 0xAAA84u),
+                                encode_word(0x100000u | 0xC2D33u), kIdleWord, kIdleWord, kIdleWord, kIdleWord, kIdleWord,
+                                kIdleWord, kIdleWord, kIdleWord, kIdleWord, kIdleWord, kIdleWord, kIdleWord, kIdleWord};
+      std::vector<uint32_t> burst(18, 0xAAAAAAAAu);
+      burst.insert(burst.end(), std::begin(words), std::end(words));
+      burst.push_back(kSyncWord);
+      Decoder u;
+      const auto got = run_words(burst.data(), burst.size(), 32, true, &u);
+      CHECK(got.messages.size() == 1);
+      EXPECT_TEXT(got.messages[0], 1234560, 0, MessageType::numeric, "5551234U");
+    }
     Decoder e;   // a network profile can still pin the format
     e.set_function_format(0, Format::alpha);
     c = run_golden("function0_alpha_payload", 32, true, &e);

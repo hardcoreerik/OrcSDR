@@ -211,7 +211,10 @@ Error apply(storage::FileSystem& fs,const catalog::Pack& pack,const std::string&
       if(!fs.rename(p.archive.c_str(),j.archive.c_str()))return Error::storage;
       return Error::none;
     }
-    return transfer::verify_archive(fs,pack,j.archive,buffer,size,hooks)==transfer::Error::none?Error::none:Error::corrupt;
+    const auto present=transfer::verify_archive(fs,pack,j.archive,buffer,size,hooks);
+    if(present==transfer::Error::cancelled)return Error::cancelled;
+    if(present==transfer::Error::allocation)return Error::allocation;
+    return present==transfer::Error::none?Error::none:Error::corrupt;
   }
   if(!matches(fs,p.manifest,pack.manifest_json))return Error::corrupt;
   const auto verified=transfer::verify_archive(fs,pack,p.archive,buffer,size,hooks);

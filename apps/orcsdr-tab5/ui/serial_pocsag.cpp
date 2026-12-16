@@ -126,8 +126,10 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
     return true;
   }
   if (strncmp(command, "RTL_POCSAG_SET_CHARSET ", 23) == 0 && authenticated) {
-    const char* applied = hooks.set_charset ? hooks.set_charset(command + 23) : nullptr;
-    if (applied) say(hooks, "RTL_POCSAG_SET_CHARSET_OK charset=%s\n", applied);
+    bool saved = false;
+    const char* applied = hooks.set_charset ? hooks.set_charset(command + 23, &saved) : nullptr;
+    if (applied && saved) say(hooks, "RTL_POCSAG_SET_CHARSET_OK charset=%s\n", applied);
+    else if (applied) say(hooks, "RTL_POCSAG_SET_CHARSET_NOT_SAVED charset=%s\n", applied);
     else hooks.write_line("RTL_POCSAG_SET_CHARSET_INVALID use ASCII|FRENCH|GERMAN|SWEDISH|DANISH");
     return true;
   }

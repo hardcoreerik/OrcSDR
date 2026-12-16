@@ -58,6 +58,9 @@ struct DisplayStub {
   void fillRect(int x, int y, int w, int h, int) { areas.push_back({x, y, w, h}); }
   void drawRect(int, int, int, int, int) {}
   void fillScreen(int) { ++full_clears; }
+  int size = 1;
+  void setTextSize(int s) { size = s; }
+  int textWidth(const char* s) { return static_cast<int>(std::strlen(s)) * 6 * size; }
 };
 struct { DisplayStub Display; } M5;
 constexpr int kPanel = 1, kGreen = 2, kDim = 3, TFT_ORANGE = 4, TFT_LIGHTGREY = 5, kCyan = 6, TFT_BLACK = 0;
@@ -69,16 +72,18 @@ void draw_footer_gain() { ++gain_draws; }
 void draw_footer_bias() { ++bias_draws; }
 bool gain_changed(const Snapshot&, const Snapshot&) { return false; }
 void frame(int, int, int, int, int, int) {}
-void text(const char*, int, int, int, int) {}
+std::map<std::string, int> drawn_size;   // text size each string was last drawn with
+void text(const char* value, int, int, int, int size = 2, int = 0) { drawn_size[value] = size; }
+constexpr int TFT_YELLOW = 7, middle_center = 0;
 void draw_band_label() {} void draw_match_button() {} void draw_idle_spectrum() {}
-void draw_waterfall_tuner_state(bool = false) {} void draw_frequency() {} void draw_mode_chip(const char*) {}
+void draw_waterfall_tuner_state(bool = false) {} void draw_frequency() {}
 void draw_tuning_controls() {} void draw_step_size_controls() {} void draw_filter_panel() {} void draw_gain_panel() {}
 void draw_gain_popup() {} void draw_filter_popup() {} void draw_mode_popup() {} void draw_bias_popup() {}
 void draw_match() {} void draw_footer() {}
 struct Action {};
 '''
-code += "".join(constants(name) for name in ("kMainX", "kPlotX", "kSpectrumY", "kWaterfallY", "kPopShift", "kPopX"))
-for signature in (r"void draw_footer_receiver\(", r"void draw_footer_sample\(", r"void draw_footer_bandwidth\(",
+code += "".join(constants(name) for name in ("kReadoutY", "kModeX", "kMainX", "kPlotX", "kSpectrumY", "kWaterfallY", "kPopShift", "kPopX"))
+for signature in (r"void draw_mode_chip\(", r"void draw_footer_receiver\(", r"void draw_footer_sample\(", r"void draw_footer_bandwidth\(",
                   r"void draw_footer_level\(", r"void repaint_around_match\(", r"void draw_receiver_chrome\(",
                   r"bool popup_open\(", r"void close_popup\(", r"void update\("):
     code += function(signature) + "\n"
@@ -95,6 +100,17 @@ bool only_footer() {
   return true;
 }
 int main() {
+  // MODE chip: long names shrink, short ones stay large, on every repaint, without clearing the screen.
+  for (int pass = 0; pass < 3; ++pass) {
+    for (const char* mode : {"FM", "POCSAG1200", "AM"}) {
+      areas.clear();
+      M5.Display.size = 1;
+      draw_mode_chip(mode);
+      CHECK(drawn_size[mode] == (std::strlen(mode) > 7 ? 1 : 2));
+      CHECK(areas.size() == 1 && areas[0].x == kModeX && areas[0].w == kModeW && full_clears == 0);
+    }
+  }
+  areas.clear();
   // The receiver goes away, comes back, and goes again while the report stays open.
   for (int round = 0; round < 3; ++round) {
     texts.clear();

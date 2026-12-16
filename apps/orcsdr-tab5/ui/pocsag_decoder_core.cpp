@@ -453,7 +453,11 @@ bool reads_as_text(const char* text, uint16_t length) {
     const char c = text[i];
     if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == ' ') ++words;
   }
-  return words * 2u >= length;
+  // Padded numeric pages can render as a few letters ("5551234U" reads "U*H!K"): ask for mostly letters and
+  // spaces, and for either a space or a longer run.
+  bool spaced = false;
+  for (uint16_t i = 0; i < length; ++i) spaced = spaced || text[i] == ' ';
+  return words * 5u >= length * 4u && (spaced || length >= 8);
 }
 
 }  // namespace

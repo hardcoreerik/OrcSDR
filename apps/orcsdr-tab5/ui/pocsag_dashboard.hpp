@@ -210,6 +210,8 @@ void set_page_history(const DisplayMessage* pages, size_t count, uint32_t revisi
 void set_capcode_list(const IdentitySummary* items, size_t count, uint32_t revision);
 Action handle_touch(int32_t x, int32_t y);
 const Settings& settings();
+// A charset accepted elsewhere (serial); shown on the next update.
+void set_charset(uint8_t charset);
 uint8_t selected_scope();
 uint32_t toggled_watchlist_hz();
 uint32_t edited_channel_hz();

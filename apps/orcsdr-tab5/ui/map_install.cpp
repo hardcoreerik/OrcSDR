@@ -22,6 +22,16 @@ bool read_pack(storage::FileSystem& fs,const std::string& path,catalog::Pack& pa
       file.close()&&orcmap::ParsePackManifestJson(pack.manifest_json,&pack.manifest)==orcmap::PackJsonError::kNone&&
       orcmap::ValidatePackManifest(pack.manifest)==orcmap::PackValidationError::kNone;
 }
+bool keep_recovery_manifest(storage::FileSystem& fs,const std::string& dir,const catalog::Pack& pack) {
+  const auto path=dir+"/pack.manifest.json";
+  catalog::Pack saved;
+  if(read_pack(fs,path,saved)&&saved.manifest_json==pack.manifest_json)return true;
+  if(!fs.exists(dir.c_str())&&!fs.mkdir(dir.c_str()))return false;
+  auto file=fs.open(path.c_str(),FILE_WRITE,true);Close close{file};
+  const auto& raw=pack.manifest_json;
+  return file&&file.write(reinterpret_cast<const uint8_t*>(raw.data()),raw.size())==raw.size()&&
+      file.sync()&&file.close();
+}
 // Ownership may have committed even when the save reported an error. Close
 // those journals before a later update can retire their visible manifests.
 Result finalize_owned(storage::FileSystem& fs,const delivery::State& state) {
@@ -133,6 +143,11 @@ Result run(storage::FileSystem& fs,delivery::Store& store,const catalog::Catalog
       if(archive_status==storage::EntryStatus::error||archive_status==storage::EntryStatus::directory)
         return activation_error(activation::Error::storage);
       if(status==storage::EntryStatus::file&&archive_status==storage::EntryStatus::file) {
+        // resume() reads the manifest from the staging directory, which a hand-copied map does not have.
+        // Save it before the pending intent, or an interrupted adoption could never be retried.
+        const auto dir=directory(target);
+        if(dir.empty())return {Error::input};
+        if(!keep_recovery_manifest(fs,dir,pack))return activation_error(activation::Error::storage);
         const auto planned=delivery::plan_install(state,pack.product_id,target,select);
         if(planned!=delivery::Error::none)return state_error(planned);
         const auto saved=delivery::save(store,state);

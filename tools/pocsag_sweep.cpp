@@ -54,6 +54,7 @@ std::vector<Expected> expected_for(const char* vector) {
   if (std::strcmp(vector, "three_pages_clean") == 0)
     return {{8001, long_page.c_str()}, {16001, "SECOND PAGE"}, {24002, "THIRD PAGE"}};
   if (std::strcmp(vector, "numeric_space_filled") == 0) return {{1234563, "5551234"}};
+  if (std::strcmp(vector, "function2_numeric") == 0) return {{1234563, "123456"}};
   return {};
 }
 
@@ -153,6 +154,10 @@ Outcome run(const Case& k, uint32_t seed) {
   const int lead = 200000 + static_cast<int>(uniform() * 4000);
   for (int n = 0; n < lead; ++n) sample(0.0, 0.0, false);
   const double samples_per_bit = kInputSampleRateHz / (k.baud * (1.0 + k.clock_ppm * 1e-6));
+  if (k.skip_bits < 0 || static_cast<size_t>(k.skip_bits) > bits.size()) {
+    std::fprintf(stderr, "skip must be 0 to %zu bits\n", bits.size());
+    std::exit(2);
+  }
   const size_t total = static_cast<size_t>((bits.size() - static_cast<size_t>(k.skip_bits)) * samples_per_bit);
   for (size_t n = 0; n < total; ++n) {
     const size_t bit = std::min(bits.size() - 1, static_cast<size_t>(k.skip_bits + n / samples_per_bit));

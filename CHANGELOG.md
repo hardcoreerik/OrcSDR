@@ -2,6 +2,12 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: review fixes
+
+- Fixed: a short numeric page on function 0 is no longer shown as letters; changing the pager charset no longer
+  restarts reception or gets undone by the next button; an interrupted map adoption can be retried; a download that can
+  finish from saved files no longer asks for Wi-Fi.
+
 ## Unreleased: Home MODE label
 
 - Fixed: long mode names such as POCSAG1200 no longer spill out of the Home MODE button.
