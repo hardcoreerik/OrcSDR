@@ -4,6 +4,10 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### FM receiver: cheaper analog demodulator
+
+- Broadcast FM at 2.4 MS/s with the default filter width now uses a new demodulator (`dsp/fm_fast.hpp`, `dsp/fm_fast_front.S`, `ui/fm_fast_hook.inc`): an integer triangle-filter front end in assembly replaces the per-sample float channel filter, stereo meters decode a short burst of each block, and the RDS low-pass filters run at 24 kS/s. Mono audio arithmetic is unchanged. Tab5 COM17 on KRVM 91.9 MHz: demodulator stage 3.19 ms to 1.99 ms per 6.8 ms block, DSP task load 48% to 31%, no dropped blocks or audio. The front end also rejects the adjacent channel better; host test `tests/fm_fast_tests.cpp` compares both on synthetic stations. Other rates and filter widths, including the 2.56 MS/s used from Home, keep the old path. `RTL_DSP FM FAST 0|1` switches between them.
+
 ### HD Radio (experimental, codex/hd-radio-dsp)
 
 - Live acquisition: lower reference-sync limits and no timing-quality gate on the dashboard build; dominant-sideband selection, small timing corrections and gain control instead of a fixed tuner gain.

@@ -5,6 +5,8 @@ on:
     paths:
       - 'apps/orcsdr-tab5/ui/**'
       - 'apps/orcsdr-tab5/dsp/dsp_stats.*'
+      - 'apps/orcsdr-tab5/dsp/fm_fast*'
+      - 'tests/fm_fast_tests.cpp'
       - 'tests/dsp_stage_stats_tests.cpp'
       - 'tests/home_cadence_tests.cpp'
       - 'tests/waterfall_style_tests.cpp'

@@ -355,7 +355,7 @@ idf_component_register(
         "../ui/waterfall_style.cpp"
         "../ui/airband_audio_filter.cpp"
         "../ui/freq_keypad.cpp"
-        "../dsp/dsp_stats.cpp"
+        "../dsp/dsp_stats.cpp" "../dsp/fm_fast_front.S"
         "../ui/time_service.cpp"
         "../ui/clock_settings.cpp"
         "../ui/ntp_sync.cpp"

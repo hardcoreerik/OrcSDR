@@ -1,4 +1,5 @@
 #include "serial_dsp.hpp"
+#include "fm_fast.hpp"
 
 #include <cstdarg>
 #include <cstdio>
@@ -82,6 +83,11 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
     return true;
   }
 #endif
+  if (strcmp(command, "RTL_DSP FM FAST 0") == 0 || strcmp(command, "RTL_DSP FM FAST 1") == 0) {
+    orcsdr::fm_fast::enabled.store(command[16] == '1');
+    say(hooks, "RTL_DSP_FM_FAST %c\n", command[16]);
+    return true;
+  }
   if (strcmp(command, "RTL_DSP STATS") == 0) {
     // Window since the previous RTL_DSP STATS (read-only, resets on read).
     char line[768];

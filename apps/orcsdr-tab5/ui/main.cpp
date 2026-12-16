@@ -182,6 +182,7 @@
 #endif
 #include "dsp_stats.hpp"
 #include "fm_deadline.hpp"
+#include "fm_fast.hpp"
 #include "freq_keypad.hpp"
 #include "text_editor.hpp"
 #include "tab5_keyboard.hpp"
@@ -999,7 +1000,11 @@ void rtl_dsp_request_reset(uint32_t bits) {
   rtl_dsp_reset_requests.fetch_or(bits, std::memory_order_acq_rel);
 }
 
+static EXT_RAM_BSS_ATTR orcsdr::fm_fast::State fm_fast_state;
+
 void rtl_rds_reset_now() {
+  fm_fast_state.mix.reset();
+  fm_fast_state.level.reset();
   rtl_audio.rds_wide_mpx = false;
   rtl_audio.rds_bp_y1 = 0;
   rtl_audio.rds_bp_y2 = 0;
@@ -1109,6 +1114,8 @@ void rtl_audio_reset_demod_filters_now() {
   rtl_audio.deemphasis_r = 0;
   rtl_audio.dc_l = 0;
   rtl_audio.dc_r = 0;
+  fm_fast_state.front.reset();
+  fm_fast_state.demod.reset();
   rtl_rds_reset_now();
 }
 
@@ -9142,24 +9149,8 @@ void rds_process_mpx_block(const float* mpx, const float* pilot, size_t n, bool 
   float i_lpf = rtl_audio.rds_i_lpf, q_lpf = rtl_audio.rds_q_lpf;
   float i_lpf2 = rtl_audio.rds_i_lpf2, q_lpf2 = rtl_audio.rds_q_lpf2;
   auto slicer_decim = rtl_audio.rds_slicer_decim;
-  for (size_t k = 0; k < n; ++k) {
-    const float phase = mpx[k];
-    const float rds_bp0 = phase + bp_cos * bp_y1 - bp_r2 * bp_y2;
-    bp_y2 = bp_y1;
-    bp_y1 = rds_bp0;
-    env += kRdsEnvK * (fabsf(rds_bp0) - env);
-
-    rds_renorm_nco(nco_i, nco_q, inc_cos, inc_sin, omega, recalc_counter);
-    i_lpf += kRdsSymLpfK * (phase * nco_i - i_lpf);
-    q_lpf += kRdsSymLpfK * (phase * nco_q - q_lpf);
-    i_lpf2 += kRdsSymLpfK * (i_lpf - i_lpf2);
-    q_lpf2 += kRdsSymLpfK * (q_lpf - q_lpf2);
-
-    if (++slicer_decim < kRdsSlicerDecim) continue;
-    slicer_decim = 0;
-
-    const float vi = i_lpf2;
-    const float vq = q_lpf2;
+  // Costas loop, chip timing and block sync, one call per 24 kS/s sample.
+  const auto slice = [&](float vi, float vq) {
     bool first_dump = true;
     for (RdsTimingTrack& timing : rtl_audio.rds_timing) {
       timing.chip_i_sum += vi;
@@ -9196,6 +9187,37 @@ void rds_process_mpx_block(const float* mpx, const float* pilot, size_t n, bool 
       ++timing.chip_index;
       ++rtl_audio.rds_diag_chip_count;
     }
+  };
+  if (!wide_mpx && orcsdr::fm_fast::enabled.load(std::memory_order_relaxed)) {
+    fm_fast_state.level.run(mpx, n, bp_cos, bp_r2, kRdsEnvK, env);
+    orcsdr::fm_fast::Nco nco{nco_i, nco_q, inc_cos, inc_sin, omega, recalc_counter};
+    fm_fast_state.mix.run(mpx, n, nco, kRdsNcoRecalcSamples, [&](float vi, float vq) {
+      slice(vi, vq);
+      nco.omega = omega;
+    });
+    nco_i = nco.i;
+    nco_q = nco.q;
+    inc_cos = nco.inc_cos;
+    inc_sin = nco.inc_sin;
+    recalc_counter = nco.recalc;
+  } else {
+  for (size_t k = 0; k < n; ++k) {
+    const float phase = mpx[k];
+    const float rds_bp0 = phase + bp_cos * bp_y1 - bp_r2 * bp_y2;
+    bp_y2 = bp_y1;
+    bp_y1 = rds_bp0;
+    env += kRdsEnvK * (fabsf(rds_bp0) - env);
+
+    rds_renorm_nco(nco_i, nco_q, inc_cos, inc_sin, omega, recalc_counter);
+    i_lpf += kRdsSymLpfK * (phase * nco_i - i_lpf);
+    q_lpf += kRdsSymLpfK * (phase * nco_q - q_lpf);
+    i_lpf2 += kRdsSymLpfK * (i_lpf - i_lpf2);
+    q_lpf2 += kRdsSymLpfK * (q_lpf - q_lpf2);
+
+    if (++slicer_decim < kRdsSlicerDecim) continue;
+    slicer_decim = 0;
+    slice(i_lpf2, q_lpf2);
+  }
   }
   rtl_audio.rds_bp_y1 = bp_y1;
   rtl_audio.rds_bp_y2 = bp_y2;
@@ -9304,9 +9326,12 @@ void rds_log_status() {
  * wbfm=false: NFM/WX — tighter audio LPF, light de-emphasis only, no stereo.
  * No blanker / heavy post-LPF (those muffled on prior A/B).
  */
+#include "fm_fast_hook.inc"
+
 /* noinline: keeps the hot loop out of rtl_dsp_task (see DSP audit, Stage 1). */
 __attribute__((noinline)) void demodulate_fm(const uint8_t* iq, size_t bytes, float audio_scale, bool wbfm,
                    uint32_t sample_rate_sps) {
+  if (wbfm && demodulate_fm_fast(iq, bytes, audio_scale, sample_rate_sps)) return;
   int16_t* audio = rtl_audio_buffers[rtl_audio.buffer];
   size_t audio_count = 0;
   const uint8_t rf_decimation = rtl_rf_decimation(sample_rate_sps);
