@@ -256,7 +256,7 @@ static void decode_audio(void*){
                 int current[2];
                 for(int c=0;c<2;++c){
                     if(!raw)current[c]=last[c]*std::max(0,95-int(i/2))/96;
-                    else current[c]=raw[i+c]*(96-int(fade_in))/96;
+                    else current[c]=fade_in?raw[i+c]*(96-int(fade_in))/96:raw[i+c];
                 }
                 if(raw && fade_in)--fade_in;
                 auto emit=[&](int16_t l,int16_t r){

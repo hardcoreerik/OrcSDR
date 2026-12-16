@@ -38,8 +38,15 @@ public:
             const float* h=coefficients->row[phase];
             const float* l=history[0]+head;
             const float* r=history[1]+head;
-            float a=0,b=0;
-            for(int j=0;j<taps;++j){a+=h[j]*l[j];b+=h[j]*r[j];}
+            // Four running sums per channel, so each multiply-add does not wait
+            // for the previous one to leave the P4's FPU pipeline.
+            float a0=0,a1=0,a2=0,a3=0,b0=0,b1=0,b2=0,b3=0;
+            static_assert(taps%4==0,"unrolled by four");
+            for(int j=0;j<taps;j+=4){
+                a0+=h[j]*l[j];a1+=h[j+1]*l[j+1];a2+=h[j+2]*l[j+2];a3+=h[j+3]*l[j+3];
+                b0+=h[j]*r[j];b1+=h[j+1]*r[j+1];b2+=h[j+2]*r[j+2];b3+=h[j+3]*r[j+3];
+            }
+            const float a=(a0+a1)+(a2+a3),b=(b0+b1)+(b2+b3);
             if(!emit(clip(a*gain),clip(b*gain)))return false;
             phase+=down;
         }
