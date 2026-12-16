@@ -3195,12 +3195,13 @@ void print_pocsag_status() {
   }
   const auto& stats = pocsag_decoder_instance->stats();
   Serial.printf(
-      "RTL_POCSAG_STATUS lock=%u baud=%u inverted=%u frequency_hz=%lu scanning=%u "
+      "RTL_POCSAG_STATUS lock=%u baud=%u inverted=%u frequency_hz=%lu tuned_hz=%lu scanning=%u "
       "batches=%lu sync_losses=%lu codewords=%lu valid=%lu corrected=%lu corrected_bits=%lu "
       "uncorrectable=%lu parity_failures=%lu messages=%lu truncated=%lu incomplete=%lu "
       "sync_misses=%lu addresses_dropped=%lu narrow=%u in_channel=%.2f",
       static_cast<unsigned>(stats.lock), static_cast<unsigned>(stats.detected_baud),
       stats.inverted ? 1u : 0u, static_cast<unsigned long>(pocsag_config_frequency_hz),
+      static_cast<unsigned long>(rtl_requested_frequency_hz.load(std::memory_order_acquire)),
       (active_scan == ActiveScan::pocsag_discovery || pocsag_fast_scanner.active() ||
        pocsag_burst_watch_enabled.load(std::memory_order_relaxed)) ? 1u : 0u,
       static_cast<unsigned long>(stats.batches_synced),

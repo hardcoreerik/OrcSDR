@@ -30,3 +30,11 @@ g++ -std=c++17 -O2 -Iapps/orcsdr-tab5/ui -Iapps/orcsdr-tab5/core -Itests tools/p
 | Forced, after | all recovered at 12 dB |
 
 Not measured: CPU and memory cost (no DSP stage changed), false messages on noise alone.
+
+## ESP32-P4 device checks (Tab5 on COM39, RTL-SDR V3c class dongle)
+
+- Build flashed application-only; boots and serves the serial API.
+- Gain: with a manual 29.7 dB left on the airband screen, opening the pager switched to tuner AGC.
+- Live listen, AUTO/AUTO, 7 minutes each on 157.450 and 152.0075 MHz: **no codewords**. Live decoding with this
+  build is therefore not demonstrated. In-channel power ratio was 0.10 (noise) and 0.06 at the two reads.
+- Not tested on hardware: a decode of any transmission, forced polarity, CPU load, long soak.
