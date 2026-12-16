@@ -2,6 +2,12 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: map already on the SD card
+
+- Fixed: downloading a map that the card already held, with no record of it on this device (another Tab5, a hand
+  copy, or cleared settings), failed with "Map installation failed" and a MAP ERROR badge. A byte-identical signed
+  manifest and a valid archive are now adopted without downloading; a different copy says so.
+
 ## Unreleased
 
 ### Local maps: a download that cannot start now says why

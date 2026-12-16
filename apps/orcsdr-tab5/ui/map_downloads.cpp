@@ -190,6 +190,8 @@ void result(const install::Result& outcome,delivery::Store& store,bool recoverin
       outcome.transfer==transfer::Error::storage?"SD card read or write failed. Check the card, then Retry.":
       outcome.transfer==transfer::Error::hash||outcome.transfer==transfer::Error::archive?
           "Downloaded map failed verification. Retry.":
+      outcome.activation==activation::Error::conflict?
+          "A different copy of this map is on the SD card. Files retained.":
       "Map installation failed. Existing files retained; retry when ready.");
   std::printf("ORCMAPS_INSTALL error=%u state=%u transfer=%u activation=%u\n",
       static_cast<unsigned>(outcome.error),static_cast<unsigned>(outcome.state),

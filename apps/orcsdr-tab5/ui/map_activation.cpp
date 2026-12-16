@@ -199,7 +199,9 @@ Error apply(storage::FileSystem& fs,const catalog::Pack& pack,const std::string&
     }
   }
   if(fs.exists(j.manifest.c_str())) {
-    if(previous!=j.manifest||!matches(fs,j.manifest,pack.manifest_json))return Error::conflict;
+    // With no previous manifest this card already holds the pack (copied by hand, installed by another
+    // device, or ownership lost with NVS): adopt it if the signed manifest matches byte for byte.
+    if((!previous.empty()&&previous!=j.manifest)||!matches(fs,j.manifest,pack.manifest_json))return Error::conflict;
     // Repair only a missing owned archive; never replace an existing file here.
     if(fs.status(j.archive.c_str())==storage::EntryStatus::missing) {
       const auto verified=transfer::verify_archive(fs,pack,p.archive,buffer,size,hooks);

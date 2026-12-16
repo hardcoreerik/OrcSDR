@@ -382,6 +382,12 @@ int main(int argc,char** argv){
   Stream already_installed;
   check(install_pack(normal,already_installed).error==install::Error::none&&already_installed.opens==0,
         "retry already-owned archive does not download it again");
+  // The same card in a device with no record of it (lost NVS, another Tab5, or a hand copy).
+  DeliveryStore unowned;trusted(unowned);Stream adopted;
+  check(install_pack(unowned,adopted).error==install::Error::none&&adopted.opens==0,
+        "matching map already on the card is adopted without a download");
+  check(delivery::load(unowned,&state)==delivery::Error::none&&state.pending.product.empty()&&
+        state.owned.size()==1&&state.owned[0].manifest==target,"adopted map is recorded as installed");
   const auto installed_archive=target.substr(0,target.size()-14)+".pmtiles";
   check(fs.remove(installed_archive.c_str()),"simulate missing owned archive without deleting metadata");
   Stream repair_missing;

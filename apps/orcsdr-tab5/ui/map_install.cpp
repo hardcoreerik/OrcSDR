@@ -118,7 +118,13 @@ Result run(storage::FileSystem& fs,delivery::Store& store,const catalog::Catalog
     }
     const auto finalized=finalize_owned(fs,state);
     if(finalized.error!=Error::none)return finalized;
-    for(const auto& owned:state.owned)if(owned.product==pack.product_id&&owned.manifest==target) {
+    bool present=false;
+    for(const auto& owned:state.owned)if(owned.product==pack.product_id&&owned.manifest==target)present=true;
+    if(!present) {
+      catalog::Pack on_card;
+      present=read_pack(fs,target,on_card)&&on_card.manifest_json==pack.manifest_json;
+    }
+    if(present) {
       const auto status=fs.status(target.c_str());
       if(status==storage::EntryStatus::error||status==storage::EntryStatus::directory)
         return activation_error(activation::Error::storage);
