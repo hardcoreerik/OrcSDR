@@ -42,7 +42,7 @@ code = r'''
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 struct Snapshot {
   bool driver_ready = true, tuner_out_of_range = false, step_adjustable = true;
-  char receiver[12] = "RTL V4", mode[8] = "FM", db_match[8] = "";
+  char receiver[12] = "RTL V4", mode[12] = "FM", db_match[8] = "";
   uint32_t revision = 0, tuner_revision = 0, audio_revision = 0, status_revision = 0;
   uint32_t effective_sps = 2400000, filter_bandwidth_hz = 12000, span_hz = 0, step_hz = 0;
   float relative_dbfs = -40.0f;
@@ -100,17 +100,46 @@ bool only_footer() {
   return true;
 }
 int main() {
-  // MODE chip: long names shrink, short ones stay large, on every repaint, without clearing the screen.
-  for (int pass = 0; pass < 3; ++pass) {
-    for (const char* mode : {"FM", "POCSAG1200", "AM"}) {
+  // MODE chip through update() and re-entry: long names shrink, short ones stay large, unchanged ticks draw nothing.
+  {
+    const auto chip_fills = [] {
+      return std::count_if(areas.begin(), areas.end(), [](const Area& a) { return a.x == kModeX && a.w == kModeW; });
+    };
+    const auto size_of = [](const char* mode) { return std::strlen(mode) > 7 ? 1 : 2; };
+    current = Snapshot{};
+    for (const char* mode : {"POCSAG1200", "AM", "POCSAG1200", "FM"}) {
+      Snapshot next = current;
+      ++next.revision;
+      ++next.tuner_revision;
+      std::snprintf(next.mode, sizeof(next.mode), "%.*s", static_cast<int>(sizeof(next.mode)) - 1, mode);
       areas.clear();
-      M5.Display.size = 1;
-      draw_mode_chip(mode);
-      CHECK(drawn_size[mode] == (std::strlen(mode) > 7 ? 1 : 2));
-      CHECK(areas.size() == 1 && areas[0].x == kModeX && areas[0].w == kModeW && full_clears == 0);
+      drawn_size.clear();
+      update(next);
+      CHECK(chip_fills() == 1 && drawn_size.count(mode) && drawn_size[mode] == size_of(mode));
+      for (int tick = 0; tick < 3; ++tick) {   // same snapshot again, then a new one with nothing changed
+        areas.clear();
+        drawn_size.clear();
+        update(next);
+        ++next.revision;
+        update(next);
+        CHECK(chip_fills() == 0 && !drawn_size.count(mode));
+      }
+      for (int entry = 0; entry < 2; ++entry) {   // leaving and coming back repaints the chrome
+        shown = false;
+        areas.clear();
+        drawn_size.clear();
+        ++next.revision;
+        update(next);
+        CHECK(areas.empty() && drawn_size.empty());
+        shown = true;
+        draw_receiver_chrome();
+        CHECK(chip_fills() == 1 && drawn_size.count(mode) && drawn_size[mode] == size_of(mode));
+      }
+      CHECK(full_clears == 0 && write_depth == 0);
     }
+    current = Snapshot{};
+    areas.clear();
   }
-  areas.clear();
   // The receiver goes away, comes back, and goes again while the report stays open.
   for (int round = 0; round < 3; ++round) {
     texts.clear();
