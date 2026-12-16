@@ -1116,6 +1116,8 @@ void rtl_audio_reset_demod_filters_now() {
   rtl_audio.dc_r = 0;
   fm_fast_state.front.reset();
   fm_fast_state.demod.reset();
+  fm_fast_state.left = {};
+  fm_fast_state.right = {};
   rtl_rds_reset_now();
 }
 
@@ -9013,16 +9015,19 @@ void queue_audio_samples_unfiltered(int16_t* audio, size_t audio_count) {
     rtl_audio.buffer = (rtl_audio.buffer + 1) % std::size(rtl_audio_buffers);
     return;
   }
-  for (size_t i = 0; i < audio_count; ++i) {
+  // One block check and clock read per run of samples: per sample they cost
+  // more than the whole FM demodulator should.
+  for (size_t i = 0; i < audio_count;) {
     if (!rtl_audio_select_writable_block(millis())) break;
     if (rtl_audio_play_count >= kRtlAudioPlayBlockFrames) {
       flush_audio_play_batch(true);
       if (!rtl_audio_select_writable_block(millis())) break;
     }
-    int16_t* const output = rtl_audio_play_blocks[rtl_audio_play_block_index];
-    output[rtl_audio_play_count * 2] = audio[i];
-    output[rtl_audio_play_count * 2 + 1] = audio[i];
-    ++rtl_audio_play_count;
+    int16_t* const output = rtl_audio_play_blocks[rtl_audio_play_block_index] + rtl_audio_play_count * 2;
+    const size_t run = std::min<size_t>(audio_count - i, kRtlAudioPlayBlockFrames - rtl_audio_play_count);
+    for (size_t k = 0; k < run; ++k) output[2 * k] = output[2 * k + 1] = audio[i + k];
+    rtl_audio_play_count += run;
+    i += run;
   }
   flush_audio_play_batch(false);
   rtl_audio.buffer = (rtl_audio.buffer + 1) % std::size(rtl_audio_buffers);
@@ -9190,16 +9195,11 @@ void rds_process_mpx_block(const float* mpx, const float* pilot, size_t n, bool 
   };
   if (!wide_mpx && orcsdr::fm_fast::enabled.load(std::memory_order_relaxed)) {
     fm_fast_state.level.run(mpx, n, bp_cos, bp_r2, kRdsEnvK, env);
-    orcsdr::fm_fast::Nco nco{nco_i, nco_q, inc_cos, inc_sin, omega, recalc_counter};
+    orcsdr::fm_fast::Nco nco{omega, nominal};
     fm_fast_state.mix.run(mpx, n, nco, kRdsNcoRecalcSamples, [&](float vi, float vq) {
       slice(vi, vq);
       nco.omega = omega;
     });
-    nco_i = nco.i;
-    nco_q = nco.q;
-    inc_cos = nco.inc_cos;
-    inc_sin = nco.inc_sin;
-    recalc_counter = nco.recalc;
   } else {
   for (size_t k = 0; k < n; ++k) {
     const float phase = mpx[k];

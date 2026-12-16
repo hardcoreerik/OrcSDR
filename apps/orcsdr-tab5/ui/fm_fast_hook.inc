@@ -46,20 +46,29 @@ __attribute__((noinline)) bool demodulate_fm_fast(const uint8_t* iq, size_t byte
   int16_t* audio = rtl_audio_buffers[rtl_audio.buffer];
   int16_t peak = rtl_audio.peak;
   uint64_t square_sum = rtl_audio.square_sum;
-  float meter_peak_l = 0.0f, meter_peak_r = 0.0f;
+  float block_mono = 0.0f, burst_l = 0.0f, burst_r = 0.0f;
+  {
+    const float boost = g_stream_band == RtlBand::shortwave &&
+                                rtl_shortwave_audio_boost.load(std::memory_order_relaxed) ? 4.0f : 1.0f;
+    Shaper shaper{rtl_audio.agc_gain, rtl_audio.agc_level, rtl_audio.last_out, rtl_audio.fade_in};
+    shaper.run(fm_fast_audio, count, audio_scale * boost, audio);
+    rtl_audio.agc_gain = shaper.gain;
+    rtl_audio.agc_level = shaper.level;
+    rtl_audio.last_out = shaper.last_out;
+    rtl_audio.fade_in = shaper.fade_in;
+  }
   for (size_t k = 0; k < count; ++k) {
     const float mono = fm_fast_audio[k];
-    const int16_t sample = shape_audio_sample(mono, audio_scale);
-    audio[k] = sample;
+    const int16_t sample = audio[k];
     const int16_t magnitude = sample < 0 ? -sample : sample;
     if (magnitude > peak) peak = magnitude;
     square_sum += static_cast<uint32_t>(sample * sample);
+    if (fabsf(mono) > block_mono) block_mono = fabsf(mono);
     if (k >= first && k < first + pairs) {
       // Metered before AGC and the soft limiter, as the per-sample chain does.
       const float diff = locked ? fm_fast_diff[k - first] : 0.0f;
-      const float l = fabsf(mono + diff) * audio_scale, r = fabsf(mono - diff) * audio_scale;
-      if (l > meter_peak_l) meter_peak_l = l;
-      if (r > meter_peak_r) meter_peak_r = r;
+      if (fabsf(mono + diff) > burst_l) burst_l = fabsf(mono + diff);
+      if (fabsf(mono - diff) > burst_r) burst_r = fabsf(mono - diff);
     }
   }
   rtl_audio.peak = peak;
@@ -80,6 +89,11 @@ __attribute__((noinline)) bool demodulate_fm_fast(const uint8_t* iq, size_t byte
   rtl_stereo_locked.store(locked, std::memory_order_relaxed);
   rtl_pilot_env.store(rtl_audio.pilot_env, std::memory_order_relaxed);
   if (pairs) {
+    // Unlocked meters show mono, which the whole block can give. Locked ones
+    // take their peak from the burst: the L-R part dominates and is steady.
+    const float held_l = fm_fast_state.left.push(burst_l), held_r = fm_fast_state.right.push(burst_r);
+    const float meter_peak_l = (locked ? held_l : block_mono) * audio_scale;
+    const float meter_peak_r = (locked ? held_r : block_mono) * audio_scale;
     rtl_audio_left_dbfs.store(20.0f * log10f(meter_peak_l * kFullScaleInv + 1.0e-6f), std::memory_order_relaxed);
     rtl_audio_right_dbfs.store(20.0f * log10f(meter_peak_r * kFullScaleInv + 1.0e-6f), std::memory_order_relaxed);
   }

@@ -106,7 +106,7 @@ static Result old_chain(const std::vector<uint8_t>& iq){
 static Result new_chain(const std::vector<uint8_t>& iq,size_t block){
     Result out;
     Front front;Demod demod;RdsMix mix;
-    Nco nco{1,0,std::cos(1.492257f),std::sin(1.492257f),1.492257f,0};
+    Nco nco{1.492257f,1.492257f};
     static float i[kMaxIqOut],q[kMaxIqOut],mpx[kMaxIqOut],audio[kMaxIqOut/5+2],diff[kStereoBurst];
     for(size_t o=0;o<iq.size();o+=block){
         const size_t bytes=std::min(block,iq.size()-o);
@@ -183,6 +183,27 @@ int main(){
         std::printf("%-12s %8.1f %8.1f dB %8.1f %8.1f dB %10.2f %8.2f        %d/%d\n",c.name,oa,na,orr,nr,om,nm,o.locked,n.locked);
         ok=ok && na>oa-1.0 && nr>orr-1.0 && n.locked==o.locked;
         if(c.scene.right_hz==0)ok=ok && std::fabs(nm-om)<0.15*om;
+    }
+    // The block levelling against the per-sample original.
+    {
+        std::mt19937 rng(3);std::normal_distribution<float> x(0,1);
+        std::vector<float> in(48000);std::vector<int16_t> got(in.size());
+        for(size_t i=0;i<in.size();++i)in[i]=x(rng)*(i<24000?0.4f:2.5f);
+        const float scale=9000;
+        Shaper shaper{1.0f,0.0f,0.0f,0};shaper.run(in.data(),in.size(),scale,got.data());
+        float g=1,l=0,last=0;uint32_t fade=0;int worst=0;
+        for(size_t i=0;i<in.size();++i){
+            float v=in[i]*scale*g;l=0.995f*l+0.005f*std::fabs(v);
+            if(l>350){g=0.98f*g+0.02f*(4800.0f/l);g=std::clamp(g,0.15f,2.8f);}
+            const float u=v/12000.0f,uu=u*u;
+            v=uu<9?12000.0f*u*(27+uu)/(27+9*uu):(v<0?-12000.0f:12000.0f);
+            if(fade<192){v*=float(fade)/192.0f;++fade;}
+            v=0.9f*v+0.1f*last;last=v;
+            const int ref=int(std::clamp(std::lround(v),-15000l,15000l));
+            worst=std::max(worst,std::abs(ref-int(got[i])));
+        }
+        std::printf("levelling: worst difference %d of 15000\n",worst);
+        assert(worst<=2);
     }
     // Block size must not change the output (state carries across blocks).
     const auto iq=station({30,0,1000,400,false},0.1);
