@@ -12,6 +12,8 @@ static EXT_RAM_BSS_ATTR float fm_fast_diff[orcsdr::fm_fast::kStereoBurst / 5 + 2
 __attribute__((noinline)) bool demodulate_fm_fast(const uint8_t* iq, size_t bytes, float audio_scale,
                                                   uint32_t sample_rate_sps) {
   using namespace orcsdr::fm_fast;
+  if (sample_rate_sps == ESP_RTL_SDR_RATE_2400K)
+    orcsdr::hd_detect::feed(iq, bytes, rtl_requested_frequency_hz.load(std::memory_order_relaxed));
   const uint32_t width = rtl_clamp_filter_hz(RtlBand::fm, rtl_filter_bandwidth_hz.load(std::memory_order_relaxed));
   if (!enabled.load(std::memory_order_relaxed) || sample_rate_sps != ESP_RTL_SDR_RATE_2400K ||
       width < 200000 || width > 300000 || g_sstv_if_hz.load(std::memory_order_relaxed) != 0 ||

@@ -4,11 +4,12 @@
 namespace hd_clip {
 bool request(unsigned action, uint32_t hz);
 bool pending();
-bool automatic();
-bool can_probe(uint32_t frequency);
+// Main loop: true when the FM screen should repaint for HD (four times a second
+// while a session runs, and once when it ends). The analog receive loop that
+// normally asks for repaints does not run then.
+bool repaint_due(uint32_t now_ms);
 unsigned missing_units();
 unsigned invalid_frames();
-void set_auto(bool enabled);
 void service(esp_rtl_sdr_handle_t device,bool automatic_gain);
 bool feed(const esp_rtl_sdr_iq_block_t* block);
 const char* status();

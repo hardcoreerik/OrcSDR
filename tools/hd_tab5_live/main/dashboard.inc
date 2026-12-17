@@ -1,6 +1,5 @@
 namespace hd_clip {
 static std::atomic<unsigned> command{};
-static std::atomic<bool> muted_stop{};
 static constexpr unsigned claiming=9;
 static const char* live_name(unsigned service){
     static const char* const labels[]={"HD BUFFERING","HD1 LIVE","HD2 LIVE","HD3 LIVE",
@@ -12,18 +11,14 @@ static const char* seeking_name(unsigned service){
         "HD4 SEEKING","HD5 SEEKING","HD6 SEEKING","HD7 SEEKING","HD8 SEEKING"};
     return labels[service<=8?service:0];
 }
-static std::atomic<bool> auto_hd{true},user_stop{},waiting_secondary{};
-static hd_recovery::Retry retry;
-bool can_probe(uint32_t freq){return retry.allowed(freq,uint32_t(esp_timer_get_time()/1000));}
+static std::atomic<bool> user_stop{},waiting_secondary{};
 unsigned missing_units(){return erasures.load();}
 unsigned invalid_frames(){return rejected.load();}
-bool automatic(){return auto_hd.load();}
-void set_auto(bool enabled){auto_hd=enabled;}
 static std::atomic<uint32_t> hz{};
 static TaskHandle_t worker;
 static SemaphoreHandle_t done;
 const char* status(){
-    if(!pending())return automatic()?"FM / HD AUTO":"ANALOG FM";
+    if(!pending())return "ANALOG FM";
     if(waiting_secondary && !user_stop)return "HD SIGNAL LOST";
     if(cancelled)return "HD STOPPING";
     if(audible && !playing())return "HD BUFFERING";
@@ -79,9 +74,16 @@ Info info(){
     return copy;
 }
 bool pending(){return command.load()!=0;}
+bool repaint_due(uint32_t now_ms){
+    static uint32_t at=0;
+    static bool was=false;
+    const bool active=pending();
+    if(active==was && (!active || now_ms-at<250))return false;
+    was=active;at=now_ms;
+    return true;
+}
 void cancel(bool muted){
     if(!pending())return;
-    if(muted)muted_stop=true;
     // The caller address names the UI path (addr2line on the ELF).
     if(!user_stop)hd_log("HD_CANCEL muted=%d caller=%p\n",int(muted),__builtin_return_address(0));
     user_stop=true;
@@ -99,7 +101,7 @@ bool request(unsigned action,uint32_t frequency){
     }
     unsigned idle=0;
     if(!command.compare_exchange_strong(idle,claiming))return false;
-    muted_stop=false;user_stop=false;cancelled=false;
+    user_stop=false;cancelled=false;
     erasures=rejected=0;
     hz=frequency;wanted=action;selected=action;output_service=0;
     portENTER_CRITICAL(&meta_lock);
@@ -144,6 +146,7 @@ void service(esp_rtl_sdr_handle_t device,bool automatic_gain){
     if(!done)done=xSemaphoreCreateBinary();
     if(done && !worker)xTaskCreatePinnedToCoreWithCaps(receiver,"hd_radio",12288,nullptr,4,&worker,0,
         MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    unsigned attempts=0;
     while(worker && !user_stop){
         hd_recovery::BufferWatch watch;
         unsigned queued=0;
@@ -196,7 +199,7 @@ void service(esp_rtl_sdr_handle_t device,bool automatic_gain){
                 }
             }
         }
-        if(!hd_recovery::retrySecondary(wanted.load(),user_stop.load()))break;
+        if(!hd_recovery::retrySecondary(wanted.load(),user_stop.load(),attempts++))break;
         // Stay on the requested service. Never substitute the main program
         // during a secondary service outage. One owner drains both workers.
         waiting_secondary=true;
@@ -215,7 +218,6 @@ void service(esp_rtl_sdr_handle_t device,bool automatic_gain){
         cancelled=false;
         if(user_stop){cancelled=true;break;}
     }
-    retry.finished(hz.load(),uint32_t(esp_timer_get_time()/1000),frames_ok.load()>0,muted_stop.load());
     M5.Speaker.stop(1);
     if(audible.exchange(false))M5.Speaker.stop(2);
     for(int i=0;i<100 && M5.Speaker.isPlaying(2);++i)vTaskDelay(1);

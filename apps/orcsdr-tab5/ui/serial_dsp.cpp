@@ -1,5 +1,6 @@
 #include "serial_dsp.hpp"
 #include "fm_fast.hpp"
+#include "hd_detect.hpp"
 
 #include <cstdarg>
 #include <cstdio>
@@ -86,6 +87,21 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
   if (strcmp(command, "RTL_DSP FM FAST 0") == 0 || strcmp(command, "RTL_DSP FM FAST 1") == 0) {
     orcsdr::fm_fast::enabled.store(command[16] == '1');
     say(hooks, "RTL_DSP_FM_FAST %c\n", command[16]);
+    return true;
+  }
+  if (strcmp(command, "RTL_DSP HD SPECTRUM") == 0) {
+    static float db[512];
+    if (!orcsdr::hd_detect::spectrum(db)) {
+      hooks.write_line("RTL_HD_SPECTRUM none");
+      return true;
+    }
+    for (int row = 0; row < 8; ++row) {
+      char line[768];
+      int used = snprintf(line, sizeof(line), "RTL_HD_SPECTRUM %d", row * 64);
+      for (int i = 0; i < 64; ++i)
+        used += snprintf(line + used, sizeof(line) - used, " %d", int(db[row * 64 + i] * 10.0f));
+      hooks.write_line(line);
+    }
     return true;
   }
   if (strcmp(command, "RTL_DSP STATS") == 0) {

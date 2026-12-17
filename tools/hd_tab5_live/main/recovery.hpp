@@ -53,20 +53,9 @@ struct BufferWatch {
     }
 };
 
-// Owned by the radio task. Avoid repeatedly interrupting analog-only FM.
-struct Retry {
-    uint32_t frequency=0,at=0,cooldown=0;
-    void finished(uint32_t hz,uint32_t now,bool received,bool muted=false){
-        frequency=hz;
-        at=now;
-        // A mute before the first decoded frame says nothing about RF.
-        cooldown=muted?0u:(received?15000u:300000u);
-    }
-    bool allowed(uint32_t hz,uint32_t now)const{
-        return hz!=frequency || now-at>=cooldown;
-    }
-};
-constexpr bool retrySecondary(unsigned service,bool userStopped){
-    return service>=2 && service<=8 && !userStopped;
+// A lost HD2-HD8 program is retried twice, then the radio returns to analog FM.
+constexpr unsigned secondary_retries=2;
+constexpr bool retrySecondary(unsigned service,bool userStopped,unsigned attempts){
+    return service>=2 && service<=8 && !userStopped && attempts<secondary_retries;
 }
 }

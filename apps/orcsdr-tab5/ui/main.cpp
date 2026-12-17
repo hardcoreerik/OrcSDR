@@ -183,6 +183,7 @@
 #include "dsp_stats.hpp"
 #include "fm_deadline.hpp"
 #include "fm_fast.hpp"
+#include "hd_detect.hpp"
 #include "freq_keypad.hpp"
 #include "text_editor.hpp"
 #include "tab5_keyboard.hpp"
@@ -10771,9 +10772,6 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
   uint32_t last_lo_applied_hz =
       band == RtlBand::fm ? rtl_fm_command_lo_hz(frequency_hz) : frequency_hz;
   uint32_t last_lo_apply_ms = 0;
-#ifdef ORC_HD_DASH
-  uint32_t settled_at=millis(),settled_hz=frequency_hz;
-#endif
   bool auto_fm_scanning = false;
   uint32_t auto_fm_frequency_hz = kRtlFmMinHz + kRtlFmAutoStepHz / 2;
   uint32_t auto_fm_sample_at_ms = 0;
@@ -10784,18 +10782,6 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
   while (!rtl_stop_requested.load(std::memory_order_acquire) &&
          (remote ? orcsdr::rtl_tcp_source::alive()
                  : g_rtl_device_ready.load(std::memory_order_acquire))) {
-#ifdef ORC_HD_DASH
-    if(!remote && band==RtlBand::fm && orcsdr::fm::active()){
-      const uint32_t tuned=rtl_requested_frequency_hz.load();
-      if(settled_hz!=tuned){settled_hz=tuned;settled_at=millis();}
-      if(tuned && !hd_clip::pending() && millis()-settled_at>2400 && hd_clip::can_probe(tuned) &&
-          hd_clip::automatic() && rtl_audio_enabled.load() && !auto_fm_scanning &&
-          !rtl_fm_preset_scan_active.load() && !g_dead_air_replay.load() &&
-          esp_rtl_sdr_get_profile(g_rtl)==ESP_RTL_SDR_PROFILE_BLOG_V4L){
-        if(hd_clip::request(1,tuned))rtl_stop_requested=true;
-      }
-    }
-#endif
     /* Touch + hot retune on this task (not in IQ callback): responsive STOP/FREQ. */
     if (orcsdr::settings::active()) {
       vTaskDelay(pdMS_TO_TICKS(20));
@@ -12023,7 +12009,6 @@ void handle_fm_dashboard_action(const orcsdr::fm::Action& action) {
   switch (action.kind) {
 #ifdef ORC_HD_DASH
     case ActionKind::hd_action:
-      hd_clip::set_auto(action.value!=0);
       if(action.value==0){hd_clip::cancel();break;}
       if (!rtl_audio_enabled.load() || !rtl_device_ready() || radio_io_paused() ||
           g_rtl_server_owner.load() || g_dead_air_replay.load() || rtl_choose_source()==orcsdr::source::Active::remote_tcp) break;
@@ -24196,6 +24181,9 @@ void loop() {
     }
   }
   orcsdr::dead_air_app::tick();
+#ifdef ORC_HD_DASH
+  if (hd_clip::repaint_due(millis())) rtl_stream_ui_refresh_pending.store(true, std::memory_order_release);
+#endif
   if (rtl_stream_ui_refresh_pending.exchange(false, std::memory_order_acq_rel) &&
       !settings_ui && !home_ui && !visualizer_ui && !rf_lab_ui) {
     refresh_active_screen();

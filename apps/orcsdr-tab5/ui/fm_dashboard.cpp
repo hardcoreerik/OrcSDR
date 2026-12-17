@@ -2,6 +2,7 @@
 #include "fm_dashboard.hpp"
 #ifdef ORC_HD_DASH
 #include "hd_clip.hpp"
+#include "hd_detect.hpp"
 #endif
 
 #include "dashboard_audio_control.hpp"
@@ -341,7 +342,10 @@ GainLayout gain_layout() {
 void draw_gain_control(bool compact) {
   const GainLayout layout = gain_layout();
   char value[24];
-  if (g_snapshot.clipping_percent > 0.1f)
+  if (compact && g_snapshot.clipping_percent <= 0.1f)
+    snprintf(value, sizeof(value), g_snapshot.gain_auto_selecting ? "..." : "%.1f dB",
+             static_cast<double>(g_snapshot.gain_tenth_db) / 10.0);
+  else if (g_snapshot.clipping_percent > 0.1f)
     snprintf(value, sizeof(value), "CLIP %.2f%%",
              static_cast<double>(g_snapshot.clipping_percent));
   else if (g_snapshot.gain_auto)
@@ -354,7 +358,7 @@ void draw_gain_control(bool compact) {
   button(layout.auto_x, layout.auto_y, layout.auto_w, layout.auto_h,
          g_snapshot.gain_auto ? "SMART" : "MANUAL",
          g_snapshot.gain_auto ? kGreen : TFT_ORANGE, true);
-  text(compact ? "GAIN" : "RF GAIN", layout.slider_x,
+  if (!compact || g_snapshot.clipping_percent <= 0.1f) text(compact ? "GAIN" : "RF GAIN", layout.slider_x,
        layout.slider_y - (compact ? 14 : 28), kCyan, 2, middle_left);
   text(value, layout.slider_x + layout.slider_w,
        layout.slider_y - (compact ? 14 : 28),
@@ -371,13 +375,23 @@ void draw_gain_control(bool compact) {
                         g_snapshot.gain_auto ? kMuted : kGreen);
 }
 
+constexpr int kPillW = 160, kRunX = 370, kStereoX = 550, kHdX = 730;
+#ifdef ORC_HD_DASH
+// HD is only ever started by a tap; the button shows when there is something to tap.
+enum class HdPill { hidden, offer, connecting, playing };
+HdPill hd_pill() {
+  if (hd_clip::pending()) return hd_clip::playing() ? HdPill::playing : HdPill::connecting;
+  return orcsdr::hd_detect::seen() ? HdPill::offer : HdPill::hidden;
+}
+#endif
+
 // Listen page widgets repaint only when their inputs change (see redraw_guard.hpp).
 struct ListenGuards {
   ui::RedrawGuard preset, level, percent, gain, frequency, station, radio_text, running,
-      stereo;
+      stereo, hd;
   void invalidate_all() {
     for (ui::RedrawGuard* g : {&preset, &level, &percent, &gain, &frequency, &station,
-                               &radio_text, &running, &stereo})
+                               &radio_text, &running, &stereo, &hd})
       g->invalidate();
   }
 } g_listen;
@@ -459,11 +473,20 @@ void draw_listen_dynamic() {
     (void)wrapped_centered(rt, 630, 372, 560, 22, 2, TFT_WHITE, 2);
   }
   if (g_listen.running.changed(Signature().add(g_snapshot.running)))
-    button(455, 415, 175, 44, g_snapshot.running ? "RUNNING" : "STOPPED",
+    button(kRunX, 415, kPillW, 44, g_snapshot.running ? "RUNNING" : "STOPPED",
            g_snapshot.running ? kGreen : TFT_RED, true);
   if (g_listen.stereo.changed(Signature().add(g_snapshot.stereo)))
-    button(680, 415, 160, 44, g_snapshot.stereo ? "STEREO" : "MONO",
+    button(kStereoX, 415, kPillW, 44, g_snapshot.stereo ? "STEREO" : "MONO",
            g_snapshot.stereo ? kGreen : kMuted);
+#ifdef ORC_HD_DASH
+  const HdPill pill = hd_pill();
+  if (g_listen.hd.changed(Signature().add(static_cast<int>(pill)))) {
+    M5.Display.fillRect(kHdX, 415, kPillW, 44, kBg);
+    if (pill != HdPill::hidden)
+      button(kHdX, 415, kPillW, 44, pill == HdPill::offer ? "HD" : pill == HdPill::connecting ? "HD ..." : "HD ON",
+             pill == HdPill::playing ? kGreen : kCyan, pill == HdPill::playing);
+  }
+#endif
 
   service_vu(millis(), false);
 }
@@ -843,7 +866,7 @@ void draw_hd_keys(unsigned packets,unsigned requested){
     if(!layout && (!id || (id!=previous && id!=requested)))continue;
     char key[16];
     snprintf(key,sizeof key,"HD%u",id);
-    const char* label=!id?"ANALOG FM":id==1 && hd_key_count<=5?"AUTO / HD1":
+    const char* label=!id?"ANALOG FM":id==1 && hd_key_count<=5?"HD1  MAIN":
                       id==2 && hd_key_count<=5?"HD2  EXTRA":key;
     button(hd_key_x(i),512,hd_key_x(i+1)-hd_key_x(i)-8,94,label,kCyan,id && requested==id);
   }
@@ -1158,6 +1181,13 @@ Action handle_touch(int32_t x, int32_t y) {
     if (hit(x, y, layout.auto_x, layout.auto_y, layout.auto_w, layout.auto_h))
       return gain_mode_toggle();
   }
+#ifdef ORC_HD_DASH
+  if (g_view == View::listen && hit(x, y, kHdX, 408, kPillW, 58)) {
+    const HdPill pill = hd_pill();
+    if (pill == HdPill::hidden) return {};
+    return {ActionKind::hd_action, pill == HdPill::offer ? 1u : 0u};
+  }
+#endif
   if (g_view == View::listen && y >= 485 && y < 605) {
     if (x < 244) return {ActionKind::seek_down};
     if (x < 474) return {ActionKind::step_down};

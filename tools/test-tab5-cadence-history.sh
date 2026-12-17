@@ -51,7 +51,8 @@ run serial_help tests/serial_help_tests.cpp "$ui/serial_help.cpp"
 run serial_memory tests/serial_memory_tests.cpp "$ui/serial_memory.cpp" "$ui/memory_ledger.cpp" "$ui/memory_reclaim.cpp"
 run serial_keyboard tests/serial_keyboard_tests.cpp "$ui/serial_keyboard.cpp"
 run serial_dead_air tests/serial_dead_air_tests.cpp "$ui/serial_dead_air.cpp"
-run serial_dsp tests/serial_dsp_tests.cpp "$ui/serial_dsp.cpp"
+run hd_recovery -Itools/hd_tab5_live/main tests/hd_recovery.cpp
+run serial_dsp -Iapps/orcsdr-tab5/dsp tests/serial_dsp_tests.cpp "$ui/serial_dsp.cpp" "$ui/hd_detect.cpp"
 run serial_pocsag tests/serial_pocsag_tests.cpp "$ui/serial_pocsag.cpp"
 run serial_rds tests/serial_rds_tests.cpp "$ui/serial_rds.cpp"
 run serial_p25 tests/serial_p25_tests.cpp "$ui/serial_p25.cpp" "$ui/p25_decoder_core.cpp"
@@ -81,8 +82,8 @@ run serial_decoder_diag tests/serial_decoder_diag_tests.cpp "$ui/serial_decoder_
 run serial_ui_status tests/serial_ui_status_tests.cpp "$ui/serial_ui_status.cpp"
 run serial_ui_nav tests/serial_ui_nav_tests.cpp "$ui/serial_ui_nav.cpp"
 # The DSP lab and A/B routes exist only in test builds; compile those variants too.
-run serial_dsp_lab -DORCSDR_DSP_LAB=1 tests/serial_dsp_tests.cpp "$ui/serial_dsp.cpp"
-run serial_dsp_ab -DORCSDR_DSP_AB=1 tests/serial_dsp_tests.cpp "$ui/serial_dsp.cpp"
+run serial_dsp_lab -DORCSDR_DSP_LAB=1 -Iapps/orcsdr-tab5/dsp tests/serial_dsp_tests.cpp "$ui/serial_dsp.cpp" "$ui/hd_detect.cpp"
+run serial_dsp_ab -DORCSDR_DSP_AB=1 -Iapps/orcsdr-tab5/dsp tests/serial_dsp_tests.cpp "$ui/serial_dsp.cpp" "$ui/hd_detect.cpp"
 run serial_rds_ab -DORCSDR_DSP_AB=1 tests/serial_rds_tests.cpp "$ui/serial_rds.cpp"
 
 # Focused release-review lifecycle regressions exercise the production routines.
@@ -95,5 +96,6 @@ python3 tests/map_worker_startup_test.py
 python3 tests/storage_update_mode_test.py
 python3 tests/lora_log_recovery_test.py
 run dsp_stage_stats -Iapps/orcsdr-tab5/dsp tests/dsp_stage_stats_tests.cpp apps/orcsdr-tab5/dsp/dsp_stats.cpp
+run hd_detect -Iapps/orcsdr-tab5/dsp tests/hd_detect_tests.cpp
 run fm_fast -Iapps/orcsdr-tab5/dsp tests/fm_fast_tests.cpp
 python3 tests/map_download_task_lifetime_test.py
