@@ -40,16 +40,6 @@ inline float phase_of(float cross,float dot){
     return cross<0?-angle:angle;
 }
 
-// 1/x for x > 0 from the float's bit pattern and two Newton steps (relative
-// error under 1e-5). Breaks up the dependency chain less than fdiv.
-inline float reciprocal(float x){
-    uint32_t bits;std::memcpy(&bits,&x,4);
-    bits=0x7ef311c3u-bits;
-    float r;std::memcpy(&r,&bits,4);
-    r*=2.0f-x*r;
-    r*=2.0f-x*r;
-    return r*(2.0f-x*r);
-}
 // ---- output levelling -------------------------------------------------------
 // The receiver's AGC, soft limiter, fade-in and smoothing, a block at a time
 // with the state in registers. Same arithmetic as shape_audio_sample().
@@ -70,12 +60,12 @@ struct Shaper {
             float x=in[k]*scale*g;
             l=0.995f*l+0.005f*std::fabs(x);
             if(l>350.0f){
-                g=0.98f*g+0.02f*4800.0f*reciprocal(l);
+                g=0.98f*g+96.0f/l;
                 if(g<0.15f)g=0.15f;
                 if(g>2.8f)g=2.8f;
             }
             const float u=x*(1.0f/12000.0f),uu=u*u;
-            if(uu<9.0f)x=12000.0f*u*(27.0f+uu)*reciprocal(27.0f+9.0f*uu);
+            if(uu<9.0f)x=12000.0f*u*(27.0f+uu)/(27.0f+9.0f*uu);
             else x=x<0.0f?-12000.0f:12000.0f;
             if(fade<192){x*=float(fade)*(1.0f/192.0f);++fade;}
             x=0.90f*x+0.10f*last;
@@ -213,15 +203,41 @@ struct Demod {
     size_t audio(const float* mpx,size_t n,const Coefficients& c,float* out){
         float f=channel_filter,sum=audio_sum,d=deemphasis,blocker=dc;
         int phase=audio_phase;size_t count=0;
-        for(size_t k=0;k<n;++k){
-            f+=c.audio_lpf_k*(mpx[k]-f);
+        auto one=[&](float x){
+            f+=c.audio_lpf_k*(x-f);
             sum+=f;
-            if(++phase<5)continue;
+            if(++phase<5)return;
+            phase=0;
             d+=c.deemph_k*(sum*0.2f-d);
             blocker+=0.0008f*(d-blocker);
             out[count++]=d-blocker;
-            sum=0;phase=0;
+            sum=0;
+        };
+        size_t k=0;
+        while(k<n && phase!=0)one(mpx[k++]);
+        // Five samples of the one-pole and their sum, written out: with
+        // r = 1-k, the filter ends at r^5 f + sum k r^(4-j) x[j] and the five
+        // outputs add up to the same kind of dot product, so nothing waits on
+        // the sample before.
+        float end_x[5],sum_x[5],r_power=1,sum_f=0,prefix=0;
+        const float r=1.0f-c.audio_lpf_k;
+        for(int j=4;j>=0;--j){
+            end_x[j]=c.audio_lpf_k*r_power;
+            prefix+=r_power;
+            sum_x[j]=c.audio_lpf_k*prefix;
+            r_power*=r;
+            sum_f+=r_power;
         }
+        const float end_f=r_power;
+        for(;k+5<=n;k+=5){
+            const float x0=mpx[k],x1=mpx[k+1],x2=mpx[k+2],x3=mpx[k+3],x4=mpx[k+4];
+            const float total=sum_f*f+((sum_x[0]*x0+sum_x[1]*x1)+(sum_x[2]*x2+sum_x[3]*x3))+sum_x[4]*x4;
+            f=end_f*f+((end_x[0]*x0+end_x[1]*x1)+(end_x[2]*x2+end_x[3]*x3))+end_x[4]*x4;
+            d+=c.deemph_k*(total*0.2f-d);
+            blocker+=0.0008f*(d-blocker);
+            out[count++]=d-blocker;
+        }
+        while(k<n)one(mpx[k++]);
         channel_filter=f;audio_sum=sum;deemphasis=d;dc=blocker;audio_phase=phase;
         return count;
     }
