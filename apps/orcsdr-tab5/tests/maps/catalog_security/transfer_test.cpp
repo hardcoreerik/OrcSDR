@@ -388,6 +388,16 @@ int main(int argc,char** argv){
         "matching map already on the card is adopted without a download");
   check(delivery::load(unowned,&state)==delivery::Error::none&&state.pending.product.empty()&&
         state.owned.size()==1&&state.owned[0].manifest==target,"adopted map is recorded as installed");
+  // Another version recorded as installed: refuse the copy without leaving a pending install.
+  {
+    DeliveryStore older;trusted(older);delivery::State prior;
+    check(delivery::load(older,&prior)==delivery::Error::none,"prior state loaded");
+    prior.owned=state.owned;prior.owned[0].manifest="/orcmaps/map-"+std::string(64,'0')+"-"+std::string(64,'1')+".manifest.json";
+    Stream none;
+    check(delivery::save(older,prior)==delivery::Error::none&&install_pack(older,none).error!=install::Error::none&&
+          none.opens==0&&delivery::load(older,&prior)==delivery::Error::none&&prior.pending.product.empty(),
+          "different recorded version refused without pending intent");
+  }
   // A truncated hand copy is refused without leaving a pending install behind.
   {
     const auto archive=testfs::path((target.substr(0,target.size()-14)+".pmtiles").c_str());

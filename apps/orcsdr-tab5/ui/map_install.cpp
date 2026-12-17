@@ -128,8 +128,9 @@ Result run(storage::FileSystem& fs,delivery::Store& store,const catalog::Catalog
     }
     const auto finalized=finalize_owned(fs,state);
     if(finalized.error!=Error::none)return finalized;
-    bool present=false;
-    for(const auto& owned:state.owned)if(owned.product==pack.product_id&&owned.manifest==target)present=true;
+    bool recorded=false,other_version=false;
+    for(const auto& entry:state.owned)if(entry.product==pack.product_id)(entry.manifest==target?recorded:other_version)=true;
+    bool present=recorded;
     if(!present) {
       catalog::Pack on_card;
       present=read_pack(fs,target,on_card)&&on_card.manifest_json==pack.manifest_json;
@@ -143,6 +144,8 @@ Result run(storage::FileSystem& fs,delivery::Store& store,const catalog::Catalog
       if(archive_status==storage::EntryStatus::error||archive_status==storage::EntryStatus::directory)
         return activation_error(activation::Error::storage);
       if(status==storage::EntryStatus::file&&archive_status==storage::EntryStatus::file) {
+        // Activation will not take over a copy while a different version is recorded: refuse before any intent.
+        if(!recorded&&other_version)return activation_error(activation::Error::conflict);
         // resume() reads the manifest from the staging directory, which a hand-copied map does not have.
         // Save it before the pending intent, or an interrupted adoption could never be retried.
         // Check the archive first: a bad copy must not leave a pending install that blocks everything else.
@@ -150,7 +153,8 @@ Result run(storage::FileSystem& fs,delivery::Store& store,const catalog::Catalog
         if(verified!=transfer::Error::none)return {Error::transfer,delivery::Error::none,verified};
         const auto dir=directory(target);
         if(dir.empty())return {Error::input};
-        if(!keep_recovery_manifest(fs,dir,pack))return activation_error(activation::Error::storage);
+        // A map already recorded as installed could always be confirmed without writing to the card.
+        if(!keep_recovery_manifest(fs,dir,pack)&&!recorded)return activation_error(activation::Error::storage);
         const auto planned=delivery::plan_install(state,pack.product_id,target,select);
         if(planned!=delivery::Error::none)return state_error(planned);
         const auto saved=delivery::save(store,state);
