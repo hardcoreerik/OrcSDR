@@ -97,6 +97,16 @@ bool content_shows(const std::string& needle) {
   return false;
 }
 
+// A whole label on one of the content cards ("SE" must not match the "CHARSET" heading).
+bool content_has(const std::string& value) {
+  for (const auto& p : host::pictures) {
+    if (p.y < 158) continue;
+    for (const auto& t : p.texts)
+      if (t == value) return true;
+  }
+  return false;
+}
+
 // The right-hand detail panel (where the forecast card lives), as opposed to the list rows.
 bool panel_has(const std::string& value) {
   for (const auto& p : host::pictures) {
@@ -227,10 +237,26 @@ int main() {
     step("-1300 Hz");
     sig.decoder_stats.addresses_dropped = 7;
     step("7");
-    for (const char* label : {"DE", "SE"}) {
-      set_charset(label[0] == 'D' ? 2 : 3);
-      step(label);
+    // Serial changes repaint the buttons with no new snapshot, as when reception is stopped.
+    for (const char* label : {"DE", "SE", "US"}) {
+      set_charset(label[0] == 'D' ? 2 : label[0] == 'S' ? 3 : 0);
+      host::reset();
+      update();
+      CHECK(host::full_clears == 0 && content_has(label));
+      host::reset();
+      update();
+      CHECK(content_pictures() == 0 && host::direct.empty());
     }
+    set_baud(2400);
+    set_polarity(2);
+    host::reset();
+    update();
+    CHECK(content_pictures() > 0 && orcsdr::pocsag::settings().baud_bps == 2400);
+    // A charset tap afterwards keeps what serial set.
+    CHECK(handle_touch(1200, 608) == Action::settings_changed);
+    CHECK(orcsdr::pocsag::settings().baud_bps == 2400 && static_cast<int>(orcsdr::pocsag::settings().polarity_mode) == 2 && orcsdr::pocsag::settings().charset == 1);
+    set_baud(0);
+    set_polarity(0);
     set_charset(0);
   }
   CHECK(interaction_check());

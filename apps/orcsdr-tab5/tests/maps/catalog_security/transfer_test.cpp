@@ -388,6 +388,18 @@ int main(int argc,char** argv){
         "matching map already on the card is adopted without a download");
   check(delivery::load(unowned,&state)==delivery::Error::none&&state.pending.product.empty()&&
         state.owned.size()==1&&state.owned[0].manifest==target,"adopted map is recorded as installed");
+  // A truncated hand copy is refused without leaving a pending install behind.
+  {
+    const auto archive=testfs::path((target.substr(0,target.size()-14)+".pmtiles").c_str());
+    const auto size=std::filesystem::file_size(archive);
+    std::filesystem::copy_file(archive,archive.string()+".good");
+    std::filesystem::resize_file(archive,size-1);
+    DeliveryStore bad;trusted(bad);Stream none;
+    check(install_pack(bad,none).error!=install::Error::none&&none.opens==0&&
+          delivery::load(bad,&state)==delivery::Error::none&&state.pending.product.empty(),
+          "bad hand copy refused without pending intent");
+    std::filesystem::rename(archive.string()+".good",archive);
+  }
   // A hand copy has no staging directory; an interrupted adoption must still be retryable.
   std::filesystem::remove_all(testfs::path(paths.directory.c_str()));
   DeliveryStore cut;trusted(cut);cut.fail_at=3;Stream copied;

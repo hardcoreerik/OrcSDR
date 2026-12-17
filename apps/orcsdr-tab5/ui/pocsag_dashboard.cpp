@@ -3670,6 +3670,14 @@ void update() {
       last_animation_ms = millis();
       animate_signal();
     }
+    // A setting changed over serial has no new snapshot behind it while reception is stopped.
+    if (!g_info_open && g_popup == PopupMode::none) {
+      const auto ctl = compute_sig_keys(live_snapshot()).ctl;
+      if (ctl != g_sig_keys.ctl) {
+        draw_sig_controls();
+        g_sig_keys.ctl = ctl;
+      }
+    }
   }
   if (g_drawn_revision == live_snapshot().revision) return;
   static uint32_t last_draw_ms = 0;
@@ -4383,6 +4391,8 @@ void load_demo_snapshot(uint32_t frequency_hz) {
   g_live = true;
 }
 
+void set_baud(uint16_t baud_bps) { g_settings.baud_bps = baud_bps; }
+void set_polarity(uint8_t mode) { g_settings.polarity_mode = static_cast<decltype(g_settings.polarity_mode)>(mode); }
 void set_charset(uint8_t charset) { g_settings.charset = charset; }
 
 const Settings& settings() { return g_settings; }

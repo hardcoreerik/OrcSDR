@@ -145,6 +145,9 @@ Result run(storage::FileSystem& fs,delivery::Store& store,const catalog::Catalog
       if(status==storage::EntryStatus::file&&archive_status==storage::EntryStatus::file) {
         // resume() reads the manifest from the staging directory, which a hand-copied map does not have.
         // Save it before the pending intent, or an interrupted adoption could never be retried.
+        // Check the archive first: a bad copy must not leave a pending install that blocks everything else.
+        const auto verified=transfer::verify_archive(fs,pack,archive,buffer,size,hooks);
+        if(verified!=transfer::Error::none)return {Error::transfer,delivery::Error::none,verified};
         const auto dir=directory(target);
         if(dir.empty())return {Error::input};
         if(!keep_recovery_manifest(fs,dir,pack))return activation_error(activation::Error::storage);

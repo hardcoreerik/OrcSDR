@@ -21718,10 +21718,12 @@ static constexpr orcsdr::serial_pocsag::Hooks kSerialPocsagHooks{
     },
     [](uint16_t baud_bps) {
       pocsag_baud_bps.store(baud_bps, std::memory_order_relaxed);
+      orcsdr::pocsag::set_baud(baud_bps);
       pocsag_config_apply_pending.store(true, std::memory_order_release);
     },
     [](uint8_t mode) {
       pocsag_polarity_mode.store(mode, std::memory_order_relaxed);
+      orcsdr::pocsag::set_polarity(mode);
       pocsag_config_apply_pending.store(true, std::memory_order_release);
     },
     [](const char* wanted, bool* saved) -> const char* {
