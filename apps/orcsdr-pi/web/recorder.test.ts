@@ -288,3 +288,16 @@ test('start refuses a second session and a full disk', async () => {
   await rec2.stop();
   await fs.rm(dir, { recursive: true, force: true });
 });
+
+test('the bridge reader splits lines on NUL too, as the real bridge ends IQ lines with one', async () => {
+  const { ReceiverBridge } = await import('./receiver.ts');
+  const bridge = new ReceiverBridge();
+  const feed = (s: string) => (bridge as unknown as { onData(b: Buffer): void }).onData(Buffer.from(s, 'latin1'));
+  const iq = Buffer.from([1, 2, 3, 4, 5, 6]).toString('base64');
+  // An IQ line ended by NUL, then a status line ended by "\n" plus write_line's NUL,
+  // split across two reads in the middle of the JSON.
+  feed(`IQ ${iq}\x00{"present":true,"frequency_hz":1624`);
+  feed(`75000}\n\x00`);
+  assert.equal(bridge.status()?.frequency_hz, 162475000);
+  assert.deepEqual([...bridge.readIq(1024)], [1, 2, 3, 4, 5, 6]);
+});

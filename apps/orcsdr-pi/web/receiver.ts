@@ -165,13 +165,12 @@ export class ReceiverBridge {
 
   private onData(chunk: Buffer): void {
     this.pending += chunk.toString('utf8');
-    let newline = this.pending.indexOf('\n');
-    while (newline >= 0) {
-      const line = this.pending.slice(0, newline);
-      this.pending = this.pending.slice(newline + 1);
-      newline = this.pending.indexOf('\n');
-      this.onLine(line);
-    }
+    // The bridge's write_line ends a line with the string's NUL, not a newline
+    // (status::json adds its own newline; an IQ line has only the NUL). Treat
+    // either as the end of a line, or an IQ line swallows the status after it.
+    const lines = this.pending.split(/[\n\x00]/);
+    this.pending = lines.pop() ?? '';
+    for (const line of lines) this.onLine(line);
     // An IQ line can be a few hundred KiB of base64 while a recording pulls; only
     // a runaway line with no newline at all is cut.
     if (this.pending.length > 8 * 1024 * 1024) this.pending = '';
