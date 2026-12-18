@@ -155,7 +155,10 @@ void check(storage::FileSystem* fs,delivery::Store& store,uint8_t* buffer) {
     fetched=catalog::fetch(stream,base+"/maps-catalog-v1.sig",128,buffer,16384,kHooks,&signature);
   if(fetched!=catalog::FetchError::none) {
     finish(fetched==catalog::FetchError::cancelled?Phase::cancelled:Phase::failed,false,
-           "Catalog check stopped or failed. Installed maps retained.");
+           fetched==catalog::FetchError::cancelled?"Catalog check cancelled.":
+           fetched==catalog::FetchError::network?"Catalog download failed: cannot reach the server. Check internet.":
+           fetched==catalog::FetchError::response?"Catalog download failed: the server refused the request.":
+           "Catalog download failed. Installed maps retained.");
     std::printf("ORCMAPS_CATALOG fetch_error=%u\n",static_cast<unsigned>(fetched));return;
   }
   if(cancelled(nullptr)){finish(Phase::cancelled,false,"Catalog check cancelled.");return;}
@@ -182,6 +185,13 @@ void result(const install::Result& outcome,delivery::Store& store,bool recoverin
   finish(stopped?Phase::cancelled:Phase::failed,pending,
       stopped?"Transfer paused. Retry to resume; existing maps retained.":
       outcome.transfer==transfer::Error::space?"Not enough SD space. Free space or use a larger card.":
+      outcome.transfer==transfer::Error::network?"Download interrupted: network lost. Retry to resume.":
+      outcome.transfer==transfer::Error::response?"Download failed: the server refused it. Retry later.":
+      outcome.transfer==transfer::Error::storage?"SD card read or write failed. Check the card, then Retry.":
+      outcome.transfer==transfer::Error::hash||outcome.transfer==transfer::Error::archive?
+          "Downloaded map failed verification. Retry.":
+      outcome.activation==activation::Error::conflict?
+          "A different copy of this map is on the SD card. Files retained.":
       "Map installation failed. Existing files retained; retry when ready.");
   std::printf("ORCMAPS_INSTALL error=%u state=%u transfer=%u activation=%u\n",
       static_cast<unsigned>(outcome.error),static_cast<unsigned>(outcome.state),

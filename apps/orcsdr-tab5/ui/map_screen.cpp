@@ -207,8 +207,16 @@ void draw_downloads() {
       !g_downloads.sd_available?"Insert an SD card for downloads. The firmware world map remains available.":
       !g_downloads.catalog_ready?"Check the catalog to see maps available from your configured source.":
       "Select a map. Downloads can be resumed; use Installed to choose your map.";
-  text(hint,32,132,2);
   const int count=static_cast<int>(g_downloads.count);
+  // Say so when the catalog has nothing regional, rather than leaving the user looking for their country.
+  bool world_only=count>0;
+  for(int i=0;i<count&&world_only;++i) {
+    maps::downloads::Entry pack;
+    world_only=maps::downloads::entry(i,&pack)&&std::strncmp(pack.product,"global",6)==0;
+  }
+  if(world_only&&g_downloads.catalog_ready&&g_downloads.sd_available&&!g_downloads.busy)
+    hint="Only world maps are published so far; there are no regional (country) packs yet.";
+  text(hint,32,132,2);
   g_download_index=std::clamp(g_download_index,0,std::max(0,count-1));
   g_download_scroll=std::clamp(g_download_scroll,0,std::max(0,count-4));
   for(int row=0;row<4&&g_download_scroll+row<count;++row) {
@@ -225,15 +233,16 @@ void draw_downloads() {
   else if(!count)text("No catalog maps to show yet.",44,190,3);
   button("UP",1120,174,128,70);button("DOWN",1120,426,128,70);
   button("INSTALLED",32,520,270,56);
-  if(maps::downloads::can_check(g_downloads))
-    button("CHECK CATALOG",320,520,310,56);
-  else if(maps::downloads::can_reset(g_downloads))
+  if(maps::downloads::can_reset(g_downloads))
     button("RESET STUCK",320,520,310,56);
+  else if(!download_busy())
+    button("CHECK CATALOG",320,520,310,56);
   if(download_busy())button("STOP TRANSFER",930,520,320,56);
-  else if(maps::downloads::can_install(g_downloads,g_download_index)) {
+  else {
+    // Always offered: a tap that cannot start says why instead of the button not being there.
     maps::downloads::Entry pack;
-    if(maps::downloads::entry(g_download_index,&pack)&&!pack.installed)
-      button("DOWNLOAD/RESUME",650,520,370,56,true);
+    if(!maps::downloads::entry(g_download_index,&pack)||!pack.installed)
+      button("DOWNLOAD/RESUME",650,520,370,56,maps::downloads::can_install(g_downloads,g_download_index));
   }
   if(maps::downloads::can_retry(g_downloads))
     button("RETRY LAST",1038,520,210,56);
@@ -576,15 +585,26 @@ void touch(int x,int y,bool pressed,bool new_press) {
       } else if(download_busy()) {
         if(hit(x,y,930,520,320,56)){maps::downloads::cancel();acted=true;}
       } else {
-        if(hit(x,y,320,520,310,56)&&maps::downloads::can_check(g_downloads)){(void)maps::downloads::check_catalog();acted=true;}
+        if(hit(x,y,320,520,310,56)&&maps::downloads::can_check(g_downloads)){g_message[0]=0;(void)maps::downloads::check_catalog();acted=true;}
         else if(hit(x,y,320,520,310,56)&&maps::downloads::can_reset(g_downloads)){button("CLEARING...",320,520,310,56);(void)maps::downloads::reset_pending();acted=true;}
         else if(hit(x,y,1038,520,210,56)&&maps::downloads::can_retry(g_downloads))
           {(void)maps::downloads::retry();acted=true;}
-        else if(hit(x,y,650,520,370,56)&&maps::downloads::can_install(g_downloads,g_download_index)) {
-          maps::downloads::Entry pack;
-          if(maps::downloads::entry(g_download_index,&pack)&&!pack.installed) {
-            (void)maps::downloads::request_install(g_download_index);acted=true;
+        else if(hit(x,y,320,520,310,56)) {
+          if(const char* why=maps::downloads::blocked_reason(g_downloads,false)) {
+            std::snprintf(g_message,sizeof(g_message),"%s",why);acted=true;
           }
+        }
+        else if(hit(x,y,650,520,370,56)) {
+          maps::downloads::Entry pack;
+          const bool listed=maps::downloads::entry(g_download_index,&pack);
+          const char* why=listed&&pack.installed?nullptr:maps::downloads::blocked_reason(g_downloads,true);
+          if(why)std::snprintf(g_message,sizeof(g_message),"%s",why);
+          else if(listed&&!pack.installed) {
+            g_message[0]=0;
+            if(!maps::downloads::request_install(g_download_index))
+              std::snprintf(g_message,sizeof(g_message),"Could not start the download. Try again.");
+          }
+          acted=why!=nullptr||(listed&&!pack.installed);
         }
       }
       if(acted||old_scroll!=g_download_scroll||old_index!=g_download_index) {
@@ -597,7 +617,12 @@ void touch(int x,int y,bool pressed,bool new_press) {
     else if(hit(x,y,1120,426,128,70)) {g_scroll=std::min(std::max(0,static_cast<int>(g_packs.count)-4),g_scroll+1);g_dirty=true;}
     else if(hit(x,y,32,520,200,56)) {maps::rescan();g_packs.loaded=false;g_dirty=true;}
     else if(hit(x,y,250,520,200,56)) {g_details=!g_details;g_dirty=true;}
-    else if(hit(x,y,470,520,310,56)) {g_download_view=true;g_details=false;g_message[0]=0;g_dirty=true;}
+    else if(hit(x,y,470,520,310,56)) {
+      g_download_view=true;g_details=false;g_message[0]=0;g_dirty=true;
+      // Fetch the list at once: Download does nothing until the catalog is in.
+      (void)maps::downloads::snapshot(&g_downloads);
+      if(!g_downloads.catalog_ready&&maps::downloads::can_check(g_downloads))(void)maps::downloads::check_catalog();
+    }
     else if(hit(x,y,800,520,300,56)&&g_packs.count&&g_hooks.pack) {
       g_index=std::clamp(g_index,0,static_cast<int>(g_packs.count)-1);
       char identity[256];std::snprintf(identity,sizeof(identity),"%s",g_packs.packs[g_index].identity);

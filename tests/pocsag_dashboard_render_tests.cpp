@@ -97,6 +97,16 @@ bool content_shows(const std::string& needle) {
   return false;
 }
 
+// A whole label on one of the content cards ("SE" must not match the "CHARSET" heading).
+bool content_has(const std::string& value) {
+  for (const auto& p : host::pictures) {
+    if (p.y < 158) continue;
+    for (const auto& t : p.texts)
+      if (t == value) return true;
+  }
+  return false;
+}
+
 // The right-hand detail panel (where the forecast card lives), as opposed to the list rows.
 bool panel_has(const std::string& value) {
   for (const auto& p : host::pictures) {
@@ -198,6 +208,56 @@ int main() {
       CHECK(content_pictures() == 0);
       CHECK(host::direct.empty());
     }
+  }
+  // SIGNAL: each new reading repaints on its own, and only when it changes. The charset button does the same.
+  {
+    (void)handle_touch((4 * 1280) / 5 + 100, 683);
+    Snapshot sig = make(560);
+    sig.decoder_stats.detected_baud = 1200;
+    host::now_ms += 1500;
+    set_live_snapshot(sig);
+    update();
+    const auto step = [&](const char* shown) {
+      ++sig.revision;
+      host::now_ms += 1100;
+      set_live_snapshot(sig);
+      host::reset();
+      update();
+      CHECK(host::full_clears == 0 && content_shows(shown));
+      ++sig.revision;
+      host::now_ms += 1100;
+      set_live_snapshot(sig);
+      host::reset();
+      update();
+      CHECK(host::full_clears == 0 && content_pictures() == 0 && host::direct.empty());
+    };
+    sig.decoder_stats.frequency_offset_hz = 420.0f;
+    step("+400 Hz");
+    sig.decoder_stats.frequency_offset_hz = -1310.0f;
+    step("-1300 Hz");
+    sig.decoder_stats.addresses_dropped = 7;
+    step("7");
+    // Serial changes repaint the buttons with no new snapshot, as when reception is stopped.
+    for (const char* label : {"DE", "SE", "US"}) {
+      set_charset(label[0] == 'D' ? 2 : label[0] == 'S' ? 3 : 0);
+      host::reset();
+      update();
+      CHECK(host::full_clears == 0 && content_has(label));
+      host::reset();
+      update();
+      CHECK(content_pictures() == 0 && host::direct.empty());
+    }
+    set_baud(2400);
+    set_polarity(2);
+    host::reset();
+    update();
+    CHECK(content_pictures() > 0 && orcsdr::pocsag::settings().baud_bps == 2400);
+    // A charset tap afterwards keeps what serial set.
+    CHECK(handle_touch(1200, 608) == Action::settings_changed);
+    CHECK(orcsdr::pocsag::settings().baud_bps == 2400 && static_cast<int>(orcsdr::pocsag::settings().polarity_mode) == 2 && orcsdr::pocsag::settings().charset == 1);
+    set_baud(0);
+    set_polarity(0);
+    set_charset(0);
   }
   CHECK(interaction_check());
   // A tap on a Signal row that is still blank on screen selects nothing, even though a newer snapshot has an entry for it.

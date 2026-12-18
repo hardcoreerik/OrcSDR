@@ -23,6 +23,7 @@ struct Hooks {
   void (*request_scan_stop)() = nullptr;            // queues cancelling it
   void (*set_baud)(uint16_t baud_bps) = nullptr;    // 0 = AUTO; stores it and marks the configuration to be applied
   void (*set_polarity)(uint8_t mode) = nullptr;     // 0 = AUTO, 1 = NORMAL, 2 = INVERTED; same
+  const char* (*set_charset)(const char* name, bool* saved) = nullptr;  // canonical name, or nullptr if unknown
   // Clamps to the POCSAG band, records it as the POCSAG frequency, queues the band switch; returns the clamped value.
   uint32_t (*tune)(uint32_t frequency_hz) = nullptr;
   void (*print_messages)() = nullptr;               // the whole RTL_POCSAG MESSAGES reply (decoded pages: authenticated)
