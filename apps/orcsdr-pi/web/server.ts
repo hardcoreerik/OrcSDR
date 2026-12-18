@@ -14,6 +14,9 @@ import { AcarsPreviewSimulator } from './server-acars-sim.ts';
 import { AisPreviewSimulator } from './server-ais-sim.ts';
 import { ExtraSimManager, type ExtraSimKind } from './server-extra-sims.ts';
 import { ReceiverBridge, spectrumFromIq, type BridgeStatus } from './receiver.ts';
+import { Recorder } from './recorder.ts';
+import { bridgeArgsFor, bridgeSource, loadRtlTcpSetting, registerRecordingRoutes } from './recording-routes.ts';
+import os from 'node:os';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const HOST = process.env.HOST ?? '0.0.0.0';
@@ -869,6 +872,13 @@ interface ReceiverState {
 // simulated state above and the UI shows what the Tab5 preview shows.
 const bridge = new ReceiverBridge();
 let bridgeStatus: BridgeStatus | null = null;
+
+// Recording sessions write to a folder of their own on this device. The data
+// folder also holds the server's settings (the rtl_tcp LAN bind).
+const DATA_DIR = process.env.ORCSDR_DATA_DIR ?? path.join(os.homedir(), 'orcsdr');
+const RECORDINGS_DIR = process.env.ORCSDR_RECORDINGS_DIR ?? path.join(DATA_DIR, 'captures');
+const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
+const recorder = new Recorder({ dir: RECORDINGS_DIR, source: bridgeSource(bridge) });
 
 const initialProfile = MODE_PROFILES.fm;
 
@@ -2144,6 +2154,13 @@ async function start(): Promise<void> {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Type', 'text/plain');
 
+    // A recording owns the tuner until it ends: a dial turned on another page
+    // must not move it mid-file.
+    if (recorder.busy()) {
+      res.status(409).send('recording');
+      return;
+    }
+
     const origin = req.headers.origin;
     const host = req.headers.host;
     if (origin && host) {
@@ -2186,12 +2203,22 @@ async function start(): Promise<void> {
   // ---- Live receiver (the Pi bridge) ----
   app.get('/api/receiver', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const live = bridgeStatus !== null && bridge.running() ? bridgeStatus : null;
+    const live = bridgeStatus !== null && bridge.running() ? (bridge.status() ?? bridgeStatus) : null;
     if (live === null) {
       res.status(404).json({ available: false });
       return;
     }
     res.json({ available: true, receiver: live });
+  });
+
+  // ---- Recording sessions and the rtl_tcp LAN setting ----
+  registerRecordingRoutes(app, {
+    bridge,
+    recorder,
+    settingsFile: SETTINGS_FILE,
+    onBridgeRestarted: (status) => {
+      bridgeStatus = status as BridgeStatus | null;
+    },
   });
 
   // ---- Preview-Only Simulation Endpoints (not present on Tab5 hardware) ----
@@ -2675,6 +2702,7 @@ async function start(): Promise<void> {
 
   // The bridge is started first but is not required: with no dongle the server
   // keeps answering from the simulated state, exactly as the preview does.
+  bridge.setExtraArgs(bridgeArgsFor(await loadRtlTcpSetting(SETTINGS_FILE)));
   bridge
     .start()
     .then((status) => {

@@ -15,6 +15,7 @@ has run it end to end.
 |---|---|
 | `server.ts` | Express + `ws` server. Serves the console, `/api/status`, `/api/spectrum`, `/api/action`, `/api/receiver`, the preview endpoints, and the WebSocket streams. |
 | `server-*-sim.ts` | The preview simulators (FM, AM, shortwave, FT8, LoRa, ADS-B, SSTV, ACARS, AIS). |
+| `recorder.ts`, `recording-routes.ts` | IQ recording sessions: the scheduler, the CU8 + JSON sidecar writer, `/api/record/*`, `/api/recordings` and the rtl_tcp LAN setting. See `../docs/recording-sessions.md`. Tests: `node --test recorder.test.ts`. |
 | `receiver.ts` | The live receiver: spawns `orcsdr-pi-bridge`, reads its status lines, sends commands, pulls IQ, and turns IQ into spectrum bins. |
 | `web/` | The React console (25 dashboards) and the DSP engine it shares with the server. |
 | `vite.config.ts` | Builds `web/` into `dist/`. |
@@ -64,11 +65,14 @@ has, so the console is usable before any hardware is attached.
 - **In:** `STATUS?`, `IQ? [max_bytes]`, or one command per line:
   `tune=<hz>`, `rate=<sps>`, `gain=<tenths>`, `ppm=<n>`, `agc=on|off`,
   `bias=on|off`, `gain_mode=manual|auto`, `rtl_tcp=on|off`.
+- `IQ? <n>` can return several hundred KiB in one line while a recording pulls;
+  the client only drops a line with no newline after 8 MiB.
 - The Tab5's own action literals (`volume_up`, `span_down`, `open=fm`, …) are
   accepted by `/api/action` and forwarded when a bridge is connected.
 
-rtl_tcp is off by default and binds only the address given on the command line,
-as on the Tab5. It is plaintext and unauthenticated: bind it to a LAN address or
+rtl_tcp is off by default and binds 127.0.0.1 unless `--rtl-tcp-bind` says
+otherwise. The console's IQ Recorder page holds that choice as a setting
+(`~/orcsdr/settings.json`) and restarts the bridge with it. It is plaintext and unauthenticated: bind it to a LAN address or
 a tunnel, never port-forward 1234.
 
 ## Status

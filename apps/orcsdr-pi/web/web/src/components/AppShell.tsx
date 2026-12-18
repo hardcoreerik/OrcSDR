@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   Cpu,
   Home as HomeIcon,
+  CircleDot,
 } from 'lucide-react';
 import {
   CATEGORY_LABELS,
@@ -36,8 +37,8 @@ import {
 } from '../utils/firmwareTheme';
 
 interface AppShellProps {
-  activeId: DashboardId | 'dsp_lab';
-  onSelectDashboard: (id: DashboardId | 'dsp_lab') => void;
+  activeId: DashboardId | 'dsp_lab' | 'recorder';
+  onSelectDashboard: (id: DashboardId | 'dsp_lab' | 'recorder') => void;
   status: FirmwareStatus | null;
   connectionMode: ConnectionMode;
   rttMs: number | null;
@@ -91,7 +92,9 @@ export const AppShell: React.FC<AppShellProps> = ({
   const activeDashboard =
     activeId === 'dsp_lab'
       ? { title: 'DSP LAB', id: 'dsp_lab' }
-      : findDashboard(activeId);
+      : activeId === 'recorder'
+        ? { title: 'IQ RECORDER', id: 'recorder' }
+        : findDashboard(activeId);
   const headerSubtitle = getFirmwareHeaderSubtitle(activeId);
   const modeInfo = normalizeFirmwareMode(status?.mode);
   const volumePct = status ? volumeToPercent(status.volume) : null;
@@ -246,6 +249,24 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Isolated Prototype Lab & Legacy Mission Control links */}
       <div className="p-2.5 border-t border-[#00bfff]/40 space-y-1.5 text-xs bg-black">
+        <button
+          type="button"
+          onClick={() => {
+            onSelectDashboard('recorder');
+            setDrawerOpen(false);
+          }}
+          className={`w-full min-h-[38px] flex items-center justify-between rounded-[8px] border px-2.5 orc-display text-[11px] font-semibold transition-colors ${
+            activeId === 'recorder'
+              ? 'border-[#5eff1a] bg-[#0a3613] text-[#6bff00]'
+              : 'border-[#ff4d4d]/55 bg-black text-[#ff7a7a] hover:border-[#ff4d4d] hover:bg-[#140404]'
+          }`}
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <CircleDot className="w-3.5 h-3.5 shrink-0" />
+            IQ Recorder
+          </span>
+          <span className="text-[10px] orc-tabular opacity-85">REC</span>
+        </button>
         <button
           type="button"
           onClick={() => {

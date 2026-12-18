@@ -35,7 +35,8 @@ class App {
   // (which blocks in the library's event loop) and starts the rtl_tcp listen
   // thread. The bridge binds its socket between open_receiver() and
   // start_receiver(), because a blocked read_async never returns.
-  void prepare(uint16_t rtl_tcp_port, bool rtl_tcp_enabled, int dongle_index);
+  void prepare(uint16_t rtl_tcp_port, bool rtl_tcp_enabled, int dongle_index,
+               const std::string& bind = "127.0.0.1");
   bool open_receiver();
   void start_receiver();
 

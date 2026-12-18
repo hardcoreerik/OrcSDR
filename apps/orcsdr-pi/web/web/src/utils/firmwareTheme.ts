@@ -54,7 +54,8 @@ export interface BatteryBarState {
   tone: 'green' | 'amber' | 'red' | 'muted';
 }
 
-export function getFirmwareHeaderSubtitle(id: DashboardId | 'dsp_lab'): string {
+export function getFirmwareHeaderSubtitle(id: DashboardId | 'dsp_lab' | 'recorder'): string {
+  if (id === 'recorder') return 'IQ RECORDER';
   return FIRMWARE_HEADER_SUBTITLES[id] ?? 'ORCSDR';
 }
 

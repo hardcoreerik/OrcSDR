@@ -25,6 +25,7 @@ import { WifiAnalysisDashboardPage } from './pages/WifiAnalysisDashboardPage';
 import { SettingsDashboardPage } from './pages/SettingsDashboardPage';
 import { DashboardWipPage } from './pages/DashboardWipPage';
 import { DspLabPrototypePage } from './pages/DspLabPrototypePage';
+import { RecorderPage } from './pages/RecorderPage';
 import { DASHBOARDS, findDashboard } from './data/dashboards';
 import {
   fetchPreviewState,
@@ -57,11 +58,12 @@ import type {
 } from './types/orcsdr';
 
 const VALID_IDS = new Set<string>(DASHBOARDS.map((d) => d.id));
-type ActiveViewId = DashboardId | 'dsp_lab';
+type ActiveViewId = DashboardId | 'dsp_lab' | 'recorder';
 
 function readHashDashboard(): ActiveViewId {
   const raw = window.location.hash.replace(/^#\/?/, '').trim().toLowerCase();
   if (raw === 'dsp_lab') return 'dsp_lab';
+  if (raw === 'recorder') return 'recorder';
   if (VALID_IDS.has(raw)) {
     return raw as DashboardId;
   }
@@ -477,7 +479,7 @@ export const App: React.FC = () => {
       if (window.location.hash !== `#/${id}`) {
         window.location.hash = `#/${id}`;
       }
-      if (id === 'dsp_lab') return; // Isolated prototype: never sends firmware open= command
+      if (id === 'dsp_lab' || id === 'recorder') return; // Isolated views: never send firmware open=
       if (id !== 'home') {
         setLocalRecentIds((prev) => [id, ...prev.filter((x) => x !== id)].slice(0, 4));
       }
@@ -503,7 +505,7 @@ export const App: React.FC = () => {
     audioRef.current?.stop();
   }, []);
 
-  const activeEntry = findDashboard(activeId === 'dsp_lab' ? 'fm' : activeId);
+  const activeEntry = findDashboard(activeId === 'dsp_lab' || activeId === 'recorder' ? 'fm' : activeId);
 
   return (
     <AppShell
@@ -743,6 +745,8 @@ export const App: React.FC = () => {
           }
           onNavigate={handleSelectDashboard}
         />
+      ) : activeId === 'recorder' ? (
+        <RecorderPage connectionMode={connectionMode} />
       ) : activeId === 'dsp_lab' ? (
         <DspLabPrototypePage
           status={status}

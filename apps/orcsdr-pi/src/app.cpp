@@ -41,8 +41,8 @@ void App::server_release(void* user) {
   static_cast<App*>(user)->server_release_impl();
 }
 
-void App::prepare(uint16_t rtl_tcp_port, bool rtl_tcp_enabled, int dongle_index) {
-  bind_ = "127.0.0.1";
+void App::prepare(uint16_t rtl_tcp_port, bool rtl_tcp_enabled, int dongle_index, const std::string& bind) {
+  bind_ = bind;
   rtl_tcp_port_ = rtl_tcp_port;
   rtl_tcp_enabled_.store(rtl_tcp_enabled, std::memory_order_relaxed);
   dongle_index_ = dongle_index;
@@ -75,8 +75,7 @@ void App::start_receiver() {
 }
 
 bool App::start(const std::string& bind, uint16_t rtl_tcp_port, bool rtl_tcp_enabled, int dongle_index) {
-  bind_ = bind;
-  prepare(rtl_tcp_port, rtl_tcp_enabled, dongle_index);
+  prepare(rtl_tcp_port, rtl_tcp_enabled, dongle_index, bind);
   if (!open_receiver()) return false;
   start_receiver();
   return true;

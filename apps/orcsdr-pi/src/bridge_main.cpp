@@ -12,6 +12,7 @@
 #include <cstring>
 #include <string>
 
+#include <arpa/inet.h>
 #include <signal.h>
 #include <unistd.h>
 
@@ -36,6 +37,8 @@ void usage(const char* argv0) {
                "  --bridge-port N    line-socket port for the web server\n"
                "  --rtl-tcp-port N   rtl_tcp port (default 1234)\n"
                "  --rtl-tcp on|off   serve the dongle over rtl_tcp (default off)\n"
+               "  --rtl-tcp-bind A   rtl_tcp listen address (default 127.0.0.1; 0.0.0.0 or a\n"
+               "                     LAN address opens it to the network, unauthenticated)\n"
                "  --device N         dongle index (default the first)\n"
                "  --frequency HZ     starting centre frequency\n"
                "  --rate SPS         starting sample rate\n",
@@ -48,6 +51,7 @@ int main(int argc, char** argv) {
   uint16_t bridge_port = 47800;
   uint16_t rtl_tcp_port = orcsdr::pi::kServerDefaultPort;
   bool rtl_tcp_enabled = false;
+  std::string rtl_tcp_bind = "127.0.0.1";
   int dongle_index = -1;
   uint32_t frequency = orcsdr::pi::kDefaultFrequency;
   uint32_t rate = orcsdr::pi::kDefaultRate;
@@ -67,6 +71,13 @@ int main(int argc, char** argv) {
       rtl_tcp_port = static_cast<uint16_t>(std::atoi(next("--rtl-tcp-port")));
     } else if (std::strcmp(arg, "--rtl-tcp") == 0) {
       rtl_tcp_enabled = std::strcmp(next("--rtl-tcp"), "on") == 0;
+    } else if (std::strcmp(arg, "--rtl-tcp-bind") == 0) {
+      rtl_tcp_bind = next("--rtl-tcp-bind");
+      in_addr probe{};
+      if (::inet_pton(AF_INET, rtl_tcp_bind.c_str(), &probe) != 1) {
+        std::fprintf(stderr, "--rtl-tcp-bind needs an IPv4 address\n");
+        return 2;
+      }
     } else if (std::strcmp(arg, "--device") == 0) {
       dongle_index = std::atoi(next("--device"));
     } else if (std::strcmp(arg, "--frequency") == 0) {
@@ -88,7 +99,7 @@ int main(int argc, char** argv) {
   // The dongle is opened here, but start_receiver() also starts the blocking
   // stream and the rtl_tcp listen thread; those run after the bridge socket is
   // bound, because rtlsdr_read_async() never returns while the stream is alive.
-  app.prepare(rtl_tcp_port, rtl_tcp_enabled, dongle_index);
+  app.prepare(rtl_tcp_port, rtl_tcp_enabled, dongle_index, rtl_tcp_bind);
   if (!app.open_receiver()) {
     std::fprintf(stderr, "orcsdr-pi-bridge: %s\n", app.last_error().c_str());
     return 1;
@@ -111,8 +122,8 @@ int main(int argc, char** argv) {
     app.shutdown();
     return 1;
   }
-  std::fprintf(stderr, "orcsdr-pi-bridge: bridge on 127.0.0.1:%u  rtl_tcp=%s port %u\n", bridge_port,
-               rtl_tcp_enabled ? "on" : "off", rtl_tcp_port);
+  std::fprintf(stderr, "orcsdr-pi-bridge: bridge on 127.0.0.1:%u  rtl_tcp=%s %s:%u\n", bridge_port,
+               rtl_tcp_enabled ? "on" : "off", rtl_tcp_bind.c_str(), rtl_tcp_port);
 
   // Start streaming and the rtl_tcp listen thread now that the socket is up:
   // start_receiver() blocks in the library's event loop, so it is the last

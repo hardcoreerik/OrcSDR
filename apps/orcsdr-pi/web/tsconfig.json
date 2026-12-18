@@ -12,5 +12,5 @@
     "erasableSyntaxOnly": true,
     "lib": ["ES2022", "DOM", "DOM.Iterable"]
   },
-  "include": ["server.ts", "server-ft8-sim.ts", "server-lora-sim.ts", "vite.config.ts", "web/src/**/*"]
+  "include": ["server.ts", "receiver.ts", "recorder.ts", "recording-routes.ts", "recorder.test.ts", "server-ft8-sim.ts", "server-lora-sim.ts", "vite.config.ts", "web/src/**/*"]
 }

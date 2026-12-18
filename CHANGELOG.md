@@ -4,6 +4,13 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Pi: IQ recording sessions in the web console
+
+- New **IQ Recorder** page (`/#/recorder`) and API on the Pi web server: set up a list of steps (centre frequency, sample rate, gain, seconds), or a repeating wall-clock timetable with a step at a fixed offset in each period, run it, watch it, and download the files. Each recording is raw CU8 plus a JSON sidecar (centre and rate as tuned, gain, UTC start, device serial and tuner, sha256, ring overruns and short samples, session and step). Downloads carry `X-Content-SHA256`, `Digest` and `Repr-Digest`. Files go to `~/orcsdr/captures` (or `ORCSDR_RECORDINGS_DIR`). Receive-only: a session never sends a bias tee command and refuses to record with the bias tee on. While a session runs, `/api/action` answers 409 so another page cannot retune mid-file. A preset loads the c4 cohort slot timetable (90 s slots from 22:00, 60 s each). Details: `apps/orcsdr-pi/docs/recording-sessions.md`.
+- rtl_tcp on the LAN is now a user setting on the same page: off by default and bound to 127.0.0.1; it can listen on 0.0.0.0 or one of the device's LAN addresses. The bridge takes `--rtl-tcp-bind <addr>`; with the default setting no new flag is passed, so an older bridge still starts.
+- Fixed: the bridge client cut any line over 64 KiB, which corrupted a large `IQ?` reply.
+- Proposed, not implemented: matching `RTL_IQREC_*` serial commands for the Tab5 (in the doc above).
+
 ### Pi: native receiver and web console on the Raspberry Pi (HackerGadgets PI AIO V1 HAT)
 
 - New app `apps/orcsdr-pi`: the Studio web console and a native receiver for a Raspberry Pi 4B with the HackerGadgets PI AIO V1 HAT (RTL2832U + R820T2). A C++ bridge (`orcsdr-pi-bridge`) owns the dongle through the system librtlsdr, streams IQ into a ring, and serves the web console, a local control protocol on port 47899, and (when enabled) an rtl_tcp server on port 1234 built from the shared rtl_tcp server code. The web server (`apps/orcsdr-pi/web`) serves the generated console and the spectrum/receiver/status APIs. Verified on the Pi at 192.168.1.218:3000 with live spectrum from the HAT.

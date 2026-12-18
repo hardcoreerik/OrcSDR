@@ -70,6 +70,9 @@ export class ReceiverBridge {
   private readonly iqLimit: number;
   private readonly bridgePort: number;
   private started = false;
+  private iqListeners = new Set<(chunk: Buffer) => void>();
+  private statusWaiters: Array<(status: BridgeStatus | null) => void> = [];
+  private extraArgs: string[] = [];
 
   constructor(options: { port?: number; binary?: string; iqLimitBytes?: number } = {}) {
     this.bridgePort = options.port ?? BRIDGE_PORT_MIN + Math.floor(Math.random() * BRIDGE_PORT_SPAN);
@@ -92,10 +95,11 @@ export class ReceiverBridge {
     this.started = true;
     const binary = process.env.ORCSDR_PI_BRIDGE ?? BRIDGE_BINARY;
     // Extra flags (bridge port, rtl_tcp, device) ride in ORCSDR_PI_BRIDGE_ARGS.
+    // Settings the server owns (the rtl_tcp bind) come after, so they win.
     const extraArgs = (process.env.ORCSDR_PI_BRIDGE_ARGS ?? '')
       .split(/\s+/)
       .filter((part) => part.length > 0);
-    this.child = spawn(binary, ['--bridge-port', String(this.bridgePort), ...extraArgs], {
+    this.child = spawn(binary, ['--bridge-port', String(this.bridgePort), ...extraArgs, ...this.extraArgs], {
       detached: false,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -168,7 +172,9 @@ export class ReceiverBridge {
       newline = this.pending.indexOf('\n');
       this.onLine(line);
     }
-    if (this.pending.length > 64 * 1024) this.pending = this.pending.slice(-32 * 1024);
+    // An IQ line can be a few hundred KiB of base64 while a recording pulls; only
+    // a runaway line with no newline at all is cut.
+    if (this.pending.length > 8 * 1024 * 1024) this.pending = '';
   }
 
   private onLine(line: string): void {
@@ -181,6 +187,7 @@ export class ReceiverBridge {
       const base64 = text.slice(3);
       if (!/^[A-Za-z0-9+/=]+$/.test(base64)) return;
       const buf = Buffer.from(base64, 'base64');
+      for (const listener of this.iqListeners) listener(buf);
       this.iqChunks.push(buf);
       this.iqBytes += buf.length;
       while (this.iqBytes > this.iqLimit && this.iqChunks.length > 1) {
@@ -192,6 +199,9 @@ export class ReceiverBridge {
     if (!text.startsWith('{')) return;
     try {
       this.lastStatus = JSON.parse(text) as BridgeStatus;
+      const waiters = this.statusWaiters;
+      this.statusWaiters = [];
+      for (const waiter of waiters) waiter(this.lastStatus);
     } catch {
       // A line that is not JSON is a protocol error; keep the last good status.
     }
@@ -200,6 +210,66 @@ export class ReceiverBridge {
   // The last status line the bridge sent.
   status(): BridgeStatus | null {
     return this.lastStatus;
+  }
+
+  // Asks for a fresh status line and resolves with it (null on timeout or with
+  // no bridge).
+  refreshStatus(timeoutMs = 2000): Promise<BridgeStatus | null> {
+    if (!this.running()) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (status: BridgeStatus | null) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(status);
+      };
+      const timer = setTimeout(() => {
+        this.statusWaiters = this.statusWaiters.filter((w) => w !== finish);
+        finish(null);
+      }, timeoutMs);
+      this.statusWaiters.push(finish);
+      this.command('STATUS?');
+    });
+  }
+
+  // Asks the bridge for up to maxBytes of IQ; it arrives on the IQ listeners and
+  // in the readIq() buffer.
+  requestIq(maxBytes: number): void {
+    this.command(`IQ? ${Math.max(1, Math.floor(maxBytes))}`);
+  }
+
+  // Every IQ chunk as it arrives, before readIq() can drain it.
+  onIq(listener: (chunk: Buffer) => void): () => void {
+    this.iqListeners.add(listener);
+    return () => {
+      this.iqListeners.delete(listener);
+    };
+  }
+
+  // Stops the bridge (releasing the dongle) and starts it again with new
+  // server-owned flags.
+  async restart(extraArgs: string[], timeoutMs = 8000): Promise<BridgeStatus | null> {
+    const child = this.child;
+    this.stop();
+    if (child && child.exitCode === null) {
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 3000);
+        child.once('exit', () => {
+          clearTimeout(t);
+          resolve();
+        });
+      });
+    }
+    this.extraArgs = [...extraArgs];
+    this.started = false;
+    this.lastStatus = null;
+    this.pending = '';
+    return await this.start(timeoutMs);
+  }
+
+  setExtraArgs(extraArgs: string[]): void {
+    this.extraArgs = [...extraArgs];
   }
 
   command(text: string): void {
