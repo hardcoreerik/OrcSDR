@@ -394,9 +394,13 @@ int main(int argc,char** argv){
     check(delivery::load(older,&prior)==delivery::Error::none,"prior state loaded");
     prior.owned=state.owned;prior.owned[0].manifest="/orcmaps/map-"+std::string(64,'0')+"-"+std::string(64,'1')+".manifest.json";
     Stream none;
+    std::ofstream(testfs::path(prior.owned[0].manifest.c_str()))<<"older";
     check(delivery::save(older,prior)==delivery::Error::none&&install_pack(older,none).error!=install::Error::none&&
           none.opens==0&&delivery::load(older,&prior)==delivery::Error::none&&prior.pending.product.empty(),
           "different recorded version refused without pending intent");
+    // The same record with no such map on this card does not block the copy.
+    std::filesystem::remove(testfs::path(prior.owned[0].manifest.c_str()));
+    check(install_pack(older,none).error==install::Error::none&&none.opens==0,"stale record does not block adoption");
   }
   // A truncated hand copy is refused without leaving a pending install behind.
   {
@@ -436,6 +440,12 @@ int main(int argc,char** argv){
     interrupted.fail_at=3;interrupted.persist_failure=persisted;
     check(install_pack(interrupted,stream).error==install::Error::state,"ownership commit failure reported");
     check(fs.exists((paths.directory+"/activation.pending").c_str()),"failed commit retains recovery journal");
+    // Another device with no record of the map must not finalize the journal this one still needs.
+    {
+      DeliveryStore second;trusted(second);Stream offline;offline.fail_after=0;
+      check(install_pack(second,offline).error!=install::Error::none&&
+            fs.exists((paths.directory+"/activation.pending").c_str()),"pending journal left for its owner");
+    }
     interrupted.fail_at=0;
     check(install::resume(fs,interrupted,buffer.data(),buffer.size(),{}).error==install::Error::none,
           "offline restart reconciles uncertain ownership commit");

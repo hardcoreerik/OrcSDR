@@ -129,7 +129,11 @@ Result run(storage::FileSystem& fs,delivery::Store& store,const catalog::Catalog
     const auto finalized=finalize_owned(fs,state);
     if(finalized.error!=Error::none)return finalized;
     bool recorded=false,other_version=false;
-    for(const auto& entry:state.owned)if(entry.product==pack.product_id)(entry.manifest==target?recorded:other_version)=true;
+    for(const auto& entry:state.owned)if(entry.product==pack.product_id) {
+      if(entry.manifest==target)recorded=true;
+      // A record whose map is not on this card does not count; activation drops it too.
+      else if(fs.status(entry.manifest.c_str())!=storage::EntryStatus::missing)other_version=true;
+    }
     bool present=recorded;
     if(!present) {
       catalog::Pack on_card;
@@ -143,7 +147,10 @@ Result run(storage::FileSystem& fs,delivery::Store& store,const catalog::Catalog
       const auto archive_status=fs.status(archive.c_str());
       if(archive_status==storage::EntryStatus::error||archive_status==storage::EntryStatus::directory)
         return activation_error(activation::Error::storage);
-      if(status==storage::EntryStatus::file&&archive_status==storage::EntryStatus::file) {
+      // A pending journal on an unrecorded copy may belong to another device that still has to finish with it:
+      // leave that to the normal staged install.
+      const bool claimed=!recorded&&fs.exists((directory(target)+"/activation.pending").c_str());
+      if(status==storage::EntryStatus::file&&archive_status==storage::EntryStatus::file&&!claimed) {
         // Activation will not take over a copy while a different version is recorded: refuse before any intent.
         if(!recorded&&other_version)return activation_error(activation::Error::conflict);
         // resume() reads the manifest from the staging directory, which a hand-copied map does not have.
