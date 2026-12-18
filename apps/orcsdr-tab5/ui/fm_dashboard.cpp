@@ -459,15 +459,30 @@ void draw_listen_dynamic() {
   }
   const char* ps = g_snapshot.program_service[0] ? g_snapshot.program_service
                  : (g_snapshot.db_match[0] ? g_snapshot.db_match : "—");
+  bool station_large = g_snapshot.program_service[0];
+#ifdef ORC_HD_DASH
+  // While HD has the radio there is no RDS, so its own station and song text stand in.
+  hd_clip::Info hd{};
+  char song[140] = "";
+  if (hd_clip::pending()) {
+    hd = hd_clip::info();
+    if (hd.name[0]) { ps = hd.name; station_large = true; }
+    if (hd.artist[0] && hd.title[0]) snprintf(song, sizeof(song), "%s - %s", hd.artist, hd.title);
+    else strlcpy(song, hd.title[0] ? hd.title : hd.artist, sizeof(song));
+    if (!song[0]) strlcpy(song, hd_clip::playing() ? "HD Radio" : "Connecting to HD...", sizeof(song));
+  }
+#endif
   if (g_listen.station.changed(Signature().add(ps))) {
     M5.Display.fillRect(340, 316, 580, 40, kBg);
-    text(ps, 630, 335, g_snapshot.program_service[0] ? TFT_WHITE : kCyan,
-         g_snapshot.program_service[0] ? 4 : 2);
+    text(ps, 630, 335, station_large ? TFT_WHITE : kCyan, station_large ? 4 : 2);
   }
   // Radio text: centred under the station name, wrapped inside the centre
   // column (x 350-910) so it stays clear of RELATIVE LEVEL and STEREO VU.
   const char* rt = g_snapshot.radio_text[0] ? g_snapshot.radio_text
                  : (g_snapshot.db_match[0] ? g_snapshot.db_match : "RDS text unavailable");
+#ifdef ORC_HD_DASH
+  if (song[0]) rt = song;
+#endif
   if (g_listen.radio_text.changed(Signature().add(rt))) {
     M5.Display.fillRect(340, 360, 580, 48, kBg);
     (void)wrapped_centered(rt, 630, 372, 560, 22, 2, TFT_WHITE, 2);

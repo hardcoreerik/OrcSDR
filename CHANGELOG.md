@@ -12,7 +12,7 @@ This is the **project-level release and current-source index**. It links the aut
 
 - HD is tap-only: it no longer starts by itself after tuning. The FM Listen page shows an HD button when the analog signal carries HD sidebands ("HD", then "HD ..." while connecting and "HD ON" while playing; a tap on either of the last two returns to analog). A lost HD2-HD8 program is retried twice, then the radio returns to analog.
 - HD signal detection from the analog receiver's own samples (`dsp/hd_detect.hpp`, `ui/hd_detect.cpp`, check: `tests/hd_detect_tests.cpp`): an averaged 512-bin spectrum about once a second must show a flat shelf 132-196 kHz out on both sides. Tab5 COM17 band survey: of 100 frequencies only KRVM 91.9 passed (6.7 and 9.3 dB steps; next best 1.7 dB). One HD station is all that was available to test against. `RTL_DSP HD SPECTRUM` prints the spectrum.
-- The FM screen now repaints while HD is playing; it froze on its last analog state before.
+- The FM screen now repaints while HD is playing; it froze on its last analog state before. The Listen page shows HD's station name and song text during an HD session.
 - Level card: the "GAIN" label no longer overlaps the gain readout.
 - Live acquisition: lower reference-sync limits and no timing-quality gate on the dashboard build; dominant-sideband selection, small timing corrections and gain control instead of a fixed tuner gain.
 - Short fades: after a confirmed lock, up to two windows without a decode are held (faded symbols become FEC erasures) instead of discarding the whole P1 frame.
