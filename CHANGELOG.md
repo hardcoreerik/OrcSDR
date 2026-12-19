@@ -4,6 +4,15 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Web console on every device
+
+- The web console moved from `apps/orcsdr-pi/web` to the shared component `components/orcsdr-web`, and every release and nightly now ships it: `orcsdr-web-<version>-windows-x64.zip`, `-linux-x64.tar.gz` and `-linux-arm64.tar.gz` (Raspberry Pi, with `orcsdr-pi-bridge` built for Debian bookworm). Each package carries a pinned Node 24 LTS runtime (`tools/release/web-console-release.json`); checksums are in `SHA256SUMS-web-console.txt` (releases) or `SHA256SUMS.txt` (nightly), and `build-info.json` gains a `web_console` section. Install pages: `docs/web-console/`.
+- One receiver interface with four back ends, chosen by `ORCSDR_RECEIVER`: the Pi bridge (unchanged), an rtl_tcp client (a dongle on the PC, the Pi or a Tab5), a Tab5 over USB serial (status only: it never pairs, tunes or flashes, so it cannot record), and a simulator. The dashboards and the IQ recorder use only this interface. Receive-only: every back end refuses `bias=on`, and the rtl_tcp client never sends command 0x0e.
+- Changed default: the console now listens on 127.0.0.1 unless `ORCSDR_WEB_BIND` (or `HOST`) or `install.sh --bind` names a LAN address. The data folder defaults per OS (`%LOCALAPPDATA%\OrcSDR`, `~/.local/share/orcsdr`); set `ORCSDR_DATA_DIR=~/orcsdr` to keep an older Pi setup's files.
+- Windows: start script, `settings.env`, and an optional logon task without admin (`install-autostart.ps1`). Linux and Pi: `install.sh` with a hardened `orcsdr-web.service` systemd unit.
+- Android TV: the app opens any console address saved on its connect screen (a Tab5, or a Pi or PC with its port); MENU or a long press on BACK opens that screen.
+- CI: `web-console-tests.yml` (node tests, vite build, tsc and bundle on Linux and Windows; every package with the bridge on arm64, plus a recording whose download must match its sha256 header). `firmware-nightly.yml` adds the packages to the `nightly` prerelease, and its failure alert covers that job. `web-console-release.yml` attaches the packages to a `v*` release (a draft if the release doesn't exist yet).
+
 ### Pi: IQ recording sessions in the web console
 
 - New **IQ Recorder** page (`/#/recorder`) and API on the Pi web server: set up a list of steps (centre frequency, sample rate, gain, seconds), or a repeating wall-clock timetable with a step at a fixed offset in each period, run it, watch it, and download the files. Each recording is raw CU8 plus a JSON sidecar (centre and rate as tuned, gain, UTC start, device serial and tuner, sha256, ring overruns and short samples, session and step). Downloads carry `X-Content-SHA256`, `Digest` and `Repr-Digest`. Files go to `~/orcsdr/captures` (or `ORCSDR_RECORDINGS_DIR`). Receive-only: a session never sends a bias tee command and refuses to record with the bias tee on. While a session runs, `/api/action` answers 409 so another page cannot retune mid-file. A preset loads the c4 cohort slot timetable (90 s slots from 22:00, 60 s each). Details: `apps/orcsdr-pi/docs/recording-sessions.md`.

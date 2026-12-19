@@ -1,6 +1,6 @@
 # OrcSDR web console on every device: plan
 
-Status: **plan only, waiting for Erik's OK.** No code has moved yet.
+Status: **approved by Erik ("yes ship", 2026-12-19) with the suggested answers to all four questions; implemented on this branch.** The APK is not in the release files: question 3 left that to a separate OK.
 Branch `claude/web-console-everywhere`, started from `f90205d8` (the Pi recorder work on
 `claude/pi4-rsdr-hat`, not merged to main yet).
 
