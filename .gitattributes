@@ -1,2 +1,6 @@
 *.sh text eol=lf
 *.patch text eol=lf
+
+# Web console package scripts: shell files must stay LF, Windows files CRLF.
+tools/release/web-console/linux/** text eol=lf
+tools/release/web-console/windows/** text eol=crlf

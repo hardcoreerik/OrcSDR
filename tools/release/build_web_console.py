@@ -139,8 +139,10 @@ def stage(name: str, plat_key: str, pin: dict, version: str, args, node_archive:
     for f in PLATFORM_FILES[plat_key]:
         src = SCRIPTS / ("windows" if plat_key.startswith("windows") else "linux") / f
         data = src.read_bytes()
-        if plat_key.startswith("windows") and src.suffix in (".cmd", ".ps1", ".env", ".txt"):
-            data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        # Line endings by target, whatever git's autocrlf did to the checkout.
+        data = data.replace(b"\r\n", b"\n")
+        if plat_key.startswith("windows"):
+            data = data.replace(b"\n", b"\r\n")
         (root / f).write_bytes(data)
     shutil.copy2(REPO / "LICENSE", root / "LICENSE.txt")
     if node_archive is not None:
