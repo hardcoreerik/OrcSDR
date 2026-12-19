@@ -208,8 +208,9 @@ test('a recording through the rtl_tcp back end is whole and its sha256 matches',
     const data = await fs.readFile(path.join(dir, r.file));
     assert.equal(data.length, r.bytes);
     assert.equal(crypto.createHash('sha256').update(data).digest('hex'), r.sha256);
-    const side = JSON.parse(await fs.readFile(path.join(dir, r.sidecar), 'utf8')) as { sha256: string; bytes: number };
+    const side = JSON.parse(await fs.readFile(path.join(dir, r.sidecar), 'utf8')) as { sha256: string; bytes: number; receiver: string };
     assert.equal(side.sha256, r.sha256);
+    assert.equal(side.receiver, `rtl_tcp 127.0.0.1:${srv.port}`);
     // The file is one contiguous, pair-aligned run of what the server sent.
     const all = Buffer.concat(srv.sent);
     const at = all.indexOf(data.subarray(0, 64));

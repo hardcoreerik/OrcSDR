@@ -100,6 +100,7 @@ export function backendSource(receiver: ReceiverBackend): IqSource {
     command: (text) => receiver.command(text),
     requestIq: (n) => receiver.requestIq(n),
     onIq: (listener) => receiver.onIq(listener),
+    describe: () => (receiver.kind === 'bridge' ? 'orcsdr-pi-bridge' : receiver.describe()),
   };
 }
 

@@ -314,6 +314,8 @@ export function buildSidecar(args: {
   session: Sidecar['session'];
   status: RecordingResult['status'];
   host?: string;
+  // Which back end delivered the IQ: "orcsdr-pi-bridge", "rtl_tcp 192.168.1.218:1234", ...
+  receiver?: string;
 }): Sidecar {
   const samples = Math.floor(args.bytes / 2);
   const expected = Math.round(args.step.seconds * args.actual.sample_rate_sps);
@@ -341,11 +343,11 @@ export function buildSidecar(args: {
     sha256: args.sha256,
     drops: { ring_overrun_bytes: Math.max(0, args.overrunBytes), short_samples: Math.max(0, expected - samples) },
     device: args.device,
-    receiver: 'orcsdr-pi-bridge',
+    receiver: args.receiver ?? 'orcsdr-pi-bridge',
     host: args.host ?? os.hostname(),
     session: args.session,
     status: args.status,
-    software: 'orcsdr-pi web recorder',
+    software: 'orcsdr-web recorder',
   };
 }
 
@@ -373,6 +375,8 @@ export interface IqSource {
   // Ask the receiver for up to maxBytes of IQ; it arrives through onIq.
   requestIq(maxBytes: number): void;
   onIq(listener: (chunk: Buffer) => void): () => void;
+  // Names the receiver in each sidecar; "orcsdr-pi-bridge" when absent.
+  describe?(): string;
 }
 
 export interface RecorderState {
@@ -684,6 +688,7 @@ export class Recorder {
         session: { id: sessionId, name: spec.name, index: item.index, cycle: item.cycle, step: item.step, label: step.label },
         status,
         host: this.host,
+        receiver: this.source.describe?.(),
       });
       const sidecarName = `${base}.json`;
       await fsp.writeFile(path.join(this.dir, sidecarName), JSON.stringify(sidecar, null, 2) + '\n');
