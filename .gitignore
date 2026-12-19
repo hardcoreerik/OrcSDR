@@ -63,3 +63,6 @@ components/orcsdr-web/build/
 apps/orcsdr-pi/web/node_modules/
 apps/orcsdr-pi/web/dist/
 apps/orcsdr-pi/build/
+
+# Bridge binary built by tools/ci/build-web-console.sh --bridge
+out-bridge/
