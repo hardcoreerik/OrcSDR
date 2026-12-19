@@ -463,7 +463,7 @@ export class Recorder {
   async start(input: unknown): Promise<RecorderState> {
     if (this.running) throw new SpecError('a session is already running');
     const spec = validateSpec(input);
-    if (!this.source.available()) throw new SpecError('no receiver: the bridge is not running');
+    if (!this.source.available()) throw new SpecError('no receiver with IQ: the radio is not connected, or this back end gives status only');
     const status = await this.source.refreshStatus();
     if (status === null || !status.present) throw new SpecError('no receiver: the dongle did not answer');
     if (status.rtl_tcp.client_active) throw new SpecError('an rtl_tcp client holds the receiver');

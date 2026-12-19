@@ -13,23 +13,31 @@ import { SstvPreviewSimulator } from './server-sstv-sim.ts';
 import { AcarsPreviewSimulator } from './server-acars-sim.ts';
 import { AisPreviewSimulator } from './server-ais-sim.ts';
 import { ExtraSimManager, type ExtraSimKind } from './server-extra-sims.ts';
-import { ReceiverBridge, spectrumFromIq, type BridgeStatus } from './receiver.ts';
+import { ReceiverBridge, spectrumFromIq } from './receiver.ts';
+import type { ReceiverStatus } from './receiver-backend.ts';
+import { createBackend } from './backends.ts';
 import { Recorder } from './recorder.ts';
-import { bridgeArgsFor, bridgeSource, loadRtlTcpSetting, registerRecordingRoutes } from './recording-routes.ts';
-import os from 'node:os';
+import { backendSource, bridgeArgsFor, loadRtlTcpSetting, registerRecordingRoutes } from './recording-routes.ts';
+import { existsSync } from 'node:fs';
+import { defaultDataDir } from './paths.ts';
 
 const PORT = Number(process.env.PORT ?? 3000);
-const HOST = process.env.HOST ?? '0.0.0.0';
+// This computer only unless a bind address is given on purpose (ORCSDR_WEB_BIND,
+// or HOST for older unit files).
+const HOST = process.env.ORCSDR_WEB_BIND ?? process.env.HOST ?? '127.0.0.1';
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// The server and the web client live in apps/orcsdr-pi/web, so the assets they
-// serve are two levels up from here rather than at the repository root. ORCSDR_ROOT
-// overrides it when the server is started from somewhere else (a service unit, or
-// a build tree that is not this checkout).
+// The server and the web client live in components/orcsdr-web. The Tab5 assets it
+// serves (web_console.html, web_audio.js, the badge, the FT8 world data, the SSTV
+// test pattern) are read from a tree laid out like the repository: in a release
+// package that is ./assets (copied at build time), in a checkout the repository
+// root two levels up. ORCSDR_ROOT overrides both.
 const WEB_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const ORCSDR_ROOT = process.env.ORCSDR_ROOT
   ? path.resolve(process.env.ORCSDR_ROOT)
-  : path.resolve(WEB_ROOT, '..', '..');
+  : existsSync(path.join(WEB_ROOT, 'assets', 'apps'))
+    ? path.join(WEB_ROOT, 'assets')
+    : path.resolve(WEB_ROOT, '..', '..');
 const WEB_CONSOLE_HTML = path.join(ORCSDR_ROOT, 'apps/orcsdr-tab5/ui/web_console.html');
 const WEB_AUDIO_JS = path.join(ORCSDR_ROOT, 'apps/orcsdr-tab5/ui/web_audio.js');
 const ORC_BADGE_PNG = path.join(ORCSDR_ROOT, 'apps/orcsdr-tab5/main/orc_badge_104.png');
@@ -867,18 +875,26 @@ interface ReceiverState {
   fm: PreviewFmState;
 }
 
-// The live receiver. When the bridge is up, the status, the spectrum and the
-// commands come from the dongle; when it is not, every route answers from the
-// simulated state above and the UI shows what the Tab5 preview shows.
-const bridge = new ReceiverBridge();
-let bridgeStatus: BridgeStatus | null = null;
+// The live receiver, through one interface (receiver-backend.ts): the Pi bridge,
+// an rtl_tcp server, a Tab5 over serial (status only) or the simulator, chosen by
+// ORCSDR_RECEIVER. When a real receiver answers, the status, the spectrum and the
+// commands come from it; otherwise every route answers from the simulated state
+// above and the UI shows what the Tab5 preview shows.
+const receiver = createBackend();
+let receiverStatus: ReceiverStatus | null = null;
+
+// A real radio is attached and answering (the simulator never counts).
+function liveReceiver(): ReceiverStatus | null {
+  if (receiver.kind === 'sim' || receiverStatus === null || !receiver.running()) return null;
+  return receiverStatus;
+}
 
 // Recording sessions write to a folder of their own on this device. The data
 // folder also holds the server's settings (the rtl_tcp LAN bind).
-const DATA_DIR = process.env.ORCSDR_DATA_DIR ?? path.join(os.homedir(), 'orcsdr');
+const DATA_DIR = process.env.ORCSDR_DATA_DIR ?? defaultDataDir();
 const RECORDINGS_DIR = process.env.ORCSDR_RECORDINGS_DIR ?? path.join(DATA_DIR, 'captures');
-const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
-const recorder = new Recorder({ dir: RECORDINGS_DIR, source: bridgeSource(bridge) });
+const SETTINGS_FILE = process.env.ORCSDR_SETTINGS_FILE ?? path.join(DATA_DIR, 'settings.json');
+const recorder = new Recorder({ dir: RECORDINGS_DIR, source: backendSource(receiver) });
 
 const initialProfile = MODE_PROFILES.fm;
 
@@ -1035,9 +1051,9 @@ function computeSpectrumBins(nowMs: number): Uint8Array {
 
   // A live receiver answers with real bins; the simulated path below is what runs
   // when no bridge is connected.
-  if (bridgeStatus !== null && bridge.running()) {
-    const status = bridgeStatus;
-    const iq = bridge.readIq(512 * 1024);
+  if (liveReceiver() !== null && receiver.hasIq) {
+    const status = liveReceiver()!;
+    const iq = receiver.readIq(512 * 1024);
     if (iq.length >= 4096) {
       return spectrumFromIq(iq, SPECTRUM_BINS, status.sample_rate_sps, state.span_hz);
     }
@@ -1336,14 +1352,14 @@ function buildStatusPayload(): Record<string, unknown> {
 
   const { clock, dateStr } = formatClock(new Date(now));
 
-  const live = bridgeStatus !== null && bridge.running() ? bridgeStatus : null;
+  const live = liveReceiver();
   if (live !== null) {
     return {
       wifi_ip: state.wifi_ip,
       wifi_connected: state.wifi_connected,
       usb_connected: live.present,
       rtl_ready: live.present,
-      receiving: bridgeStatus !== null && bridge.running(),
+      receiving: live !== null,
       sound_enabled: state.sound_enabled,
       stereo: fmMeta.stereo,
       rds_carrier: fmMeta.rds_carrier,
@@ -1440,14 +1456,17 @@ function buildPreviewStatePayload(): Record<string, unknown> {
   // The UI keys its whole real-vs-simulated mode off `simulated` here, so it has
   // to follow the bridge: attached and answering means the spectrum, VFO and
   // tuning are the real dongle even though the decode panels are still sim.
-  const live = bridgeStatus !== null && bridge.running();
+  const liveStatus = liveReceiver();
+  const live = liveStatus !== null;
   return {
     simulated: !live,
     hardware_attached: live,
-    deployment_profile: live ? 'pi-bridge' : 'preview-sim',
+    deployment_profile: live ? (receiver.kind === 'bridge' ? 'pi-bridge' : receiver.kind) : 'preview-sim',
+    receiver_backend: receiver.kind,
+    receiver_description: receiver.describe(),
     notice: live
-      ? `Live RTL-SDR bridge attached (${bridgeStatus?.manufacturer ?? 'RTL-SDR'} ${bridgeStatus?.product ?? ''} at ${bridgeStatus?.frequency_hz ?? 0} Hz); decode panels stay simulated until native decoders land on the Pi.`
-      : 'Simulated preview backend running in AI Studio (no ESP32-P4 or RTL-SDR USB hardware attached).',
+      ? `Live receiver: ${receiver.describe()} (${liveStatus.manufacturer} ${liveStatus.product} at ${liveStatus.frequency_hz} Hz)${receiver.hasIq ? '' : ', status only'}; decode panels stay simulated until native decoders land.`
+      : `Simulated preview (${receiver.describe()}; no radio answering).`,
     fm: {
       broadcast_standard: state.fm.broadcast_standard,
       presets_hz: state.fm.presets_hz,
@@ -2184,40 +2203,40 @@ async function start(): Promise<void> {
     if (!applyFirmwareAction(req.body)) {
       // The Tab5 literals first; a key=value command goes to the bridge, which
       // owns the dongle.
-      if (!bridge.running()) {
+      if (!receiver.running() || receiver.kind === 'sim') {
         res.status(400).send('unknown');
         return;
       }
-      bridge.command(req.body);
+      receiver.command(req.body);
       res.status(202).send('ok');
       return;
     }
 
     // A literal the UI also drives on the dongle (tune, span, step, volume) goes
     // to the bridge as well, so the receiver follows the screen.
-    if (bridge.running()) bridge.command(req.body);
+    if (receiver.running() && receiver.kind !== 'sim') receiver.command(req.body);
 
     res.status(202).send('ok');
   });
 
-  // ---- Live receiver (the Pi bridge) ----
+  // ---- Live receiver (whichever back end is configured) ----
   app.get('/api/receiver', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const live = bridgeStatus !== null && bridge.running() ? (bridge.status() ?? bridgeStatus) : null;
+    const live = liveReceiver() !== null ? (receiver.status() ?? receiverStatus) : null;
     if (live === null) {
-      res.status(404).json({ available: false });
+      res.status(404).json({ available: false, backend: receiver.kind, description: receiver.describe() });
       return;
     }
-    res.json({ available: true, receiver: live });
+    res.json({ available: true, backend: receiver.kind, description: receiver.describe(), iq: receiver.hasIq, receiver: live });
   });
 
   // ---- Recording sessions and the rtl_tcp LAN setting ----
   registerRecordingRoutes(app, {
-    bridge,
+    receiver,
     recorder,
     settingsFile: SETTINGS_FILE,
     onBridgeRestarted: (status) => {
-      bridgeStatus = status as BridgeStatus | null;
+      receiverStatus = status as ReceiverStatus | null;
     },
   });
 
@@ -2700,22 +2719,40 @@ async function start(): Promise<void> {
     ws.on('error', () => clearInterval(interval));
   });
 
-  // The bridge is started first but is not required: with no dongle the server
+  // The receiver is started first but is not required: with no radio the server
   // keeps answering from the simulated state, exactly as the preview does.
-  bridge.setExtraArgs(bridgeArgsFor(await loadRtlTcpSetting(SETTINGS_FILE)));
-  bridge
-    .start()
-    .then((status) => {
-      bridgeStatus = status;
-      console.log(
-        status === null
-          ? `OrcSDR receiver bridge: no answer on port ${bridge.port()}`
-          : `OrcSDR receiver bridge: ${status.manufacturer} ${status.product} at ${status.frequency_hz} Hz`,
-      );
-    })
-    .catch((err) => {
-      console.error('OrcSDR receiver bridge:', err instanceof Error ? err.message : err);
-    });
+  if (receiver instanceof ReceiverBridge) {
+    receiver.setExtraArgs(bridgeArgsFor(await loadRtlTcpSetting(SETTINGS_FILE)));
+  }
+  const startReceiver = () =>
+    receiver
+      .start()
+      .then((status) => {
+        receiverStatus = status;
+        console.log(
+          status === null
+            ? `OrcSDR receiver: ${receiver.describe()} did not answer`
+            : `OrcSDR receiver: ${receiver.describe()}: ${status.manufacturer} ${status.product} at ${status.frequency_hz} Hz`,
+        );
+      })
+      .catch((err) => {
+        console.error(`OrcSDR receiver (${receiver.describe()}):`, err instanceof Error ? err.message : err);
+      });
+  void startReceiver();
+  // Keep the status fresh, and reconnect a network or serial receiver that went
+  // away (the bridge is a child process and keeps its own start-once behaviour).
+  let retryAt = Date.now() + 10_000;
+  setInterval(() => {
+    if (receiver.running()) {
+      void receiver.refreshStatus(1500).then((st) => {
+        if (st !== null) receiverStatus = st;
+      });
+    } else if (receiver.kind !== 'bridge' && Date.now() >= retryAt) {
+      retryAt = Date.now() + 10_000;
+      receiver.stop();
+      void startReceiver();
+    }
+  }, 2000).unref();
 
   server.listen(PORT, HOST, () => {
     console.log(

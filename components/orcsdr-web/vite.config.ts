@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 // Anchored to this file, not to the working directory: the server is started from
-// apps/orcsdr-pi/web and may be started from anywhere.
+// components/orcsdr-web and may be started from anywhere.
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({

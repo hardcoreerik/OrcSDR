@@ -1,14 +1,14 @@
 # OrcSDR Pi
 
 A native receiver on a Raspberry Pi 4 with an RTL-SDR.com (Blog V4) hat, served
-to a browser by the OrcSDR Mission Control console in `web/`.
+to a browser by the OrcSDR Mission Control console in [`components/orcsdr-web`](../../components/orcsdr-web/README.md), the web console shared by every OrcSDR host.
 
 ## Two binaries
 
 | Binary | What it is |
 |---|---|
 | `orcsdr-pi` | The receiver plus its own small HTTP server: the status page, `/api/status`, a bounded `/api/iq` stream and POST forms that tune. Runs standalone, with nothing else installed. |
-| `orcsdr-pi-bridge` | The same receiver and rtl_tcp server behind a line-oriented loopback socket, driven by the web server in `web/`. This is the one the console uses. |
+| `orcsdr-pi-bridge` | The same receiver and rtl_tcp server behind a line-oriented loopback socket, driven by the shared web server (`components/orcsdr-web`). This is the one the console uses. |
 
 Only one of them runs at a time: whichever holds the dongle owns it.
 
@@ -44,11 +44,11 @@ Pi throughput or how the console looks.
 ./apps/orcsdr-pi/build/orcsdr-pi --bind 0.0.0.0 --web-port 8080 --rtl-tcp on
 ```
 
-`web/README.md` covers the console, which spawns the bridge itself.
+[`components/orcsdr-web/README.md`](../../components/orcsdr-web/README.md) covers the console, which spawns the bridge itself. Release packages: [docs/web-console/install-pi.md](../../docs/web-console/install-pi.md).
 
 ## Status
 
-Compiles and passes its host tests in WSL. **Not yet run on a Pi**: no dongle has
-been attached to this build, and the bridge protocol has not been exercised
-against the console on hardware. See `web/README.md` for what is and is not
-wired.
+Runs on the Pi 4B with the PI AIO V1 HAT: live spectrum, tuning, and IQ recording
+sessions through the web console (10 s at 162.475 MHz, sha256 of the download
+matching the sidecar, 2026-12-18). Host tests: see the build section; `driver`
+and `web_routes` were already failing before the recorder work.

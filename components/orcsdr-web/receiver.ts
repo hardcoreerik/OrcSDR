@@ -6,52 +6,47 @@
 // `orcsdr-pi-bridge --bridge-port N`, reads one JSON status line per poll, writes
 // the commands the UI sends, and pulls IQ for the spectrum and the audio.
 //
-// Nothing here is validated on hardware yet. The bridge protocol mirrors the
-// Tab5's web_console contract, so the UI cannot tell the difference until a Pi is
-// actually running it.
+// Validated on the Pi 4 with the PI AIO V1 HAT (2026-12-18). One of the back ends
+// behind receiver-backend.ts.
 
 import net from 'node:net';
 import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { ComplexFft, peakDecimateDbToUint8 } from './web/src/dsp/sdrEngine.ts';
+import type { ReceiverBackend, ReceiverStatus } from './receiver-backend.ts';
 
 export const WEB_ROOT = path.dirname(fileURLToPath(import.meta.url));
-export const BRIDGE_BINARY = process.env.ORCSDR_PI_BRIDGE ?? path.join(WEB_ROOT, '..', 'build', 'orcsdr-pi-bridge');
+
+// Where the bridge binary is: ORCSDR_PI_BRIDGE, else next to the server (the
+// release tarball), else the Pi app's CMake build in a checkout.
+export function bridgeBinaryCandidates(root = WEB_ROOT): string[] {
+  return [
+    path.join(root, 'bin', 'orcsdr-pi-bridge'),
+    path.join(root, 'orcsdr-pi-bridge'),
+    path.join(root, '..', '..', 'apps', 'orcsdr-pi', 'build', 'orcsdr-pi-bridge'),
+  ];
+}
+
+export function findBridgeBinary(env: NodeJS.ProcessEnv = process.env, root = WEB_ROOT): string | null {
+  if (env.ORCSDR_PI_BRIDGE) return env.ORCSDR_PI_BRIDGE;
+  for (const c of bridgeBinaryCandidates(root)) {
+    try {
+      if (fs.statSync(c).isFile()) return c;
+    } catch {
+      // next
+    }
+  }
+  return null;
+}
+
+export const BRIDGE_BINARY = findBridgeBinary() ?? bridgeBinaryCandidates()[2];
 const BRIDGE_PORT_MIN = 47800;
 const BRIDGE_PORT_SPAN = 100;
 
-export interface BridgeStatus {
-  present: boolean;
-  product: string;
-  manufacturer: string;
-  serial: string;
-  tuner: string;
-  tuner_type: number;
-  gain_count: number;
-  frequency_hz: number;
-  sample_rate_sps: number;
-  ppm: number;
-  gain_tenths_db: number;
-  gain_manual: boolean;
-  agc: boolean;
-  bias_tee: boolean;
-  rtl_tcp: {
-    enabled: boolean;
-    bind: string;
-    port: number;
-    state: string;
-    client_active: boolean;
-    clients_accepted: number;
-    clients_refused: number;
-    commands_unsupported: number;
-    bytes_sent: number;
-    iq_overrun_bytes: number;
-  };
-  samples_delivered: number;
-  last_error: string;
-}
+export type BridgeStatus = ReceiverStatus;
 
 // A command is one line of plain text. The literals match the Tab5's
 // POST /api/action contract; the key=value forms are the Pi's own, for the
@@ -60,7 +55,9 @@ export function encodeBridgeCommand(text: string): string {
   return text.replace(/[\r\n]/g, '') + '\n';
 }
 
-export class ReceiverBridge {
+export class ReceiverBridge implements ReceiverBackend {
+  readonly kind = 'bridge' as const;
+  readonly hasIq = true;
   private socket: net.Socket | null = null;
   private child: ChildProcess | null = null;
   private lastStatus: BridgeStatus | null = null;
@@ -82,6 +79,10 @@ export class ReceiverBridge {
 
   running(): boolean {
     return this.socket !== null && !this.socket.destroyed;
+  }
+
+  describe(): string {
+    return `orcsdr-pi-bridge (${process.env.ORCSDR_PI_BRIDGE ?? BRIDGE_BINARY})`;
   }
 
   port(): number {
@@ -273,6 +274,8 @@ export class ReceiverBridge {
 
   command(text: string): void {
     if (this.socket === null || this.socket.destroyed) return;
+    // Receive-only: the console never turns the bias tee on.
+    if (/^\s*bias\s*=\s*on\b/i.test(text)) return;
     this.socket.write(encodeBridgeCommand(text));
   }
 

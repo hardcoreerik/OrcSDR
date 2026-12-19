@@ -1,5 +1,5 @@
 {
-  "name": "orcsdr-web-console",
+  "name": "orcsdr-web",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -7,7 +7,9 @@
     "dev": "tsx watch server.ts",
     "build": "vite build && tsc --noEmit",
     "lint": "tsc --noEmit",
-    "start": "NODE_ENV=production node server.ts"
+    "test": "node --test recorder.test.ts backends.test.ts",
+    "bundle": "node tools/bundle-server.mjs",
+    "start": "node build/app/server.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",
@@ -26,5 +28,11 @@
     "typescript": "^7.0.2",
     "vite": "^8.4.0",
     "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  },
+  "engines": {
+    "node": ">=22.18"
   }
 }

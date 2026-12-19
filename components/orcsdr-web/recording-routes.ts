@@ -26,7 +26,8 @@ import {
   type IqSource,
   type SourceStatus,
 } from './recorder.ts';
-import type { ReceiverBridge } from './receiver.ts';
+import { ReceiverBridge } from './receiver.ts';
+import type { ReceiverBackend } from './receiver-backend.ts';
 
 export interface RtlTcpSetting {
   enabled: boolean;
@@ -89,16 +90,21 @@ async function saveRtlTcpSetting(file: string, setting: RtlTcpSetting): Promise<
   await fsp.writeFile(file, JSON.stringify(doc, null, 2) + '\n');
 }
 
-// The bridge as the recorder's IQ source.
-export function bridgeSource(bridge: ReceiverBridge): IqSource {
+// Any receiver back end as the recorder's IQ source. A back end with no IQ (the
+// Tab5 over serial) is never "available", so the recorder says why it cannot
+// start instead of writing an empty file.
+export function backendSource(receiver: ReceiverBackend): IqSource {
   return {
-    available: () => bridge.running(),
-    refreshStatus: async (timeoutMs?: number) => (await bridge.refreshStatus(timeoutMs)) as SourceStatus | null,
-    command: (text) => bridge.command(text),
-    requestIq: (n) => bridge.requestIq(n),
-    onIq: (listener) => bridge.onIq(listener),
+    available: () => receiver.hasIq && receiver.running(),
+    refreshStatus: async (timeoutMs?: number) => (await receiver.refreshStatus(timeoutMs)) as SourceStatus | null,
+    command: (text) => receiver.command(text),
+    requestIq: (n) => receiver.requestIq(n),
+    onIq: (listener) => receiver.onIq(listener),
   };
 }
+
+// Kept for callers of the Pi-only name.
+export const bridgeSource = backendSource;
 
 function sameOrigin(req: Request, res: Response): boolean {
   const origin = req.headers.origin;
@@ -114,14 +120,14 @@ function sameOrigin(req: Request, res: Response): boolean {
 }
 
 export interface RecordingRoutesOptions {
-  bridge: ReceiverBridge;
+  receiver: ReceiverBackend;
   recorder: Recorder;
   settingsFile: string;
   onBridgeRestarted?: (status: unknown) => void;
 }
 
 export function registerRecordingRoutes(app: Express, opts: RecordingRoutesOptions): void {
-  const { bridge, recorder } = opts;
+  const { receiver, recorder } = opts;
   const dir = recorder.directory();
 
   app.post('/api/record/start', express.json({ limit: '32kb' }), async (req, res) => {
@@ -199,12 +205,22 @@ export function registerRecordingRoutes(app: Express, opts: RecordingRoutesOptio
   app.get('/api/settings/rtl-tcp', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const setting = await loadRtlTcpSetting(opts.settingsFile);
-    res.json({ ...setting, choices: ['127.0.0.1', '0.0.0.0', ...lanAddresses()], live: bridge.status()?.rtl_tcp ?? null });
+    res.json({
+      ...setting,
+      choices: ['127.0.0.1', '0.0.0.0', ...lanAddresses()],
+      live: receiver.kind === 'bridge' ? (receiver.status()?.rtl_tcp ?? null) : null,
+      applies: receiver.kind === 'bridge',
+    });
   });
 
   app.post('/api/settings/rtl-tcp', express.json({ limit: '1kb' }), async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!sameOrigin(req, res)) return;
+    if (!(receiver instanceof ReceiverBridge)) {
+      res.status(409).json({ error: `the rtl_tcp server setting needs the Pi bridge; this console uses ${receiver.describe()}` });
+      return;
+    }
+    const bridge = receiver;
     if (recorder.busy()) {
       res.status(409).json({ error: 'a recording session is running' });
       return;
