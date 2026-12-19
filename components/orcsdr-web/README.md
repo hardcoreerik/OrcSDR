@@ -54,7 +54,7 @@ npm run dev         # server with the Vite dev middleware, on 127.0.0.1:3000
 From the repository root (this is what CI runs):
 
 ```bash
-bash tools/release/build-web-console.sh --version v0.0.0-dev --out dist/web-console
+python3 tools/release/build_web_console.py --version v0.0.0-dev --out dist/web-console
 ```
 
 It writes `orcsdr-web-<ver>-windows-x64.zip`, `orcsdr-web-<ver>-linux-x64.tar.gz`
