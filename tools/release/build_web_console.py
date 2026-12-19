@@ -157,7 +157,7 @@ def stage(name: str, plat_key: str, pin: dict, version: str, args, node_archive:
         "bridge_included": bool(plat_key == "linux-arm64" and args.bridge),
         "built_at": datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
     }
-    (root / "build-info.json").write_text(json.dumps(info, indent=2) + "\n")
+    (root / "build-info.json").write_bytes((json.dumps(info, indent=2) + "\n").encode())
     return root
 
 
@@ -250,13 +250,13 @@ def main() -> int:
                       "bridge_included": bool(p == "linux-arm64" and args.bridge)})
         print(f"{out.name}  {out.stat().st_size} bytes  {digest}")
 
-    (args.out / pin["checksums_file"]).write_text("".join(f"{d} *{n}\n" for d, n in sums))
+    (args.out / pin["checksums_file"]).write_bytes("".join(f"{d} *{n}\n" for d, n in sums).encode())
     info = {
         "schema": 1, "component": "orcsdr-web", "version": args.version, "commit": git("rev-parse", "HEAD"),
         "node": pin["node"]["version"], "assets": built,
         "built_at": datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
     }
-    (args.out / pin["build_info_file"]).write_text(json.dumps(info, indent=2) + "\n")
+    (args.out / pin["build_info_file"]).write_bytes((json.dumps(info, indent=2) + "\n").encode())
     return 0
 
 
