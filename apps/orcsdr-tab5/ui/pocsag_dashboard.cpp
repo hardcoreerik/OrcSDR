@@ -1,6 +1,7 @@
 #include "pocsag_dashboard.hpp"
 #include "pager_forecast.hpp"
 #include "pocsag_canvas.hpp"
+#include "pocsag_latin1_fonts.hpp"
 #include "pocsag_signal_anim.hpp"
 #include "screen_controller.hpp"
 #include "freq_keypad.hpp"
@@ -14,6 +15,7 @@
 #include <esp_heap_caps.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -224,11 +226,7 @@ Snapshot& live_snapshot() {
 
 void text(const char* value, int x, int y, uint16_t color = TFT_WHITE, int size = 2,
           textdatum_t datum = middle_center) {
-  switch (size) {
-    case 1: ink.setFont(&fonts::DejaVu18); break;
-    case 2: ink.setFont(&fonts::DejaVu24); break;
-    default: ink.setFont(&fonts::DejaVu40); break;
-  }
+  set_text_font(ink, size, value);
   ink.setTextDatum(datum);
   ink.setTextSize(1);
   ink.setTextColor(color);
@@ -245,11 +243,13 @@ void preview(const char* value, int x, int y, int width, uint16_t color = TFT_WH
   char line[kWrapLineCap];
   snprintf(line, sizeof(line), "%s", value);
   for (char* p = line; *p; ++p) if (*p < ' ') *p = ' ';
-  ink.setFont(size == 1 ? &fonts::DejaVu18 : &fonts::DejaVu24);
-  size_t length = std::strlen(line);
+  size_t length = trim_partial_utf8(line, std::strlen(line));
+  set_text_font(ink, size == 1 ? 1 : 2, line);
   if (ink.textWidth(line) > width) {
-    while (length && ink.textWidth(line) + ink.textWidth("...") > width)
+    while (length && ink.textWidth(line) + ink.textWidth("...") > width) {
       line[--length] = '\0';
+      length = trim_partial_utf8(line, length);
+    }
     if (length + 3 < sizeof(line)) std::strcat(line, "...");
   }
   text(line, x, y, color, size, middle_left);
@@ -622,16 +622,19 @@ size_t wrap_text(const char* source, int width, size_t max_lines, char (*lines)[
         ++pos;   // consume the break
         break;
       }
-      if (c < ' ') c = ' ';
+      if (static_cast<unsigned char>(c) < ' ') c = ' ';
+      const size_t bytes = utf8_char_bytes(c);
+      if (pos + n + bytes > length || n + bytes >= kWrapLineCap) break;
       line[n] = c;
-      line[n + 1] = '\0';
+      for (size_t i = 1; i < bytes; ++i) line[n + i] = source[pos + n + i];
+      line[n + bytes] = '\0';
       if (ink.textWidth(line) > width) {
         if (last_space > 0) n = last_space;   // break at the last space
         line[n] = '\0';
         break;
       }
       if (c == ' ') last_space = n;
-      ++n;
+      n += bytes;
     }
     line[n] = '\0';
     if (n == 0) break;
@@ -642,7 +645,10 @@ size_t wrap_text(const char* source, int width, size_t max_lines, char (*lines)[
   if (pos < length && line_count > 0) {   // more text than room: mark the cut
     char* last = lines[line_count - 1];
     size_t n = std::strlen(last);
-    while (n > 0 && ink.textWidth(last) + ink.textWidth("...") > width) last[--n] = '\0';
+    while (n > 0 && ink.textWidth(last) + ink.textWidth("...") > width) {
+      last[--n] = '\0';
+      n = trim_partial_utf8(last, n);
+    }
     if (n + 4 < kWrapLineCap) std::strcat(last, "...");
   }
   return line_count;
@@ -719,7 +725,7 @@ void draw_hero_region(const Snapshot& snapshot) {
     text(meta, kHeroX + 152, kHeroY + 51, TFT_WHITE, 2, middle_left);
     draw_hero_detail(m);
     const bool numeric = m.type == MessageType::numeric;
-    ink.setFont(numeric ? &fonts::DejaVu40 : &fonts::DejaVu24);
+    set_text_font(ink, numeric ? 3 : 2, m.text);
     char lines[3][kWrapLineCap];
     const size_t line_count = m.text_length ? wrap_text(m.text, kHeroW - 64, numeric ? 1 : 3, lines) : 0;
     if (line_count == 0) {
@@ -1166,7 +1172,7 @@ constexpr int kSgCtlY = kSgLatY + kSgLatH + 12, kSgCtlH = kBodyY + kContentH - k
 constexpr int kSgRowH = 44, kSgRows = 5, kSgRowY0 = kBodyY + 44;
 constexpr int kSgSegH = 34, kSgBaudY = kSgCtlY + 28, kSgPolY = kSgCtlY + 90;
 constexpr uint16_t kBaudChoices[4] = {0, 512, 1200, 2400};
-constexpr int kSgBaudSegW = (kSgRW - 32 - 3 * 6) / 4, kSgPolSegW = (kSgRW - 32 - 2 * 6) / 3;
+constexpr int kSgBaudSegW = (kSgRW - 32 - 3 * 6) / 4, kSgPolSegW = kSgBaudSegW;  // 3 polarities + the character set
 
 size_t g_sig_selected = 0;
 
@@ -1245,7 +1251,7 @@ void draw_sig_details(const Snapshot& snapshot) {
     const char* quality = message_quality(m, &quality_color);
     snprintf(value, sizeof(value), "%s / fixed %u / bad %u", quality, m.corrected_bits, m.uncorrectable_words);
     text(value, kSgLX + 20, kSgDetY + 102, quality_color, 1, middle_left);
-    ink.setFont(&fonts::DejaVu18);
+    set_text_font(ink, 1, m.text);
     char lines[2][kWrapLineCap];
     const size_t line_count = m.text_length ? wrap_text(m.text, kSgLW - 40, 2, lines) : 0;
     for (size_t i = 0; i < line_count; ++i)
@@ -1394,24 +1400,31 @@ void draw_sig_status(const Stats& stats) {
     card(kSgMX, kSgStatY, kSgMW, kSgStatH);
     text("DECODER STATUS", kSgMX + 20, kSgStatY + 22, kCyan, 1, middle_left);
     struct Cell { const char* label; char value[24]; uint16_t color; };
-    Cell cells[8] = {{"SYNC", "", TFT_WHITE}, {"BAUD", "", TFT_WHITE}, {"POLAR", "", TFT_WHITE},
-                     {"DEV", "", TFT_WHITE}, {"BATCHES", "", TFT_WHITE}, {"SYNC LOSS", "", TFT_WHITE},
-                     {"CODEWORDS", "", TFT_WHITE}, {"PARITY BAD", "", kRed}};
+    Cell cells[10] = {{"SYNC", "", TFT_WHITE}, {"BAUD", "", TFT_WHITE}, {"POLAR", "", TFT_WHITE},
+                     {"DEV", "", TFT_WHITE}, {"OFFSET", "", TFT_WHITE}, {"BATCHES", "", TFT_WHITE}, {"SYNC LOSS", "", TFT_WHITE},
+                     {"CODEWORDS", "", TFT_WHITE}, {"PARITY BAD", "", kRed},
+                     {"ADDR LOST", "", TFT_WHITE}};
     snprintf(cells[0].value, sizeof(cells[0].value), "%s", lock_state_label(stats.lock));
     cells[0].color = lock_state_color(stats.lock);
     if (stats.detected_baud) snprintf(cells[1].value, sizeof(cells[1].value), "%u bps", stats.detected_baud);
     else snprintf(cells[1].value, sizeof(cells[1].value), "--");
     snprintf(cells[2].value, sizeof(cells[2].value), "%s", stats.detected_baud ? (stats.inverted ? "INVERTED" : "NORMAL") : "--");
     snprintf(cells[3].value, sizeof(cells[3].value), "%+.0f Hz", static_cast<double>(stats.fsk_deviation_hz));
-    snprintf(cells[4].value, sizeof(cells[4].value), "%lu", static_cast<unsigned long>(stats.batches_synced));
-    snprintf(cells[5].value, sizeof(cells[5].value), "%lu", static_cast<unsigned long>(stats.sync_losses));
-    snprintf(cells[6].value, sizeof(cells[6].value), "%lu", static_cast<unsigned long>(stats.codewords_total));
-    snprintf(cells[7].value, sizeof(cells[7].value), "%lu", static_cast<unsigned long>(stats.parity_failures));
+    snprintf(cells[5].value, sizeof(cells[5].value), "%lu", static_cast<unsigned long>(stats.batches_synced));
+    snprintf(cells[6].value, sizeof(cells[6].value), "%lu", static_cast<unsigned long>(stats.sync_losses));
+    snprintf(cells[7].value, sizeof(cells[7].value), "%lu", static_cast<unsigned long>(stats.codewords_total));
+    snprintf(cells[8].value, sizeof(cells[8].value), "%lu", static_cast<unsigned long>(stats.parity_failures));
+    // Tuning error of the carrier, to the nearest 50 Hz; only meaningful once something is locked.
+    if (stats.detected_baud)
+      snprintf(cells[4].value, sizeof(cells[4].value), "%+d Hz",
+               static_cast<int>(std::lround(stats.frequency_offset_hz / 50.0f)) * 50);
+    else snprintf(cells[4].value, sizeof(cells[4].value), "--");
+    snprintf(cells[9].value, sizeof(cells[9].value), "%lu", static_cast<unsigned long>(stats.addresses_dropped));
     const int col_w = (kSgMW - 40) / 2;
-    for (int i = 0; i < 8; ++i) {
-      const int col = i / 4, row = i % 4;
+    for (int i = 0; i < 10; ++i) {
+      const int col = i / 5, row = i % 5;
       const int x = kSgMX + 20 + col * (col_w + 12);
-      const int y = kSgStatY + 48 + row * 24;
+      const int y = kSgStatY + 43 + row * 21;
       text(cells[i].label, x, y, kMuted, 1, middle_left);
       text(cells[i].value, x + col_w - 16, y, cells[i].color, 1, middle_right);
     }
@@ -1474,10 +1487,14 @@ void draw_sig_controls() {
       draw_segment(kSgRX + 16 + i * (kSgBaudSegW + 6), kSgBaudY, kSgBaudSegW, baud_labels[i],
                    g_settings.baud_bps == kBaudChoices[i]);
     text("POLARITY", kSgRX + 20, kSgCtlY + 78, kMuted, 1, middle_left);
-    static constexpr const char* pol_labels[3] = {"AUTO", "NORMAL", "INVERT"};
+    text("CHARSET", kSgRX + kSgRW - 16, kSgCtlY + 78, kMuted, 1, middle_right);
+    static constexpr const char* pol_labels[3] = {"AUTO", "NORM", "INV"};
     for (int i = 0; i < 3; ++i)
       draw_segment(kSgRX + 16 + i * (kSgPolSegW + 6), kSgPolY, kSgPolSegW, pol_labels[i],
                    g_settings.polarity_mode == i);
+    static constexpr const char* charset_labels[5] = {"US", "FR", "DE", "SE", "DK"};
+    draw_segment(kSgRX + 16 + 3 * (kSgPolSegW + 6), kSgPolY, kSgPolSegW,
+                 charset_labels[g_settings.charset < 5 ? g_settings.charset : 0], g_settings.charset != 0);
   });
 }
 
@@ -1495,6 +1512,7 @@ SigKeys compute_sig_keys(const Snapshot& snapshot) {
   h = mix(h, s.detected_baud); h = mix(h, s.inverted ? 1u : 0u);
   h = mix(h, static_cast<uint32_t>(static_cast<int32_t>(s.fsk_deviation_hz)));
   h = mix(h, s.batches_synced); h = mix(h, s.sync_losses); h = mix(h, s.codewords_total); h = mix(h, s.parity_failures);
+  h = mix(h, static_cast<uint32_t>(std::lround(s.frequency_offset_hz / 50.0f))); h = mix(h, s.addresses_dropped);
   k.status = h;
   h = mix(2166136261u, s.codewords_valid);
   h = mix(h, s.codewords_corrected); h = mix(h, s.codewords_uncorrectable); h = mix(h, s.corrected_bit_count);
@@ -1503,7 +1521,8 @@ SigKeys compute_sig_keys(const Snapshot& snapshot) {
   h = mix(h, (s.flex_has_time ? 0x100000u : 0u) | (static_cast<uint32_t>(s.flex_hour) << 12) |
                  (static_cast<uint32_t>(s.flex_min) << 6) | s.flex_sec);
   k.health = h;
-  k.ctl = mix(mix(2166136261u, g_settings.baud_bps), static_cast<uint32_t>(g_settings.polarity_mode));
+  k.ctl = mix(mix(mix(2166136261u, g_settings.baud_bps), static_cast<uint32_t>(g_settings.polarity_mode)),
+              g_settings.charset);
   k.valid = true;
   return k;
 }
@@ -1958,7 +1977,7 @@ void draw_message_popup() {
     if (effective_view(m) == InspectView::app &&
         draw_forecast_card(m, kMsgPopX + 20, kMsgPopY + 186, kMsgPopW - 40, 196))
       return;
-    ink.setFont(&fonts::DejaVu18);
+    set_text_font(ink, 1, g_inspector->lcd_text);
     char lines[8][kWrapLineCap];
     const size_t line_count = g_inspector->lcd_text[0]
                                   ? wrap_text(g_inspector->lcd_text, kMsgPopW - 40, 8, lines, true)
@@ -2056,6 +2075,13 @@ bool signal_touch(int32_t x, int32_t y, Action* action) {
       *action = Action::settings_changed;
       return true;
     }
+  if (hit(x, y, kSgRX + 16 + 3 * (kSgPolSegW + 6), kSgPolY, kSgPolSegW, kSgSegH)) {
+    g_settings.charset = static_cast<uint8_t>((g_settings.charset + 1) % 5);  // new pages only
+    draw_sig_controls();
+    g_sig_keys.ctl = compute_sig_keys(snapshot).ctl;
+    *action = Action::settings_changed;
+    return true;
+  }
   return false;
 }
 
@@ -2682,7 +2708,7 @@ void draw_pages_detail() {
         text(notice, 800, 412, notice_col, 1, middle_left);
       }
       if (effective_view(m) == InspectView::app && draw_forecast_card(m, 790, 428, 456, 196)) return;
-      ink.setFont(&fonts::DejaVu18);
+      set_text_font(ink, 1, g_inspector->lcd_text);
       char lines[9][kWrapLineCap];
       const size_t line_count = g_inspector->lcd_text[0]
                                     ? wrap_text(g_inspector->lcd_text, 444, 9, lines, true)
@@ -3644,6 +3670,14 @@ void update() {
       last_animation_ms = millis();
       animate_signal();
     }
+    // A setting changed over serial has no new snapshot behind it while reception is stopped.
+    if (!g_info_open && g_popup == PopupMode::none) {
+      const auto ctl = compute_sig_keys(live_snapshot()).ctl;
+      if (ctl != g_sig_keys.ctl) {
+        draw_sig_controls();
+        g_sig_keys.ctl = ctl;
+      }
+    }
   }
   if (g_drawn_revision == live_snapshot().revision) return;
   static uint32_t last_draw_ms = 0;
@@ -4356,6 +4390,10 @@ void load_demo_snapshot(uint32_t frequency_hz) {
   snap.revision = 1;
   g_live = true;
 }
+
+void set_baud(uint16_t baud_bps) { g_settings.baud_bps = baud_bps; }
+void set_polarity(uint8_t mode) { g_settings.polarity_mode = static_cast<decltype(g_settings.polarity_mode)>(mode); }
+void set_charset(uint8_t charset) { g_settings.charset = charset; }
 
 const Settings& settings() { return g_settings; }
 

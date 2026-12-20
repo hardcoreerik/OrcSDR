@@ -22,6 +22,16 @@ bool read_pack(storage::FileSystem& fs,const std::string& path,catalog::Pack& pa
       file.close()&&orcmap::ParsePackManifestJson(pack.manifest_json,&pack.manifest)==orcmap::PackJsonError::kNone&&
       orcmap::ValidatePackManifest(pack.manifest)==orcmap::PackValidationError::kNone;
 }
+bool keep_recovery_manifest(storage::FileSystem& fs,const std::string& dir,const catalog::Pack& pack) {
+  const auto path=dir+"/pack.manifest.json";
+  catalog::Pack saved;
+  if(read_pack(fs,path,saved)&&saved.manifest_json==pack.manifest_json)return true;
+  if(!fs.exists(dir.c_str())&&!fs.mkdir(dir.c_str()))return false;
+  auto file=fs.open(path.c_str(),FILE_WRITE,true);Close close{file};
+  const auto& raw=pack.manifest_json;
+  return file&&file.write(reinterpret_cast<const uint8_t*>(raw.data()),raw.size())==raw.size()&&
+      file.sync()&&file.close();
+}
 // Ownership may have committed even when the save reported an error. Close
 // those journals before a later update can retire their visible manifests.
 Result finalize_owned(storage::FileSystem& fs,const delivery::State& state) {
@@ -118,7 +128,18 @@ Result run(storage::FileSystem& fs,delivery::Store& store,const catalog::Catalog
     }
     const auto finalized=finalize_owned(fs,state);
     if(finalized.error!=Error::none)return finalized;
-    for(const auto& owned:state.owned)if(owned.product==pack.product_id&&owned.manifest==target) {
+    bool recorded=false,other_version=false;
+    for(const auto& entry:state.owned)if(entry.product==pack.product_id) {
+      if(entry.manifest==target)recorded=true;
+      // A record whose map is not on this card does not count; activation drops it too.
+      else if(fs.status(entry.manifest.c_str())!=storage::EntryStatus::missing)other_version=true;
+    }
+    bool present=recorded;
+    if(!present) {
+      catalog::Pack on_card;
+      present=read_pack(fs,target,on_card)&&on_card.manifest_json==pack.manifest_json;
+    }
+    if(present) {
       const auto status=fs.status(target.c_str());
       if(status==storage::EntryStatus::error||status==storage::EntryStatus::directory)
         return activation_error(activation::Error::storage);
@@ -126,7 +147,21 @@ Result run(storage::FileSystem& fs,delivery::Store& store,const catalog::Catalog
       const auto archive_status=fs.status(archive.c_str());
       if(archive_status==storage::EntryStatus::error||archive_status==storage::EntryStatus::directory)
         return activation_error(activation::Error::storage);
-      if(status==storage::EntryStatus::file&&archive_status==storage::EntryStatus::file) {
+      // A pending journal on an unrecorded copy may belong to another device that still has to finish with it:
+      // leave that to the normal staged install.
+      const bool claimed=!recorded&&fs.exists((directory(target)+"/activation.pending").c_str());
+      if(status==storage::EntryStatus::file&&archive_status==storage::EntryStatus::file&&!claimed) {
+        // Activation will not take over a copy while a different version is recorded: refuse before any intent.
+        if(!recorded&&other_version)return activation_error(activation::Error::conflict);
+        // resume() reads the manifest from the staging directory, which a hand-copied map does not have.
+        // Save it before the pending intent, or an interrupted adoption could never be retried.
+        // Check the archive first: a bad copy must not leave a pending install that blocks everything else.
+        const auto verified=transfer::verify_archive(fs,pack,archive,buffer,size,hooks);
+        if(verified!=transfer::Error::none)return {Error::transfer,delivery::Error::none,verified};
+        const auto dir=directory(target);
+        if(dir.empty())return {Error::input};
+        // A map already recorded as installed could always be confirmed without writing to the card.
+        if(!keep_recovery_manifest(fs,dir,pack)&&!recorded)return activation_error(activation::Error::storage);
         const auto planned=delivery::plan_install(state,pack.product_id,target,select);
         if(planned!=delivery::Error::none)return state_error(planned);
         const auto saved=delivery::save(store,state);

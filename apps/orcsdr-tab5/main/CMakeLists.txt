@@ -338,6 +338,7 @@ idf_component_register(
         "../ui/freq_match_view.cpp"
         "../core/pocsag_verifier.cpp"
         "../core/pager_app_layer.cpp"
+        "../core/pager_charset.cpp"
         "../core/pager_forecast.cpp"
         "../core/rf_autopop.cpp"
         "../ui/rf_analysis.cpp"

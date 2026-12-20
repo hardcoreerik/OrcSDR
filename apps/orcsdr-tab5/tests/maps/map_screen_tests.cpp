@@ -254,6 +254,8 @@ void screen_tests() {
   assert(serial_output.find("matching .pmtiles + .manifest.json in /orcmaps/")!=std::string::npos);
   assert(serial_output.find("https://github.com/hardcoreerik/OrcMaps/releases")!=std::string::npos);
   click(600,548);assert(visible("Get offline maps")&&visible("Map source is not configured. Installed maps remain available."));
+  // A tap on Download that cannot start says why.
+  click(800,548);assert(visible("Map downloads are not configured in this build.")&&download_installs==0);
   // Transfer bytes and verification animation must never clear the whole page.
   download_status.configured=true;download_status.connected=true;
   download_status.catalog_ready=true;download_status.sd_available=true;
