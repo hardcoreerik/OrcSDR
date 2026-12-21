@@ -100,6 +100,8 @@ class Decoder {
   uint16_t block_bits_ = 0;
   uint8_t lost_run_ = 0;
   uint16_t symbols_in_batch_ = 0;
+  float prev_level_ = 0.0f;
+  float prev_soft_ = 0.0f;
   uint64_t last_sync_n_ = 0;
 
   // Message assembly

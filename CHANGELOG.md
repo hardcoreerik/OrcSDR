@@ -7,8 +7,8 @@ This is the **project-level release and current-source index**. It links the aut
 - Added: the pager receiver now also decodes ERMES (ETSI ETS 300 133), the European paging system on 169.4125-169.8125
   MHz (4-level FM, 6250 bit/s, 25 kHz channels). It runs beside POCSAG and FLEX in AUTO and labels its pages ERMES.
   Numeric, alphanumeric (with the ERMES national character set), tone-only and transparent-data pages are read; long
-  messages are shown piece by piece and marked incomplete. Verified on synthetic signals only; no real ERMES signal has
-  been received yet. See docs/pocsag/ERMES.md.
+  messages are shown piece by piece and marked incomplete. Tested on synthetic signals and on one public recording of
+  a Swiss ERMES network (one page decoded); nothing has been received over the air yet. See docs/pocsag/ERMES.md.
 
 ## Unreleased: review fixes
 

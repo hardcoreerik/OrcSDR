@@ -14,6 +14,7 @@ constexpr double kSps = static_cast<double>(kSampleRateHz) / kSymbolRateHz;  // 
 // One level step of the 4-level alphabet is 1562.5 Hz; the stream is normalised so 1.0 is 19.2 kHz.
 constexpr float kLevelUnit = 1562.5f / 19200.0f;
 constexpr float kSyncCorrelation = 0.85f;
+constexpr float kTimingGain = 0.01f;  // samples of correction per unit of timing error
 
 struct SyndromeTable {
   uint16_t pos[30];
@@ -222,6 +223,8 @@ void Decoder::begin_batch(float offset, float gain, pocsag::Stats* stats) {
   std::memset(block_, 0, sizeof(block_));
   lost_run_ = 0;
   symbols_in_batch_ = 0;
+  prev_level_ = 0.0f;
+  prev_soft_ = 0.0f;
   collecting_ = false;
   word_count_ = 0;
   last_sync_n_ = n_;
@@ -258,6 +261,19 @@ void Decoder::on_symbol(float y, pocsag::Stats* stats, pocsag::MessageCallback c
     gain_ *= 1.0f + rate * (std::fabs(level) / 3.0f - 1.0f);
   }
   ++symbols_in_batch_;
+  // Symbol timing: the transmitter and receiver clocks differ by tens of ppm, which moves the sampling point across a
+  // batch (0.74 s, 2310 symbols). Mueller-Muller error from this and the previous decision (in level units), applied
+  // as a small correction to the next symbol instant.
+  {
+    const float a_now = static_cast<float>(dibit_level(d));
+    const float l_now = (y - offset_) / gain_;
+    const float e = l_now * prev_level_ - prev_soft_ * a_now;
+    prev_level_ = a_now;
+    prev_soft_ = l_now;
+    if (symbols_in_batch_ > 2) {
+      next_symbol_ += static_cast<double>(std::max(-0.3f, std::min(0.3f, kTimingGain * e)));
+    }
+  }
   const size_t w = stats->soft_symbol_write;
   stats->soft_symbols[w] = std::max(-1.5f, std::min(1.5f, level / 3.0f));
   stats->soft_idle_mask &= ~(1ULL << w);

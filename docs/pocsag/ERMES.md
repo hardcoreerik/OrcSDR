@@ -48,10 +48,19 @@ A message whose header cannot be read is dropped and counted (`addresses_dropped
 ## Test status
 
 `tools/test-ermes-core.sh` (host, also run under AddressSanitizer/UBSan). The test transmitter is written separately
-from the decoder, but both come from the same reading of the specification. Two things are independent of that
-reading: the worked codewords printed in clause 6 of the specification, and the property that the terminator and
-delimiter are not codewords. Passing tests therefore show internal consistency plus those two checks; they do not
-prove it decodes a real transmission. A real ERMES recording is still needed.
+from the decoder, but both come from the same reading of the specification, so those tests show internal consistency,
+not correctness against the real system.
 
-The Signal Identification Wiki lists an ERMES IQ recording
-(<https://www.sigidwiki.com/wiki/File:ERMES_IQ.zip>). It has not been downloaded or used.
+## Real recording
+
+The public Signal Identification Wiki recording `ERMES_IQ.zip` (uploaded 2016, 48 kS/s IQ WAV, 43.8 s, no licence
+stated, so it is not committed here) was replayed through the decoder (`tools/ermes-replay/`):
+
+- It locks on 52 batches and reads the system information as country code 28 (Switzerland, E.212 228), the signal being
+  polarity-inverted. This confirms the batch layout, de-interleaving, the codeword start rule, the terminator and
+  delimiter words, and the 36-bit header on a real transmission: every empty block is nine clean delimiter words.
+- It decodes one complete alphanumeric page (a network announcement), with no uncorrectable words and 4 corrected bits.
+- Most of the rest of the recording is empty batches; there is little other traffic to test against. About 120 words
+  in the message partitions are still uncorrectable, and 28 headers were dropped. That points at remaining demodulator
+  weakness on this signal (its transmit filter is stronger than the test model), not at the framing.
+- The symbol-timing loop was added because of this recording: without it the sampling point drifted across each batch.

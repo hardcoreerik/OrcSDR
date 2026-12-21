@@ -161,16 +161,16 @@ Bits build_batch(const std::vector<Msg>& msgs, int batch_type, int num_addresses
 
 // Dibits -> discriminator samples at 38.4 kS/s. Level step 1562.5 Hz, shaped by a short moving average.
 std::vector<float> modulate(const Bits& bits, float offset_hz, bool invert, float noise_sigma, unsigned seed,
-                            size_t lead_in_samples = 3000, size_t tail_samples = 3000) {
+                            size_t lead_in_samples = 3000, size_t tail_samples = 3000, double sps = kSps) {
   std::mt19937 rng(seed);
   std::normal_distribution<float> gauss(0.0f, 1.0f);
   const size_t symbols = bits.v.size() / 2;
-  std::vector<float> freq(static_cast<size_t>(symbols * kSps) + 64, 0.0f);
+  std::vector<float> freq(static_cast<size_t>(symbols * sps) + 64, 0.0f);
   for (size_t s = 0; s < symbols; ++s) {
     const unsigned d = (bits.v[2 * s] << 1) | bits.v[2 * s + 1];
     static const int lv[4] = {-3, -1, 3, 1};
     float level = static_cast<float>(lv[d]) * (invert ? -1.0f : 1.0f);
-    const size_t a = static_cast<size_t>(s * kSps), e = static_cast<size_t>((s + 1) * kSps);
+    const size_t a = static_cast<size_t>(s * sps), e = static_cast<size_t>((s + 1) * sps);
     for (size_t i = a; i < e && i < freq.size(); ++i) freq[i] = level * 1562.5f;
   }
   std::vector<float> shaped(freq.size());
@@ -330,6 +330,12 @@ int main() {
     for (float s : modulate(build_batch({msgs[0]}, 3, 6), 600.0f, false, 0.0f, 7))
       dec.process_discriminator_sample(s, on_msg, &via);
     CHECK(via.msgs.size() == 1 && via.msgs[0].is_ermes);
+  }
+  // Clock difference between transmitter and receiver (the symbol clock moves across the 0.7 s batch).
+  for (double scale : {0.9994, 0.9997, 1.0003, 1.0006}) {
+    Result r = run(modulate(build_batch(msgs, 7, 20), 0, false, 0.0f, 12, 3000, 3000, kSps * scale));
+    CHECK(r.msgs.size() == 3);
+    if (!r.msgs.empty()) CHECK(r.msgs[0].uncorrectable_words == 0);
   }
   // End to end from 960 kS/s IQ (the 10.5 kHz channel filter limits the usable carrier offset to about +-2.5 kHz): FM-modulate the 4-level signal, quantise to 8 bits, decode through the full chain.
   for (float off : {0.0f, 2200.0f, -2200.0f}) {
