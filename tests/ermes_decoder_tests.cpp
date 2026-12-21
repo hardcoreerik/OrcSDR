@@ -51,6 +51,7 @@ struct Msg {
   int category;            // 1 numeric, 2 alpha, 3 transparent, 0 tone
   std::string text;
   bool external = false;
+  int ait = -1;  // >= 0: additional information present, with this type (long message: 0, 1, 5, 6)
   std::vector<uint8_t> raw_bits;
 };
 
@@ -72,9 +73,14 @@ std::vector<uint32_t> message_words(const Msg& m, int msg_number) {
   b.put(m.local_address, 22);
   b.put(msg_number, 5);
   b.put(m.external ? 1 : 0, 1);
-  b.put(0, 1);  // AII
-  b.put((m.category << 4), 7);  // RSVD 0, category, UMI 0, alert 0
+  b.put(m.ait >= 0 ? 1 : 0, 1);  // AII
+  b.put(m.ait >= 0 ? (m.ait << 4) : (m.category << 4), 7);  // AII 1: type and number; AII 0: category, urgency, alert
   if (m.external) b.put(0x123, 13);
+  if (m.ait >= 0) {
+    b.put(m.category, 2);
+    b.put(static_cast<uint32_t>(m.text.size()), 16);
+    if (m.ait == 5 || m.ait == 6) b.put(0, 7);
+  }
   while (b.v.size() % 18) b.v.push_back(0);
   if (m.category == 2) {
     for (unsigned char c : m.text) b.put(alpha_code(c), 7);
@@ -317,10 +323,23 @@ int main() {
     CHECK(r.stats.codewords_total == 0 && r.stats.batches_synced == 0 && r.stats.sync_misses >= 1);
   }
   // Long message whose additional header word is lost: dropped and counted, never shown as a tone page.
-  {
-    Msg lm{0x00ABCD, 2, "x"};
-    std::vector<uint32_t> w = message_words(lm, 1);
-    CHECK(w.size() >= 3);  // sanity of the helper
+  for (int ait : {0, 5}) {
+    for (bool ext : {false, true}) {
+      Msg lm{0x00ABCD, 2, "long page piece"};
+      lm.ait = ait;
+      lm.external = ext;
+      Result ok = run(modulate(build_batch({lm}, 3, 4), 0, false, 0.0f, 14));
+      CHECK(ok.msgs.size() == 1 && ok.msgs[0].incomplete && std::strcmp(ok.msgs[0].text, "long page piece") == 0);
+      // Destroy each word the additional information occupies, one at a time (words 2..4 after the two header words).
+      const int first = 3 + 4 + (9 - (4 + 4) % 9) + 1;  // first message word: after SI, SSI, addresses, filler, delimiter
+      const int last_word = (36 + (ext ? 13 : 0) + 18 + (ait == 5 ? 7 : 0) - 1) / 18;
+      for (int w = 2; w <= last_word; ++w) {
+        std::vector<Flip> f;
+        f.push_back({first + w, {0, 1, 2, 3, 4, 5, 6, 7}});
+        Result r = run(modulate(build_batch({lm}, 3, 4, f), 0, false, 0.0f, 15));
+        CHECK(r.msgs.empty() && r.stats.addresses_dropped == 1);
+      }
+    }
   }
   // Noise: a moderate noise level still decodes; noise alone yields neither lock nor messages.
   {

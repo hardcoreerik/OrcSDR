@@ -480,7 +480,9 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
       long_part = true;
       // The additional information field carries the category; without it the page cannot be read at all.
       const uint16_t need = static_cast<uint16_t>(18 + ((ait == 5 || ait == 6) ? 7 : 0));
-      if (pos + need > count * 18u || stream_lost(lost_words_, pos) || stream_lost(lost_words_, static_cast<uint16_t>(pos + need - 1))) {
+      bool header_lost = pos + need > count * 18u;
+      for (uint16_t w = pos / 18u; !header_lost && w <= (pos + need - 1u) / 18u; ++w) header_lost = lost_words_[w] != 0;
+      if (header_lost) {
         ++stats->addresses_dropped;
         return;
       }
