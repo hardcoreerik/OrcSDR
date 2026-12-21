@@ -669,7 +669,7 @@ void draw_hero_detail(const DisplayMessage& m) {
     age_label(m.timestamp_ms, age, sizeof(age));
     char detail[64];
     snprintf(detail, sizeof(detail), "%s%u bps  FUNC %u  %s ago",
-             m.is_flex ? "FLEX " : "", m.baud, m.function, age);
+             orcsdr::pocsag::protocol_prefix(m.is_flex, m.is_ermes), m.baud, m.function, age);
     text(detail, kHeroX + kHeroW - 24, kHeroY + 52, kMuted, 1, middle_right);
   });
 }
@@ -796,7 +796,7 @@ void draw_status_region(const Snapshot& snapshot) {
     text(lock_state_label(stats.lock), kStatusX + 95, kStatusY + 54, lock_state_color(stats.lock), 1);
     char value[40];
     if (stats.detected_baud) {
-      snprintf(value, sizeof(value), "%s%u bps", stats.is_flex ? "FLEX " : "", stats.detected_baud);
+      snprintf(value, sizeof(value), "%s%u bps", orcsdr::pocsag::protocol_prefix(stats.is_flex, stats.is_ermes), stats.detected_baud);
     } else {
       snprintf(value, sizeof(value), "-- bps");
     }
@@ -1245,7 +1245,7 @@ void draw_sig_details(const Snapshot& snapshot) {
     snprintf(value, sizeof(value), "CAPCODE %lu", static_cast<unsigned long>(m.capcode));
     text(value, kSgLX + 20, kSgDetY + 50, TFT_WHITE, 1, middle_left);
     snprintf(value, sizeof(value), "%s %u bps / %s / FUNC %u",
-           m.is_flex ? "FLEX" : "POCSAG", m.baud, message_type_label(m), m.function);
+           orcsdr::pocsag::protocol_name(m.is_flex, m.is_ermes), m.baud, message_type_label(m), m.function);
     text(value, kSgLX + 20, kSgDetY + 76, kMuted, 1, middle_left);
     uint16_t quality_color = kGreen;
     const char* quality = message_quality(m, &quality_color);
@@ -1842,7 +1842,7 @@ void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
     if (!m.flex_binary_header.has_first()) {
       snprintf(out, out_cap, "Vector: %s | %s %u bps | No FLEX binary header",
                pager_app::vector_type_name(m.vector_type),
-               m.is_flex ? "FLEX" : "POCSAG", m.baud);
+               orcsdr::pocsag::protocol_name(m.is_flex, m.is_ermes), m.baud);
       return;
     }
     const auto& h = m.flex_binary_header;
@@ -1925,7 +1925,7 @@ void draw_message_popup() {
     char meta[96];
     snprintf(meta, sizeof(meta), "CAPCODE %lu   |   %s %u bps / %s / FUNC %u",
              static_cast<unsigned long>(m.capcode),
-             m.is_flex ? "FLEX" : "POCSAG", m.baud, message_type_label(m), m.function);
+             orcsdr::pocsag::protocol_name(m.is_flex, m.is_ermes), m.baud, message_type_label(m), m.function);
     text(meta, kMsgPopX + 20, kMsgPopY + 52, TFT_WHITE, 1, middle_left);
 
     uint16_t quality_color = kGreen;
@@ -2585,7 +2585,7 @@ void draw_pages_list() {
         }
         const int cy = ry + (kPagesRowPitch - 2) / 2;
         ink.fillRoundRect(38, ry + 5, 52, kPagesRowPitch - 12, 4, m.is_flex ? 0x0320 : 0x0928);
-        text(m.is_flex ? "FLEX" : "POC", 64, cy, m.is_flex ? kGreen : kCyan, 1);
+        text(m.is_ermes ? "ERMES" : m.is_flex ? "FLEX" : "POC", 64, cy, m.is_ermes ? kYellow : m.is_flex ? kGreen : kCyan, 1);
 
         char code[16];
         snprintf(code, sizeof(code), "%lu", static_cast<unsigned long>(m.capcode));
@@ -2659,7 +2659,7 @@ void draw_pages_detail() {
     }
 
     snprintf(value, sizeof(value), "%s %u bps / %s / F%u",
-             m.is_flex ? "FLEX" : "POCSAG", m.baud, message_type_label(m), m.function);
+             orcsdr::pocsag::protocol_name(m.is_flex, m.is_ermes), m.baud, message_type_label(m), m.function);
     text(value, 800, 268, kMuted, 1, middle_left);
 
     uint16_t quality_color = kGreen;
@@ -3266,6 +3266,7 @@ void draw_channels_row(const Snapshot& snapshot, int r, const size_t* visible, s
     const uint8_t badge_val = effective_badge(row);
     const bool unscanned = (!row.hidden && badge_val == 0 && row.passes == 0 && row.valid == 0 && row.messages == 0);
     const char* proto_sfx = (row.protocol_mask == 3) ? "F+P"
+                          : (row.protocol_mask & 4)  ? "ERM"
                           : (row.protocol_mask & 2)  ? "FLEX"
                           : (row.protocol_mask & 1)  ? "POC" : "";
     char status_lbl[24];
@@ -3355,6 +3356,7 @@ void draw_channel_detail_popup() {
     text(line1, kChPopX + 22, kChPopY + 96, TFT_WHITE, 1, middle_left);
 
     const char* proto_lbl = (row.protocol_mask == 3) ? "FLEX+POCSAG"
+                          : (row.protocol_mask & 4)  ? "ERMES"
                           : (row.protocol_mask & 2)  ? "FLEX"
                           : (row.protocol_mask & 1)  ? "POCSAG" : "Untested";
     char line2[96];

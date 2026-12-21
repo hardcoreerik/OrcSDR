@@ -2812,6 +2812,7 @@ struct PocsagStoredMessage {
   uint16_t baud = 0;
   bool inverted = false;
   bool is_flex = false;
+  bool is_ermes = false;
   bool truncated = false;
   bool incomplete = false;
   bool format_inferred = false;
@@ -3130,6 +3131,7 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   slot.baud = msg.baud;
   slot.inverted = msg.inverted;
   slot.is_flex = msg.is_flex;
+  slot.is_ermes = msg.is_ermes;
   slot.truncated = msg.truncated;
   slot.incomplete = msg.incomplete;
   slot.format_inferred = msg.format_inferred;
@@ -3151,7 +3153,7 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
     slot.text_length = dec_len;
     memcpy(slot.text, pocsag_decrypt_scratch, dec_len + 1u);
   } else if (const auto charset = static_cast<orcsdr::pager_charset::Charset>(pocsag_charset.load(std::memory_order_relaxed));
-             charset != orcsdr::pager_charset::Charset::ascii && !msg.is_flex &&
+             charset != orcsdr::pager_charset::Charset::ascii && !msg.is_flex && !msg.is_ermes &&
              msg.type != orcsdr::pocsag::MessageType::numeric) {
     bool cut = false;
     slot.text_length = static_cast<uint16_t>(orcsdr::pager_charset::to_utf8(
@@ -3185,8 +3187,9 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
       ++ch.encrypted_messages;
     }
     ch.messages = ch.plain_messages + ch.encrypted_messages;
-    ch.protocol_mask |= msg.is_flex ? orcsdr::pocsag_verifier::kProtoFlex
-                                    : orcsdr::pocsag_verifier::kProtoPocsag;
+    ch.protocol_mask |= msg.is_ermes ? orcsdr::pocsag_verifier::kProtoErmes
+                       : msg.is_flex ? orcsdr::pocsag_verifier::kProtoFlex
+                                     : orcsdr::pocsag_verifier::kProtoPocsag;
     pocsag_channels_dirty.store(true, std::memory_order_release);
     pocsag_channels_autosave_pending.store(true, std::memory_order_release);
   }
@@ -3416,7 +3419,7 @@ bool print_pocsag_page_inspect(size_t index, const char* profile_name) {
       "RTL_POCSAG_PAGE_INSPECT_META index=%u capcode=%lu freq_hz=%lu proto=%s baud=%u type=%s "
       "vtype=\"%s\" bits=%u raw_len=%u decrypted=%u dec_status=%u app_fmt=%s app_sec=%s app_err=%s\n",
       static_cast<unsigned>(index), static_cast<unsigned long>(item->capcode),
-      static_cast<unsigned long>(item->frequency_hz), item->is_flex ? "FLEX" : "POCSAG",
+      static_cast<unsigned long>(item->frequency_hz), orcsdr::pocsag::protocol_name(item->is_flex, item->is_ermes),
       static_cast<unsigned>(item->baud), type, orcsdr::pager_app::vector_type_name(item->vector_type),
       static_cast<unsigned>(item->payload_bit_len), static_cast<unsigned>(orig_len),
       item->decrypted ? 1u : 0u, static_cast<unsigned>(item->decrypt_status),
@@ -3555,7 +3558,7 @@ __attribute__((noinline)) bool pocsag_autolog_write_chunk(bool force) {
     } else if (day != first_day) {
       break;
     }
-    const char* proto = m.is_flex ? "FLEX" : "POCSAG";
+    const char* proto = orcsdr::pocsag::protocol_name(m.is_flex, m.is_ermes);
     const char* type = m.type == orcsdr::pocsag::MessageType::alpha ? "alpha"
                        : m.type == orcsdr::pocsag::MessageType::numeric ? "numeric"
                        : m.type == orcsdr::pocsag::MessageType::tone_only ? "tone"
@@ -3769,7 +3772,7 @@ void save_pocsag_pages_to_sd() {
               "corrected_bits,bad_words,truncated,incomplete,text\n");
     for (size_t i = 0; i < count; ++i) {
       const PocsagStoredMessage& m = copy[i];
-      const char* proto = m.is_flex ? "FLEX" : "POCSAG";
+      const char* proto = orcsdr::pocsag::protocol_name(m.is_flex, m.is_ermes);
       const char* type = m.type == orcsdr::pocsag::MessageType::alpha ? "alpha"
                          : m.type == orcsdr::pocsag::MessageType::numeric ? "numeric"
                          : m.type == orcsdr::pocsag::MessageType::tone_only ? "tone"
@@ -3870,6 +3873,7 @@ void publish_pocsag_snapshot(uint32_t now) {
     dm.baud = stored.baud;
     dm.inverted = stored.inverted;
     dm.is_flex = stored.is_flex;
+    dm.is_ermes = stored.is_ermes;
     dm.truncated = stored.truncated;
     dm.incomplete = stored.incomplete;
     dm.format_inferred = stored.format_inferred;
@@ -21646,6 +21650,7 @@ static void print_pocsag_channels_serial() {
     const auto badge = orcsdr::pocsag_verifier::classify_badge(
         c.plain_messages, c.encrypted_messages, c.valid, c.corrected, c.peak_in_channel_ratio);
     const char* proto = (c.protocol_mask == 3) ? "F+P"
+                      : (c.protocol_mask & 4)  ? "ERMES"
                       : (c.protocol_mask & 2)  ? "FLEX"
                       : (c.protocol_mask & 1)  ? "POC" : "--";
     const int ratio_pct = static_cast<int>(std::clamp(c.peak_in_channel_ratio, 0.0f, 1.0f) * 100.0f + 0.5f);

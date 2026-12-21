@@ -50,6 +50,8 @@ jobs:
         run: bash tools/test-pocsag-core.sh
       - name: FLEX decoder and header association
         run: bash tools/test-flex-core.sh
+      - name: ERMES decoder
+        run: bash tools/test-ermes-core.sh
       - name: Pager application profiles
         run: bash tools/test-pager-app-layer.sh
       - name: JIS table reproducibility
