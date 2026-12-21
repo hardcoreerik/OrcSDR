@@ -55,7 +55,9 @@ if [ "$UNINSTALL" -eq 1 ]; then
 fi
 
 here=$(cd "$(dirname "$0")" && pwd)
-[ -x "$here/runtime/node" ] && [ -f "$here/app/server.mjs" ] || die "run this from the unpacked orcsdr-web folder"
+if [ ! -x "$here/runtime/node" ] || [ ! -f "$here/app/server.mjs" ]; then
+  die "run this from the unpacked orcsdr-web folder"
+fi
 "$here/runtime/node" --version >/dev/null 2>&1 || die "the bundled node does not run on this CPU ($(uname -m)); use the matching package"
 
 case "$RECEIVER" in ''|auto|bridge|rtltcp|tab5-serial|sim) ;; *) die "--receiver must be auto, bridge, rtltcp, tab5-serial or sim" ;; esac
@@ -71,7 +73,13 @@ fi
 for g in plugdev dialout; do getent group "$g" >/dev/null || groupadd --system "$g"; done
 usermod -aG plugdev,dialout "$RUN_USER"
 RUN_GROUP=$(id -gn "$RUN_USER")
-[ -n "$DATA_DIR" ] || DATA_DIR=$( [ "$RUN_USER" = orcsdr ] && echo /var/lib/orcsdr-web || echo "$(getent passwd "$RUN_USER" | cut -d: -f6)/orcsdr" )
+if [ -z "$DATA_DIR" ]; then
+  if [ "$RUN_USER" = orcsdr ]; then
+    DATA_DIR=/var/lib/orcsdr-web
+  else
+    DATA_DIR="$(getent passwd "$RUN_USER" | cut -d: -f6)/orcsdr"
+  fi
+fi
 
 if systemctl is-active --quiet orcsdr-pi 2>/dev/null; then
   echo "Note: orcsdr-pi.service is running and holds the dongle and port 3000."
