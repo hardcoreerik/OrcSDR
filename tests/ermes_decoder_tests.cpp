@@ -283,6 +283,8 @@ int main() {
     Result r = run(modulate(build_batch({t}, 4, 2), 0, false, 0.0f, 4));
     CHECK(r.msgs.size() == 1 && r.msgs[0].type == pocsag::MessageType::raw);
     if (!r.msgs.empty()) CHECK(r.msgs[0].payload_bit_len == 12 && std::strcmp(r.msgs[0].text, "B2F") == 0);
+    if (!r.msgs.empty()) CHECK(r.msgs[0].app.decoded_bytes == 2 && !r.msgs[0].app.aligned16 &&
+                                 r.msgs[0].app.format == orcsdr::pager_app::PayloadFormat::binary_unaligned);
   }
   // Bit errors in message codewords are corrected, and counted; a destroyed word is reported, not hidden.
   {

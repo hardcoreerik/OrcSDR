@@ -287,6 +287,9 @@ const char* message_type_label(MessageType type) {
   }
 }
 
+// ERMES transparent data: hex text (MSB nibble first, '?' for an unreadable nibble) with an exact bit length.
+bool is_ermes_binary_msg(const DisplayMessage& m) { return m.is_ermes && m.type == MessageType::raw; }
+
 bool is_flex_binary_msg(const DisplayMessage& m) {
   return m.vector_type == pager_app::VectorType::flex_binary ||
          (m.is_flex && m.type == MessageType::raw);
@@ -1767,7 +1770,7 @@ void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
       snprintf(out, out_cap, "(empty payload, 0 bits)");
       return;
     }
-    if (is_flex_binary_msg(m)) {
+    if (is_flex_binary_msg(m) || is_ermes_binary_msg(m)) {
       size_t w = 0;
       for (size_t i = 0; i < orig_len && w + 4u < out_cap; ++i) {
         if (i > 0 && (i % 2u) == 0u) out[w++] = ' ';
@@ -1806,7 +1809,19 @@ void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
       return;
     }
     size_t bit_total = 0;
-    if (is_flex_binary_msg(m) && ensure_inspector()) {
+    if (is_ermes_binary_msg(m)) {
+      // Bits in transmission order: each hex character is four bits, most significant first; '?' is four unknown bits.
+      size_t w = 0;
+      const size_t limit = m.payload_bit_len;
+      for (size_t bi = 0; bi < limit && w + 2u < out_cap; ++bi) {
+        const char c = orig[bi / 4u];
+        if (bi > 0 && (bi % 8u) == 0u) out[w++] = ' ';
+        int v = (c >= '0' && c <= '9') ? c - '0' : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
+        out[w++] = v < 0 ? '?' : (((v >> (3 - static_cast<int>(bi % 4u))) & 1) ? '1' : '0');
+        ++bit_total;
+      }
+      out[w] = '\0';
+    } else if (is_flex_binary_msg(m) && ensure_inspector()) {
       size_t nbytes = 0, nbits = 0;
       if (pager_app::unpack_hex_bits(orig, orig_len, m.payload_bit_len,
                                      g_inspector->scratch_bytes, sizeof(g_inspector->scratch_bytes),

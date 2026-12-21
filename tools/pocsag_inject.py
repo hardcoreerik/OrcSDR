@@ -65,15 +65,16 @@ def wsl_path(p: Path) -> str:
 def build_runner(decoder_dir: Path) -> tuple[str, str]:
     """Builds the replay runner against the decoder in decoder_dir. The binary's name carries the source digest and this
     process id, so concurrent runs and builds of other sources never share it. Returns (WSL path, source digest)."""
-    sources = [HERE / "pocsag_replay.cpp", decoder_dir / "pocsag_decoder_core.cpp", decoder_dir / "flex_decoder_core.cpp", decoder_dir / "ermes_decoder_core.cpp", decoder_dir / "pocsag_decoder_core.hpp"]
+    units = [HERE / "pocsag_replay.cpp", decoder_dir / "pocsag_decoder_core.cpp", decoder_dir / "flex_decoder_core.cpp"]
+    if (decoder_dir / "ermes_decoder_core.cpp").exists():   # older decoder versions predate ERMES
+        units.append(decoder_dir / "ermes_decoder_core.cpp")
     core = decoder_dir.parent / "core"
     app_layer = core / "pager_app_layer.cpp"
-    sources.append(app_layer)
+    sources = units + [decoder_dir / "pocsag_decoder_core.hpp", app_layer]
     digest = hashlib.sha256(b"".join(p.read_bytes() for p in sources)).hexdigest()
     # not /tmp: that is wiped when an idle WSL instance stops
     runner = f"/var/tmp/pocsag_replay-{digest[:12]}-{os.getpid()}"
-    cmd = ["g++", "-std=c++17", "-O2", "-I" + wsl_path(decoder_dir), "-I" + wsl_path(core), wsl_path(sources[0]), wsl_path(sources[1]),
-           wsl_path(sources[2]), wsl_path(sources[3]), wsl_path(app_layer),
+    cmd = ["g++", "-std=c++17", "-O2", "-I" + wsl_path(decoder_dir), "-I" + wsl_path(core), *(wsl_path(u) for u in units), wsl_path(app_layer),
            "-lm", "-o", runner]   # arguments as they are: no shell to trip over a quote in a path
     r = subprocess.run(["wsl", "-e", *cmd], capture_output=True, text=True)
     if r.returncode != 0:

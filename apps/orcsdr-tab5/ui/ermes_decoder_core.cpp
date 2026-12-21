@@ -502,6 +502,7 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
   msg.incomplete = long_part || batch_ended;
   const uint16_t total_bits = static_cast<uint16_t>(count * 18u);
   uint16_t len = 0;
+  uint16_t alpha_bits = 0;
   switch (category) {
     case 0:
       msg.type = pocsag::MessageType::tone_only;
@@ -519,7 +520,9 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
     case 2: {
       msg.type = pocsag::MessageType::alpha;
       bool ended = false;
+      uint16_t codes = 0;
       for (; pos + 7u <= total_bits; pos = static_cast<uint16_t>(pos + 7)) {
+        ++codes;
         if (stream_lost(lost_words_, pos) || stream_lost(lost_words_, static_cast<uint16_t>(pos + 6))) {
           if (!append_char(msg.text, &len, '?')) { msg.truncated = true; break; }
           continue;
@@ -533,6 +536,7 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
         if (!append_char(msg.text, &len, ch)) { msg.truncated = true; break; }
       }
       if (!ended && !msg.truncated) msg.incomplete = true;
+      alpha_bits = static_cast<uint16_t>(codes * 7u);  // received bits: one 7-bit code each
       break;
     }
     default: {
@@ -544,7 +548,13 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
         if (!stream_lost(lost_words_, b) && stream_bit(words_, b)) last = b;
       }
       if (lost_words_[count - 1]) msg.incomplete = true;
-      const uint16_t bits = last > static_cast<int>(pos) ? static_cast<uint16_t>(last - pos) : 0;
+      uint16_t bits = last > static_cast<int>(pos) ? static_cast<uint16_t>(last - pos) : 0;
+      if (lost_words_[count - 1]) {
+        // The closing 1 bit was in the lost word, so a 1 before it is data, not the end: keep every bit up to the
+        // lost word (the unreadable part is not guessed at).
+        const uint16_t known_end = static_cast<uint16_t>((count - 1u) * 18u);
+        bits = known_end > pos ? static_cast<uint16_t>(known_end - pos) : 0;
+      }
       msg.payload_bit_len = bits;
       static const char kHex[] = "0123456789ABCDEF";
       for (uint16_t b = 0; b < bits; b = static_cast<uint16_t>(b + 4)) {
@@ -567,11 +577,15 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
   msg.text_length = len;
   // Application metadata: readable text for numeric and alphanumeric pages, binary for transparent data.
   if (len > 0) {
-    msg.app.format = category == 3 ? (msg.payload_bit_len % 16 == 0 ? pager_app::PayloadFormat::binary_block16
-                                                                    : pager_app::PayloadFormat::binary_unaligned)
+    const bool block16 = msg.payload_bit_len >= 128 && msg.payload_bit_len % 128 == 0;
+    msg.app.format = category == 3 ? (block16 ? pager_app::PayloadFormat::binary_block16
+                                              : pager_app::PayloadFormat::binary_unaligned)
                                    : pager_app::PayloadFormat::readable_text;
-    msg.app.decoded_bytes = len;
-    msg.app.payload_bits = category == 3 ? msg.payload_bit_len : static_cast<uint16_t>(len * (category == 1 ? 4 : 7));
+    msg.app.aligned16 = category == 3 && block16;
+    msg.app.decoded_bytes = category == 3 ? static_cast<uint16_t>((msg.payload_bit_len + 7u) / 8u) : len;
+    // payload_bits = bits received for the page: 4 per numeric digit, 7 per alphanumeric code, exact for transparent.
+    msg.app.payload_bits = category == 3 ? msg.payload_bit_len
+                         : category == 1 ? static_cast<uint16_t>(len * 4u) : alpha_bits;
   }
   ++stats->messages_decoded;
   if (msg.type == pocsag::MessageType::alpha) ++stats->messages_alpha;
