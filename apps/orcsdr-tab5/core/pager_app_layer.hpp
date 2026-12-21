@@ -84,6 +84,9 @@ struct AppResult {
   SecurityClass security = SecurityClass::plain_text;
   DecodeError error = DecodeError::ok;
   uint16_t decoded_bytes = 0;
+  // Bits of payload received for the page, as the transport carries them (not decoded bytes * 8): FLEX/POCSAG
+  // binary = exact bit length; ERMES numeric = 4 per digit, alphanumeric = 7 per code (lost codes included, the
+  // end-of-message code excluded), transparent = exact bit length.
   uint16_t payload_bits = 0;
   uint8_t padding_bits = 0;
   bool padding_valid = false;

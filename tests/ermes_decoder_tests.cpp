@@ -250,6 +250,7 @@ int main() {
     if (r.msgs.size() == 3) {
       CHECK(r.msgs[0].is_ermes && r.msgs[0].type == pocsag::MessageType::alpha);
       CHECK(r.msgs[0].capcode == 0x2468AC);
+      CHECK(r.msgs[0].app.payload_bits == 28 * 7);  // 28 codes (two are non-ASCII, two bytes each in UTF-8)
       CHECK(std::strcmp(r.msgs[0].text, "HELLO ERMES 123: caf\xC3\xA9 stra\xC3\x9F" "e") == 0);
       CHECK(r.msgs[1].type == pocsag::MessageType::numeric && std::strcmp(r.msgs[1].text, "0123456789 -./%") == 0);
       CHECK(r.msgs[2].type == pocsag::MessageType::tone_only && r.msgs[2].capcode == 0x12345E);

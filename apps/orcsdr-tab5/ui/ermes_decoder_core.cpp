@@ -528,7 +528,7 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
           continue;
         }
         const unsigned code = stream_bits(words_, pos, 7);
-        if (code == kEom) { ended = true; break; }
+        if (code == kEom) { ended = true; --codes; break; }  // the end marker is not payload
         uint8_t ch = kAlpha[code];
         if (ch == 10 || ch == 13) ch = ' ';
         if (ch == 27) continue;
