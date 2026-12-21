@@ -373,7 +373,10 @@ void draw_mode_chip(const char* mode) {
   M5.Display.fillRect(kModeX, kReadoutY, kModeW, kReadoutH, TFT_BLACK);
   frame(kModeX, kReadoutY, kModeW, kReadoutH, kCyan, 8);
   text("MODE", kModeX + kModeW / 2, kReadoutY + 15, kCyan, 2, middle_center);
-  text(mode, kModeX + kModeW / 2, kReadoutY + 38, kGreen, 2, middle_center);
+  // Long names (POCSAG1200) do not fit the chip at the normal size.
+  M5.Display.setTextSize(2);
+  const uint8_t size = M5.Display.textWidth(mode) > kModeW - 6 ? 1 : 2;
+  text(mode, kModeX + kModeW / 2, kReadoutY + 38, kGreen, size, middle_center);
 }
 
 void draw_frequency() {

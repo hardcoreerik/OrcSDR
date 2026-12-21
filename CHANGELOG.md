@@ -2,6 +2,32 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: review fixes
+
+- Fixed: a short numeric page on function 0 is no longer shown as letters; changing the pager charset no longer
+  restarts reception or gets undone by the next button; an interrupted map adoption can be retried; a download that can
+  finish from saved files no longer asks for Wi-Fi.
+
+## Unreleased: Home MODE label
+
+- Fixed: long mode names such as POCSAG1200 no longer spill out of the Home MODE button.
+
+## Unreleased: pager signal readings
+
+- Added: the pager SIGNAL tab shows OFFSET (tuning error) and ADDR LOST; polarity buttons read NORM and INV.
+- Fixed: `tools/pocsag_inject.py` builds again.
+
+## Unreleased: national characters on pagers
+
+- Added: a CHARSET button on the pager SIGNAL tab (US, FR, DE, SE, DK) and `RTL_POCSAG_SET_CHARSET`, so accented
+  letters sent in a national 7-bit variant show as letters. The default is unchanged (US ASCII).
+
+## Unreleased: map already on the SD card
+
+- Fixed: downloading a map that the card already held, with no record of it on this device (another Tab5, a hand
+  copy, or cleared settings), failed with "Map installation failed" and a MAP ERROR badge. A byte-identical signed
+  manifest and a valid archive are now adopted without downloading; a different copy says so.
+
 ## Unreleased
 
 ### Web console on every device
@@ -35,6 +61,28 @@ This is the **project-level release and current-source index**. It links the aut
   the spectrum, VFO and tuning run on the real receiver while the decode panels stay
   simulated until native decoders land on the Pi.
 - Pi-side setup documented in `apps/orcsdr-pi/README.md`: kernel-module blacklist for `dvb_usb_rtl28xxu` (the HAT instruction page prescribes the same; the DVB driver otherwise claims the dongle's interface at boot), a udev rule that restarts the service after the dongle re-enumerates, and `rtl-usb-reset.sh` for a manual USBDEVFS_RESET. The HAT's instruction page is kept in `artifacts/pi-aio-doc/`.
+
+### Local maps: a download that cannot start now says why
+
+- Fixed: **DOWNLOAD/RESUME and CHECK CATALOG were simply missing** when they could not act (offline, no SD card, catalog not fetched). Both are now shown, and a tap explains what is needed.
+- The download page fetches the catalog when it opens. Catalog and install failures name the cause (network, server refusal, SD card, verification).
+- The page says when only world maps are published. The production catalog has no regional packs yet: see `docs/maps/DOWNLOAD_RELIABILITY_AUDIT.md`.
+
+### Pager: POCSAG polarity, function-0 text and receiver gain
+
+- Fixed: **POLARITY NORMAL and INVERT were the wrong way round.** ITU-R M.584 sends a 1 as the lower frequency; the decoder treated that as inverted, so forcing NORMAL decoded nothing from a standards-conforming transmitter. AUTO was unaffected. Pages from such transmitters are now reported as NORMAL.
+- Fixed: a page on **function 0** was always rendered as digits, so networks that send text there showed unreadable numbers. It is now shown as text when the payload clearly reads as text (at least five characters, mostly letters and spaces, and not a plausible number); otherwise it stays numeric as before.
+- Fixed: entering the pager kept whatever manual tuner gain the previous dashboard had set. It now starts from the tuner's own AGC, as LoRa does; a gain chosen while in the pager is kept.
+- Added: `RTL_POCSAG STATUS` reports `tuned_hz`, where the receiver is, beside the saved channel `frequency_hz`.
+- Added: `tools/pocsag_sweep.cpp`, a seeded host sweep (offset, noise, deviation, clock error, drift, level, adjacent channel, impulses, preamble, late start) using the independently encoded golden vectors.
+
+### Serial AUTH: device-issued challenge (nonce replay fix)
+
+- **Security fix (issue #263):** `AUTH <nonce> <proof>` accepted any valid HMAC of a host-chosen nonce and the device never stored, expired or rejected a nonce it had seen, so one captured `AUTH` line could be replayed for a signed-in session — which could then approve `PREPARE_FLASH` for any digest. The handshake now starts with `AUTH_CHALLENGE` (an open query, like `PING`): the device issues a 16-byte random nonce, and `AUTH` must answer that live challenge. The challenge is single-use and expires after 120 s; a missing, expired or already-used nonce replies `AUTH_CHALLENGE_REQUIRED`. Re-issuing `AUTH_CHALLENGE` replaces any pending challenge.
+- **Protocol change:** the repository serial clients changed with it — `tools/tab5_ft8.py` and `tools/help_media.py` (which nearly every Python tool imports), plus `run-tab5-ui-regression.ps1`, `run-p25-validation.ps1`, `run-pocsag-validation.ps1` and `run-tab5-boot-cycles.py`. An older client that sends only `AUTH` is now rejected until updated.
+- **Implementation:** the challenge state is `orcsdr::SerialAuthChallenge` in `apps/orcsdr-tab5/ui/serial_auth.{hpp,cpp}`, owned by `main.cpp` and reached from `serial_session.cpp` through three hooks, keeping the session module stateless per `docs/SERIAL_COMMAND_MODULES.md`.
+- **Verified:** host regressions `tests/serial_auth_tests.cpp` (standalone plus wired into `tools/test-tab5-cadence-history.sh`) and the reworked AUTH section of `tests/serial_session_tests.cpp` (optimized plus ASan/UBSan) cover single-use consumption, replay rejection, inclusive TTL boundary and expiry clearing, custom TTL, re-issue replacement, wrong-nonce survival, and 32-bit `millis()` wraparound. Native ESP-IDF 5.5.4 build via `tools/build-tab5-idf.ps1` (1839 steps, zero errors), flashed application-only to the owner Tab5 on COM39 (`orcsdr_tab5.bin` SHA-256 `C14FF71BD25ED7BAB20076C99F422DE5456AC7688D939AB2395C4160F48D8AEA`), and verified over serial on that unit: `AUTH_OK` on the device challenge with a matching device signature; **the identical `AUTH` line replayed returned `AUTH_CHALLENGE_REQUIRED`**; a fresh challenge re-authenticated; and a host-chosen nonce never issued by the device was refused. `run-tab5-ui-regression.ps1 -Port COM39 -Run` then passed `mode=RUN pass=1` with the handshake verified in-harness. **Not yet verified:** packaged-release-image verification.
+- **Docs:** the `API_SERIAL_CLI.md` auth model, `SERIAL_COMMAND_MODULES.md`, and repaired double-encoded punctuation in `API_SERIAL_CLI.md` found while editing it.
 
 ### FM: tuning no longer freezes the screen
 
@@ -523,7 +571,7 @@ The sections below shipped in v0.7.0. The dated "Unreleased" entries further dow
 - **Also:** shortened "No inference from missing encryption bits" on Live, which was cut off at the panel edge.
 - **Scan list:** the saved scan list had been overwritten with one frequency by the live-hunt test scripts, so the scan sat on 152.1575 MHz. Restored on the Tab5 to 152.1575, 152.685, 152.345 and 153.068 MHz. The test scripts still use `RTL_DV PLAN`, which replaces the saved list; they should not run against a unit used for scanning.
 
-## Unreleased � NXDN: real-air replay results, opaque SACCH reassembly, fetcher fix � 2026-11-25
+## Unreleased � NXDN: real-air replay results, opaque SACCH reassembly, fetcher fix � 2026-11-25
 
 ## Unreleased — NXDN: real-air replay results, opaque SACCH reassembly, fetcher fix — 2026-11-25
 

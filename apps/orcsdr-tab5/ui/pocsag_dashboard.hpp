@@ -17,6 +17,8 @@ struct Settings {
   uint16_t baud_bps = 0;
   // 0 = AUTO, 1 = NORMAL, 2 = INVERTED.
   uint8_t polarity_mode = 0;
+  // pager_charset::Charset: national characters applied to pages received from now on.
+  uint8_t charset = 0;
   // Range the frequency editor accepts (the receiver's tuning range); 0 = not set.
   uint32_t min_frequency_hz = 0;
   uint32_t max_frequency_hz = 0;
@@ -208,6 +210,10 @@ void set_page_history(const DisplayMessage* pages, size_t count, uint32_t revisi
 void set_capcode_list(const IdentitySummary* items, size_t count, uint32_t revision);
 Action handle_touch(int32_t x, int32_t y);
 const Settings& settings();
+// Settings accepted elsewhere (serial): shown on the next update and kept by later touches.
+void set_baud(uint16_t baud_bps);
+void set_polarity(uint8_t mode);
+void set_charset(uint8_t charset);
 uint8_t selected_scope();
 uint32_t toggled_watchlist_hz();
 uint32_t edited_channel_hz();

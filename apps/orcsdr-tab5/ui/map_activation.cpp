@@ -199,7 +199,9 @@ Error apply(storage::FileSystem& fs,const catalog::Pack& pack,const std::string&
     }
   }
   if(fs.exists(j.manifest.c_str())) {
-    if(previous!=j.manifest||!matches(fs,j.manifest,pack.manifest_json))return Error::conflict;
+    // With no previous manifest this card already holds the pack (copied by hand, installed by another
+    // device, or ownership lost with NVS): adopt it if the signed manifest matches byte for byte.
+    if((!previous.empty()&&previous!=j.manifest)||!matches(fs,j.manifest,pack.manifest_json))return Error::conflict;
     // Repair only a missing owned archive; never replace an existing file here.
     if(fs.status(j.archive.c_str())==storage::EntryStatus::missing) {
       const auto verified=transfer::verify_archive(fs,pack,p.archive,buffer,size,hooks);
@@ -209,7 +211,10 @@ Error apply(storage::FileSystem& fs,const catalog::Pack& pack,const std::string&
       if(!fs.rename(p.archive.c_str(),j.archive.c_str()))return Error::storage;
       return Error::none;
     }
-    return transfer::verify_archive(fs,pack,j.archive,buffer,size,hooks)==transfer::Error::none?Error::none:Error::corrupt;
+    const auto present=transfer::verify_archive(fs,pack,j.archive,buffer,size,hooks);
+    if(present==transfer::Error::cancelled)return Error::cancelled;
+    if(present==transfer::Error::allocation)return Error::allocation;
+    return present==transfer::Error::none?Error::none:Error::corrupt;
   }
   if(!matches(fs,p.manifest,pack.manifest_json))return Error::corrupt;
   const auto verified=transfer::verify_archive(fs,pack,p.archive,buffer,size,hooks);

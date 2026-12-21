@@ -188,8 +188,8 @@ class Decoder {
   // one candidate only.
   void configure(Baud baud, Polarity polarity);
   // Chooses how the payload of messages with this function value (0-3) is
-  // read. Survives reset() and configure(); defaults: 0 numeric, 3 alpha,
-  // 1 and 2 auto_detect.
+  // read. Survives reset() and configure(); defaults: 3 alpha, 0, 1 and
+  // 2 auto_detect (function 0 stays numeric unless its payload clearly reads as text).
   void set_function_format(uint8_t function, Format format);
 
   // Primary entry point: raw CU8 IQ at kInputSampleRateHz. Runs the full
@@ -228,7 +228,7 @@ class Decoder {
   // Decoder level (see below), not duplicated per channel.
   struct Channel {
     uint16_t samples_per_symbol = 0;
-    bool inverted = false;
+    bool negate = false;   // slices -discriminator: true for NORMAL polarity
     uint8_t path = 0;  // 0 = wide front end, 1 = channel-filtered
     int16_t sample_counter = 0;   // can be set a few samples either side of zero by the timing loop
     float symbol_accum = 0.0f;
@@ -313,7 +313,7 @@ class Decoder {
   bool message_incomplete_ = false;
   uint32_t message_raw_[kMaxRawWords]{};
   uint16_t message_raw_count_ = 0;
-  Format function_format_[4] = {Format::numeric, Format::auto_detect, Format::auto_detect,
+  Format function_format_[4] = {Format::auto_detect, Format::auto_detect, Format::auto_detect,
                                 Format::alpha};
 
   // Codewords with a clean syndrome since the current lock began: a real

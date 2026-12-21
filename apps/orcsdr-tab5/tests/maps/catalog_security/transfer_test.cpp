@@ -382,6 +382,46 @@ int main(int argc,char** argv){
   Stream already_installed;
   check(install_pack(normal,already_installed).error==install::Error::none&&already_installed.opens==0,
         "retry already-owned archive does not download it again");
+  // The same card in a device with no record of it (lost NVS, another Tab5, or a hand copy).
+  DeliveryStore unowned;trusted(unowned);Stream adopted;
+  check(install_pack(unowned,adopted).error==install::Error::none&&adopted.opens==0,
+        "matching map already on the card is adopted without a download");
+  check(delivery::load(unowned,&state)==delivery::Error::none&&state.pending.product.empty()&&
+        state.owned.size()==1&&state.owned[0].manifest==target,"adopted map is recorded as installed");
+  // Another version recorded as installed: refuse the copy without leaving a pending install.
+  {
+    DeliveryStore older;trusted(older);delivery::State prior;
+    check(delivery::load(older,&prior)==delivery::Error::none,"prior state loaded");
+    prior.owned=state.owned;prior.owned[0].manifest="/orcmaps/map-"+std::string(64,'0')+"-"+std::string(64,'1')+".manifest.json";
+    Stream none;
+    std::ofstream(testfs::path(prior.owned[0].manifest.c_str()))<<"older";
+    check(delivery::save(older,prior)==delivery::Error::none&&install_pack(older,none).error!=install::Error::none&&
+          none.opens==0&&delivery::load(older,&prior)==delivery::Error::none&&prior.pending.product.empty(),
+          "different recorded version refused without pending intent");
+    // The same record with no such map on this card does not block the copy.
+    std::filesystem::remove(testfs::path(prior.owned[0].manifest.c_str()));
+    check(install_pack(older,none).error==install::Error::none&&none.opens==0,"stale record does not block adoption");
+  }
+  // A truncated hand copy is refused without leaving a pending install behind.
+  {
+    const auto archive=testfs::path((target.substr(0,target.size()-14)+".pmtiles").c_str());
+    const auto size=std::filesystem::file_size(archive);
+    std::filesystem::copy_file(archive,archive.string()+".good");
+    std::filesystem::resize_file(archive,size-1);
+    DeliveryStore bad;trusted(bad);Stream none;
+    check(install_pack(bad,none).error!=install::Error::none&&none.opens==0&&
+          delivery::load(bad,&state)==delivery::Error::none&&state.pending.product.empty(),
+          "bad hand copy refused without pending intent");
+    std::filesystem::rename(archive.string()+".good",archive);
+  }
+  // A hand copy has no staging directory; an interrupted adoption must still be retryable.
+  std::filesystem::remove_all(testfs::path(paths.directory.c_str()));
+  DeliveryStore cut;trusted(cut);cut.fail_at=3;Stream copied;
+  check(install_pack(cut,copied).error==install::Error::state,"hand copy adoption interrupted at ownership commit");
+  cut.fail_at=0;
+  check(install::resume(fs,cut,buffer.data(),buffer.size(),{}).error==install::Error::none&&copied.opens==0&&
+        delivery::load(cut,&state)==delivery::Error::none&&state.pending.product.empty()&&state.owned.size()==1,
+        "interrupted hand copy adoption completes on retry");
   const auto installed_archive=target.substr(0,target.size()-14)+".pmtiles";
   check(fs.remove(installed_archive.c_str()),"simulate missing owned archive without deleting metadata");
   Stream repair_missing;
@@ -400,6 +440,12 @@ int main(int argc,char** argv){
     interrupted.fail_at=3;interrupted.persist_failure=persisted;
     check(install_pack(interrupted,stream).error==install::Error::state,"ownership commit failure reported");
     check(fs.exists((paths.directory+"/activation.pending").c_str()),"failed commit retains recovery journal");
+    // Another device with no record of the map must not finalize the journal this one still needs.
+    {
+      DeliveryStore second;trusted(second);Stream offline;offline.fail_after=0;
+      check(install_pack(second,offline).error!=install::Error::none&&
+            fs.exists((paths.directory+"/activation.pending").c_str()),"pending journal left for its owner");
+    }
     interrupted.fail_at=0;
     check(install::resume(fs,interrupted,buffer.data(),buffer.size(),{}).error==install::Error::none,
           "offline restart reconciles uncertain ownership commit");

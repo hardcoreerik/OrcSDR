@@ -10,9 +10,7 @@
 #include <esp_app_desc.h>
 #include <esp_system.h>
 #include <esp_wifi.h>
-#if ORCSDR_ORCDIAL
 #include <esp_random.h>
-#endif
 #include <esp_chip_info.h>
 #include <esp_flash.h>
 #include <esp_psram.h>
@@ -115,6 +113,7 @@
 #include "serial_digimodes.hpp"
 #include "serial_splash.hpp"
 #include "serial_session.hpp"
+#include "serial_auth.hpp"
 #include "serial_sd.hpp"
 #include "sd_pack_loader.hpp"
 #include "serial_reset.hpp"
@@ -216,6 +215,7 @@
 #include "p25_config.hpp"
 #include "p25_decoder.hpp"
 #include "p25_voice.hpp"
+#include "pager_charset.hpp"
 #include "pocsag_dashboard.hpp"
 #include "pocsag_decoder_core.hpp"
 #include "pocsag_keys.hpp"
@@ -1453,6 +1453,7 @@ static uint32_t pocsag_config_frequency_hz = kPocsagFallbackHz;
 static orcsdr::pocsag::HomeVfo pocsag_home_vfo;
 static std::atomic<uint16_t> pocsag_baud_bps{0};  // 0 = AUTO
 static std::atomic<uint8_t> pocsag_polarity_mode{0};  // 0=AUTO,1=NORMAL,2=INVERTED
+static std::atomic<uint8_t> pocsag_charset{0};        // orcsdr::pager_charset::Charset, saved as "poc_charset"
 // Set whenever RTL_POCSAG_SET_BAUD/_SET_POLARITY changes either atomic above;
 // consumed once by the DSP task (which owns pocsag_decoder_instance) so the
 // actual Decoder::configure() call -- and the reset() it performs -- only
@@ -2273,6 +2274,17 @@ uint32_t last_power_draw_ms = 0;
 bool was_pressed = false;
 bool paired = false;
 bool authenticated = false;
+// Device-issued single-use nonce for the PAIR/AUTH session (issue #263); owned
+// behind the serial_session hooks. See serial_auth.hpp and docs/API_SERIAL_CLI.md.
+orcsdr::SerialAuthChallenge serial_auth_challenge;
+
+// A 64-bit monotonic clock for the challenge, in milliseconds. millis() wraps
+// every ~49.7 days and is only sampled when the hooks run, so accumulating its
+// deltas could alias after enough unsampled wraps; esp_timer_get_time() is a
+// native 64-bit microsecond counter from boot (CodeRabbit review of PR #306).
+uint64_t serial_auth_now_ms() {
+  return static_cast<uint64_t>(esp_timer_get_time() / 1000);
+}
 bool ui_documentation_mode = false;
 bool offline_transition_handled = false;
 orcsdr::NvsStore preferences;
@@ -2864,6 +2876,7 @@ bool set_pocsag_autolog_enabled(bool enabled) {
 
 void pocsag_autolog_load_settings() {
   pocsag_autolog_enabled = preferences.getBool("pocsag_autolog", true);
+  pocsag_charset.store(preferences.getUChar("poc_charset", 0));
   const uint8_t b = preferences.getUChar("pocsag_al_batch", 10u);
   pocsag_autolog_batch_size = (b >= 1u && b <= static_cast<uint8_t>(kPocsagAutoLogQueueCap)) ? b : 10u;
 }
@@ -3137,6 +3150,13 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
   if (was_decrypted) {
     slot.text_length = dec_len;
     memcpy(slot.text, pocsag_decrypt_scratch, dec_len + 1u);
+  } else if (const auto charset = static_cast<orcsdr::pager_charset::Charset>(pocsag_charset.load(std::memory_order_relaxed));
+             charset != orcsdr::pager_charset::Charset::ascii && !msg.is_flex &&
+             msg.type != orcsdr::pocsag::MessageType::numeric) {
+    bool cut = false;
+    slot.text_length = static_cast<uint16_t>(orcsdr::pager_charset::to_utf8(
+        charset, msg.text, msg.text_length, slot.text, sizeof(slot.text), &cut));
+    slot.truncated = slot.truncated || cut;
   } else {
     slot.text_length = msg.text_length;
     memcpy(slot.text, msg.text, sizeof(slot.text));
@@ -3185,12 +3205,13 @@ void print_pocsag_status() {
   }
   const auto& stats = pocsag_decoder_instance->stats();
   Serial.printf(
-      "RTL_POCSAG_STATUS lock=%u baud=%u inverted=%u frequency_hz=%lu scanning=%u "
+      "RTL_POCSAG_STATUS lock=%u baud=%u inverted=%u frequency_hz=%lu tuned_hz=%lu scanning=%u "
       "batches=%lu sync_losses=%lu codewords=%lu valid=%lu corrected=%lu corrected_bits=%lu "
       "uncorrectable=%lu parity_failures=%lu messages=%lu truncated=%lu incomplete=%lu "
-      "sync_misses=%lu addresses_dropped=%lu narrow=%u in_channel=%.2f",
+      "sync_misses=%lu addresses_dropped=%lu narrow=%u in_channel=%.2f charset=%s",
       static_cast<unsigned>(stats.lock), static_cast<unsigned>(stats.detected_baud),
       stats.inverted ? 1u : 0u, static_cast<unsigned long>(pocsag_config_frequency_hz),
+      static_cast<unsigned long>(rtl_requested_frequency_hz.load(std::memory_order_acquire)),
       (active_scan == ActiveScan::pocsag_discovery || pocsag_fast_scanner.active() ||
        pocsag_burst_watch_enabled.load(std::memory_order_relaxed)) ? 1u : 0u,
       static_cast<unsigned long>(stats.batches_synced),
@@ -3206,7 +3227,8 @@ void print_pocsag_status() {
       static_cast<unsigned long>(stats.messages_incomplete),
       static_cast<unsigned long>(stats.sync_misses),
       static_cast<unsigned long>(stats.addresses_dropped), stats.narrow_filter ? 1u : 0u,
-      static_cast<double>(stats.in_channel_ratio));
+      static_cast<double>(stats.in_channel_ratio),
+      orcsdr::pager_charset::name(static_cast<orcsdr::pager_charset::Charset>(pocsag_charset.load())));
   if (stats.flex_has_ssid) {
     Serial.printf(" lid=%u cov=%u", static_cast<unsigned>(stats.flex_lid),
                   static_cast<unsigned>(stats.flex_cov));
@@ -7855,6 +7877,7 @@ void draw_pocsag_dashboard(bool static_panel) {
   pocsag_dashboard_settings.home_vfo_frequency_hz = pocsag_home_vfo.frequency_hz();
   pocsag_dashboard_settings.baud_bps = pocsag_baud_bps.load(std::memory_order_relaxed);
   pocsag_dashboard_settings.polarity_mode = pocsag_polarity_mode.load(std::memory_order_relaxed);
+  pocsag_dashboard_settings.charset = pocsag_charset.load(std::memory_order_relaxed);
   publish_pocsag_snapshot(millis());
   if (!orcsdr::pocsag::active()) orcsdr::pocsag::enter(pocsag_dashboard_settings);
   else if (static_panel) orcsdr::pocsag::draw();
@@ -17206,7 +17229,8 @@ bool queue_local_rtl_listen(RtlBand band, uint32_t frequency_hz,
   // inherit that band's manual gain (airband, ADS-B, P25, CB left a fixed gain
   // behind). Start from the tuner's own AGC; coming back from Home keeps the
   // band (rtl_ui_band is unchanged) and with it any gain chosen in LoRa.
-  if (band == RtlBand::lora && rtl_ui_band != RtlBand::lora &&
+  // The pager has no gain policy either and was inheriting the same way.
+  if ((band == RtlBand::lora || band == RtlBand::pocsag) && rtl_ui_band != band &&
       rtl_has_device_capability(ESP_RTL_SDR_CAP_GAIN_AUTO)) {
     (void)esp_rtl_sdr_set_tuner_gain_mode(g_rtl, ESP_RTL_SDR_GAIN_MODE_AUTO);
     lora_gain_guard_release();  // a fresh LoRa session starts from the tuner AGC
@@ -19248,9 +19272,13 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       pocsag_ui_force_publish.store(true, std::memory_order_release);
     } else if (action == orcsdr::pocsag::Action::settings_changed) {
       const auto& settings = orcsdr::pocsag::settings();
-      pocsag_baud_bps.store(settings.baud_bps, std::memory_order_relaxed);
-      pocsag_polarity_mode.store(settings.polarity_mode, std::memory_order_relaxed);
-      pocsag_config_apply_pending.store(true, std::memory_order_release);
+      // A charset tap must not restart the decoder: that drops the page being received.
+      const bool baud_changed = pocsag_baud_bps.exchange(settings.baud_bps) != settings.baud_bps;
+      const bool polarity_changed = pocsag_polarity_mode.exchange(settings.polarity_mode) != settings.polarity_mode;
+      if (baud_changed || polarity_changed) pocsag_config_apply_pending.store(true, std::memory_order_release);
+      if (pocsag_charset.exchange(settings.charset) != settings.charset &&
+          !preferences.putUChar("poc_charset", settings.charset))
+        Serial.println("RTL_POCSAG_CHARSET_NOT_SAVED");
     } else if (action == orcsdr::pocsag::Action::tune_requested) {
       pocsag_monitor_mode.store(0, std::memory_order_release);
       if (pocsag_fast_scanner.active()) {
@@ -19799,6 +19827,7 @@ __attribute__((noinline)) bool ui_doc_render(const char* screen_id, bool demo) {
     pocsag_dashboard_settings.home_vfo_frequency_hz = pocsag_home_vfo.frequency_hz();
     pocsag_dashboard_settings.baud_bps = pocsag_baud_bps.load(std::memory_order_relaxed);
     pocsag_dashboard_settings.polarity_mode = pocsag_polarity_mode.load(std::memory_order_relaxed);
+    pocsag_dashboard_settings.charset = pocsag_charset.load(std::memory_order_relaxed);
     publish_pocsag_snapshot(millis());
     if (demo) orcsdr::pocsag::load_demo_snapshot(pocsag_config_frequency_hz);   // illustrative, badged by ui_doc_badge()
     orcsdr::pocsag::enter(pocsag_dashboard_settings);
@@ -21689,11 +21718,21 @@ static constexpr orcsdr::serial_pocsag::Hooks kSerialPocsagHooks{
     },
     [](uint16_t baud_bps) {
       pocsag_baud_bps.store(baud_bps, std::memory_order_relaxed);
+      orcsdr::pocsag::set_baud(baud_bps);
       pocsag_config_apply_pending.store(true, std::memory_order_release);
     },
     [](uint8_t mode) {
       pocsag_polarity_mode.store(mode, std::memory_order_relaxed);
+      orcsdr::pocsag::set_polarity(mode);
       pocsag_config_apply_pending.store(true, std::memory_order_release);
+    },
+    [](const char* wanted, bool* saved) -> const char* {
+      orcsdr::pager_charset::Charset charset;
+      if (!orcsdr::pager_charset::parse(wanted, &charset)) return nullptr;
+      pocsag_charset.store(static_cast<uint8_t>(charset));
+      *saved = preferences.putUChar("poc_charset", static_cast<uint8_t>(charset));
+      orcsdr::pocsag::set_charset(static_cast<uint8_t>(charset));
+      return orcsdr::pager_charset::name(charset);
     },
     [](uint32_t frequency_hz) -> uint32_t {
       const uint32_t clamped = rtl_clamp_frequency(RtlBand::pocsag, frequency_hz);
@@ -23040,6 +23079,13 @@ static constexpr orcsdr::serial_session::Hooks kSerialSessionHooks{
     [] { orcsdr::session_journal::clear_dropped_events(kSessionJournalHooks); },
     [] { return orcsdr::session_journal::journal().next_sequence; },
     [](uint32_t sequence) { orcsdr::session_journal::acknowledge(kSessionJournalHooks, sequence); },
+    [] {
+      serial_auth_challenge.issue(serial_auth_now_ms(), [](uint8_t* out, size_t length) {
+        esp_fill_random(out, length);
+      });
+    },
+    []() -> const uint8_t* { return serial_auth_challenge.nonce(); },
+    [](const uint8_t* nonce) { return serial_auth_challenge.offer(nonce, serial_auth_now_ms()); },
 };
 
 // RTL_STOP, RTL_CAPTURE / RTL_LISTEN and RTL_VOLUME (serial_radio.cpp): the receiver state stays here.

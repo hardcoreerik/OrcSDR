@@ -16,3 +16,7 @@ g++ "${common[@]}" -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
   "${sources[@]}" -Wl,--gc-sections -lm -o "$build_dir/pocsag_core_tests_sanitized"
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
   "$build_dir/pocsag_core_tests_sanitized"
+
+g++ -std=c++17 -Wall -Wextra -Werror -Iapps/orcsdr-tab5/core tests/pager_charset_tests.cpp \
+  apps/orcsdr-tab5/core/pager_charset.cpp -o "$build_dir/pager_charset_tests"
+"$build_dir/pager_charset_tests"

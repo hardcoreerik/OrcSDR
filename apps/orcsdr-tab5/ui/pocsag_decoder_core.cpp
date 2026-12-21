@@ -287,7 +287,8 @@ void Decoder::reset() {
     const bool polarity_ok = configured_polarity_ == Polarity::auto_detect ||
                               configured_polarity_ == spec.polarity;
     channels_[i].samples_per_symbol = (baud_ok && polarity_ok) ? spec.sps : 0;
-    channels_[i].inverted = spec.inverted;
+    // ITU-R M.584: a 1 is sent as the lower frequency, so NORMAL polarity slices the negated discriminator.
+    channels_[i].negate = !spec.inverted;
     channels_[i].path = i < 6 ? 1 : 0;
   }
 }
@@ -442,6 +443,23 @@ bool numeric_plausible(const char* text, uint16_t length) {
   return true;
 }
 
+// Stricter than alpha_plausible: enough characters, mostly letters and spaces. Used where the standard says the
+// payload is numeric (function 0), so only unmistakable text overrides it.
+bool reads_as_text(const char* text, uint16_t length) {
+  while (length > 0 && is_alpha_fill(text[length - 1])) --length;
+  if (length < 5 || !alpha_plausible(text, length)) return false;
+  unsigned words = 0;
+  for (uint16_t i = 0; i < length; ++i) {
+    const char c = text[i];
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == ' ') ++words;
+  }
+  // Padded numeric pages can render as a few letters ("5551234U" reads "U*H!K"): ask for mostly letters and
+  // spaces, and for either a space or a longer run.
+  bool spaced = false;
+  for (uint16_t i = 0; i < length; ++i) spaced = spaced || text[i] == ' ';
+  return words * 5u >= length * 4u && (spaced || length >= 8);
+}
+
 }  // namespace
 
 void Decoder::finalize_message(MessageCallback callback, void* ctx) {
@@ -452,7 +470,7 @@ void Decoder::finalize_message(MessageCallback callback, void* ctx) {
                  ? static_cast<uint16_t>(kInternalSampleRateHz /
                                           channels_[active_channel_].samples_per_symbol)
                  : 0;
-  msg.inverted = active_channel_ >= 0 && channels_[active_channel_].inverted;
+  msg.inverted = active_channel_ >= 0 && !channels_[active_channel_].negate;
   msg.truncated = message_truncated_;
   msg.incomplete = message_incomplete_;
   msg.corrected_bits = message_corrected_bits_;
@@ -481,9 +499,13 @@ void Decoder::finalize_message(MessageCallback callback, void* ctx) {
     type = MessageType::alpha; text = alpha; length = alpha_length; cut = alpha_cut;
   } else if (format == Format::auto_detect) {
     msg.format_inferred = true;
-    const bool is_alpha = alpha_plausible(alpha, alpha_length);
+    const bool function_zero = (message_function_ & 3u) == 0;
+    const bool is_alpha = function_zero ? reads_as_text(alpha, alpha_length) : alpha_plausible(alpha, alpha_length);
     const bool is_numeric = numeric_plausible(numeric, numeric_length);
-    if (is_alpha && !is_numeric) {
+    if (function_zero && !is_alpha) {
+      type = MessageType::numeric;
+      msg.format_inferred = false;   // the standard's own reading
+    } else if (is_alpha && !is_numeric) {
       type = MessageType::alpha; text = alpha; length = alpha_length; cut = alpha_cut;
     } else if (is_numeric && !is_alpha) {
       type = MessageType::numeric;
@@ -734,7 +756,7 @@ void Decoder::flush_search() {
     const Channel keep = ch;
     ch = Channel{};
     ch.samples_per_symbol = keep.samples_per_symbol;
-    ch.inverted = keep.inverted;
+    ch.negate = keep.negate;
     ch.path = keep.path;
   }
 }
@@ -746,7 +768,7 @@ bool Decoder::search_channels(float wide, float narrow, size_t* winner) {
     if (ch.samples_per_symbol == 0) continue;
     if (ch.path == 0 && wide_blocked_) continue;
     const float sample = ch.path ? narrow : wide;
-    const float signed_sample = ch.inverted ? -sample : sample;
+    const float signed_sample = ch.negate ? -sample : sample;
     float soft = 0.0f;
     if (!clock_symbol(ch, signed_sample, &soft)) continue;
     const bool bit = soft >= 0.0f;
@@ -800,7 +822,7 @@ bool Decoder::search_channels(float wide, float narrow, size_t* winner) {
 bool Decoder::slice_active_channel(float wide, float narrow, bool* bit) {
   Channel& ch = channels_[static_cast<size_t>(active_channel_)];
   const float sample = ch.path ? narrow : wide;
-  const float signed_sample = ch.inverted ? -sample : sample;
+  const float signed_sample = ch.negate ? -sample : sample;
   float soft = 0.0f;
   if (!clock_symbol(ch, signed_sample, &soft)) return false;
   *bit = soft >= 0.0f;
@@ -865,7 +887,7 @@ void Decoder::process_dual_discriminator_impl(float wide, float narrow_pocsag, f
       reacquire_samples_left_ = 0;
       stats_.lock = LockState::locked;
       stats_.detected_baud = static_cast<uint16_t>(kInternalSampleRateHz / ch.samples_per_symbol);
-      stats_.inverted = ch.inverted;
+      stats_.inverted = !ch.negate;
       stats_.narrow_filter = ch.path == 1;
       ++stats_.batches_synced;
     } else {
@@ -1077,7 +1099,7 @@ struct TestVectorBuilder {
   bool inverted;
 
   void push_bit(bool bit) {
-    const float level = (bit ? 1.0f : -1.0f) * (inverted ? -1.0f : 1.0f) * 0.8f;
+    const float level = (bit ? -1.0f : 1.0f) * (inverted ? -1.0f : 1.0f) * 0.8f;
     for (uint16_t i = 0; i < samples_per_symbol && count < capacity; ++i) out[count++] = level;
   }
   void push_word(uint32_t word) {
