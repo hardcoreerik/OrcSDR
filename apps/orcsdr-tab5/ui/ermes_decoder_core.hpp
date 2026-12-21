@@ -36,7 +36,8 @@ class Decoder {
  public:
   void reset();
   void process_sample(float sample, pocsag::Stats* stats, pocsag::MessageCallback callback, void* context);
-  // True from an accepted batch synchronisation until the signal has gone.
+  // True from an accepted batch (system information readable) until the signal has gone. Until then the samples
+  // are still offered to the POCSAG and FLEX search, and nothing is added to the shared statistics.
   bool locked() const { return locked_; }
 
   // Last system information received (zeros until a batch has been read).
@@ -64,7 +65,8 @@ class Decoder {
                        pocsag::MessageCallback cb, void* ctx);
   void end_message(bool batch_ended, pocsag::Stats* stats, pocsag::MessageCallback cb, void* ctx);
   void end_batch(pocsag::Stats* stats, pocsag::MessageCallback cb, void* ctx);
-  void begin_batch(float offset, float gain, pocsag::Stats* stats);
+  void begin_batch(float offset, float gain);
+  void accept_batch(pocsag::Stats* stats);
   void drop_lock(pocsag::Stats* stats, pocsag::MessageCallback cb, void* ctx);
   void record_fec(pocsag::Stats* stats, uint8_t outcome);
 
@@ -95,6 +97,7 @@ class Decoder {
   uint16_t message_start_ = 0;
   bool apt_seen_ = false;
   uint8_t si_ok_ = 0;
+  int8_t si_errors_[3] = {};   // BCH result of the three system-information words (-1 = lost)
   uint32_t si_words_[3] = {};
   uint32_t block_[9] = {};
   uint16_t block_bits_ = 0;

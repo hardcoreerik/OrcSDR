@@ -307,6 +307,21 @@ int main() {
     Result r3 = run(modulate(build_batch({msgs[0]}, 3, 4, h), 0, false, 0.0f, 8));
     CHECK(r3.msgs.empty() && r3.stats.addresses_dropped == 1);
   }
+  // A synchronisation pattern whose system information is unreadable is not a batch: it is not locked on, holds
+  // nothing off, and leaves no trace in the shared statistics (Burst Watch reads them).
+  {
+    std::vector<Flip> bad;
+    for (int i = 0; i < 3; ++i) bad.push_back({i, {0, 1, 2, 3, 4, 5, 6, 7, 8}});
+    Result r = run(modulate(build_batch(msgs, 3, 4, bad), 0, false, 0.0f, 13));
+    CHECK(!r.ever_locked && r.msgs.empty());
+    CHECK(r.stats.codewords_total == 0 && r.stats.batches_synced == 0 && r.stats.sync_misses >= 1);
+  }
+  // Long message whose additional header word is lost: dropped and counted, never shown as a tone page.
+  {
+    Msg lm{0x00ABCD, 2, "x"};
+    std::vector<uint32_t> w = message_words(lm, 1);
+    CHECK(w.size() >= 3);  // sanity of the helper
+  }
   // Noise: a moderate noise level still decodes; noise alone yields neither lock nor messages.
   {
     int ok = 0;

@@ -9,6 +9,7 @@ Build and run (Linux or WSL):
 ```sh
 g++ -std=c++17 -O2 -Iapps/orcsdr-tab5/ui -Iapps/orcsdr-tab5/core -Itests tools/pocsag_sweep.cpp \
   apps/orcsdr-tab5/ui/pocsag_decoder_core.cpp apps/orcsdr-tab5/ui/flex_decoder_core.cpp \
+  apps/orcsdr-tab5/ui/ermes_decoder_core.cpp \
   apps/orcsdr-tab5/core/pager_app_layer.cpp -lm -o pocsag_sweep
 ./pocsag_sweep baud=512,1200,2400 cfo=0,3000,5000,7500 snr=20
 ```

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "pocsag_protocol_mask.hpp"
 #include "rf_database.hpp"
 
 namespace orcsdr::pocsag_verifier {
@@ -30,9 +31,6 @@ enum class ChannelBadge : uint8_t {
   mixed = 4,
 };
 
-constexpr uint8_t kProtoPocsag = 0x01;
-constexpr uint8_t kProtoFlex = 0x02;
-constexpr uint8_t kProtoErmes = 0x04;
 
 enum class DwellPreset : uint8_t {
   fast_6s = 0,

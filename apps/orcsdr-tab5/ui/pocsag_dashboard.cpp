@@ -1,5 +1,6 @@
 #include "pocsag_dashboard.hpp"
 #include "pager_forecast.hpp"
+#include "pocsag_protocol_mask.hpp"
 #include "pocsag_canvas.hpp"
 #include "pocsag_latin1_fonts.hpp"
 #include "pocsag_signal_anim.hpp"
@@ -2420,7 +2421,7 @@ bool page_matches_filter(const DisplayMessage& m, uint8_t filter) {
     case 1: return !pager_app::is_security_flagged(m.app.security) && m.text_length > 0;
     case 2: return pager_app::is_security_flagged(m.app.security);
     case 3: return m.is_flex;
-    case 4: return !m.is_flex;
+    case 4: return !m.is_flex && !m.is_ermes;
     case 5: return m.type == MessageType::numeric;
     default: return true;
   }
@@ -3265,10 +3266,8 @@ void draw_channels_row(const Snapshot& snapshot, int r, const size_t* visible, s
 
     const uint8_t badge_val = effective_badge(row);
     const bool unscanned = (!row.hidden && badge_val == 0 && row.passes == 0 && row.valid == 0 && row.messages == 0);
-    const char* proto_sfx = (row.protocol_mask == 3) ? "F+P"
-                          : (row.protocol_mask & 4)  ? "ERM"
-                          : (row.protocol_mask & 2)  ? "FLEX"
-                          : (row.protocol_mask & 1)  ? "POC" : "";
+    char proto_sfx_buf[16];
+    const char* proto_sfx = orcsdr::pocsag_verifier::protocol_mask_text(row.protocol_mask, false, proto_sfx_buf, sizeof(proto_sfx_buf));
     char status_lbl[24];
     uint16_t bcol = kMuted;
     if (row.hidden) {
@@ -3355,10 +3354,8 @@ void draw_channel_detail_popup() {
              channel_svc_desc(row.service_code));
     text(line1, kChPopX + 22, kChPopY + 96, TFT_WHITE, 1, middle_left);
 
-    const char* proto_lbl = (row.protocol_mask == 3) ? "FLEX+POCSAG"
-                          : (row.protocol_mask & 4)  ? "ERMES"
-                          : (row.protocol_mask & 2)  ? "FLEX"
-                          : (row.protocol_mask & 1)  ? "POCSAG" : "Untested";
+    char proto_lbl_buf[24];
+    const char* proto_lbl = orcsdr::pocsag_verifier::protocol_mask_text(row.protocol_mask, true, proto_lbl_buf, sizeof(proto_lbl_buf));
     char line2[96];
     snprintf(line2, sizeof(line2), "PROTO: %s   |   PLAIN: %lu   ENC: %lu   VALID: %lu",
              proto_lbl, static_cast<unsigned long>(row.plain_messages),

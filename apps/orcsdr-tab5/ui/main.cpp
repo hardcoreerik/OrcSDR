@@ -21649,10 +21649,9 @@ static void print_pocsag_channels_serial() {
     const auto& c = pocsag_channels[order[i]];
     const auto badge = orcsdr::pocsag_verifier::classify_badge(
         c.plain_messages, c.encrypted_messages, c.valid, c.corrected, c.peak_in_channel_ratio);
-    const char* proto = (c.protocol_mask == 3) ? "F+P"
-                      : (c.protocol_mask & 4)  ? "ERMES"
-                      : (c.protocol_mask & 2)  ? "FLEX"
-                      : (c.protocol_mask & 1)  ? "POC" : "--";
+    char proto_buf[16];
+    const char* proto = orcsdr::pocsag_verifier::protocol_mask_text(c.protocol_mask, false, proto_buf, sizeof(proto_buf));
+    if (!proto[0]) proto = "--";
     const int ratio_pct = static_cast<int>(std::clamp(c.peak_in_channel_ratio, 0.0f, 1.0f) * 100.0f + 0.5f);
     Serial.printf("RTL_POCSAG_CHANNEL index=%u freq_hz=%lu badge=%s proto=%s star=%u passes=%u plain=%lu enc=%lu valid=%lu ratio_pct=%d custom=%u svc=%s hidden=%u label=\"%s\" notes=\"%s\"\n",
                   static_cast<unsigned>(i), static_cast<unsigned long>(c.freq_hz),

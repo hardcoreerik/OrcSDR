@@ -194,7 +194,7 @@ void Decoder::process_sample(float sample, pocsag::Stats* stats, pocsag::Message
       pending_ = false;
       best_corr_ = 0.0f;
       if (in_batch_) end_batch(stats, cb, ctx);
-      begin_batch(best_offset_, best_gain_, stats);
+      begin_batch(best_offset_, best_gain_);
       next_symbol_ = static_cast<double>(best_n_) + kSps;
       holdoff_until_ = n_ + static_cast<uint64_t>(100 * kSps);
     }
@@ -208,7 +208,7 @@ void Decoder::process_sample(float sample, pocsag::Stats* stats, pocsag::Message
   if (locked_ && n_ - last_sync_n_ > 2u * kSampleRateHz) drop_lock(stats, cb, ctx);
 }
 
-void Decoder::begin_batch(float offset, float gain, pocsag::Stats* stats) {
+void Decoder::begin_batch(float offset, float gain) {
   in_batch_ = true;
   offset_ = offset;
   gain_ = gain;
@@ -228,15 +228,21 @@ void Decoder::begin_batch(float offset, float gain, pocsag::Stats* stats) {
   collecting_ = false;
   word_count_ = 0;
   last_sync_n_ = n_;
-  stats->fsk_deviation_hz = std::fabs(gain) * 3.0f * 19200.0f;
-  stats->frequency_offset_hz = offset * 19200.0f;
+}
+
+// The batch is real: its system information was readable. Only now does it show in the shared statistics.
+void Decoder::accept_batch(pocsag::Stats* stats) {
+  stats->fsk_deviation_hz = std::fabs(gain_) * 3.0f * 19200.0f;
+  stats->frequency_offset_hz = offset_ * 19200.0f;
   stats->detected_baud = static_cast<uint16_t>(kBitRate);
   stats->inverted = inverted_;
+  stats->narrow_filter = true;  // fed from the channel-filtered discriminator
   stats->is_flex = false;
   stats->is_ermes = true;
   stats->lock = pocsag::LockState::locked;
   ++stats->batches_synced;
   locked_ = true;
+  last_sync_n_ = n_;
 }
 
 void Decoder::drop_lock(pocsag::Stats* stats, pocsag::MessageCallback cb, void* ctx) {
@@ -274,12 +280,14 @@ void Decoder::on_symbol(float y, pocsag::Stats* stats, pocsag::MessageCallback c
       next_symbol_ += static_cast<double>(std::max(-0.3f, std::min(0.3f, kTimingGain * e)));
     }
   }
-  const size_t w = stats->soft_symbol_write;
-  stats->soft_symbols[w] = std::max(-1.5f, std::min(1.5f, level / 3.0f));
-  stats->soft_idle_mask &= ~(1ULL << w);
-  stats->soft_symbol_write = (w + 1u) % pocsag::Stats::kSoftSymbolCapacity;
-  if (stats->soft_symbol_count < pocsag::Stats::kSoftSymbolCapacity) ++stats->soft_symbol_count;
-  ++stats->soft_samples_total;
+  if (locked_) {
+    const size_t w = stats->soft_symbol_write;
+    stats->soft_symbols[w] = std::max(-1.5f, std::min(1.5f, level / 3.0f));
+    stats->soft_idle_mask &= ~(1ULL << w);
+    stats->soft_symbol_write = (w + 1u) % pocsag::Stats::kSoftSymbolCapacity;
+    if (stats->soft_symbol_count < pocsag::Stats::kSoftSymbolCapacity) ++stats->soft_symbol_count;
+    ++stats->soft_samples_total;
+  }
   on_bits(d, stats, cb, ctx);
 }
 
@@ -316,33 +324,42 @@ void Decoder::on_codeword(uint32_t raw, pocsag::Stats* stats, pocsag::MessageCal
     return;
   }
   if (apt_seen_) return;  // filler terminators before the first codeblock (handled by counting)
+  if (q >= 3) return;  // address partition words are not needed: the message header repeats the address
   uint32_t fixed = 0;
   const int errors = correct_codeword(raw, &fixed);
-  ++stats->codewords_total;
-  if (errors == 0) {
-    ++stats->codewords_valid;
-    record_fec(stats, 0);
-  } else if (errors > 0) {
-    ++stats->codewords_corrected;
-    stats->corrected_bit_count += static_cast<uint32_t>(errors);
-    record_fec(stats, 1);
-  } else {
-    ++stats->codewords_uncorrectable;
-    record_fec(stats, 2);
-  }
-  if (q < 3) {
+  {
+    // The three system-information words decide whether this is a batch at all; they are counted in the shared
+    // statistics only once it is accepted (below), so a false sync leaves no trace.
+    si_errors_[q] = static_cast<int8_t>(errors);
     if (errors >= 0) ++si_ok_;
     si_words_[q] = errors >= 0 ? (fixed >> 12) : 0u;
     if (q == 2) {
       if (si_ok_ < 2) {
-        // Not a real batch: give the lock up so POCSAG and FLEX can search.
+        // Not a real batch: forget it so POCSAG and FLEX are not held off.
         ++stats->sync_misses;
         in_batch_ = false;
-        locked_ = false;
-        stats->is_ermes = false;
-        stats->lock = pocsag::LockState::searching;
+        if (locked_) {
+          locked_ = false;
+          stats->is_ermes = false;
+          stats->lock = pocsag::LockState::searching;
+        }
         return;
       }
+      for (int i = 0; i < 3; ++i) {
+        ++stats->codewords_total;
+        if (si_errors_[i] == 0) {
+          ++stats->codewords_valid;
+          record_fec(stats, 0);
+        } else if (si_errors_[i] > 0) {
+          ++stats->codewords_corrected;
+          stats->corrected_bit_count += static_cast<uint32_t>(si_errors_[i]);
+          record_fec(stats, 1);
+        } else {
+          ++stats->codewords_uncorrectable;
+          record_fec(stats, 2);
+        }
+      }
+      accept_batch(stats);
       if (si_ok_ == 3) {
         const uint64_t si = (static_cast<uint64_t>(si_words_[0]) << 18) | si_words_[1];  // 36 bits
         si_.valid = true;
@@ -461,8 +478,14 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
     const unsigned ait = (vif >> 4) & 7u;
     if (ait == 0 || ait == 1 || ait == 5 || ait == 6) {
       long_part = true;
-      if (pos + 18u <= count * 18u) category = stream_bits(words_, pos, 2);
-      pos = static_cast<uint16_t>(pos + 18 + ((ait == 5 || ait == 6) ? 7 : 0));
+      // The additional information field carries the category; without it the page cannot be read at all.
+      const uint16_t need = static_cast<uint16_t>(18 + ((ait == 5 || ait == 6) ? 7 : 0));
+      if (pos + need > count * 18u || stream_lost(lost_words_, pos) || stream_lost(lost_words_, static_cast<uint16_t>(pos + need - 1))) {
+        ++stats->addresses_dropped;
+        return;
+      }
+      category = stream_bits(words_, pos, 2);
+      pos = static_cast<uint16_t>(pos + need);
     } else {
       return;  // remote programming, miscellaneous, temporary address pointers: not text for the user
     }
@@ -484,7 +507,8 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
     case 1: {
       msg.type = pocsag::MessageType::numeric;
       for (; pos + 4u <= total_bits; pos = static_cast<uint16_t>(pos + 4)) {
-        const char c = stream_lost(lost_words_, pos) ? '?' : kNumeric[stream_bits(words_, pos, 4)];
+        const bool gone = stream_lost(lost_words_, pos) || stream_lost(lost_words_, static_cast<uint16_t>(pos + 3));
+        const char c = gone ? '?' : kNumeric[stream_bits(words_, pos, 4)];
         if (!append_char(msg.text, &len, static_cast<uint8_t>(c))) { msg.truncated = true; break; }
       }
       while (len && msg.text[len - 1] == ' ') --len;  // filler spaces
@@ -511,26 +535,42 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
     }
     default: {
       msg.type = pocsag::MessageType::raw;  // transparent data: shown as hex up to the closing 1 bit
+      // The closing 1 bit marks the end of the data. If the last word was lost the end is unknown: show what was
+      // readable and say so, rather than treating a zero filled in for the lost word as data.
       int last = -1;
       for (uint16_t b = pos; b < total_bits; ++b) {
-        if (stream_bit(words_, b)) last = b;
+        if (!stream_lost(lost_words_, b) && stream_bit(words_, b)) last = b;
       }
+      if (lost_words_[count - 1]) msg.incomplete = true;
       const uint16_t bits = last > static_cast<int>(pos) ? static_cast<uint16_t>(last - pos) : 0;
       msg.payload_bit_len = bits;
       static const char kHex[] = "0123456789ABCDEF";
       for (uint16_t b = 0; b < bits; b = static_cast<uint16_t>(b + 4)) {
         unsigned v = 0;
+        bool gone = false;
         for (unsigned k = 0; k < 4; ++k) {
           v <<= 1;
-          if (b + k < bits) v |= stream_bit(words_, static_cast<uint16_t>(pos + b + k));
+          if (b + k < bits) {
+            const uint16_t at = static_cast<uint16_t>(pos + b + k);
+            gone = gone || stream_lost(lost_words_, at);
+            v |= stream_bit(words_, at);
+          }
         }
-        if (!append_char(msg.text, &len, static_cast<uint8_t>(kHex[v]))) { msg.truncated = true; break; }
+        if (!append_char(msg.text, &len, static_cast<uint8_t>(gone ? '?' : kHex[v]))) { msg.truncated = true; break; }
       }
       break;
     }
   }
   msg.text[len] = '\0';
   msg.text_length = len;
+  // Application metadata: readable text for numeric and alphanumeric pages, binary for transparent data.
+  if (len > 0) {
+    msg.app.format = category == 3 ? (msg.payload_bit_len % 16 == 0 ? pager_app::PayloadFormat::binary_block16
+                                                                    : pager_app::PayloadFormat::binary_unaligned)
+                                   : pager_app::PayloadFormat::readable_text;
+    msg.app.decoded_bytes = len;
+    msg.app.payload_bits = category == 3 ? msg.payload_bit_len : static_cast<uint16_t>(len * (category == 1 ? 4 : 7));
+  }
   ++stats->messages_decoded;
   if (msg.type == pocsag::MessageType::alpha) ++stats->messages_alpha;
   if (msg.type == pocsag::MessageType::numeric) ++stats->messages_numeric;
