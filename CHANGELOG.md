@@ -4,7 +4,7 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased: CoreP4X 480x480 dashboards
 
-- On the CoreP4X, serial `RTL_UI TAP` reaches the open compact page, RF Lab no longer ignores taps (Home was closing its page), and Settings > Display Volume steps down, then sound off, then back to loud.
+- On the CoreP4X, serial `RTL_UI TAP` reaches the open compact page, RF Lab no longer ignores taps (Home was closing its page), and Settings > Display Volume steps down, then sound off, then back to loud. Settings gained a Location page: Find takes a city, address or lat,lon on the on-screen keyboard (blank looks it up by network), Use accepts the result.
 
 - Added: every radio dashboard now has a 480x480 screen on the CoreP4X. FM, AM, Shortwave, Weather, CB, Airband, Marine,
   Satellite and Utilities are band presets on the compact receiver page. ADS-B, POCSAG, LoRa, AIS, ACARS, Digital Voice

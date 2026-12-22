@@ -24,11 +24,14 @@ constexpr uint16_t kGreen = 0x7784, kOrange = 0xFD20, kMuted = 0x8D71, kWhite = 
 
 State* g_state = nullptr;
 bool g_active = false;
-uint8_t g_page = 0;          // 0 Wi-Fi, 1 Display, 2 Receiver, 3 System
+uint8_t g_page = 0;          // 0 Wi-Fi, 1 Display, 2 Receiver, 3 Location, 4 System
 uint8_t g_target = 0;        // Wi-Fi Pick cursor: saved networks first, then scanned unsaved ones, then "scan again"
 char g_join_ssid[33]{};      // network the keyboard is collecting a password for
 bool g_join_pending = false; // credentials are ready for take_wifi_credentials()
 char g_join_password[64]{};
+bool g_keyboard_for_location = false;   // the keyboard is collecting a location query, not a Wi-Fi password
+bool g_query_pending = false;
+char g_query[64]{};
 Action g_pending{};
 
 uint32_t now_ms() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
@@ -112,13 +115,35 @@ void fill_receiver(View& v, const State& s) {
     snprintf(sub, sizeof(sub), "%.4f, %.4f", static_cast<double>(s.latitude_e7) / 1e7, static_cast<double>(s.longitude_e7) / 1e7);
     row(v, s.location_label[0] ? s.location_label : "Location", sub);
   } else {
-    row(v, "Location", "not set (set it from the web console)", kOrange);
+    row(v, "Location", "not set (Next page: Location)", kOrange);
   }
   row(v, "Default band", s.default_band[0] ? s.default_band : "-");
   char fm[24];
   snprintf(fm, sizeof(fm), "%lu.%03lu MHz", static_cast<unsigned long>(s.fm_frequency_hz / 1000000),
            static_cast<unsigned long>((s.fm_frequency_hz % 1000000) / 1000));
   row(v, "FM start frequency", fm);
+}
+
+void fill_location(View& v, const State& s) {
+  strlcpy(v.title, "Settings: Location", sizeof(v.title));
+  strlcpy(v.action[0], "Find", sizeof(v.action[0]));
+  strlcpy(v.action[1], "Use", sizeof(v.action[1]));
+  strlcpy(v.chip, "LOCATION", sizeof(v.chip));
+  if (s.location_configured)
+    snprintf(v.stat[0], sizeof(v.stat[0]), "Set: %.4f, %.4f", static_cast<double>(s.latitude_e7) / 1e7,
+             static_cast<double>(s.longitude_e7) / 1e7);
+  else
+    strlcpy(v.stat[0], "Location not set", sizeof(v.stat[0]));
+  if (s.ip_location_busy) strlcpy(v.stat[1], "Looking up...", sizeof(v.stat[1]));
+  else if (s.ip_location_ready) snprintf(v.stat[1], sizeof(v.stat[1]), "Found: %.30s", s.ip_location_label);
+  else snprintf(v.stat[1], sizeof(v.stat[1]), "%s", s.ip_location_message[0] ? s.ip_location_message : "Find, then Use");
+  strlcpy(v.stat[2], "city, address or lat,lon; blank = network", sizeof(v.stat[2]));
+  if (s.location_configured) row(v, s.location_label[0] ? s.location_label : "Current location", "used for ADS-B range and maps");
+  if (s.ip_location_ready) {
+    char sub[48];
+    snprintf(sub, sizeof(sub), "%.4f, %.4f", static_cast<double>(s.ip_latitude_e7) / 1e7, static_cast<double>(s.ip_longitude_e7) / 1e7);
+    row(v, s.ip_location_label[0] ? s.ip_location_label : "Found", sub, kGreen);
+  }
 }
 
 void fill_system(View& v, const State& s) {
@@ -159,11 +184,12 @@ void fill(View& v) {
     case 0: fill_wifi(v, s); break;
     case 1: fill_display(v, s); break;
     case 2: fill_receiver(v, s); break;
+    case 3: fill_location(v, s); break;
     default: fill_system(v, s); break;
   }
 }
 
-void next_page() { g_page = static_cast<uint8_t>((g_page + 1) % 4); }
+void next_page() { g_page = static_cast<uint8_t>((g_page + 1) % 5); }
 
 void action(int index) {
   if (g_state == nullptr) return;
@@ -227,6 +253,15 @@ void action(int index) {
         g_pending = Action{ActionKind::auto_start_changed, s.auto_start_reception ? 1 : 0, 0};
       }
       break;
+    case 3:
+      if (index == 0) {
+        g_keyboard_for_location = true;
+        compact_keyboard::open("Location", false);
+        compact_keyboard::draw();
+      } else {
+        g_pending = Action{ActionKind::location_ip_confirm, 0, 0};
+      }
+      break;
     default:
       if (index == 0) {
         g_pending = Action{ActionKind::clock_ntp_sync, 0, 0};
@@ -240,7 +275,7 @@ void action(int index) {
 
 void begin(Section section) {
   g_page = section == Section::display_audio ? 1 : (section == Section::radio_defaults || section == Section::rtl_tcp) ? 2
-           : section == Section::connectivity ? 0 : 3;
+           : section == Section::connectivity ? 0 : section == Section::location_adsb ? 3 : 4;
   compact_dash::register_provider({dashboards::Id::settings, fill, action, nullptr});
   if (compact_dash::open(dashboards::Id::settings)) {
     g_active = true;
@@ -286,12 +321,21 @@ Action handle_touch(int32_t x, int32_t y) {
   if (compact_keyboard::active()) {
     switch (compact_keyboard::touch(x, y)) {
       case compact_keyboard::Result::done:
+        if (g_keyboard_for_location) {
+          g_keyboard_for_location = false;
+          strlcpy(g_query, compact_keyboard::text(), sizeof(g_query));
+          compact_keyboard::wipe();
+          g_query_pending = g_query[0] != '\0';
+          compact_dash::draw_full();
+          return Action{g_query_pending ? ActionKind::location_query_lookup : ActionKind::location_ip_lookup, 0, 0};
+        }
         strlcpy(g_join_password, compact_keyboard::text(), sizeof(g_join_password));
         compact_keyboard::wipe();
         g_join_pending = true;
         compact_dash::draw_full();
         return Action{ActionKind::connect_wifi, 0, 0};
       case compact_keyboard::Result::cancel:
+        g_keyboard_for_location = false;
         compact_dash::draw_full();
         return {};
       default:
@@ -317,6 +361,7 @@ Section section() {
     case 0: return Section::connectivity;
     case 1: return Section::display_audio;
     case 2: return Section::radio_defaults;
+    case 3: return Section::location_adsb;
     default: return Section::system;
   }
 }
@@ -330,7 +375,12 @@ bool take_wifi_credentials(char* ssid, size_t ssid_size, char* password, size_t 
   g_join_pending = false;
   return true;
 }
-bool take_location_query(char*, size_t) { return false; }
+bool take_location_query(char* query, size_t query_size) {
+  if (!g_query_pending || query == nullptr || query_size == 0) return false;
+  strlcpy(query, g_query, query_size);
+  g_query_pending = false;
+  return true;
+}
 bool take_remote_server(char*, size_t) { return false; }
 bool self_check() { return true; }
 
