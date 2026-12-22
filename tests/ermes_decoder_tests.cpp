@@ -319,10 +319,10 @@ int main() {
   // Long alphanumeric page: payload_bits counts every 7-bit code received (the end marker excluded).
   {
     std::string big_text;
-    for (int i = 0; i < 240; ++i) big_text += "\xC3\xA9";  // each is two codes (escape + letter) in the alphabet
+    for (int i = 0; i < 300; ++i) big_text += "\xE9";  // Latin-1 e-acute: one code each, two UTF-8 bytes shown: 600 > 512
     Msg big{0x00ABCD, 2, big_text.c_str()};
     Result r = run(modulate(build_batch({big}, 3, 4), 0, false, 0.0f, 16));
-    CHECK(r.msgs.size() == 1 && r.msgs[0].app.payload_bits == 480 * 7);
+    CHECK(r.msgs.size() == 1 && r.msgs[0].truncated && r.msgs[0].app.payload_bits == 300 * 7);
   }
   // A synchronisation pattern whose system information is unreadable is not a batch: it is not locked on, holds
   // nothing off, and leaves no trace in the shared statistics (Burst Watch reads them).
