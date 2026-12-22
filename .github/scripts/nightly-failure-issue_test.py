@@ -836,11 +836,12 @@ class NightlyFailureIssueTest(unittest.TestCase):
         self.assertEqual(text.count("bash tools/ci/build-tab5.sh"), 1)
         self.assertEqual(text.count("bash tools/ci/build-hosted-c6.sh"), 1)
         self.assertEqual(text.count("gh release upload"), 2)
-        self.assertIn("espressif/idf:v5.5.4@", text)
+        self.assertIn("espressif/idf:v5.5.4@", text)  # C6 image
+        self.assertIn("espressif/idf:v6.1@", text)    # Tab5 firmware
         self.assertEqual(text.count("\n      contents: write\n"), 1)
         self.assertEqual(text.count("\n      issues: write\n"), 1)
         self.assertIn('if: "${{ always() && !cancelled() && (github.event_name == \'schedule\' || github.event_name == \'workflow_dispatch\') }}"', text)
-        self.assertEqual(text.count("needs: [gate, tests, build, publish]"), 1)
+        self.assertEqual(text.count("needs: [gate, tests, c6, build, publish]"), 1)
         self.assertIn("ASSIGNEE: hardcoreerik", text)
         self.assertIn("LABEL: nightly-failure", text)
         self.assertIn("bash .github/scripts/nightly-failure-issue.sh", text)

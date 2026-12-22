@@ -20,6 +20,10 @@ This is the **project-level release and current-source index**. It links the aut
   on-screen keyboard no longer leaves scraps of the previous keys when switching to symbols.
 - Changed: a typed "lat,lon" receiver location is accepted directly, without Wi-Fi or an online address search.
 - Changed: the CoreP4X receiver now runs at 2.56 Msps; the 1.2 Msps cap is gone after a listening A/B.
+- Changed: CI builds the Tab5 firmware with ESP-IDF 6.1, like local builds. The embedded C6 image still builds with
+  ESP-IDF 5.5.4, in its own job.
+- Fixed: OrcDial builds again after M5GFX 0.2.31 was removed from the PlatformIO registry; it now comes from the same
+  release's Git commit.
 
 ## Unreleased: review fixes
 
