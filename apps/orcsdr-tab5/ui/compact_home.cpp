@@ -154,13 +154,14 @@ void draw_freq() {
              static_cast<unsigned>(current.step_hz));
   text(line, kFreqReadout.x, kFreqReadout.y + 28, TFT_WHITE,
        &fonts::DejaVu18, middle_left);
-  snprintf(line, sizeof(line), "SPAN %.3g MHz", current.span_hz / 1000000.0);
-  text(line, kFreqReadout.x, kFreqReadout.y + 46, kMuted, &fonts::DejaVu18,
-       middle_left);
   char freq[24];
   format_freq(freq, sizeof(freq), current.frequency_hz);
   text(freq, kFreqReadout.cx() - 12, kFreqReadout.y + 24, TFT_WHITE,
        &fonts::DejaVu40);
+  // After the frequency: above 1 GHz its text box reaches over this line.
+  snprintf(line, sizeof(line), "SPAN %.3g MHz", current.span_hz / 1000000.0);
+  text(line, kFreqReadout.x, kFreqReadout.y + 46, kMuted, &fonts::DejaVu12,
+       middle_left);
   text("MHz", kFreqReadout.cx() - 12, kFreqReadout.y + 48, kMuted,
        &fonts::DejaVu18);
   if (current.bias_available) {

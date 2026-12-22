@@ -88,7 +88,15 @@ void draw_field() {
   M5.Display.setFont(nullptr);
 }
 
+const char* g_done_label = "Join";
+
+int g_drawn_layer = -1;
+
 void draw_keys() {
+  if (g_drawn_layer != g_layer) {   // rows differ in length between layers: old key edges would show in the gaps
+    g_drawn_layer = g_layer;
+    M5.Display.fillRect(0, kRowsY, 480, 3 * (kKeyH + kGap), kBg);
+  }
   for (int row = 0; row < 3; ++row) {
     const int count = static_cast<int>(strlen(kLayers[g_layer][row]));
     for (int col = 0; col < count; ++col) {
@@ -102,12 +110,13 @@ void draw_keys() {
   draw_key(bottom_key(0, 3), "Del", kDim);
   draw_key(bottom_key(1, 0), "Cancel", kDim);
   draw_key(bottom_key(1, 1), g_show ? "Hide" : "Show", g_show ? kAccent : kDim);
-  draw_key(bottom_key(1, 2), "Join", kAccent);
+  draw_key(bottom_key(1, 2), g_done_label, kAccent);
 }
 
 }  // namespace
 
-void open(const char* title, bool masked) {
+void open(const char* title, bool masked, const char* done_label) {
+  g_done_label = done_label;
   g_open = true;
   g_masked = masked;
   g_show = false;

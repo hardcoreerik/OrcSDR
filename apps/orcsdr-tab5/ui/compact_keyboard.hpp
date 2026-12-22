@@ -10,7 +10,8 @@ enum class Result : uint8_t { none, handled, cancel, done };
 constexpr size_t kMaxText = 63;
 
 // `title` is shown above the field. `masked` hides the text until the Show key is pressed.
-void open(const char* title, bool masked);
+// `done_label` names the confirm key.
+void open(const char* title, bool masked, const char* done_label = "Join");
 void close();
 bool active();
 void draw();

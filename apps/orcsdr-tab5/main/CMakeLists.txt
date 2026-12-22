@@ -12,6 +12,7 @@ if(ORCSDR_BOARD STREQUAL "corep4x")
     set(ORCSDR_FT8_DASH_SRC "../ui/ft8_dashboard_compact.cpp")
     set(ORCSDR_SETTINGS_SRC "../ui/settings_app_compact.cpp" "../ui/compact_keyboard.cpp")
     set(ORCSDR_RF_LAB_SRC "../ui/rf_lab_compact.cpp")
+    set(ORCSDR_VISUALIZER_SRC "../ui/rf_visualizer_compact.cpp")
     set(ORCSDR_RF24_SRC "../ui/rf24_dashboard_compact.cpp")
     set(ORCSDR_DEAD_AIR_DASH_SRC "../ui/dead_air_dashboard_compact.cpp")
     set(ORCSDR_SSTV_DASH_SRC "../ui/sstv_dashboard_compact.cpp")
@@ -23,6 +24,7 @@ else()
     set(ORCSDR_FT8_DASH_SRC "../ui/ft8_dashboard.cpp")
     set(ORCSDR_SETTINGS_SRC "../ui/settings_app.cpp")
     set(ORCSDR_RF_LAB_SRC "../ui/rf_lab.cpp")
+    set(ORCSDR_VISUALIZER_SRC "../ui/rf_visualizer.cpp")
     set(ORCSDR_RF24_SRC "../ui/rf24_dashboard.cpp")
     set(ORCSDR_DEAD_AIR_DASH_SRC "../ui/dead_air_dashboard.cpp")
     set(ORCSDR_SSTV_DASH_SRC "../ui/sstv_dashboard.cpp")
@@ -374,7 +376,7 @@ idf_component_register(
         "../core/rf_autopop.cpp"
         "../ui/rf_analysis.cpp"
         ${ORCSDR_RF_LAB_SRC}
-        "../ui/rf_visualizer.cpp"
+        ${ORCSDR_VISUALIZER_SRC}
         "../ui/rf_visualizer_controls.cpp"
         ${ORCSDR_SETTINGS_SRC}
         "../ui/text_editor.cpp"

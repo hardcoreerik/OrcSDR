@@ -8093,8 +8093,17 @@ void acquire_radio_owner(orcsdr::radio::Owner owner) {
 
 void open_visualizer() {
 #if ORCSDR_BOARD_COREP4X
-  if (!orcsdr::home::active()) show_home();
-  orcsdr::home::show_compact_pending(orcsdr::dashboards::Id::visualizer);
+  // The compact page opens without a source too (it says so) and always returns to Home.
+  if (orcsdr::visualizer::active()) return;
+  show_home();   // closes whichever full-screen app was open
+  orcsdr::screens::begin_transition(orcsdr::screens::Id::visualizer, millis());
+  orcsdr::home::leave();
+  if (!orcsdr::visualizer::enter(static_cast<uint8_t>(orcsdr::screens::Id::home), 0)) {
+    show_home();
+    return;
+  }
+  acquire_radio_owner(orcsdr::radio::Owner::rf_visualizer);
+  orcsdr::screens::finish_transition();
   return;
 #endif
   dismiss_volume_tray();
@@ -8119,6 +8128,10 @@ void close_visualizer() {
   const auto origin = static_cast<orcsdr::screens::Id>(orcsdr::visualizer::origin_screen());
   orcsdr::visualizer::leave();
   acquire_radio_owner(orcsdr::radio::owner_for_band(rtl_ui_band));
+#if ORCSDR_BOARD_COREP4X
+  show_home();
+  return;
+#endif
   orcsdr::screens::begin_transition(origin, millis());
   orcsdr::screens::finish_transition();
   switch (origin) {
@@ -14443,6 +14456,12 @@ void show_home(bool demo) {
     orcsdr::rf_lab::leave();
     acquire_radio_owner(orcsdr::radio::owner_for_band(rtl_ui_band));
   }
+#if ORCSDR_BOARD_COREP4X
+  if (orcsdr::visualizer::active()) {
+    orcsdr::visualizer::leave();
+    acquire_radio_owner(orcsdr::radio::owner_for_band(rtl_ui_band));
+  }
+#endif
   orcsdr::sstv_app::close();
   orcsdr::acars_app::close();
   orcsdr::ais_app::close();
@@ -16085,6 +16104,7 @@ bool compact_open_data_dashboard(orcsdr::dashboards::Id id) {
 void open_dashboard(orcsdr::dashboards::Id id) {
   using Id = orcsdr::dashboards::Id;
 #if ORCSDR_BOARD_COREP4X
+  if (id != Id::visualizer && orcsdr::visualizer::active()) show_home();   // any other page closes the Visualizer
   // Single compact gate: every non-home dashboard (Settings and Visualizer
   // included) lands on the compact-pending page; the screen stays home.
   if (id != Id::home) {
@@ -16138,10 +16158,8 @@ void open_dashboard(orcsdr::dashboards::Id id) {
       open_rf24_dashboard();
       return;
     }
-    if (id == Id::visualizer) {   // Home's spectrum and waterfall are the visualizer on this screen size
-      persist_dashboard_open(id);
-      show_home();
-      Serial.println("RTL_COMPACT_VISUALIZER home_spectrum=1");
+    if (id == Id::visualizer) {
+      open_visualizer();
       return;
     }
     if (id == Id::digital_voice || id == Id::p25) {   // P25 lives in Digital Voice
@@ -19243,6 +19261,12 @@ void handle_sdr_touch(int32_t x, int32_t y) {
   // on home go straight to it (physical taps already do via loop()).
   // Home stays "active" underneath the full-screen compact pages, so those
   // surfaces must take the tap first (the physical loop checks them first).
+  if (orcsdr::visualizer::active()) {   // polled like a finger: one press, one release
+    orcsdr::visualizer::handle_touch(x, y, false, 0, 0, 0, millis());
+    orcsdr::visualizer::handle_touch(x, y, true, 1, 0, 0, millis());
+    orcsdr::visualizer::handle_touch(x, y, false, 0, 0, 0, millis());
+    return;
+  }
   if (orcsdr::rf_lab::active()) {
     g_rf_lab_serial_tap.x = x;
     g_rf_lab_serial_tap.y = y;

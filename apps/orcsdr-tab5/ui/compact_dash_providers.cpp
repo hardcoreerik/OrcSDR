@@ -1,6 +1,7 @@
 #include "compact_dash_providers.hpp"
 
 #include "adsb_dashboard.hpp"
+#include "airband_catalog.hpp"
 #include "compact_dash.hpp"
 #include "lora_dashboard.hpp"
 #include "pocsag_dashboard.hpp"
@@ -40,10 +41,7 @@ void adsb_fill(View& v) {
            static_cast<double>(s.message_rate));
   snprintf(v.stat[1], sizeof(v.stat[1]), "1090 MHz   %lu frames   %.0f dBFS",
            static_cast<unsigned long>(s.total_messages), static_cast<double>(s.strongest_signal_dbfs));
-  if (settings.location_configured)
-    snprintf(v.stat[2], sizeof(v.stat[2]), "Radar range %u nm", static_cast<unsigned>(settings.radar_range_nm));
-  else
-    strlcpy(v.stat[2], "Receiver location not set (Settings)", sizeof(v.stat[2]));
+  unsigned within = 0, located = 0;
   strlcpy(v.empty_text, "Listening for aircraft...", sizeof(v.empty_text));
   strlcpy(v.action[0], "Range", sizeof(v.action[0]));
   for (uint8_t i = 0; i < s.visible_count && v.row_count < compact_dash::kMaxRows; ++i) {
@@ -59,10 +57,24 @@ void adsb_fill(View& v) {
     if (a.has_speed) n += snprintf(detail + n, sizeof(detail) - n, "%d kt  ", a.speed_kts);
     if (a.has_heading) n += snprintf(detail + n, sizeof(detail) - n, "%d deg  ", a.heading_deg);
     if (a.has_vertical_rate) n += snprintf(detail + n, sizeof(detail) - n, "%+d fpm  ", a.vertical_rate_fpm);
+    bool in_range = false;
+    if (settings.location_configured && a.has_position) {
+      const float nm = airband::distance_nm(settings.latitude_e7, settings.longitude_e7, static_cast<int32_t>(a.latitude * 1e7),
+                                            static_cast<int32_t>(a.longitude * 1e7));
+      in_range = nm <= settings.radar_range_nm;
+      ++located;
+      if (in_range) ++within;
+      n += snprintf(detail + n, sizeof(detail) - n, "%.0f nm  ", static_cast<double>(nm));
+    }
     if (a.type[0] && n < sizeof(detail)) snprintf(detail + n, sizeof(detail) - n, "%s", a.type);
     strlcpy(r.sub, detail[0] ? detail : "no velocity yet", sizeof(r.sub));
-    r.color = a.has_position ? kGreen : kWhite;
+    r.color = (settings.location_configured ? in_range : a.has_position) ? kGreen : kWhite;   // green = inside the range
   }
+  if (settings.location_configured)
+    snprintf(v.stat[2], sizeof(v.stat[2]), "Within %u nm: %u of %u located", static_cast<unsigned>(settings.radar_range_nm), within,
+             located);
+  else
+    snprintf(v.stat[2], sizeof(v.stat[2]), "Range %u nm   set Location in Settings", static_cast<unsigned>(settings.radar_range_nm));
 }
 
 void adsb_action(int index) {

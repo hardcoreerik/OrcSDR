@@ -256,7 +256,7 @@ void action(int index) {
     case 3:
       if (index == 0) {
         g_keyboard_for_location = true;
-        compact_keyboard::open("Location", false);
+        compact_keyboard::open("Location", false, "Find");
         compact_keyboard::draw();
       } else {
         g_pending = Action{ActionKind::location_ip_confirm, 0, 0};
