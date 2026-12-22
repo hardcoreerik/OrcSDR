@@ -521,10 +521,11 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
       msg.type = pocsag::MessageType::alpha;
       bool ended = false;
       uint16_t codes = 0;
+      bool full = false;  // text buffer full: stop appending, keep counting the codes received
       for (; pos + 7u <= total_bits; pos = static_cast<uint16_t>(pos + 7)) {
         ++codes;
         if (stream_lost(lost_words_, pos) || stream_lost(lost_words_, static_cast<uint16_t>(pos + 6))) {
-          if (!append_char(msg.text, &len, '?')) { msg.truncated = true; break; }
+          if (!full && !append_char(msg.text, &len, '?')) { msg.truncated = true; full = true; }
           continue;
         }
         const unsigned code = stream_bits(words_, pos, 7);
@@ -533,7 +534,7 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
         if (ch == 10 || ch == 13) ch = ' ';
         if (ch == 27) continue;
         if (ch == 0) ch = '?';
-        if (!append_char(msg.text, &len, ch)) { msg.truncated = true; break; }
+        if (!full && !append_char(msg.text, &len, ch)) { msg.truncated = true; full = true; }
       }
       if (!ended && !msg.truncated) msg.incomplete = true;
       alpha_bits = static_cast<uint16_t>(codes * 7u);  // received bits: one 7-bit code each

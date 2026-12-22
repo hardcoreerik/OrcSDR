@@ -316,6 +316,14 @@ int main() {
     Result r3 = run(modulate(build_batch({msgs[0]}, 3, 4, h), 0, false, 0.0f, 8));
     CHECK(r3.msgs.empty() && r3.stats.addresses_dropped == 1);
   }
+  // Long alphanumeric page: payload_bits counts every 7-bit code received (the end marker excluded).
+  {
+    std::string big_text;
+    for (int i = 0; i < 240; ++i) big_text += "\xC3\xA9";  // each is two codes (escape + letter) in the alphabet
+    Msg big{0x00ABCD, 2, big_text.c_str()};
+    Result r = run(modulate(build_batch({big}, 3, 4), 0, false, 0.0f, 16));
+    CHECK(r.msgs.size() == 1 && r.msgs[0].app.payload_bits == 480 * 7);
+  }
   // A synchronisation pattern whose system information is unreadable is not a batch: it is not locked on, holds
   // nothing off, and leaves no trace in the shared statistics (Burst Watch reads them).
   {

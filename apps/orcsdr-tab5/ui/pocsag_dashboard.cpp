@@ -1813,12 +1813,12 @@ void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
       // Bits in transmission order: each hex character is four bits, most significant first; '?' is four unknown bits.
       size_t w = 0;
       const size_t limit = m.payload_bit_len;
+      bit_total = limit;  // the payload length; the preview below may be shorter if the buffer is small
       for (size_t bi = 0; bi < limit && w + 2u < out_cap; ++bi) {
         const char c = orig[bi / 4u];
         if (bi > 0 && (bi % 8u) == 0u) out[w++] = ' ';
         int v = (c >= '0' && c <= '9') ? c - '0' : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
         out[w++] = v < 0 ? '?' : (((v >> (3 - static_cast<int>(bi % 4u))) & 1) ? '1' : '0');
-        ++bit_total;
       }
       out[w] = '\0';
     } else if (is_flex_binary_msg(m) && ensure_inspector()) {
@@ -1848,7 +1848,8 @@ void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
       out[w] = '\0';
     }
     if (notice && notice_cap > 0) {
-      snprintf(notice, notice_cap, "LSB-first payload bits: %u bits", static_cast<unsigned>(bit_total));
+      snprintf(notice, notice_cap, "%s payload bits: %u bits", is_ermes_binary_msg(m) ? "MSB-first" : "LSB-first",
+               static_cast<unsigned>(bit_total));
       if (notice_col) *notice_col = kCyan;
     }
     return;
