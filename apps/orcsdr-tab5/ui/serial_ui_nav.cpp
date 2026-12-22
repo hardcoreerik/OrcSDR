@@ -7,6 +7,11 @@
 namespace orcsdr::serial_ui_nav {
 
 namespace {
+#if ORCSDR_BOARD_COREP4X
+constexpr int kPanelW = 480, kPanelH = 480;
+#else
+constexpr int kPanelW = 1280, kPanelH = 720;
+#endif
 
 // One formatted line, one write: what Serial.printf did for these replies.
 void say(const Hooks& hooks, const char* format, ...) __attribute__((format(printf, 2, 3)));
@@ -62,8 +67,12 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
   }
   if (strncmp(command, "RTL_UI TAP ", 11) == 0) {
     int x = 0, y = 0;
-    if (sscanf(command + 11, "%d %d", &x, &y) != 2 || x < 0 || y < 0 || x >= 1280 || y >= 720) {
+    if (sscanf(command + 11, "%d %d", &x, &y) != 2 || x < 0 || y < 0 || x >= kPanelW || y >= kPanelH) {
+#if ORCSDR_BOARD_COREP4X
+      hooks.write_line("RTL_UI_TAP_INVALID use RTL_UI TAP <x 0-479> <y 0-479>");
+#else
       hooks.write_line("RTL_UI_TAP_INVALID use RTL_UI TAP <x 0-1279> <y 0-719>");
+#endif
       return true;
     }
     hooks.touch(x, y);

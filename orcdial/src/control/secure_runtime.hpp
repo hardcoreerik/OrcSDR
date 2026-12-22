@@ -7,7 +7,9 @@
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <nvs.h>
+#ifndef ORC_SECURE_USE_PSA
 #include <mbedtls/ctr_drbg.h>
+#endif
 #if CONFIG_IDF_TARGET_ESP32P4
 #include <esp_heap_caps.h>
 #include <bootloader_random.h>
@@ -16,6 +18,58 @@
 #include <atomic>
 
 namespace orc::secure {
+#ifdef ORC_SECURE_USE_PSA
+// AES-256-CTR-DRBG (SP 800-90A, no derivation function, no reseed),
+// replacing mbedtls_ctr_drbg, which mbedTLS 4 removed. Seeded once from
+// hardware entropy captured while the P4 SAR entropy source is enabled,
+// exactly as the legacy DRBG was. Output is not bit-identical to mbedTLS
+// (personalization handling differs); it never has to match a peer.
+struct CtrDrbg {
+  uint8_t key[32]{},v[16]{};
+  bool seed(const unsigned char* entropy,size_t entropy_n,const unsigned char* personal,size_t personal_n) {
+    if(entropy_n!=48)return false;
+    uint8_t material[48];
+    std::memcpy(material,entropy,48);
+    for(size_t i=0;i<personal_n && i<48;++i)material[i]^=personal[i];
+    std::memset(key,0,sizeof key);std::memset(v,0,sizeof v);
+    const bool ok=update(material);
+    wipe(material,sizeof material);
+    return ok;
+  }
+  bool generate(unsigned char* out,size_t n) {
+    const psa_key_id_t id=detail::import_aes_key(key,256,PSA_ALG_ECB_NO_PADDING);
+    if(id==PSA_KEY_ID_NULL)return false;
+    bool ok=true;
+    while(ok && n) {
+      increment();
+      uint8_t block[16];
+      ok=detail::aes_ecb_encrypt(id,v,block);
+      const size_t take=n<16?n:16;
+      if(ok)std::memcpy(out,block,take);
+      wipe(block,sizeof block);
+      out+=take;n-=take;
+    }
+    psa_destroy_key(id);
+    if(ok)ok=update(nullptr);
+    return ok;
+  }
+  void clear(){wipe(key,sizeof key);wipe(v,sizeof v);}
+ private:
+  void increment(){for(int i=15;i>=0;--i)if(++v[i])break;}
+  bool update(const uint8_t* material) {
+    const psa_key_id_t id=detail::import_aes_key(key,256,PSA_ALG_ECB_NO_PADDING);
+    if(id==PSA_KEY_ID_NULL)return false;
+    uint8_t temp[48];
+    bool ok=true;
+    for(int i=0;i<3 && ok;++i){increment();ok=detail::aes_ecb_encrypt(id,v,temp+i*16);}
+    psa_destroy_key(id);
+    if(ok && material)for(int i=0;i<48;++i)temp[i]^=material[i];
+    if(ok){std::memcpy(key,temp,32);std::memcpy(v,temp+32,16);}
+    wipe(temp,sizeof temp);
+    return ok;
+  }
+};
+#endif
 enum class Action : uint8_t { pair, cancel, confirm, connect, disconnect, forget, forget_repair, boot };
 class Runtime {
  public:
@@ -26,6 +80,24 @@ class Runtime {
   // initialization, seed a DRBG while SAR entropy is enabled, then release it.
   bool prepare_entropy() {
     if(entropy_ready_)return true;
+#ifdef ORC_SECURE_USE_PSA
+#if CONFIG_IDF_TARGET_ESP32P4
+    bootloader_random_enable();
+#endif
+    // Initialize PSA while SAR entropy is available so its RNG seeding
+    // benefits too; a no-op if IDF already initialized it at startup.
+    const bool psa_ok=psa_crypto_init()==PSA_SUCCESS;
+    unsigned char entropy[48];
+    hardware_entropy(nullptr,entropy,sizeof entropy);
+#if CONFIG_IDF_TARGET_ESP32P4
+    bootloader_random_disable();
+#endif
+    const unsigned char domain[]="OrcDial protocol 4";
+    entropy_ready_=psa_ok && drbg_.seed(entropy,sizeof entropy,domain,sizeof(domain)-1);
+    wipe(entropy,sizeof entropy);
+    if(!entropy_ready_)drbg_.clear();
+    return entropy_ready_;
+#else
     mbedtls_ctr_drbg_init(&drbg_);
 #if CONFIG_IDF_TARGET_ESP32P4
     bootloader_random_enable();
@@ -41,6 +113,7 @@ class Runtime {
     entropy_ready_=result==0;
     if(!entropy_ready_)mbedtls_ctr_drbg_free(&drbg_);
     return entropy_ready_;
+#endif
   }
   bool begin(uint8_t role,const uint8_t mac[6],bool legacy,Transmit transmit,Scan scan=nullptr,Evidence evidence=nullptr) {
     if(task_)return true;
@@ -134,7 +207,12 @@ class Runtime {
   static int hardware_entropy(void*,unsigned char* p,size_t n){esp_fill_random(p,n);return 0;}
   static int random(void* context,unsigned char* p,size_t n) {
     auto* r=static_cast<Runtime*>(context);
-    return r->entropy_ready_?mbedtls_ctr_drbg_random(&r->drbg_,p,n):-1;
+    if(!r->entropy_ready_)return -1;
+#ifdef ORC_SECURE_USE_PSA
+    return r->drbg_.generate(p,n)?0:-1;
+#else
+    return mbedtls_ctr_drbg_random(&r->drbg_,p,n);
+#endif
   }
   static bool save(void* ctx,const Trust& t) {
     auto* r=static_cast<Runtime*>(ctx);uint8_t p[76]{};std::memcpy(p,"ODT4",4);std::memcpy(p+4,t.identity,16);
@@ -214,6 +292,10 @@ class Runtime {
   nvs_handle_t store_=0;QueueHandle_t input_=nullptr,actions_=nullptr,output_=nullptr;TaskHandle_t task_=nullptr;
   std::atomic<bool> enabled_{false};std::atomic<uint32_t> generation_{0};
   mutable portMUX_TYPE lock_=portMUX_INITIALIZER_UNLOCKED;Status status_{};
+#ifdef ORC_SECURE_USE_PSA
+  CtrDrbg drbg_{};bool entropy_ready_=false;
+#else
   mbedtls_ctr_drbg_context drbg_{};bool entropy_ready_=false;
+#endif
 };
 } // namespace orc::secure

@@ -4,9 +4,9 @@
 #include "orcmap/pack_json.hpp"
 #include <cJSON.h>
 #include <mbedtls/base64.h>
-#include <mbedtls/ecp.h>
 #include <mbedtls/pk.h>
-#include <mbedtls/sha256.h>
+#include <psa/crypto.h>
+#include "orcsdr_sha256_compat.hpp"
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -21,13 +21,16 @@ bool authenticate(std::string_view payload,std::string_view signature,
   uint8_t der[80]{};size_t bytes=0;
   if(mbedtls_base64_decode(der,sizeof(der),&bytes,
        reinterpret_cast<const uint8_t*>(signature.data()),signature.size())||bytes<8)return false;
-  if(mbedtls_sha256(reinterpret_cast<const uint8_t*>(payload.data()),payload.size(),digest,0))return false;
+  if(orcsdr_sha256(reinterpret_cast<const uint8_t*>(payload.data()),payload.size(),digest,0))return false;
   const std::string key_text(pem);
   mbedtls_pk_context key;mbedtls_pk_init(&key);
   const int parsed=mbedtls_pk_parse_public_key(&key,
       reinterpret_cast<const uint8_t*>(key_text.c_str()),key_text.size()+1);
-  const bool curve=parsed==0&&mbedtls_pk_can_do(&key,MBEDTLS_PK_ECDSA)&&
-      mbedtls_ecp_keypair_get_group_id(mbedtls_pk_ec(key))==MBEDTLS_ECP_DP_SECP256R1;
+  psa_key_attributes_t attributes=PSA_KEY_ATTRIBUTES_INIT;
+  const bool curve=parsed==0&&mbedtls_pk_get_psa_attributes(&key,PSA_KEY_USAGE_VERIFY_MESSAGE,&attributes)==0&&
+      psa_get_key_type(&attributes)==PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1)&&
+      psa_get_key_bits(&attributes)==256;
+  psa_reset_key_attributes(&attributes);
   const bool verified=curve&&mbedtls_pk_verify(&key,MBEDTLS_MD_SHA256,digest,32,der,bytes)==0;
   mbedtls_pk_free(&key);return verified;
 }

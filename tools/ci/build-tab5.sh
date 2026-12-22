@@ -5,7 +5,7 @@
 # --world-map is the reviewed Natural Earth z0-z4 archive (tools/ci/fetch-world-map.sh); it is passed as
 # ORCSDR_WORLD_MAP exactly like build-tab5-idf.ps1 -WorldMap, so CMake checks its SHA-256 and flashes it
 # to orcmaps_world (0x650000), and the merged image carries the map like a release.
-# Needs ESP-IDF 5.5.4 exported. The required-sdkconfig list and the ESP-Hosted patch list are
+# Needs ESP-IDF 6.1 exported. The required-sdkconfig list and the ESP-Hosted patch list are
 # read from the .ps1 scripts at run time, so Windows and CI builds can't drift apart.
 set -euo pipefail
 c6="" world="" out="" build_id="${ORCSDR_BUILD_ID:-}"
@@ -21,7 +21,7 @@ done
 if [ ! -f "$c6" ] || [ "$(basename "$c6")" != esp_hosted_tab5_c6.bin ]; then echo "--c6 must name an existing esp_hosted_tab5_c6.bin" >&2; exit 2; fi
 [ -n "$out" ] || { echo "--out is required" >&2; exit 2; }
 [ -f "$world" ] || { echo "--world-map must name the Natural Earth z0-z4 PMTiles archive (tools/ci/fetch-world-map.sh)" >&2; exit 2; }
-idf.py --version | grep -q 'v5\.5\.4' || { echo "ESP-IDF 5.5.4 is required (got: $(idf.py --version))" >&2; exit 2; }
+idf.py --version | grep -q 'v6\.1' || { echo "ESP-IDF 6.1 is required (got: $(idf.py --version))" >&2; exit 2; }
 
 # apps/orcsdr-tab5/dependencies.lock pins esp_rtl_sdr (a git component) by a component_hash that
 # was computed on a Windows checkout with core.autocrlf=true (CRLF files). With LF files the

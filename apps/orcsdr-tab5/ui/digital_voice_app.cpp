@@ -2863,7 +2863,7 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
 #if defined(ESP_PLATFORM)
   if (std::strncmp(arg, "PROBE ", 6) == 0) { if (probe_command(arg + 6, write_line)) return true; }
 #endif
-  if (std::strncmp(arg, "ACQ", 3) == 0 && (arg[3] == ' ' || arg[3] == ' ')) {   // driver acquisition path: RTL_DV ACQ ...
+  if (std::strncmp(arg, "ACQ", 3) == 0 && (arg[3] == '\0' || arg[3] == ' ')) {   // driver acquisition path: RTL_DV ACQ ...
     if (g_hooks.acq_command) g_hooks.acq_command(arg + 3, write_line);
     else write_line("RTL_DV_ACQ_ERROR not available");
     return true;

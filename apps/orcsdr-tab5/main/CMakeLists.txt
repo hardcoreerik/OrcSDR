@@ -1,8 +1,26 @@
 include("${CMAKE_CURRENT_LIST_DIR}/map_catalog_config.cmake")
+
+# Board selection (tools/build-tab5-idf.ps1 -Board, always passed so a cached
+# value cannot leak between boards). Compile-time only: Tab5 geometry and its
+# hardware hazards must not exist in the CoreP4X image, and vice versa.
+set(ORCSDR_BOARD "tab5" CACHE STRING "Target board: tab5 or corep4x")
+if(NOT ORCSDR_BOARD STREQUAL "tab5" AND NOT ORCSDR_BOARD STREQUAL "corep4x")
+    message(FATAL_ERROR "ORCSDR_BOARD must be tab5 or corep4x, got: ${ORCSDR_BOARD}")
+endif()
+if(ORCSDR_BOARD STREQUAL "corep4x")
+    set(ORCSDR_HOME_SRC "../ui/compact_home.cpp")
+    set(ORCSDR_BOARD_SRCS "../ui/board_corep4x.cpp" "../ui/esp_eth_phy_ip101_compat.c")
+    set(ORCSDR_SPLASH_EMBED "orc_badge_384.rgb565")
+else()
+    set(ORCSDR_HOME_SRC "../ui/home_dashboard.cpp")
+    set(ORCSDR_BOARD_SRCS "../ui/tab5_keyboard.cpp")
+    set(ORCSDR_SPLASH_EMBED "orcsdr_splash_1280x720.jpg")
+endif()
+
 set(ORCSDR_EMBED_FILES
     "orc_badge_104.png"
     "orc_badge_104.rgb565"
-    "orcsdr_splash_1280x720.jpg"
+    ${ORCSDR_SPLASH_EMBED}
     "../ui/web_console.html"
     "../ui/web_audio.js"
     "orcsdr_us_fcc.ordb.z")
@@ -266,7 +284,7 @@ idf_component_register(
         "../ui/scan_engine.cpp"
         "../ui/fm_dashboard.cpp"
         "../ui/fm_config.cpp"
-        "../ui/home_dashboard.cpp"
+        ${ORCSDR_HOME_SRC}
         "../ui/lora_dashboard.cpp"
         "../ui/lora_packet_log.cpp"
         "../ui/lora_history.cpp"
@@ -348,7 +366,7 @@ idf_component_register(
         "../ui/settings_app.cpp"
         "../ui/text_editor.cpp"
         "../ui/keyboard_input.cpp"
-        "../ui/tab5_keyboard.cpp"
+        ${ORCSDR_BOARD_SRCS}
         "../ui/focus_nav.cpp"
         "../ui/focus_ring.cpp"
         "../ui/filter_standards.cpp"
@@ -406,6 +424,7 @@ idf_component_register(
         esp_rtl_sdr
         orcmaps
         esp_driver_usb_serial_jtag
+        esp_hal_wdt
         esp_driver_i2c
         esp_driver_gpio
         esp_driver_jpeg
@@ -430,9 +449,14 @@ idf_component_register(
         esp_http_server
         mdns
         esp-tls
-        json
         spi_flash
         usb
+        # CoreP4X Ethernet/SD-SPI deps, unconditional: IDF early expansion
+        # collects REQUIRES without the ORCSDR_BOARD cache var, so a
+        # board-conditional list is silently dropped (build2 evidence).
+        esp_eth
+        esp_driver_sdspi
+        esp_driver_spi
     EMBED_FILES ${ORCSDR_EMBED_FILES}
     LDFRAGMENTS ${ORCSDR_LDFRAGMENTS}
     EMBED_TXTFILES
@@ -472,6 +496,8 @@ set(ORCSDR_DSP_AB 0 CACHE STRING "1 = Stage-1 old-vs-new DSP A/B harness (test b
 set(ORCSDR_DSP_STAGE_TIMING 1 CACHE STRING "1 = per-stage DSP timing in RTL_DSP STATS")
 option(ORCSDR_C6_FAULT_TEST "Enable authenticated C6 power interruption diagnostics; never ship" OFF)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    ORCSDR_BOARD_COREP4X=$<STREQUAL:${ORCSDR_BOARD},corep4x>
+    ORCSDR_COMPACT_UI=$<STREQUAL:${ORCSDR_BOARD},corep4x>
     ORCSDR_HAS_EMBEDDED_C6_FIRMWARE=$<BOOL:${C6_FIRMWARE_BIN}>
     ORCSDR_DSP_AB=$<BOOL:${ORCSDR_DSP_AB}>
     ORCSDR_C6_FAULT_TEST=$<BOOL:${ORCSDR_C6_FAULT_TEST}>
@@ -494,7 +520,7 @@ set(ORCSDR_KEEP_EXCEPTIONS
     am_dashboard cb_dashboard cb_scanner clock_settings clock_sync_status dashboard_audio_control
     dashboard_registry filter_standards fm_dashboard focus_nav freq_keypad ft8_conditions ft8_dashboard
     ft8_hunter ft8_info_text ft8_map_source ft8_model ft8_tuning home_dashboard keyboard_input
-    lora_channel_control lora_dashboard memory_reclaim navigation_service nvs_store orcsdr_restart
+    compact_home board_corep4x lora_channel_control lora_dashboard memory_reclaim navigation_service nvs_store orcsdr_restart
     orcsdr_storage p25_config p25_decoder_core pager_app_layer pocsag_dashboard receiver_location
     receiver_tuning_controls rf24_dashboard rf_database rtl_tcp_header_tag screen_blit screen_controller
     settings_app setup_ui sstv_archive sstv_audio_scope sstv_auto_detect sstv_dashboard sstv_modes

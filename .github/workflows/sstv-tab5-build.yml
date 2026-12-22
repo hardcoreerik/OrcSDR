@@ -15,6 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     container:
+      # TODO(IDF 6.1 migration): bump to espressif/idf:v6.1@sha256:<digest>.
+      # Digest was not verified from the migration environment; until then
+      # tools/ci/build-tab5.sh requires 6.1 and CI fails loudly at its check.
       image: espressif/idf:v5.5.4@sha256:b9f2d6ea1c19e0c9f7959bdb74a9e3c775642f9d0f3b841937c5fa3363db892b
     defaults:
       run:

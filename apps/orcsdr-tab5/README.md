@@ -85,7 +85,7 @@ worktrees, gitignored) and later builds reuse it after
 checking its revision and SHA-256. Pass `-C6Firmware <path>` to use a specific
 image or `-WithoutC6` to leave it out.
 
-This is a native ESP-IDF 5.5.4 build. M5Unified 0.2.20 and M5GFX 0.2.27 are
+This is a native ESP-IDF 6.1 build. M5Unified 0.3.1 and M5GFX 0.3.1 are
 ESP-IDF components; PlatformIO is not a supported OrcSDR build or flash path.
 The advanced ESP-Hosted 3.0.6 migration, pins and hardware status are defined
 in the [Tab5 ESP-Hosted 3 migration](../../docs/user-guide/tab5-esp-hosted-3-migration.md);

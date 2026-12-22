@@ -427,7 +427,7 @@ bool link_details(LinkDetails* out) {
   wifi_ap_record_t ap{};
   if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return false;
   wifi_ps_type_t ps = WIFI_PS_NONE;
-  wifi_bandwidth_t bandwidth = WIFI_BW_HT20;
+  wifi_bandwidth_t bandwidth = WIFI_BW20;  // IDF 6 renamed WIFI_BW_HT20
   (void)esp_wifi_get_ps(&ps);
   (void)esp_wifi_get_bandwidth(WIFI_IF_STA, &bandwidth);
   *out = {ap.rssi, ap.primary, static_cast<uint8_t>(ap.second), ap.phy_11b != 0, ap.phy_11g != 0,

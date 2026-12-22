@@ -9,7 +9,7 @@
 #include <esp_rtl_sdr.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include <mbedtls/sha256.h>
+#include "orcsdr_sha256_compat.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -201,10 +201,10 @@ bool safe_note(const char* value) {
   return true;
 }
 
-bool write_hashed(File& file, mbedtls_sha256_context& sha, const void* data,
+bool write_hashed(File& file, orcsdr_sha256_context& sha, const void* data,
                   size_t bytes) {
   return file.write(static_cast<const uint8_t*>(data), bytes) == bytes &&
-         mbedtls_sha256_update(&sha, static_cast<const uint8_t*>(data), bytes) == 0;
+         orcsdr_sha256_update(&sha, static_cast<const uint8_t*>(data), bytes) == 0;
 }
 
 void hex_string(const uint8_t* bytes, size_t count, char* output, size_t capacity) {
@@ -247,9 +247,9 @@ bool write_csv(const SaveJob& job, const char* directory, uint8_t hash[32]) {
   snprintf(path, sizeof(path), "%s/readings.csv", directory);
   File file;
   if (!begin_part(path, part, sizeof(part), &file)) return false;
-  mbedtls_sha256_context sha;
-  mbedtls_sha256_init(&sha);
-  bool ok = mbedtls_sha256_starts(&sha, 0) == 0;
+  orcsdr_sha256_context sha;
+  orcsdr_sha256_init(&sha);
+  bool ok = orcsdr_sha256_starts(&sha, 0) == 0;
   constexpr char header[] =
       "elapsed_ms,frequency_hz,effective_sps,peak_dbfs,peak_offset_hz,noise_dbfs,snr_db,channel_power_dbfs,occupied_bandwidth_hz,clipping_percent,dc_i,dc_q,iq_imbalance_db,source,marker,note\n";
   ok = ok && write_hashed(file, sha, header, sizeof(header) - 1);
@@ -271,8 +271,8 @@ bool write_csv(const SaveJob& job, const char* directory, uint8_t hash[32]) {
     ok = length > 0 && length < static_cast<int>(sizeof(line)) &&
          write_hashed(file, sha, line, static_cast<size_t>(length));
   }
-  ok = ok && mbedtls_sha256_finish(&sha, hash) == 0;
-  mbedtls_sha256_free(&sha);
+  ok = ok && orcsdr_sha256_finish(&sha, hash) == 0;
+  orcsdr_sha256_free(&sha);
   if (!ok) {
     file.close(); g_filesystem->remove(part); return false;
   }
@@ -304,9 +304,9 @@ bool write_bmp(const SaveJob& job, const char* directory, uint8_t hash[32]) {
   put_u32(header + 2, header_size + image_bytes); put_u32(header + 10, header_size);
   put_u32(header + 14, 40); put_u32(header + 18, 1280); put_u32(header + 22, 720);
   put_u16(header + 26, 1); put_u16(header + 28, 24); put_u32(header + 34, image_bytes);
-  mbedtls_sha256_context sha;
-  mbedtls_sha256_init(&sha);
-  bool ok = mbedtls_sha256_starts(&sha, 0) == 0 &&
+  orcsdr_sha256_context sha;
+  orcsdr_sha256_init(&sha);
+  bool ok = orcsdr_sha256_starts(&sha, 0) == 0 &&
             write_hashed(file, sha, header, sizeof(header));
   uint8_t row[1280 * 3];
   for (int y = 719; ok && y >= 0; --y) {
@@ -319,8 +319,8 @@ bool write_bmp(const SaveJob& job, const char* directory, uint8_t hash[32]) {
     }
     ok = write_hashed(file, sha, row, sizeof(row));
   }
-  ok = ok && mbedtls_sha256_finish(&sha, hash) == 0;
-  mbedtls_sha256_free(&sha);
+  ok = ok && orcsdr_sha256_finish(&sha, hash) == 0;
+  orcsdr_sha256_free(&sha);
   if (!ok) { file.close(); g_filesystem->remove(part); return false; }
   return finish_part(part, path, &file);
 }

@@ -13,7 +13,7 @@
 #include <new>
 
 #include <cstdarg>
-#include <mbedtls/sha256.h>
+#include "orcsdr_sha256_compat.hpp"
 
 #include "dead_air_audio.hpp"
 #include "dead_air_clip.hpp"
@@ -334,12 +334,12 @@ void write_clip(State& s, ClipChannel& ch) {
   std::snprintf(path, sizeof(path), "/orcsdr/dead_air/clips/%s", r.name);
   storage::File file = fs.open(path, FILE_WRITE, true);
   if (!file) { fail("file_open_failed"); return; }
-  mbedtls_sha256_context sha;
-  mbedtls_sha256_init(&sha);
-  bool ok = mbedtls_sha256_starts(&sha, 0) == 0;
+  orcsdr_sha256_context sha;
+  orcsdr_sha256_init(&sha);
+  bool ok = orcsdr_sha256_starts(&sha, 0) == 0;
   uint8_t header[kWavHeaderBytes];
   build_wav_header(header, samples, kClipSampleRate);
-  ok = ok && file.write(header, sizeof(header)) == sizeof(header) && mbedtls_sha256_update(&sha, header, sizeof(header)) == 0;
+  ok = ok && file.write(header, sizeof(header)) == sizeof(header) && orcsdr_sha256_update(&sha, header, sizeof(header)) == 0;
   const char* reason = "write_failed";
   uint64_t pos = job.start;
   const uint32_t cap = ring.capacity;
@@ -356,12 +356,12 @@ void write_clip(State& s, ClipChannel& ch) {
     for (uint32_t i = 0; i < n; ++i) { lo = std::min<int32_t>(lo, m.chunk[i]); hi = std::max<int32_t>(hi, m.chunk[i]); }
     const size_t bytes = static_cast<size_t>(n) * sizeof(int16_t);
     ok = file.write(reinterpret_cast<const uint8_t*>(m.chunk), bytes) == bytes &&
-         mbedtls_sha256_update(&sha, reinterpret_cast<const uint8_t*>(m.chunk), bytes) == 0;
+         orcsdr_sha256_update(&sha, reinterpret_cast<const uint8_t*>(m.chunk), bytes) == 0;
     pos += n;
   }
   uint8_t digest[32]{};
-  ok = ok && mbedtls_sha256_finish(&sha, digest) == 0;
-  mbedtls_sha256_free(&sha);
+  ok = ok && orcsdr_sha256_finish(&sha, digest) == 0;
+  orcsdr_sha256_free(&sha);
   const size_t expected = kWavHeaderBytes + static_cast<size_t>(samples) * sizeof(int16_t);
   ok = ok && file.size() == expected && file.sync();
   file.close();
@@ -419,17 +419,17 @@ void verify_clip(State& s) {
   std::snprintf(path, sizeof(path), "/orcsdr/dead_air/clips/%s", m.ticket.verify_name);
   storage::File file = storage::filesystem().open(path, FILE_READ);
   if (!file) { r.verify_result = 4; return; }
-  mbedtls_sha256_context sha;
-  mbedtls_sha256_init(&sha);
-  bool ok = mbedtls_sha256_starts(&sha, 0) == 0;
+  orcsdr_sha256_context sha;
+  orcsdr_sha256_init(&sha);
+  bool ok = orcsdr_sha256_starts(&sha, 0) == 0;
   for (;;) {
     const size_t n = file.read(reinterpret_cast<uint8_t*>(m.chunk), sizeof(m.chunk));
     if (n == 0) break;
-    ok = ok && mbedtls_sha256_update(&sha, reinterpret_cast<const uint8_t*>(m.chunk), n) == 0;
+    ok = ok && orcsdr_sha256_update(&sha, reinterpret_cast<const uint8_t*>(m.chunk), n) == 0;
   }
   uint8_t digest[32]{};
-  ok = ok && mbedtls_sha256_finish(&sha, digest) == 0;
-  mbedtls_sha256_free(&sha);
+  ok = ok && orcsdr_sha256_finish(&sha, digest) == 0;
+  orcsdr_sha256_free(&sha);
   file.close();
   char hex[65]{};
   for (int i = 0; i < 32; ++i) std::snprintf(hex + i * 2, 3, "%02x", digest[i]);
@@ -447,9 +447,9 @@ void load_clip(State& s) {
   std::snprintf(path, sizeof(path), "/orcsdr/dead_air/clips/%s", m.ticket.verify_name);
   storage::File file = storage::filesystem().open(path, FILE_READ);
   if (!file) { r.verify_result = 4; return; }
-  mbedtls_sha256_context sha;
-  mbedtls_sha256_init(&sha);
-  bool ok = mbedtls_sha256_starts(&sha, 0) == 0;
+  orcsdr_sha256_context sha;
+  orcsdr_sha256_init(&sha);
+  bool ok = orcsdr_sha256_starts(&sha, 0) == 0;
   uint8_t* out = reinterpret_cast<uint8_t*>(s.replay_pcm);
   const size_t out_cap = static_cast<size_t>(s.replay_cap) * sizeof(int16_t);
   size_t offset = 0;
@@ -457,7 +457,7 @@ void load_clip(State& s) {
   for (;;) {
     const size_t n = file.read(reinterpret_cast<uint8_t*>(m.chunk), sizeof(m.chunk));
     if (n == 0) break;
-    ok = ok && mbedtls_sha256_update(&sha, reinterpret_cast<const uint8_t*>(m.chunk), n) == 0;
+    ok = ok && orcsdr_sha256_update(&sha, reinterpret_cast<const uint8_t*>(m.chunk), n) == 0;
     const uint8_t* bytes = reinterpret_cast<const uint8_t*>(m.chunk);
     for (size_t i = 0; i < n; ++i, ++offset) {
       if (offset < kWavHeaderBytes) continue;
@@ -467,8 +467,8 @@ void load_clip(State& s) {
     }
   }
   uint8_t digest[32]{};
-  ok = ok && mbedtls_sha256_finish(&sha, digest) == 0;
-  mbedtls_sha256_free(&sha);
+  ok = ok && orcsdr_sha256_finish(&sha, digest) == 0;
+  orcsdr_sha256_free(&sha);
   file.close();
   char hex[65]{};
   for (int i = 0; i < 32; ++i) std::snprintf(hex + i * 2, 3, "%02x", digest[i]);
