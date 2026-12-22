@@ -93,7 +93,7 @@ void fill_display(View& v, const State& s) {
   else strlcpy(v.stat[2], "Screen stays on", sizeof(v.stat[2]));
   strlcpy(v.chip, "DISPLAY", sizeof(v.chip));
   row(v, "Bright", "steps the backlight; wraps at the top");
-  row(v, "Volume", "steps the speaker volume; wraps to silent");
+  row(v, "Volume", "steps the speaker volume; steps down, then off, then loud");
 }
 
 void fill_receiver(View& v, const State& s) {
@@ -203,8 +203,18 @@ void action(int index) {
         s.brightness = s.brightness >= 240 ? 32 : static_cast<uint8_t>(s.brightness + 32);
         g_pending = Action{ActionKind::brightness_changed, s.brightness, 0};
       } else {
-        s.volume = s.volume >= 240 ? 0 : static_cast<uint8_t>(s.volume + 32);
-        g_pending = Action{ActionKind::volume_changed, s.volume, 0};
+        // 224 -> 160 -> 96 -> 32 -> sound off -> back on at 224.
+        if (!s.sound_default) {
+          s.sound_default = true;
+          s.volume = 224;
+          g_pending = Action{ActionKind::volume_changed, s.volume, 0};   // main turns sound back on with the volume
+        } else if (s.volume <= 32) {
+          s.sound_default = false;
+          g_pending = Action{ActionKind::sound_changed, 0, 0};
+        } else {
+          s.volume = s.volume > 64 ? static_cast<uint8_t>(s.volume - 64) : 32;
+          g_pending = Action{ActionKind::volume_changed, s.volume, 0};
+        }
       }
       break;
     case 2:

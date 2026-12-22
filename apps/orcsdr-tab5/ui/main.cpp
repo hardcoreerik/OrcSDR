@@ -16705,6 +16705,12 @@ void handle_global_settings_action(const orcsdr::settings::Action& action) {
       break;
     case orcsdr::settings::ActionKind::volume_changed:
       rtl_ui_volume = static_cast<uint8_t>(action.value);
+#if ORCSDR_BOARD_COREP4X
+      if (!settings_sound_default && action.value > 0) {   // compact Settings: Volume steps sound back on
+        settings_sound_default = true;
+        set_rtl_audio_user_enabled(true);
+      }
+#endif
       rtl_live_volume.store(rtl_ui_volume, std::memory_order_release);
       rtl_requested_volume.store(rtl_ui_volume, std::memory_order_release);
       rtl_volume_changed.store(true, std::memory_order_release);
