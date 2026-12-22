@@ -75,8 +75,8 @@ mapfile -t hosted < <(awk -v want="$hosted_list" '/\$patches = @\(/{n++; f=(n==w
 echo "ESP-Hosted $hosted_version patch list: ${hosted[*]}"
 for p in "${hosted[@]}"; do apply_patch "$p"; done
 
-# Required sdkconfig lines: the $required = @( ... ) block of build-tab5-idf.ps1.
-mapfile -t required < <(awk '/^\$required = @\(/{f=1;next} f&&/^\)/{exit} f' "$tools/build-tab5-idf.ps1" | grep -oP "^\s*'\K[^']+")
+# Required sdkconfig lines: the Tab5 half of build-tab5-idf.ps1's $required = if ($isCoreP4X) { @( ... ) } else { @( ... ) }.
+mapfile -t required < <(awk '/^\$required = /{r=1;next} r&&/^\) } else { @\(/{f=1;next} f&&/^\)/{exit} f' "$tools/build-tab5-idf.ps1" | grep -oP "^\s*'\K[^']+")
 [ "${#required[@]}" -ge 10 ] || { echo "could not read the required sdkconfig list" >&2; exit 1; }
 for line in "${required[@]}"; do
   grep -qxF -- "$line" "$build/sdkconfig" || { echo "generated sdkconfig disagrees with defaults: $line" >&2; exit 1; }
