@@ -1809,18 +1809,22 @@ void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
       return;
     }
     size_t bit_total = 0;
+    size_t ermes_bits_shown = 0;
     if (is_ermes_binary_msg(m)) {
       // Bits in transmission order: each hex character is four bits, most significant first; '?' is four unknown bits.
       size_t w = 0;
       const size_t limit = m.payload_bit_len;
       bit_total = limit;  // the payload length; the preview below may be shorter if the buffer is small
+      size_t shown = 0;
       for (size_t bi = 0; bi < limit && w + 2u < out_cap; ++bi) {
         const char c = orig[bi / 4u];
         if (bi > 0 && (bi % 8u) == 0u) out[w++] = ' ';
         int v = (c >= '0' && c <= '9') ? c - '0' : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
         out[w++] = v < 0 ? '?' : (((v >> (3 - static_cast<int>(bi % 4u))) & 1) ? '1' : '0');
+        ++shown;
       }
       out[w] = '\0';
+      ermes_bits_shown = shown;
     } else if (is_flex_binary_msg(m) && ensure_inspector()) {
       size_t nbytes = 0, nbits = 0;
       if (pager_app::unpack_hex_bits(orig, orig_len, m.payload_bit_len,
@@ -1848,8 +1852,13 @@ void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
       out[w] = '\0';
     }
     if (notice && notice_cap > 0) {
-      snprintf(notice, notice_cap, "%s payload bits: %u bits", is_ermes_binary_msg(m) ? "MSB-first" : "LSB-first",
-               static_cast<unsigned>(bit_total));
+      if (is_ermes_binary_msg(m) && ermes_bits_shown < bit_total) {
+        snprintf(notice, notice_cap, "MSB-first payload bits: %u bits (preview: first %u)", static_cast<unsigned>(bit_total),
+                 static_cast<unsigned>(ermes_bits_shown));
+      } else {
+        snprintf(notice, notice_cap, "%s payload bits: %u bits", is_ermes_binary_msg(m) ? "MSB-first" : "LSB-first",
+                 static_cast<unsigned>(bit_total));
+      }
       if (notice_col) *notice_col = kCyan;
     }
     return;

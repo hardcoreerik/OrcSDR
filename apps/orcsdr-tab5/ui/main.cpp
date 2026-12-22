@@ -3120,7 +3120,8 @@ void on_pocsag_message(const orcsdr::pocsag::Message& msg, void*) {
       (final_app.security == orcsdr::pager_app::SecurityClass::secure_vector ||
        final_app.security == orcsdr::pager_app::SecurityClass::encrypted_documented);
   portENTER_CRITICAL(&pocsag_messages_mux);
-  pocsag_identity_table->record_hit_freq(current_hz, msg.capcode, millis());
+  // An ERMES address is a local number, not a capcode: keep it out of the table that binds legacy capcode settings.
+  if (!msg.is_ermes) pocsag_identity_table->record_hit_freq(current_hz, msg.capcode, millis());
   PocsagStoredMessage& slot = pocsag_messages[pocsag_message_write];
   slot.used = true;
   slot.timestamp_ms = millis();
