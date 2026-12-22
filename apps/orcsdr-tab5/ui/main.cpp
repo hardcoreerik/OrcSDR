@@ -8311,6 +8311,11 @@ void close_rf_lab() {
   draw_global_bias_warning();
 }
 
+#if ORCSDR_BOARD_COREP4X
+struct RfLabSerialTap { volatile int32_t x = 0, y = 0; volatile uint8_t phase = 0; };
+static RfLabSerialTap g_rf_lab_serial_tap;
+#endif
+
 void service_rf_lab() {
   static uint32_t last_runtime_ms = 0;
   const uint32_t now = millis();
@@ -8320,6 +8325,17 @@ void service_rf_lab() {
     orcsdr::rf_lab::set_runtime(rf_lab_runtime());
   }
   const auto touch = ui_touch_detail(0);
+#if ORCSDR_BOARD_COREP4X
+  // Serial RTL_UI TAP: RF Lab polls touch each loop, so a tap is replayed as a
+  // press on one pass and a release on the next.
+  if (g_rf_lab_serial_tap.phase != 0) {
+    // Straight to the page's hit test: no press-edge bookkeeping to depend on.
+    g_rf_lab_serial_tap.phase = 0;
+    if (orcsdr::compact_dash::touch(g_rf_lab_serial_tap.x, g_rf_lab_serial_tap.y, now) ==
+        orcsdr::compact_dash::TouchResult::home)
+      close_rf_lab();
+  } else
+#endif
   orcsdr::rf_lab::handle_touch(touch.x, touch.y,
                                touch.isPressed() || touch.wasPressed(), now);
   orcsdr::rf_lab::service_ui(now);
@@ -16034,6 +16050,10 @@ void compact_dash_install_once() {
 }
 
 bool compact_open_data_dashboard(orcsdr::dashboards::Id id) {
+  using DashId = orcsdr::dashboards::Id;
+  // Only the Home-page data pages live here; apps that own their screen (and register a compact
+  // provider of their own) open through their own entry points below.
+  if (id != DashId::adsb && id != DashId::pocsag && id != DashId::lora) return false;
   compact_dash_install_once();
   if (orcsdr::compact_dash::provider_for(id) == nullptr) return false;
   RtlBand band = RtlBand::browse;
@@ -19210,7 +19230,18 @@ void handle_sdr_touch(int32_t x, int32_t y) {
 #if ORCSDR_BOARD_COREP4X
   // Serial RTL_UI TAP routing: compact home has no header chrome, so taps
   // on home go straight to it (physical taps already do via loop()).
-  if (orcsdr::home::active()) {
+  // Home stays "active" underneath the full-screen compact pages, so those
+  // surfaces must take the tap first (the physical loop checks them first).
+  if (orcsdr::rf_lab::active()) {
+    g_rf_lab_serial_tap.x = x;
+    g_rf_lab_serial_tap.y = y;
+    g_rf_lab_serial_tap.phase = 1;
+    return;
+  }
+  if (orcsdr::home::active() && !orcsdr::settings::active() && !orcsdr::rf24::active() &&
+      !orcsdr::sstv::ui_active() && !orcsdr::acars_app::active() && !orcsdr::ais_app::active() &&
+      !orcsdr::digital_voice_app::active() && !orcsdr::dead_air_app::active() &&
+      !orcsdr::ft8::active()) {
     handle_home_action(orcsdr::home::handle_touch(x, y, true));
     return;
   }
