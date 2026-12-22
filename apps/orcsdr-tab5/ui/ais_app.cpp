@@ -5,6 +5,9 @@
 #include <new>
 
 #include "ais_dashboard.hpp"
+#if ORCSDR_BOARD_COREP4X
+#include "ais_compact.hpp"
+#endif
 #include "ais_radio.hpp"
 #include "screen_controller.hpp"
 
@@ -13,6 +16,9 @@
 #endif
 
 namespace orcsdr::ais_app {
+#if ORCSDR_BOARD_COREP4X
+namespace ais_ui = ais_ui_compact;   // 480x480: the same entry points, drawn as the compact data page
+#endif
 namespace {
 
 constexpr uint32_t kRefreshMs = 250;   // link state and device fields; the decoder publishes every 500 ms
@@ -203,7 +209,12 @@ void touch(int32_t x, int32_t y) {
   if (!g_state || !ais_ui::active()) return;
   // Header buttons are handled by the firmware before this is called. Channel, output and logging toggles are returned as
   // actions; none is applied yet, so the SETUP page keeps showing the real (unchanged) state.
-  (void)ais_ui::handle_touch(x, y);
+  const auto action = ais_ui::handle_touch(x, y);
+#if ORCSDR_BOARD_COREP4X
+  if (action.kind == ais_ui::ActionKind::close && g_hooks.go_home) g_hooks.go_home();   // no shared header at 480
+#else
+  (void)action;
+#endif
 }
 
 bool active() { return ais_ui::active(); }

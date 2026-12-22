@@ -13,6 +13,9 @@
 #include <new>
 
 #include "digital_voice_dashboard_surface.hpp"
+#if ORCSDR_BOARD_COREP4X
+#include "digital_voice_compact.hpp"
+#endif
 #include "freq_match_service.hpp"
 #include "freq_match_view.hpp"
 #include "../core/picked_names.hpp"
@@ -47,6 +50,9 @@
 namespace orcsdr::digital_voice_app {
 namespace {
 using namespace digital_voice_ui;
+#if ORCSDR_BOARD_COREP4X
+using Surface = SurfaceCompact;   // 480x480: the same calls, drawn as the compact data page
+#endif
 
 // Everything lives in PSRAM for the lifetime of a visit: the Tab5 internal boot pool is nearly full.
 struct State {
@@ -2650,6 +2656,12 @@ void draw(bool static_panel) {
 void touch(int32_t x, int32_t y) {
   if (!g_state) return;
   const Action action = g_state->surface.touch(x, y, g_state->snapshot, overlay());
+#if ORCSDR_BOARD_COREP4X
+  if (g_state->surface.take_home_request()) {   // the compact page's own Home button (no shared header at 480)
+    if (g_hooks.go_home) g_hooks.go_home();
+    return;
+  }
+#endif
   if (action.kind != ActionKind::none) apply_radio_action(*g_state, action);
 }
 

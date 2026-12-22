@@ -193,6 +193,10 @@
 #include "band_profile.hpp"
 #include "home_vfo.hpp"
 #include "home_dashboard.hpp"
+#if ORCSDR_BOARD_COREP4X
+#include "compact_dash.hpp"
+#include "compact_dash_providers.hpp"
+#endif
 #include "plot_cadence.hpp"
 #include "lora_dashboard.hpp"
 #include "lora_packet_log.hpp"
@@ -434,16 +438,11 @@ constexpr int kWifiData2Pin = 9;
 constexpr int kWifiData3Pin = 8;
 constexpr int kWifiResetPin = 15;
 constexpr uint32_t kRtlSampleRateSps = 960000;
-#if ORCSDR_BOARD_COREP4X
-// CoreP4X: 2.56/2.4 Msps overran the IQ pipeline (demod 11.3 ms per 6.4 ms
-// block, half the blocks dropped, producer 24k audio/s = robot/chipmunk).
-// 1.2 Msps keeps demod 240k -> audio 48k exact with half the IQ traffic.
-constexpr uint32_t kRtlDashboardSampleRateSps = 1200000;
-constexpr uint32_t kRtlBrowseSampleRateSps = 1200000;
-#else
+// CoreP4X uses the same rates as the Tab5. The earlier robot/chipmunk FM was the stereo speaker path
+// (playRaw drained 24k frames/s and blocked the DSP task), not these rates; with the mono speaker,
+// 2.56 Msps measured producer 47,997/s, zero IQ drops, DSP 3.07 ms per 6.5 ms block.
 constexpr uint32_t kRtlDashboardSampleRateSps = 2400000;
 constexpr uint32_t kRtlBrowseSampleRateSps = 2560000;   // Home's wide view on the RTL-SDR Blog V4/V4L (the vendor's stable ceiling)
-#endif
 constexpr uint32_t kRtlDemodRateSps = 240000;
 constexpr uint32_t kRtlNoHfMinHz = 24000000;
 constexpr uint32_t kRtlCaptureBytes = 9600000;
@@ -15386,6 +15385,7 @@ void handle_ft8_dashboard_action(const orcsdr::ft8::Action& action) {
       else Serial.println(wifi_connected ? "ORC_NTP_ERROR busy" : "ORC_NTP_ERROR no_wifi");
       break;
     case Kind::clear_decodes: g_ft8_store.clear(); g_ft8_item = 0; break;
+    case Kind::go_home: show_home(); return;
     case Kind::select_mode:
       // A mode is selectable only when the bound decoder reports it; the dashboard already enforces this.
       if (orcsdr::ft8::valid_mode(static_cast<uint8_t>(action.value)) &&
@@ -15510,6 +15510,7 @@ void fill_orcdial_ft8_state(orc::Packet& p) {
 // SSTV logic lives in sstv_app; these adapters hand it what only this file can reach.
 orcsdr::sstv_app::Hooks sstv_app_hooks() {
   orcsdr::sstv_app::Hooks hooks;
+  hooks.go_home = [] { show_home(); };
   hooks.receiver_ready = [] { return rtl_device_ready(); };
   hooks.streaming = [] { return rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running; };
   hooks.sd_ready = [](bool mount) {
@@ -15577,6 +15578,7 @@ orcsdr::acars_app::Hooks acars_app_hooks() {
   hooks.sound_enabled = [] { return rtl_audio_user_enabled.load(std::memory_order_acquire); };
   hooks.overlay_open = [] { return rtl_header_audio_control.expanded || orcsdr::bias_confirm::active(); };
   hooks.archive_ops = &orcsdr::acars_archive_sd::file_ops();   // verified blocks are saved to the SD card
+  hooks.go_home = [] { show_home(); };                          // CoreP4X: the compact page's own Home button
   hooks.store.get_bool = [](const char* key, bool fallback) { return preferences.getBool(key, fallback); };
   hooks.store.put_bool = [](const char* key, bool value) { preferences.putBool(key, value); };
   hooks.store.get_u8 = [](const char* key, uint8_t fallback) { return preferences.getUChar(key, fallback); };
@@ -15963,12 +15965,164 @@ const orcsdr::sstv_diag::Hooks kSstvDiagHooks = {
     [](uint32_t hz) { return orcsdr::sstv_app::tune_to(hz); },
     [](const char* args, char* reply, size_t size) { return orcsdr::sstv_app::tune_command(args, reply, size); },
     [](char* out, size_t size) { orcsdr::sstv_app::tune_summary(out, size); }};
+#if ORCSDR_BOARD_COREP4X
+// The frequency a receiver dashboard opens on (0 = keep the current tuning). Same sources the 1280x720
+// dashboards use; the saved value only applies while that band is already the one on air.
+bool compact_receiver_preset(orcsdr::dashboards::Id id, uint32_t* hz) {
+  using Id = orcsdr::dashboards::Id;
+  switch (id) {
+    case Id::fm: *hz = rtl_saved_fm_hz; return true;
+    case Id::am:
+      *hz = rtl_ui_band == RtlBand::am ? rtl_ui_frequency_hz : orcsdr::am::saved_frequency();
+      return true;
+    case Id::shortwave:
+      *hz = rtl_ui_band == RtlBand::shortwave ? rtl_ui_frequency_hz
+                                              : orcsdr::shortwave::saved_frequency();
+      return true;
+    case Id::weather: *hz = kRtlWxHz; return true;
+    case Id::cb: *hz = rtl_ui_band == RtlBand::cb ? rtl_ui_frequency_hz : cb_saved_hz; return true;
+    case Id::airband:
+      *hz = rtl_ui_band == RtlBand::airband ? rtl_ui_frequency_hz
+                                            : orcsdr::airband::default_frequency();
+      return true;
+    case Id::marine: *hz = 156800000; return true;
+    case Id::satellite: *hz = 137500000; return true;
+    case Id::utilities: *hz = 0; return true;
+    default: return false;
+  }
+}
+
+// Data dashboards on the compact data page (compact_dash): start the dashboard's receiver the way the 1280x720
+// screen does, then show the generic page instead of drawing the wide screen. Returns false when the dashboard
+// has no compact data page yet (the caller shows the pending page).
+bool compact_data_receiver(orcsdr::dashboards::Id id, RtlBand* band, uint32_t* hz) {
+  using Id = orcsdr::dashboards::Id;
+  switch (id) {
+    case Id::adsb: *band = RtlBand::adsb; *hz = kAdsbDefaultHz; return true;
+    case Id::pocsag: *band = RtlBand::pocsag; *hz = pocsag_config_frequency_hz; return true;
+    case Id::lora: *band = RtlBand::lora; *hz = lora_channel_frequency_hz(); return true;
+    default: return false;
+  }
+}
+
+void compact_dash_install_once() {
+  static bool installed = false;
+  if (installed) return;
+  installed = true;
+  orcsdr::compact_dash_providers::Glue glue;
+  glue.adsb_publish = [](uint32_t now) {
+    enrich_one_adsb_track();
+    publish_adsb_snapshot(now);
+  };
+  glue.pocsag_publish = [](uint32_t now) { publish_pocsag_snapshot(now); };
+  glue.lora_snapshot = []() -> const orcsdr::lora::Snapshot* {
+    // One PSRAM copy, refreshed at most twice a second: the snapshot is large and the page reads it text-only.
+    static orcsdr::lora::Snapshot* copy = nullptr;
+    static uint32_t last_ms = 0;
+    if (copy == nullptr) {
+      void* memory = heap_caps_malloc(sizeof(orcsdr::lora::Snapshot), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      if (memory == nullptr) return nullptr;
+      copy = new (memory) orcsdr::lora::Snapshot(lora_dashboard_snapshot());
+      last_ms = millis();
+    } else if (millis() - last_ms >= 400) {
+      *copy = lora_dashboard_snapshot();
+      last_ms = millis();
+    }
+    return copy;
+  };
+  orcsdr::compact_dash_providers::install(glue);
+}
+
+bool compact_open_data_dashboard(orcsdr::dashboards::Id id) {
+  compact_dash_install_once();
+  if (orcsdr::compact_dash::provider_for(id) == nullptr) return false;
+  RtlBand band = RtlBand::browse;
+  uint32_t frequency = 0;
+  const bool has_band = compact_data_receiver(id, &band, &frequency);
+  persist_dashboard_open(id);
+  if (!orcsdr::home::active()) show_home();
+  if (has_band && band == RtlBand::lora) orcsdr::ft8::leave();   // LoRa allocates capture buffers; free the FT8 map first
+  if (has_band) {
+    if (rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running &&
+        band == rtl_ui_band) {
+      request_hot_retune(frequency);
+      preferences.putUInt("last_band", static_cast<uint32_t>(band));
+    } else {
+      queue_local_rtl_listen(band, frequency);
+    }
+  }
+  const bool shown = orcsdr::home::show_compact_data(id);
+  Serial.printf("RTL_COMPACT_DATA dashboard=%d band=%s hz=%u shown=%d\n", static_cast<int>(id),
+                has_band ? rtl_band_name(band) : "-", static_cast<unsigned>(frequency), shown ? 1 : 0);
+  return shown;
+}
+#endif
 void open_dashboard(orcsdr::dashboards::Id id) {
   using Id = orcsdr::dashboards::Id;
 #if ORCSDR_BOARD_COREP4X
   // Single compact gate: every non-home dashboard (Settings and Visualizer
   // included) lands on the compact-pending page; the screen stays home.
   if (id != Id::home) {
+    if (id != Id::settings && orcsdr::settings::active()) close_global_settings();
+    if (id != Id::rf_lab && orcsdr::rf_lab::active()) orcsdr::rf_lab::leave();
+    if (id != Id::wifi_analysis && orcsdr::rf24::active()) orcsdr::rf24::leave();
+    // Receiver dashboards are band presets on the compact receiver page: Home already tunes the whole range and
+    // picks band, mode and filter from the frequency, so a preset is one tune, not a second screen.
+    uint32_t preset_hz = 0;
+    if (compact_receiver_preset(id, &preset_hz)) {
+      persist_dashboard_open(id);
+      if (!orcsdr::home::active()) show_home();
+      const bool tuned = preset_hz == 0 || home_tune_to(preset_hz, true);
+      draw_home_dashboard();
+      Serial.printf("RTL_COMPACT_RECEIVER dashboard=%d hz=%u tuned=%d\n", static_cast<int>(id),
+                    static_cast<unsigned>(preset_hz), tuned ? 1 : 0);
+      return;
+    }
+    if (compact_open_data_dashboard(id)) return;
+    // Receiver apps that own their screen: the app opens as on the 1280x720 build, but its renderer is the compact
+    // data page (see ais_compact.cpp: same entry points, 480x480 output).
+    if (id == Id::ais) {
+      open_ais_dashboard();
+      return;
+    }
+    if (id == Id::acars) {
+      open_acars_dashboard();
+      return;
+    }
+    if (id == Id::ft8) {
+      open_ft8_dashboard();
+      return;
+    }
+    if (id == Id::sstv) {
+      open_sstv_dashboard();
+      return;
+    }
+    if (id == Id::dead_air) {
+      open_dead_air_dashboard();
+      return;
+    }
+    if (id == Id::settings) {
+      open_global_settings(orcsdr::settings::Section::connectivity);
+      return;
+    }
+    if (id == Id::rf_lab) {
+      open_rf_lab();
+      return;
+    }
+    if (id == Id::wifi_analysis) {
+      open_rf24_dashboard();
+      return;
+    }
+    if (id == Id::visualizer) {   // Home's spectrum and waterfall are the visualizer on this screen size
+      persist_dashboard_open(id);
+      show_home();
+      Serial.println("RTL_COMPACT_VISUALIZER home_spectrum=1");
+      return;
+    }
+    if (id == Id::digital_voice || id == Id::p25) {   // P25 lives in Digital Voice
+      open_digital_voice_dashboard();
+      return;
+    }
     if (!orcsdr::home::active()) show_home();
     orcsdr::home::show_compact_pending(id);
     Serial.printf("RTL_COMPACT_PENDING dashboard=%d\n", static_cast<int>(id));
@@ -16290,12 +16444,6 @@ void handle_home_action(const orcsdr::home::Action& action) {
 }
 
 void open_global_settings(orcsdr::settings::Section section) {
-#if ORCSDR_BOARD_COREP4X
-  (void)section;
-  if (!orcsdr::home::active()) show_home();
-  orcsdr::home::show_compact_pending(orcsdr::dashboards::Id::settings);
-  return;
-#endif
   orcsdr::navigation::open_settings(section);
 }
 void open_clock_settings() {
@@ -24638,6 +24786,9 @@ void loop() {
       open_visualizer();
     else
       handle_home_action(orcsdr::home::handle_touch(touch.x, touch.y, touch.isPressed()));
+#endif
+#if ORCSDR_BOARD_COREP4X
+    orcsdr::compact_dash::service(millis());   // refreshes the open data dashboard's model
 #endif
     static uint32_t home_last_update_ms = 0;
     if (millis() - home_last_update_ms >= 500) {

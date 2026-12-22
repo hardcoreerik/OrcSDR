@@ -9,10 +9,23 @@ if(NOT ORCSDR_BOARD STREQUAL "tab5" AND NOT ORCSDR_BOARD STREQUAL "corep4x")
 endif()
 if(ORCSDR_BOARD STREQUAL "corep4x")
     set(ORCSDR_HOME_SRC "../ui/compact_home.cpp")
-    set(ORCSDR_BOARD_SRCS "../ui/board_corep4x.cpp" "../ui/esp_eth_phy_ip101_compat.c")
+    set(ORCSDR_FT8_DASH_SRC "../ui/ft8_dashboard_compact.cpp")
+    set(ORCSDR_SETTINGS_SRC "../ui/settings_app_compact.cpp" "../ui/compact_keyboard.cpp")
+    set(ORCSDR_RF_LAB_SRC "../ui/rf_lab_compact.cpp")
+    set(ORCSDR_RF24_SRC "../ui/rf24_dashboard_compact.cpp")
+    set(ORCSDR_DEAD_AIR_DASH_SRC "../ui/dead_air_dashboard_compact.cpp")
+    set(ORCSDR_SSTV_DASH_SRC "../ui/sstv_dashboard_compact.cpp")
+    set(ORCSDR_BOARD_SRCS "../ui/board_corep4x.cpp" "../ui/esp_eth_phy_ip101_compat.c"
+        "../ui/compact_dash.cpp" "../ui/compact_dash_providers.cpp" "../ui/ais_compact.cpp" "../ui/acars_compact.cpp" "../ui/digital_voice_compact.cpp")
     set(ORCSDR_SPLASH_EMBED "orc_badge_384.rgb565")
 else()
     set(ORCSDR_HOME_SRC "../ui/home_dashboard.cpp")
+    set(ORCSDR_FT8_DASH_SRC "../ui/ft8_dashboard.cpp")
+    set(ORCSDR_SETTINGS_SRC "../ui/settings_app.cpp")
+    set(ORCSDR_RF_LAB_SRC "../ui/rf_lab.cpp")
+    set(ORCSDR_RF24_SRC "../ui/rf24_dashboard.cpp")
+    set(ORCSDR_DEAD_AIR_DASH_SRC "../ui/dead_air_dashboard.cpp")
+    set(ORCSDR_SSTV_DASH_SRC "../ui/sstv_dashboard.cpp")
     set(ORCSDR_BOARD_SRCS "../ui/tab5_keyboard.cpp")
     set(ORCSDR_SPLASH_EMBED "orcsdr_splash_1280x720.jpg")
 endif()
@@ -190,7 +203,7 @@ idf_component_register(
         "../ui/serial_status.cpp"
         "../ui/serial_bench.cpp"
         "../ui/ft8_hunter.cpp"
-        "../ui/ft8_dashboard.cpp"
+        ${ORCSDR_FT8_DASH_SRC}
         "../ui/ft8_map_source.cpp"
         "../ui/sstv_receiver.cpp"
         "../ui/sstv_modes.cpp"
@@ -204,7 +217,7 @@ idf_component_register(
         "../ui/sstv_settings.cpp"
         "../ui/sstv_app.cpp"
         "../ui/sstv_diag.cpp"
-        "../ui/sstv_dashboard.cpp"
+        ${ORCSDR_SSTV_DASH_SRC}
         "../ui/ft8_tuning.cpp"
         "../ui/ft8_info_text.cpp"
         "../ui/ft8_heard_db.cpp"
@@ -360,10 +373,10 @@ idf_component_register(
         "../core/pager_forecast.cpp"
         "../core/rf_autopop.cpp"
         "../ui/rf_analysis.cpp"
-        "../ui/rf_lab.cpp"
+        ${ORCSDR_RF_LAB_SRC}
         "../ui/rf_visualizer.cpp"
         "../ui/rf_visualizer_controls.cpp"
-        "../ui/settings_app.cpp"
+        ${ORCSDR_SETTINGS_SRC}
         "../ui/text_editor.cpp"
         "../ui/keyboard_input.cpp"
         ${ORCSDR_BOARD_SRCS}
@@ -386,7 +399,7 @@ idf_component_register(
         "../ui/dead_air_model.cpp"
         "../ui/dead_air_journal.cpp"
         "../ui/dead_air_sd_journal.cpp"
-        "../ui/dead_air_dashboard.cpp"
+        ${ORCSDR_DEAD_AIR_DASH_SRC}
         "../ui/dead_air_app.cpp"
         "../ui/dead_air_sweep.cpp"
         "../ui/dead_air_palette.cpp"
@@ -406,7 +419,7 @@ idf_component_register(
         "../ui/dead_air_veil26_log.cpp"
         "../ui/dead_air_info.cpp"
         "../ui/dead_air_mic.cpp"
-        "../ui/rf24_dashboard.cpp"
+        ${ORCSDR_RF24_SRC}
         "../ui/wifi_service.cpp"
     INCLUDE_DIRS "." "../ui" "../dsp" "../core" "${CMAKE_CURRENT_BINARY_DIR}"
         "../../../components/orcsdr_dmr/include" "../../../components/orcsdr_dmr/d1_protocol/include"

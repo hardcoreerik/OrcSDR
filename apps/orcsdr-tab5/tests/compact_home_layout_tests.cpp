@@ -10,7 +10,7 @@ using namespace orcsdr::compact_layout;
 
 int main() {
   const Page pages[] = {Page::receiver, Page::dashboards, Page::pending,
-                        Page::keypad, Page::bias_confirm};
+                        Page::keypad, Page::bias_confirm, Page::data};
   for (Page page : pages) {
     Rect rects[24];
     const size_t n = collect_rects(page, rects, 24);

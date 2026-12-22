@@ -204,6 +204,7 @@ void update();
 // How often the caller should hand over a fresh snapshot: faster while the Signal tab is animating.
 uint32_t publish_interval_ms();
 void set_live_snapshot(const Snapshot& snapshot);
+const Snapshot* current_snapshot();   // null until the first publish (compact dashboard reads it)
 void set_channel_list(const ChannelRow* rows, size_t count, uint32_t revision);
 void set_watchlist_chips(const WatchlistChip* chips, size_t count, uint32_t revision);
 void set_page_history(const DisplayMessage* pages, size_t count, uint32_t revision);

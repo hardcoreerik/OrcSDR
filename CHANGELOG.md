@@ -2,6 +2,16 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: CoreP4X 480x480 dashboards
+
+- Added: every radio dashboard now has a 480x480 screen on the CoreP4X. FM, AM, Shortwave, Weather, CB, Airband, Marine,
+  Satellite and Utilities are band presets on the compact receiver page. ADS-B, POCSAG, LoRa, AIS, ACARS, Digital Voice
+  (and P25), FT8, SSTV and Dead Air use one shared compact data page (status lines, a scrolling list, and up to three
+  action buttons) that repaints only the parts that changed. Settings has four compact pages (Wi-Fi, Display, Receiver,
+  System), RF Lab shows runtime figures with rate, gain and AGC controls, Wi-Fi Analysis lists scanned networks, and
+  Visualizer opens Home's spectrum and waterfall. Wi-Fi joins saved networks, or scanned ones with an on-screen keyboard for the password.
+- Changed: the CoreP4X receiver now runs at 2.56 Msps; the 1.2 Msps cap is gone after a listening A/B.
+
 ## Unreleased: review fixes
 
 - Fixed: a short numeric page on function 0 is no longer shown as letters; changing the pager charset no longer

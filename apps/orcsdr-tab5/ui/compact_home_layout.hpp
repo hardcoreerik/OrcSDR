@@ -31,7 +31,7 @@ struct Rect {
   constexpr int cy() const { return y + h / 2; }
 };
 
-enum class Page : uint8_t { receiver, dashboards, pending, keypad, bias_confirm };
+enum class Page : uint8_t { receiver, dashboards, pending, keypad, bias_confirm, data };
 
 enum class Target : uint8_t {
   none,
@@ -58,6 +58,11 @@ enum class Target : uint8_t {
   bias_confirm_on,
   bias_confirm_off,
   bias_cancel,
+  data_home,        // data page footer: back to the receiver
+  data_page,        // next page of rows (wraps to the top)
+  data_action0,
+  data_action1,
+  data_action2,
 };
 
 // Receiver page regions (header <= 48 px per the compact design).
@@ -135,6 +140,24 @@ constexpr Rect kKeypadCancelBtn{kMargin, kKeypadFooterY, 146, 64};
 constexpr Rect kKeypadUnitBtn{kMargin + 155, kKeypadFooterY, 146, 64};
 constexpr Rect kKeypadTuneBtn{kMargin + 310, kKeypadFooterY, 146, 64};
 
+// Data page (compact_dash): header, 3 status lines, 5 list rows, 5 footer buttons.
+constexpr Rect kDataHeader{kMargin, 4, kContentW, 44};
+constexpr Rect kDataStatus{kMargin, 52, kContentW, 72};
+constexpr int kDataStatLineH = 24;
+constexpr int kDataRowsY = 128;
+constexpr int kDataRowH = 52;
+constexpr int kDataVisibleRows = 5;
+constexpr Rect kDataList{kMargin, kDataRowsY, kContentW, kDataRowH * kDataVisibleRows};
+constexpr Rect data_row(int index) {
+  return {kMargin, kDataRowsY + index * kDataRowH, kContentW, kDataRowH};
+}
+constexpr int kDataFooterY = 404;
+constexpr int kDataBtnW = 84;
+constexpr int kDataBtnGap = 9;
+constexpr Rect data_button(int index) {  // 0 Home, 1 Page, 2..4 Actions 1-3
+  return {kMargin + index * (kDataBtnW + kDataBtnGap), kDataFooterY, kDataBtnW, 60};
+}
+
 // Bias confirm page.
 constexpr Rect kBiasTitle{kMargin, 72, kContentW, 56};
 constexpr Rect kBiasBody{kMargin, 140, kContentW, 96};
@@ -183,6 +206,13 @@ constexpr Target tap_target(Page page, int x, int y) {
       if (kKeypadUnitBtn.contains(x, y)) return Target::keypad_unit;
       if (kKeypadCancelBtn.contains(x, y)) return Target::keypad_cancel;
       return Target::none;
+    case Page::data:
+      if (data_button(0).contains(x, y)) return Target::data_home;
+      if (data_button(1).contains(x, y)) return Target::data_page;
+      if (data_button(2).contains(x, y)) return Target::data_action0;
+      if (data_button(3).contains(x, y)) return Target::data_action1;
+      if (data_button(4).contains(x, y)) return Target::data_action2;
+      return Target::none;
     case Page::bias_confirm:
       if (kBiasOnBtn.contains(x, y)) return Target::bias_confirm_on;
       if (kBiasOffBtn.contains(x, y)) return Target::bias_confirm_off;
@@ -223,6 +253,9 @@ constexpr size_t collect_rects(Page page, Rect* out, size_t capacity) {
       add(kKeypadCancelBtn);
       add(kKeypadUnitBtn);
       add(kKeypadTuneBtn);
+      break;
+    case Page::data:
+      for (int i = 0; i < 5; ++i) add(data_button(i));
       break;
     case Page::bias_confirm:
       add(kBiasOnBtn);

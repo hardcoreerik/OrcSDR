@@ -139,6 +139,8 @@ void plot_status(char* output, size_t size);
 // Compact-pending page entry for the open_dashboard gate (compact_home.cpp).
 void show_compact_pending(dashboards::Id id);
 void show_compact_pending_title(const char* title);
+// Generic data page (compact_dash) for dashboards that have a provider; false = none registered.
+bool show_compact_data(dashboards::Id id);
 #endif
 
 }  // namespace orcsdr::home

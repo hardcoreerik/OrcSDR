@@ -3711,6 +3711,8 @@ void update() {
   }
 }
 
+const Snapshot* current_snapshot() { return g_snapshot; }
+
 void set_live_snapshot(const Snapshot& snapshot) {
   if (!ensure_live_snapshot()) return;
   live_snapshot() = snapshot;

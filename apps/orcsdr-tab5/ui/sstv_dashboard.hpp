@@ -25,7 +25,8 @@ enum class ActionKind : uint8_t {
   gain_step,        // value = +1 / -1: one tuner gain step (switches to manual)
   toggle_rails,     // guide rails on the audio comb
   apply_correction, // value = Hz to add to the dial, from the measured sync tone
-  cycle_if          // next IF filter width
+  cycle_if,         // next IF filter width
+  go_home           // CoreP4X compact page: its own Home button
 };
 struct Action { ActionKind kind = ActionKind::none; int32_t value = 0; };
 // Tuning state the application owns and the TUNE tab shows.

@@ -993,6 +993,8 @@ void update() {
   }
 }
 
+const Snapshot& current_snapshot() { return g_live_snapshot; }
+
 void set_live_snapshot(const Snapshot& snapshot) {
   if (snapshot.revision != g_live_snapshot.revision) {
     if (g_history_count < kHistorySamples) {
