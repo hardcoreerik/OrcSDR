@@ -2736,11 +2736,12 @@ void draw_pages_detail() {
       if (effective_view(m) == InspectView::app && draw_forecast_card(m, 790, 428, 456, 196)) return;
       set_text_font(ink, 1, g_inspector->lcd_text);
       char lines[9][kWrapLineCap];
+      // Wrap to the number of lines that are drawn, so the truncation marker lands on the last visible line.
+      const int max_lines = notice[0] ? 8 : 9;
       const size_t line_count = g_inspector->lcd_text[0]
-                                    ? wrap_text(g_inspector->lcd_text, 444, 9, lines, true)
+                                    ? wrap_text(g_inspector->lcd_text, 444, static_cast<size_t>(max_lines), lines, true)
                                     : 0;
       const int y0 = notice[0] ? 436 : 422;
-      const int max_lines = notice[0] ? 8 : 9;
       for (size_t i = 0; i < line_count && i < static_cast<size_t>(max_lines); ++i)
         text(lines[i], 800, y0 + static_cast<int>(i) * 24, TFT_WHITE, 1, middle_left);
     }
