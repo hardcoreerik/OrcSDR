@@ -8275,13 +8275,18 @@ void open_rf_lab() {
   const auto origin = orcsdr::screens::status().active;
   orcsdr::rf_lab::set_runtime(rf_lab_runtime());
   orcsdr::screens::begin_transition(orcsdr::screens::Id::rf_lab, millis());
+#if ORCSDR_BOARD_COREP4X
+  orcsdr::home::leave();   // Home's leave() closes the shared compact page, so it must come before RF Lab opens it
+#endif
   if (!orcsdr::rf_lab::enter(static_cast<uint8_t>(origin), active_dashboard_tab(origin))) {
     orcsdr::screens::begin_transition(origin, millis());
     orcsdr::screens::finish_transition();
     return;
   }
   acquire_radio_owner(orcsdr::radio::Owner::rf_lab);
+#if !ORCSDR_BOARD_COREP4X
   orcsdr::home::leave();
+#endif
   orcsdr::screens::finish_transition();
 }
 
