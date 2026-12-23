@@ -17085,7 +17085,7 @@ __attribute__((noinline)) void load_state() {  // 576-byte frame; kept out of se
   settings_brightness = preferences.getUChar("set_bright", 180);
   if (settings_brightness < 16) settings_brightness = 16;
 #if ORCSDR_BOARD_COREP4X
-  settings_rotation = 0;  // square panel; a fixed choice is applied here, AUTO by service_auto_rotate()
+  settings_rotation = M5.Display.getRotation();  // the splash already stands upright; AUTO keeps following
   settings_rotation_mode = std::min<uint8_t>(preferences.getUChar("c_rotate", orcsdr::auto_rotate::kAutoMode),
                                              orcsdr::auto_rotate::kAutoMode);
   if (settings_rotation_mode < orcsdr::auto_rotate::kAutoMode) settings_rotation = settings_rotation_mode;

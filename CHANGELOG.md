@@ -4,6 +4,8 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased: CoreP4X 480x480 dashboards
 
+- Fixed, both boards: the FT8/FT4/JS8 decoder could not start, because its settings were kept in
+  external memory that does not load starting values. The boot splash on CoreP4X now stands upright.
 - Added: on the M5Stack CoreP4X, every Tab5 dashboard now has its own 480x480 screen with the Tab5's tabs, readings
   and controls: FM, AM, Shortwave, Airband, CB, ADS-B, Pagers (POCSAG/FLEX), LoRa, AIS, ACARS/VDL2, FT8/JS8, SSTV,
   Dead Air, Digital Voice (with P25), Wi-Fi Analysis, RF Lab, Visualizer (all twelve views), Settings (all sections)

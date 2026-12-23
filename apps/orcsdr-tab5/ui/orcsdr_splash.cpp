@@ -9,6 +9,8 @@
 #include <M5Unified.h>
 
 #if ORCSDR_BOARD_COREP4X
+#include "auto_rotate_device.hpp"
+#include "nvs_store.hpp"
 #include "orc_badge.hpp"
 #else
 #include "orcsdr_storage.hpp"
@@ -183,8 +185,16 @@ void draw_splash_image() {
 bool orcsdr_splash_begin(void) {
   splash_log("SPLASH_BOOT begin (loading screen)");
 #if ORCSDR_BOARD_COREP4X
-  M5.Display.setRotation(0);
-  splash_log("SPLASH_ROTATION ui=0 compact");
+  // Settings are not loaded yet, so read the one saved value this needs.
+  orcsdr::NvsStore saved;
+  uint8_t mode = orcsdr::auto_rotate::kAutoMode;
+  if (saved.begin("orclink", true)) {
+    mode = saved.getUChar("c_rotate", mode);
+    saved.end();
+  }
+  const uint8_t turned = orcsdr::auto_rotate::boot_rotation(mode);
+  M5.Display.setRotation(turned);
+  splash_log("SPLASH_ROTATION ui=%u compact", static_cast<unsigned>(turned));
   g_active.store(true, std::memory_order_release);
   draw_splash_image();
   orcsdr_splash_set_status("Starting…");

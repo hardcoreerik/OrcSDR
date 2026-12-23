@@ -123,7 +123,10 @@ struct Runtime {
 };
 
 // Zero-initialised, not real-time and not DMA: kept in PSRAM so internal RAM stays free for the boot-time DMA pool.
-EXT_RAM_BSS_ATTR Runtime g;
+// PSRAM .bss is not loaded with starting values, and Runtime has non-zero ones (the search limits among
+// them), so build it in place at startup instead of declaring it there.
+EXT_RAM_BSS_ATTR alignas(Runtime) unsigned char g_storage[sizeof(Runtime)];
+Runtime& g = *::new (g_storage) Runtime();
 
 uint64_t wall_ms() {
   timeval tv{};
