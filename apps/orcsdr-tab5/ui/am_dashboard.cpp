@@ -2,6 +2,11 @@
 #include "am_dashboard.hpp"
 
 #include "am_frequency_parse.hpp"
+#if ORCSDR_COMPACT_UI
+#include "am_compact_layout.hpp"
+#include "compact_ui.hpp"
+#include "redraw_guard.hpp"
+#endif
 #include "dashboard_audio_control.hpp"
 #include "freq_keypad.hpp"
 #include "orc_badge.hpp"
@@ -23,6 +28,7 @@
 namespace orcsdr::am {
 namespace {
 
+#if !ORCSDR_COMPACT_UI
 constexpr uint16_t kBg = TFT_BLACK;
 constexpr uint16_t kPanel = 0x0841;
 constexpr uint16_t kCyan = 0x2e7f;
@@ -52,11 +58,13 @@ constexpr int kBandwidthSliderW = 620;
 // Listen page: TUNE -, TUNE +, STEP and DIRECT TUNE share one row.
 constexpr int kListenRowY = 398, kListenRowH = 76, kListenButtonW = 300;
 constexpr int kTuneDownX = 24, kTuneUpX = 334, kStepX = 644, kDirectX = 954;
+#endif
 constexpr size_t kPresetsPerPage = 6;
 constexpr size_t kMaxPresets = 160;
 constexpr uint32_t kPresetHoldMs = 700;
 constexpr size_t kScanResultCapacity = 6;
 
+#if !ORCSDR_COMPACT_UI
 struct GainLayout {
   int auto_x;
   int auto_y;
@@ -66,6 +74,7 @@ struct GainLayout {
   int slider_y;
   int slider_w;
 };
+#endif
 
 Snapshot g_snapshot{};
 View g_view = View::listen;
@@ -73,7 +82,9 @@ bool g_active = false;
 bool g_keypad = false;
 char g_entry[12]{};
 uint32_t g_last_dynamic_ms = 0;
+#if !ORCSDR_COMPACT_UI
 EXT_RAM_BSS_ATTR uint16_t g_waterfall_row[kSpectrumW]{};
+#endif
 audio_header::Control g_audio_control{};
 NvsStore* g_store = nullptr;
 uint32_t g_saved_frequency = receiver_bands::kAmBroadcast.default_hz;
@@ -101,9 +112,11 @@ struct ScanCandidate {
   float level;
 };
 
+#if !ORCSDR_COMPACT_UI
 bool hit(int32_t x, int32_t y, int bx, int by, int bw, int bh) {
   return x >= bx && x < bx + bw && y >= by && y < by + bh;
 }
+#endif
 
 uint8_t preset_pages() {
   return static_cast<uint8_t>(std::max<size_t>(
@@ -127,6 +140,7 @@ bool erase_preset(uint32_t* presets, size_t& count, size_t index) {
   return true;
 }
 
+#if !ORCSDR_COMPACT_UI
 uint32_t bandwidth_for_x(int32_t x) {
   const int clamped = std::clamp<int32_t>(x, kBandwidthSliderX,
                                           kBandwidthSliderX + kBandwidthSliderW);
@@ -134,6 +148,7 @@ uint32_t bandwidth_for_x(int32_t x) {
                                   27000u / kBandwidthSliderW;
   return ((hz + 500u) / 1000u) * 1000u;
 }
+#endif
 
 void reset_scan_results() {
   g_scan_result_count = 0;
@@ -192,6 +207,7 @@ size_t select_scan_candidates(const float* levels, size_t count,
   return found;
 }
 
+#if !ORCSDR_COMPACT_UI
 void text(const char* value, int x, int y, uint16_t color = TFT_WHITE,
           int size = 2, textdatum_t datum = middle_center) {
   M5.Display.setTextDatum(datum);
@@ -199,6 +215,7 @@ void text(const char* value, int x, int y, uint16_t color = TFT_WHITE,
   M5.Display.setTextColor(color);
   M5.Display.drawString(value, x, y);
 }
+#endif
 
 void format_khz(char* value, size_t size, uint32_t frequency_hz) {
   if (frequency_hz % 1000u == 0)
@@ -207,6 +224,7 @@ void format_khz(char* value, size_t size, uint32_t frequency_hz) {
     snprintf(value, size, "%.1f", static_cast<double>(frequency_hz) / 1000.0);
 }
 
+#if !ORCSDR_COMPACT_UI
 void card(int x, int y, int w, int h) {
   M5.Display.fillRoundRect(x, y, w, h, 12, kPanel);
   M5.Display.drawRoundRect(x, y, w, h, 12, kCyan);
@@ -549,9 +567,25 @@ void draw_dynamic() {
 uint16_t waterfall_color(float level) {
   return waterfall_style::color565(waterfall_style::Screen::am, level);
 }
+#endif
 
 }  // namespace
 
+Action gain_button_action(const Snapshot& snapshot) {
+  if (snapshot.gain_available) {
+    if (snapshot.gain_auto)
+      return {ActionKind::gain_tenth_db,
+              static_cast<uint32_t>(std::max(0, snapshot.gain_tenth_db))};
+    return {ActionKind::gain_auto};
+  }
+  if (snapshot.rtl_agc_available)
+    return {ActionKind::rtl_agc, snapshot.rtl_agc ? 0u : 1u};
+  return {};
+}
+
+#if ORCSDR_COMPACT_UI
+#include "am_dashboard_compact.inc"   // the 480x480 view: same API, drawing and touch only
+#else
 void enter(const Snapshot& snapshot) {
   g_snapshot = snapshot;
   g_view = View::listen;
@@ -645,18 +679,6 @@ void draw_spectrum(const float* levels, size_t first_bin, size_t visible_bins, f
 
 uint32_t spectrum_fps() { return g_scope_stats.fps(); }
 uint32_t spectrum_draw_ms() { return g_scope_stats.draw_ms(); }
-
-Action gain_button_action(const Snapshot& snapshot) {
-  if (snapshot.gain_available) {
-    if (snapshot.gain_auto)
-      return {ActionKind::gain_tenth_db,
-              static_cast<uint32_t>(std::max(0, snapshot.gain_tenth_db))};
-    return {ActionKind::gain_auto};
-  }
-  if (snapshot.rtl_agc_available)
-    return {ActionKind::rtl_agc, snapshot.rtl_agc ? 0u : 1u};
-  return {};
-}
 
 Action handle_touch(int32_t x, int32_t y) {
   if (!g_active) return {};
@@ -871,6 +893,7 @@ void begin_frequency_entry() {
 
 bool spectrum_active() { return g_active && !g_keypad && g_view == View::spectrum; }
 View view() { return g_view; }
+#endif  // ORCSDR_COMPACT_UI
 
 void load(NvsStore& store) {
   g_store = &store;
@@ -1055,8 +1078,15 @@ bool self_check() {
          rtl_off.kind == ActionKind::rtl_agc && rtl_off.value == 0 &&
          tuner_mode.kind == ActionKind::gain_tenth_db &&
          receiver_bands::valid(receiver_bands::kAmBroadcast) &&
-         kSpectrumX + kSpectrumW <= 1280 && kGainSliderX + kGainSliderW <= 1280 &&
-         kTabsY < 720 && audio_header::self_check() &&
+         audio_header::self_check() && freq_keypad::self_check() &&
+#if !ORCSDR_COMPACT_UI
+         kSpectrumX + kSpectrumW <= 1280 && kGainSliderX + kGainSliderW <= 1280 && kTabsY < 720 &&
+         kWaterfallY + kWaterfallH < kBandwidthSliderY - 13 &&
+         kBandwidthSliderY + 9 + 13 < 561 &&
+         kDirectX + kListenButtonW <= 1256 + 2 &&
+         bandwidth_for_x(kBandwidthSliderX) == 3000 &&
+         bandwidth_for_x(kBandwidthSliderX + kBandwidthSliderW) == 30000 &&
+#endif
           select_scan_candidates(scan_levels, std::size(scan_levels), candidates,
                                  std::size(candidates), &baseline) == 2 &&
           baseline == -80.0f && candidates[0].index == 3 && candidates[1].index == 5 &&
@@ -1069,12 +1099,6 @@ bool self_check() {
           auto_gain_should_reduce(0.2f, 1) &&
           !auto_gain_should_reduce(0.1f, 1) &&
           !auto_gain_should_reduce(0.2f, 0) &&
-          bandwidth_for_x(kBandwidthSliderX) == 3000 &&
-          freq_keypad::self_check() &&
-          kWaterfallY + kWaterfallH < kBandwidthSliderY - 13 &&
-          kBandwidthSliderY + 9 + 13 < 561 &&
-          kDirectX + kListenButtonW <= 1256 + 2 &&
-          bandwidth_for_x(kBandwidthSliderX + kBandwidthSliderW) == 30000 &&
           erase_preset(presets, preset_count, 1) && preset_count == 2 &&
           presets[0] == 590000 && presets[1] == 1280000 && presets[2] == 0;
 }

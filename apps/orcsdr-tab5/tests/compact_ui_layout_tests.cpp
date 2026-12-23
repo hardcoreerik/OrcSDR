@@ -1,5 +1,6 @@
 // Host test for the CoreP4X 480x480 dashboard geometry (pure headers, no M5GFX).
 // Build: g++ -std=c++20 -Wall -Wextra -Werror -I apps/orcsdr-tab5/ui apps/orcsdr-tab5/tests/compact_ui_layout_tests.cpp
+#include "am_compact_layout.hpp"
 #include "fm_compact_layout.hpp"
 
 #undef NDEBUG
@@ -56,6 +57,22 @@ int main() {
     check("fm.settings", {kSound, kVolDown, kVolUp, kStep, kBwDown, kBwUp, kGraphics, kRecording, kScanPresets, kDevice,
                           kHome, kSettingsGain.mode, kSettingsGain.touch()}, {});
     assert(kListenGain.step_at(0, 29) == 0 && kListenGain.step_at(479, 29) == 28 && kListenGain.step_at(200, 0) == -1);
+  }
+  {
+    using namespace orcsdr::am::layout;
+    std::vector<Rect> listen{kFrequency, kListenGain.mode, kListenGain.touch(), kPageDown, kPageUp, kSaveCurrent};
+    for (int i = 0; i < 4; ++i) listen.push_back(cell(kTuneRow, i, 4));
+    for (int i = 0; i < 6; ++i) listen.push_back(preset_rect(i));
+    check("am.listen", listen, {kMatch, kTuning, kMeter, kLevelText, kPageText});
+    std::vector<Rect> finder{kScan, kPlan, kDiscard, kSaveSelected};
+    for (int i = 0; i < 6; ++i) finder.push_back(result_rect(i));
+    check("am.finder", finder, {kFinderHint});
+    check("am.spectrum", {kPlot, kWaterfall, kFilterTouch, kSpanDown, kSpanUp, kSpectrumGain.mode, kSpectrumGain.touch()},
+          {kSpecFrequency, kSpecInfo, kFilterText, kSpanValue});
+    check("am.settings", {kSound, kVolDown, kVolUp, kStep, kGraphics, kRecord, kDevice, kHome, kSettingsGain.mode,
+                          kSettingsGain.touch()}, {kStatus});
+    check("am.dialog", {dialog_button(0), dialog_button(1), dialog_button(2)}, {});
+    for (int i = 0; i < 3; ++i) assert(kDialog.contains(dialog_button(i).cx(), dialog_button(i).cy()));
   }
   std::puts("compact_ui_layout_tests OK");
 }

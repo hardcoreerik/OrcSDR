@@ -27,7 +27,8 @@ This is the **project-level release and current-source index**. It links the aut
   descriptions no longer run past their tiles.
 - Added: FM on the CoreP4X is now its own 480x480 dashboard with the Tab5's five tabs (Listen, Spectrum, Station/RDS, RF
   Health, Settings), direct frequency entry, stereo meters, tap-to-tune and the gain slider, instead of the shared receiver
-  page. It also has the shared header with Home, the volume popup, Settings and the BIAS badge.
+  page. It also has the shared header with Home, the volume popup, Settings and the BIAS badge. AM follows with its four
+  tabs (Listen, Finder, Spectrum, Settings), and the on-screen text editor has a 480x480 layout.
   `docs/COREP4X_DASHBOARDS.md` lists what each remaining dashboard still lacks.
 - Fixed: OrcDial builds again after M5GFX 0.2.31 was removed from the PlatformIO registry; it now comes from the same
   release's Git commit.

@@ -39,7 +39,7 @@ constexpr int kPanelW = 480, kPanelH = 480;
 constexpr int kTrayW = 450, kTrayH = 150, kTrayX = 15, kTrayY = 54;
 // Dashboards that draw this header on the 480x480 panel. The others still have their own title row, where a tap must not
 // be read as Home, speaker or Settings.
-constexpr bool on_screen(screens::Id id) { return id == screens::Id::fm; }
+constexpr bool on_screen(screens::Id id) { return id == screens::Id::fm || id == screens::Id::am; }
 #else
 constexpr int kPanelW = 1280, kPanelH = 720;
 constexpr int kTrayW = 840;      // twice the first design; the artwork's 3:1 shape is kept

@@ -8,12 +8,8 @@
 #include "fm_config.hpp"
 #include "freq_keypad.hpp"
 #include "redraw_guard.hpp"
-#include "scope_canvas.hpp"
-#include "spectrum_resample.hpp"
-#include "waterfall_style.hpp"
 
 #include <M5Unified.h>
-#include <esp_attr.h>
 
 #include <algorithm>
 #include <cmath>
@@ -31,7 +27,6 @@ using ui::Signature;
 
 constexpr int kTabCount = static_cast<int>(View::count);
 constexpr const char* kTabNames[kTabCount] = {"LISTEN", "SPECTRUM", "RDS", "HEALTH", "SETTINGS"};
-constexpr int kPlotW = kPlot.w, kPlotH = kPlot.h;
 
 Snapshot g_snapshot{};
 View g_view = View::listen;
@@ -41,8 +36,6 @@ audio_header::Control g_audio_control{};
 char g_entry[12]{};
 uint32_t g_last_dynamic_ms = 0;
 RedrawGuard g_guard[20];   // one per widget of the open tab; all invalidated when the tab is drawn
-EXT_RAM_BSS_ATTR uint16_t g_waterfall_row[kPlotW]{};
-EXT_RAM_BSS_ATTR float g_peak_hold_db[kPlotW]{};
 
 const char* or_dash(const char* value) { return value[0] ? value : "-"; }
 bool clipping() { return g_snapshot.clipping_percent > 0.1f; }
@@ -179,11 +172,14 @@ void draw_listen_dynamic() {
 }
 
 // ---- SPECTRUM ----
+ScopeView scope_view() {
+  const int32_t half = static_cast<int32_t>(g_snapshot.filter_bandwidth_hz / 2);
+  return {kPlot, kWaterfall, waterfall_style::Screen::fm, g_snapshot.frequency_hz, g_snapshot.span_hz, -half, half, true};
+}
+
 void draw_spectrum_static() {
   vu_labels(kSpecLeft, kSpecRight);
-  M5.Display.drawRect(kPlot.x, kPlot.y, kPlot.w, kPlot.h, kGrid);
-  M5.Display.drawRect(kWaterfall.x, kWaterfall.y, kWaterfall.w, kWaterfall.h, kCyan);
-  M5.Display.setScrollRect(kWaterfall.x + 1, kWaterfall.y + 1, kWaterfall.w - 2, kWaterfall.h - 2, kBg);
+  scope_static(scope_view());
   button(kSpanDown, "-", kCyan, false, kTitle);
   button(kSpanUp, "+", kCyan, false, kTitle);
 }
@@ -360,7 +356,7 @@ void draw_settings_dynamic() {
 
 void draw_content_static() {
   M5.Display.clearScrollRect();
-  M5.Display.fillRect(0, kHeaderH, 480, 480 - kHeaderH, kBg);
+  clear({0, kHeaderH, 480, 480 - kHeaderH});
   for (auto& guard : g_guard) guard.invalidate();
   for (auto& channel : g_vu) channel.drawn_lit = channel.drawn_peak = -2;
   if (g_keypad) {
@@ -394,15 +390,6 @@ void draw_content() {
   draw_dynamic();
 }
 
-void draw_header() {
-  M5.Display.fillRect(0, 0, 480, kHeaderH, kBg);
-  audio_header::draw_brand("FM RADIO");
-  audio_header::draw(g_audio_control, g_snapshot.volume, g_snapshot.sound_enabled, g_snapshot.battery_percent);
-  audio_header::draw_home_button();
-  audio_header::draw_mute_button(g_snapshot.sound_enabled);
-  audio_header::draw_settings_button();
-}
-
 void set_keypad(bool open) {
   g_keypad = open;
   g_entry[0] = '\0';
@@ -430,12 +417,6 @@ Action keypad_touch(int32_t x, int32_t y) {
   return {ActionKind::tune_hz, static_cast<uint32_t>(llround(mhz * 1e6))};
 }
 
-scope::FrameStats g_scope_stats;
-scope::Trace g_scope_trace;
-constexpr float kPeakHoldFallDbPerFrame = 0.25f;   // about 5 dB a second at 20 frames a second
-constexpr float kPeakHoldEmptyDb = -200.0f;
-uint32_t g_peak_frequency_hz = 0, g_peak_span_hz = 0, g_last_spectrum_frame_ms = 0;
-
 }  // namespace
 
 void enter(const Snapshot& snapshot) {
@@ -455,18 +436,16 @@ void leave() {
 
 void draw() {
   if (!g_active) return;
-  draw_header();
+  dashboard_header("FM RADIO", g_audio_control, g_snapshot.volume, g_snapshot.sound_enabled, g_snapshot.battery_percent);
   draw_content();
 }
 
 void update(const Snapshot& snapshot) {
   if (!g_active) return;
-  const bool battery_changed = snapshot.battery_percent != g_snapshot.battery_percent;
-  const bool sound_changed = snapshot.sound_enabled != g_snapshot.sound_enabled;
+  dashboard_header_update(g_snapshot.battery_percent, snapshot.battery_percent, g_snapshot.sound_enabled,
+                          snapshot.sound_enabled);
   g_snapshot = snapshot;
   const uint32_t now = millis();
-  if (battery_changed) audio_header::draw_battery(g_snapshot.battery_percent);
-  if (sound_changed) audio_header::draw_mute_button(g_snapshot.sound_enabled);
   if (g_keypad) return;
   service_vu(now);
   if (now - g_last_dynamic_ms < 150) return;
@@ -475,54 +454,11 @@ void update(const Snapshot& snapshot) {
 }
 
 void draw_spectrum(const float* levels, size_t first_bin, size_t visible_bins, float floor) {
-  if (!spectrum_active() || levels == nullptr || visible_bins < 2) return;
-  const uint32_t started_ms = millis();
-  constexpr int w = kPlotW - 2, h = kPlotH - 2;
-  M5Canvas* canvas = g_scope_trace.begin(w, h, kBg);
-  if (canvas == nullptr) return;
-  for (int i = 1; i < 4; ++i) {
-    canvas->drawFastVLine(i * kPlotW / 4 - 1, 0, h, kGrid);
-    canvas->drawFastHLine(0, i * kPlotH / 4 - 1, w, kGrid);
-  }
-  // Held peaks only fall while this view draws, and a new frequency or span moves every bin: start over then.
-  const uint32_t since = started_ms - g_last_spectrum_frame_ms;
-  const float fall = kPeakHoldFallDbPerFrame * (g_last_spectrum_frame_ms ? std::min<uint32_t>(since, 200) : 50) / 50.0f;
-  if ((g_last_spectrum_frame_ms && since > 1000u) || g_last_spectrum_frame_ms == 0 ||
-      g_peak_frequency_hz != g_snapshot.frequency_hz || g_peak_span_hz != g_snapshot.span_hz) {
-    g_peak_frequency_hz = g_snapshot.frequency_hz;
-    g_peak_span_hz = g_snapshot.span_hz;
-    std::fill(std::begin(g_peak_hold_db), std::end(g_peak_hold_db), kPeakHoldEmptyDb);
-  }
-  g_last_spectrum_frame_ms = started_ms;
-  int px = 0, py = h - 1;
-  for (int i = 0; i < kPlotW; ++i) {
-    const float level = spectrum::peak_for_pixel(levels, first_bin, visible_bins, i, kPlotW);
-    const float normalized = std::clamp((level - floor) / 48.0f, 0.0f, 1.0f);
-    const int x = i - 1, y = h - 1 - static_cast<int>(normalized * (h - 2));
-    g_peak_hold_db[i] = std::max(level, g_peak_hold_db[i] - fall);
-    const float held = std::clamp((g_peak_hold_db[i] - floor) / 48.0f, 0.0f, 1.0f);
-    if (x >= 0 && x < w) {
-      canvas->drawPixel(x, h - 1 - static_cast<int>(held * (h - 2)), kOrange);
-      canvas->drawLine(px, py, x, y, kGreen);
-    }
-    px = x;
-    py = y;
-    g_waterfall_row[i] = waterfall_style::color565(waterfall_style::Screen::fm, normalized);
-  }
-  const int center = kPlotW / 2 - 1;
-  const uint32_t span = g_snapshot.span_hz ? g_snapshot.span_hz : 1u;
-  const int half = std::clamp(static_cast<int>(static_cast<uint64_t>(g_snapshot.filter_bandwidth_hz) * kPlotW /
-                                               (2ull * span)), 3, kPlotW / 2 - 2);
-  for (int x : {center, center - half, center + half}) canvas->drawFastVLine(x, 0, h, kCyan);
-  scope::draw_style_chips(canvas, w, waterfall_style::Screen::fm);
-  canvas->pushSprite(kPlot.x + 1, kPlot.y + 1);
-  scope::scroll_waterfall(kWaterfall.x + 1, kWaterfall.y + kWaterfall.h - 2, kWaterfall.w - 2, g_waterfall_row + 1,
-                          waterfall_style::rows_due(waterfall_style::Screen::fm, millis()));
-  g_scope_stats.frame_done(started_ms);
+  if (spectrum_active()) scope_frame(scope_view(), levels, first_bin, visible_bins, floor);
 }
 
-uint32_t spectrum_fps() { return g_scope_stats.fps(); }
-uint32_t spectrum_draw_ms() { return g_scope_stats.draw_ms(); }
+uint32_t spectrum_fps() { return scope_fps(); }
+uint32_t spectrum_draw_ms() { return scope_draw_ms(); }
 
 Action handle_touch(int32_t x, int32_t y) {
   if (!g_active) return {};
@@ -546,15 +482,11 @@ Action handle_touch(int32_t x, int32_t y) {
     for (int i = 0; i < 5; ++i)
       if (cell(kListenButtons, i, 5).contains(x, y)) return {kinds[i]};
   } else if (g_view == View::spectrum) {
-    if (scope::style_chip_tap(x, y, kPlot.x + 1, kPlot.y + 1, kPlot.w - 2, waterfall_style::Screen::fm)) return {};
+    if (scope_chip_tap(scope_view(), x, y)) return {};
     if (kSpanDown.contains(x, y)) return {ActionKind::span_down};
     if (kSpanUp.contains(x, y)) return {ActionKind::span_up};
-    if (kPlot.contains(x, y) || kWaterfall.contains(x, y)) {
-      const int64_t hz = static_cast<int64_t>(g_snapshot.frequency_hz) +
-                         static_cast<int64_t>(x - kPlot.cx()) * g_snapshot.span_hz / kPlot.w;
-      return {ActionKind::tune_hz, static_cast<uint32_t>(std::clamp<int64_t>(hz, fmconfig::kMinFrequencyHz,
-                                                                             fmconfig::kMaxFrequencyHz))};
-    }
+    if (const uint32_t hz = scope_tap_hz(scope_view(), x, y, fmconfig::kMinFrequencyHz, fmconfig::kMaxFrequencyHz))
+      return {ActionKind::tune_hz, hz};
   } else if (g_view == View::settings) {
     static constexpr struct { Rect r; ActionKind kind; } targets[] = {
         {kSound, ActionKind::sound_toggle}, {kVolDown, ActionKind::volume_down}, {kVolUp, ActionKind::volume_up},

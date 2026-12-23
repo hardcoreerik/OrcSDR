@@ -1,5 +1,10 @@
 #include "compact_ui.hpp"
 
+#include "scope_canvas.hpp"
+#include "spectrum_resample.hpp"
+
+#include <esp_attr.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -81,9 +86,10 @@ void card(const Rect& r) {
 }
 
 void button(const Rect& r, const char* title, uint16_t color, bool selected, const Font* font) {
-  M5.Display.fillRoundRect(r.x, r.y, r.w, r.h, 8, selected ? 0x1264 : kPanel);
+  const bool alert = color == TFT_RED;   // red text on the green fill is unreadable
+  M5.Display.fillRoundRect(r.x, r.y, r.w, r.h, 8, !selected ? kPanel : alert ? 0x6000 : 0x1264);
   M5.Display.drawRoundRect(r.x, r.y, r.w, r.h, 8, color);
-  text(title, r.cx(), r.cy(), selected ? color : TFT_WHITE, font);
+  text(title, r.cx(), r.cy(), selected && !alert ? color : TFT_WHITE, font);
 }
 
 void pill(const Rect& r, const char* title, bool on, uint16_t color) {
@@ -111,6 +117,21 @@ void tabs(const char* const* names, int count, int selected) {
   }
 }
 
+void dashboard_header(const char* title, const audio_header::Control& control, uint8_t volume, bool sound_enabled,
+                      int32_t battery_percent) {
+  clear({0, 0, 480, kHeaderH});
+  audio_header::draw_brand(title);
+  audio_header::draw(control, volume, sound_enabled, battery_percent);
+  audio_header::draw_home_button();
+  audio_header::draw_mute_button(sound_enabled);
+  audio_header::draw_settings_button();
+}
+
+void dashboard_header_update(int32_t old_battery, int32_t battery, bool old_sound, bool sound) {
+  if (old_battery != battery) audio_header::draw_battery(battery);
+  if (old_sound != sound) audio_header::draw_mute_button(sound);
+}
+
 void gain_row(const GainLayout& l, const GainView& g, uint16_t background) {
   const bool clipping = g.clipping_percent > 0.1f;
   char value[24];
@@ -129,5 +150,102 @@ void gain_row(const GainLayout& l, const GainView& g, uint16_t background) {
                              l.slider.h / 2, kGreen);
   M5.Display.fillCircle(knob, l.slider.y + l.slider.h / 2, 9, g.automatic ? kMuted : kGreen);
 }
+
+void slider(const Rect& t, float fraction, uint16_t color) {
+  const int knob = static_cast<int>(std::clamp(fraction, 0.0f, 1.0f) * t.w);
+  M5.Display.fillRoundRect(t.x, t.y, t.w, t.h, t.h / 2, kGrid);
+  M5.Display.fillRoundRect(t.x, t.y, std::max(t.h, knob), t.h, t.h / 2, color);
+  M5.Display.fillCircle(t.x + knob, t.y + t.h / 2, 9, color);
+}
+
+void dialog(const Rect& r, const char* title, const char* detail, uint16_t color) {
+  M5.Display.fillRoundRect(r.x, r.y, r.w, r.h, 12, kPanel);
+  M5.Display.drawRoundRect(r.x, r.y, r.w, r.h, 12, color);
+  M5.Display.drawRoundRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 11, color);
+  text(title, r.cx(), r.y + 30, TFT_WHITE, kTitle);
+  text_wrapped(detail, r.cx(), r.y + 66, r.w - 24, 24, 2, kYellow, kBody);
+}
+
+namespace {
+constexpr int kMaxPlotW = kWidth;
+constexpr float kPeakFallDb = 0.25f;        // per 50 ms frame: about 5 dB a second
+constexpr float kPeakEmptyDb = -200.0f;
+EXT_RAM_BSS_ATTR uint16_t g_row[kMaxPlotW];
+EXT_RAM_BSS_ATTR float g_peak_db[kMaxPlotW];
+scope::Trace g_trace;
+scope::FrameStats g_stats;
+uint32_t g_scope_hz = 0, g_scope_span = 0, g_scope_ms = 0;
+}  // namespace
+
+void scope_static(const ScopeView& v) {
+  M5.Display.drawRect(v.plot.x, v.plot.y, v.plot.w, v.plot.h, kGrid);
+  M5.Display.drawRect(v.waterfall.x, v.waterfall.y, v.waterfall.w, v.waterfall.h, kCyan);
+  M5.Display.setScrollRect(v.waterfall.x + 1, v.waterfall.y + 1, v.waterfall.w - 2, v.waterfall.h - 2, kBg);
+}
+
+void scope_frame(const ScopeView& v, const float* levels, size_t first_bin, size_t visible_bins, float floor) {
+  if (levels == nullptr || visible_bins < 2 || v.plot.w > kMaxPlotW) return;
+  const uint32_t started_ms = millis();
+  const int pw = v.plot.w, w = pw - 2, h = v.plot.h - 2;
+  M5Canvas* canvas = g_trace.begin(w, h, kBg);
+  if (canvas == nullptr) return;   // no memory: leave the frame rather than scroll under a stale trace
+  for (int i = 1; i < 4; ++i) {
+    canvas->drawFastVLine(i * pw / 4 - 1, 0, h, kGrid);
+    canvas->drawFastHLine(0, i * v.plot.h / 4 - 1, w, kGrid);
+  }
+  // Held peaks only fall while a scope draws, and a new frequency or span moves every bin: start over then.
+  const uint32_t since = started_ms - g_scope_ms;
+  if (g_scope_ms == 0 || since > 1000u || g_scope_hz != v.frequency_hz || g_scope_span != v.span_hz)
+    std::fill(std::begin(g_peak_db), std::end(g_peak_db), kPeakEmptyDb);
+  const float fall = kPeakFallDb * std::min<uint32_t>(since, 200) / 50.0f;
+  g_scope_hz = v.frequency_hz;
+  g_scope_span = v.span_hz;
+  g_scope_ms = started_ms;
+  int px = 0, py = h - 1;
+  for (int i = 0; i < pw; ++i) {
+    const float level = spectrum::peak_for_pixel(levels, first_bin, visible_bins, i, pw);
+    const float normalized = std::clamp((level - floor) / 48.0f, 0.0f, 1.0f);
+    const int x = i - 1, y = h - 1 - static_cast<int>(normalized * (h - 2));
+    g_peak_db[i] = std::max(level, g_peak_db[i] - fall);
+    if (x >= 0 && x < w) {
+      if (v.peak_hold) {
+        const float held = std::clamp((g_peak_db[i] - floor) / 48.0f, 0.0f, 1.0f);
+        canvas->drawPixel(x, h - 1 - static_cast<int>(held * (h - 2)), kOrange);
+      }
+      canvas->drawLine(px, py, x, y, kGreen);
+    }
+    px = x;
+    py = y;
+    g_row[i] = waterfall_style::color565(v.screen, normalized);
+  }
+  const int64_t span = v.span_hz ? v.span_hz : 1;
+  const auto edge = [&](int32_t hz) {
+    int offset = static_cast<int>(static_cast<int64_t>(hz) * pw / span);
+    if (hz != 0 && std::abs(offset) < 3) offset = hz > 0 ? 3 : -3;
+    return std::clamp(pw / 2 - 1 + offset, 0, w - 1);
+  };
+  if (v.filter_low_hz != 0) canvas->drawFastVLine(edge(v.filter_low_hz), 0, h, kYellow);
+  if (v.filter_high_hz != 0) canvas->drawFastVLine(edge(v.filter_high_hz), 0, h, kYellow);
+  canvas->drawFastVLine(edge(0), 0, h, kCyan);
+  scope::draw_style_chips(canvas, w, v.screen);
+  canvas->pushSprite(v.plot.x + 1, v.plot.y + 1);
+  scope::scroll_waterfall(v.waterfall.x + 1, v.waterfall.y + v.waterfall.h - 2, v.waterfall.w - 2, g_row + 1,
+                          waterfall_style::rows_due(v.screen, millis()));
+  g_stats.frame_done(started_ms);
+}
+
+bool scope_chip_tap(const ScopeView& v, int x, int y) {
+  return scope::style_chip_tap(x, y, v.plot.x + 1, v.plot.y + 1, v.plot.w - 2, v.screen);
+}
+
+uint32_t scope_tap_hz(const ScopeView& v, int x, int y, uint32_t min_hz, uint32_t max_hz) {
+  if (!v.plot.contains(x, y) && !v.waterfall.contains(x, y)) return 0;
+  const int64_t hz = static_cast<int64_t>(v.frequency_hz) +
+                     static_cast<int64_t>(x - v.plot.cx()) * v.span_hz / v.plot.w;
+  return static_cast<uint32_t>(std::clamp<int64_t>(hz, min_hz, max_hz));
+}
+
+uint32_t scope_fps() { return g_stats.fps(); }
+uint32_t scope_draw_ms() { return g_stats.draw_ms(); }
 
 }  // namespace orcsdr::cui

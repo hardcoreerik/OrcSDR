@@ -16005,9 +16005,6 @@ const orcsdr::sstv_diag::Hooks kSstvDiagHooks = {
 bool compact_receiver_preset(orcsdr::dashboards::Id id, uint32_t* hz) {
   using Id = orcsdr::dashboards::Id;
   switch (id) {
-    case Id::am:
-      *hz = rtl_ui_band == RtlBand::am ? rtl_ui_frequency_hz : orcsdr::am::saved_frequency();
-      return true;
     case Id::shortwave:
       *hz = rtl_ui_band == RtlBand::shortwave ? rtl_ui_frequency_hz
                                               : orcsdr::shortwave::saved_frequency();
@@ -16106,7 +16103,7 @@ void open_dashboard(orcsdr::dashboards::Id id) {
     if (id != Id::wifi_analysis && orcsdr::rf24::active()) orcsdr::rf24::leave();
   }
   // Dashboards with their own 480x480 screen (fm_dashboard_compact.cpp) take the same path as on the 1280x720 build.
-  if (id != Id::home && id != Id::fm) {
+  if (id != Id::home && id != Id::fm && id != Id::am) {
     // Receiver dashboards are band presets on the compact receiver page: Home already tunes the whole range and
     // picks band, mode and filter from the frequency, so a preset is one tune, not a second screen.
     uint32_t preset_hz = 0;

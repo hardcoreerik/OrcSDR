@@ -8,7 +8,7 @@ A dashboard is "converted" only when nothing from its Tab5 screen is missing, or
 | --- | --- | --- |
 | Shared header | Home, volume popup, Settings, battery, BIAS badge, RTL-TCP tag, map/tuner notice | Converted for the dashboards marked below. Missing: map-download and tuner-range notice |
 | FM | Listen, Spectrum, Station/RDS, RF Health, Settings | Converted |
-| AM | Listen with presets, Finder, Spectrum, Settings | Receiver page |
+| AM | Listen with presets, Finder, Spectrum, Settings | Converted |
 | Shortwave | Listen, Spectrum, bands, presets, Settings | Receiver page |
 | Airband | Listen, Scan, Airports, Activity, Setup, Scope | Receiver page |
 | CB | Listen, Spectrum, Activity, Channels, Setup | Receiver page |

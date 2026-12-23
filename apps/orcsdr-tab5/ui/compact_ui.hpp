@@ -2,6 +2,8 @@
 // Shared drawing kit for the CoreP4X 480x480 dashboards: the same colours and widgets the 1280x720 screens use,
 // sized for this panel. Geometry (compact_ui_layout.hpp) is pure and host-tested.
 #include "compact_ui_layout.hpp"
+#include "dashboard_audio_control.hpp"
+#include "waterfall_style.hpp"
 
 #include <M5Unified.h>
 
@@ -38,6 +40,11 @@ void pill(const Rect& r, const char* title, bool on, uint16_t color);
 void meter(const Rect& r, float value, float floor, float top, int segments);
 void tabs(const char* const* names, int count, int selected);
 
+// The shared header: badge, title, battery, Home, speaker, Settings. update() repaints only what changed.
+void dashboard_header(const char* title, const audio_header::Control& control, uint8_t volume, bool sound_enabled,
+                      int32_t battery_percent);
+void dashboard_header_update(int32_t old_battery, int32_t battery, bool old_sound, bool sound);
+
 // The gain row every receiver screen has: a SMART/MANUAL button and a slider.
 struct GainView {
   bool automatic = true;
@@ -46,5 +53,26 @@ struct GainView {
   float clipping_percent = 0.0f;
 };
 void gain_row(const GainLayout& layout, const GainView& gain, uint16_t background);
+
+// A track with a filled part and a knob; `fraction` is 0..1.
+void slider(const Rect& track, float fraction, uint16_t color);
+// A dialog box over the content area: border, title and one line of detail. The caller adds the buttons.
+void dialog(const Rect& r, const char* title, const char* detail, uint16_t color);
+
+// Live spectrum and waterfall. One set of buffers: only one dashboard shows a scope at a time.
+struct ScopeView {
+  Rect plot, waterfall;
+  waterfall_style::Screen screen = waterfall_style::Screen::fm;
+  uint32_t frequency_hz = 0, span_hz = 1;
+  int32_t filter_low_hz = 0, filter_high_hz = 0;   // passband edges relative to the tuned frequency
+  bool peak_hold = false;
+};
+void scope_static(const ScopeView& view);          // frames, and the waterfall's scroll area
+void scope_frame(const ScopeView& view, const float* levels, size_t first_bin, size_t visible_bins, float floor);
+bool scope_chip_tap(const ScopeView& view, int x, int y);
+// Frequency under a tap on the plot or waterfall, clamped to the band; 0 when the tap is elsewhere.
+uint32_t scope_tap_hz(const ScopeView& view, int x, int y, uint32_t min_hz, uint32_t max_hz);
+uint32_t scope_fps();
+uint32_t scope_draw_ms();
 
 }  // namespace orcsdr::cui
