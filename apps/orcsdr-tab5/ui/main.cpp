@@ -1,5 +1,5 @@
 #include <new>
-
+#include "ext_ram_object.hpp"
 #include <M5Unified.h>
 #include <esp_mac.h>
 #include <esp_intr_alloc.h>
@@ -1502,11 +1502,11 @@ EXT_RAM_BSS_ATTR static float pocsag_candidate_dbfs[kPocsagDiscoveryMaxChannels]
 EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_valid[kPocsagDiscoveryMaxChannels];
 EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_corrected[kPocsagDiscoveryMaxChannels];
 EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_messages[kPocsagDiscoveryMaxChannels];
-EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::ChannelState pocsag_channels[kPocsagDiscoveryMaxChannels];
-EXT_RAM_BSS_ATTR static orcsdr::pocsag::ChannelRow pocsag_ui_rows[orcsdr::pocsag::kChannelListCapacity];
+ORCSDR_EXT_RAM_OBJECT(orcsdr::pocsag_verifier::ChannelState[kPocsagDiscoveryMaxChannels], pocsag_channels);
+ORCSDR_EXT_RAM_OBJECT(orcsdr::pocsag::ChannelRow[orcsdr::pocsag::kChannelListCapacity], pocsag_ui_rows);
 EXT_RAM_BSS_ATTR static orcsdr::pocsag::WatchlistChip pocsag_ui_wl_chips[orcsdr::pocsag::kWatchlistDisplayCapacity];
 EXT_RAM_BSS_ATTR static orcsdr::pocsag::IdentitySummary pocsag_ui_capcodes[orcsdr::pocsag::kCapcodeListCapacity];
-EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::ChannelState pocsag_saved_channels[128];
+ORCSDR_EXT_RAM_OBJECT(orcsdr::pocsag_verifier::ChannelState[128], pocsag_saved_channels);
 static size_t pocsag_saved_channel_count = 0;
 // One slot per channel: widely spaced lists can need a block each, and a short array would silently drop channels.
 EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::WidebandBlock pocsag_wb_blocks[kPocsagDiscoveryMaxChannels];
@@ -1540,7 +1540,7 @@ EXT_RAM_BSS_ATTR static float pocsag_wb_levels[kRtlSpectrumBins];
 static uint32_t pocsag_capcodes_revision = 0;
 EXT_RAM_BSS_ATTR static uint32_t pocsag_watchlist_hz[orcsdr::pocsag_verifier::kWatchlistCapacity];
 EXT_RAM_BSS_ATTR static uint32_t pocsag_fast_tune_list_hz[kPocsagDiscoveryMaxChannels];
-EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::FastScanner pocsag_fast_scanner;
+ORCSDR_EXT_RAM_OBJECT(orcsdr::pocsag_verifier::FastScanner, pocsag_fast_scanner);
 static size_t pocsag_watchlist_count = 0;
 static bool pocsag_watchlist_loaded = false;
 static bool pocsag_watchlist_seeded = false;  // defaults picked by us and not edited since
@@ -2036,7 +2036,7 @@ static LoraDisplayPacket lora_display_packets[kLoraDisplayPacketCount]{};
 constexpr size_t kLoraLogQueueDepth = 32;
 constexpr uint32_t kLoraLogRetryMs = 2000;
 constexpr char kLoraLogPath[] = "/orcsdr/lora_packets_v2.csv";
-EXT_RAM_BSS_ATTR static orcsdr::lora_history::Store lora_history;
+ORCSDR_EXT_RAM_OBJECT(orcsdr::lora_history::Store, lora_history);
 static std::atomic<bool> lora_history_loaded{false};
 static std::atomic<uint32_t> lora_history_replayed{0}, lora_history_rejected{0}, lora_history_written{0};
 static std::atomic<uint32_t> lora_history_revision{0};
@@ -2625,7 +2625,7 @@ enum class P25FollowState : uint8_t { control, voice, phase2_probe };
 std::atomic<P25FollowState> p25_follow_state{P25FollowState::control};
 uint32_t p25_control_frequency_hz = kP25DefaultHz;
 orcsdr::p25config::Config p25_config{};
-EXT_RAM_BSS_ATTR orcsdr::p25config::StoreState p25_profiles{};   // PSRAM: 128 entries of 80 bytes
+ORCSDR_EXT_RAM_OBJECT(orcsdr::p25config::StoreState, p25_profiles);   // PSRAM: 128 entries of 80 bytes
 char p25_config_status[64] = "SD profile pending";
 uint32_t p25_config_revision = 0;
 std::atomic<bool> p25_config_save_pending{false};
@@ -4342,7 +4342,7 @@ void draw_touch_state(const char* message, uint32_t color) {
 
 /** True while loading splash owns the display — home chrome must not paint. */
 static bool g_suppress_home_paint = false;
-EXT_RAM_BSS_ATTR orcsdr::settings::State g_settings_snapshot;
+ORCSDR_EXT_RAM_OBJECT(orcsdr::settings::State, g_settings_snapshot);
 
 void draw_session_state(const char* message, uint32_t color) {
   // Session notices are useful on the landing surface, but must never paint
@@ -6056,7 +6056,7 @@ void lora_sd_log_failure(const char* stage, int error) {
 void lora_sd_log_task(void*) {
   File csv, journal;
   EXT_RAM_BSS_ATTR static char line[orcsdr::lora_history::kLineMax];
-  EXT_RAM_BSS_ATTR static LoraDisplayPacket record;
+  ORCSDR_EXT_RAM_OBJECT(LoraDisplayPacket, record);
   EXT_RAM_BSS_ATTR static char journal_path[80];
   orcsdr::lora_log::AppendCheckpoint checkpoint;
   bool replayed = false;

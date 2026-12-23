@@ -1,3 +1,4 @@
+#include "ext_ram_object.hpp"
 #include "focus_nav.hpp"
 #include "lora_dashboard.hpp"
 
@@ -861,7 +862,7 @@ void paint_map(lgfx::v1::LovyanGFX& g,int ox,int oy,maps::FrameInfo* info) {
 
 #if !ORCSDR_COMPACT_UI
 void draw_map_dynamic(bool details=true) {
-  static EXT_RAM_BSS_ATTR maps::FrameInfo map_info;
+  ORCSDR_EXT_RAM_OBJECT(maps::FrameInfo, map_info);
   g_map_revision_seen=maps::revision();
   const Node* center = map_node();
   place_map_camera();

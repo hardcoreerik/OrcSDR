@@ -1,3 +1,4 @@
+#include "ext_ram_object.hpp"
 #include "map_screen.hpp"
 #include "map_service.hpp"
 #include "map_downloads.hpp"
@@ -58,7 +59,7 @@ EXT_RAM_BSS_ATTR maps::downloads::Snapshot g_downloads;
 int32_t g_lat=0,g_lon=0;
 char g_entry[16]{},g_message[96]{};
 orcmap::LocationPicker g_picker;
-EXT_RAM_BSS_ATTR maps::MapSnapshot g_packs;
+ORCSDR_EXT_RAM_OBJECT(maps::MapSnapshot, g_packs);
 uint32_t g_last_map_revision=0,g_last_tick=0;
 
 bool hit(int x,int y,int bx,int by,int w,int h) {return x>=bx&&x<bx+w&&y>=by&&y<by+h;}

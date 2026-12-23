@@ -1,4 +1,5 @@
 #include <esp_attr.h>
+#include "ext_ram_object.hpp"
 #include "ft8_dashboard.hpp"
 #include "clock_sync_status.hpp"
 #include "ft8_conditions.hpp"
@@ -55,10 +56,7 @@ constexpr size_t kDecodePageSize = 8;
 
 Snapshot g_snapshot{};
 // UI updates are single-owner; keep the full comparison copy off the main stack.
-#ifdef ESP_PLATFORM
-EXT_RAM_BSS_ATTR
-#endif
-Snapshot g_previous_snapshot;
+ORCSDR_EXT_RAM_OBJECT(Snapshot, g_previous_snapshot);
 bool g_active = false;
 bool g_sprite_ready = false;
 void (*g_header_hook)() = nullptr;

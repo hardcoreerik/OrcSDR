@@ -1,3 +1,4 @@
+#include "ext_ram_object.hpp"
 #include "focus_nav.hpp"
 #include "adsb_dashboard.hpp"
 
@@ -132,7 +133,7 @@ int32_t g_radar_cache_longitude_e7 = INT32_MIN;
 uint16_t g_radar_cache_range_nm = 0;
 uint32_t g_radar_map_revision = 0, g_radar_location_revision = 0;
 bool g_radar_map_labels = true,g_map_label_error = false;
-EXT_RAM_BSS_ATTR maps::RegionalView g_radar_map;
+ORCSDR_EXT_RAM_OBJECT(maps::RegionalView, g_radar_map);
 
 uint8_t displayed_aircraft_count() {
   return g_live_snapshot.aircraft_count;

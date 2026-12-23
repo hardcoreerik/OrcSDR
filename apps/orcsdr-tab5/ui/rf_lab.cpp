@@ -1,3 +1,4 @@
+#include "ext_ram_object.hpp"
 #include "rf_lab.hpp"
 
 #include "rf_analysis.hpp"
@@ -51,7 +52,7 @@ uint32_t g_last_revision = 0;
 // PSRAM (~24 KB): a UI copy refreshed from rf_analysis every 100 ms. PSRAM
 // starts zeroed, so initialize() gives it its defaults (-160 dBFS levels)
 // once at boot, before enter() or an RTL_LAB command can read it.
-EXT_RAM_BSS_ATTR rf_analysis::Snapshot g_snapshot{};
+ORCSDR_EXT_RAM_OBJECT(rf_analysis::Snapshot, g_snapshot);
 M5Canvas g_waterfall(&M5.Display);
 // The spectrum trace and each side-panel row are composed off screen and pushed in one transfer, so the display never
 // shows a cleared frame between the clear and the redraw (that was the flicker). PSRAM: ~417 KB + ~32 KB, freed on leave.

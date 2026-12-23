@@ -2,6 +2,7 @@
 // actions. Every section of the 1280x720 screen is here: a section list, then one or more pages per section with
 // SECTIONS, page turning and CLOSE along the bottom. Text is typed in the shared text_editor.
 // settings_compact_pages.inc lists what each page shows; settings_compact_layout.hpp holds the geometry.
+#include "ext_ram_object.hpp"
 #include "settings_app.hpp"
 
 #include "clock_settings.hpp"
@@ -70,7 +71,7 @@ struct Item {
 };
 constexpr int kMaxItems = 48;
 
-EXT_RAM_BSS_ATTR State g_state;
+ORCSDR_EXT_RAM_OBJECT(State, g_state);
 EXT_RAM_BSS_ATTR Item g_items[kMaxItems];
 EXT_RAM_BSS_ATTR ui::RedrawGuard g_guard[kMaxItems];
 int g_item_count = 0;
@@ -783,7 +784,7 @@ bool self_check() {
   ok = ok && accept_location_query() && take_location_query(query, sizeof(query)) && strcmp(query, "97401") == 0;
   g_location_query[0] = '\0';
 
-  static EXT_RAM_BSS_ATTR State saved_state;
+  ORCSDR_EXT_RAM_OBJECT(State, saved_state);
   saved_state = g_state;
   const Section saved_section = g_section;
   const Mode saved_mode = g_mode;

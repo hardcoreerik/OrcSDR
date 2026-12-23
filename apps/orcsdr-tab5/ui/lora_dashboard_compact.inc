@@ -23,7 +23,7 @@ constexpr int kDetailsSlot = 2, kLabelsSlot = 2, kReceiverSlot = 3;
 
 constexpr int kStatusGuard = 0, kActionGuard = 4, kPageGuard = 8;
 EXT_RAM_BSS_ATTR RedrawGuard g_guard[32];
-EXT_RAM_BSS_ATTR Event g_open_event;      // the packet shown in full; a copy, because new packets move the list
+ORCSDR_EXT_RAM_OBJECT(Event, g_open_event);      // the packet shown in full; a copy, because new packets move the list
 bool g_event_open = false;
 size_t g_node_offset = 0;
 int g_pressed_slot = -1;
@@ -497,7 +497,7 @@ void draw_zoom_button(lgfx::v1::LovyanGFX& g, int x, int y, const char* title) {
 void draw_map_controls() { draw_actions(); }
 
 void draw_map_dynamic(bool = true) {
-  static EXT_RAM_BSS_ATTR maps::FrameInfo map_info;
+  ORCSDR_EXT_RAM_OBJECT(maps::FrameInfo, map_info);
   g_map_revision_seen = maps::revision();
   place_map_camera();
   if (!g_map_center_set) {

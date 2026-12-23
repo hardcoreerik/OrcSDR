@@ -1,7 +1,7 @@
 // LIVE MAP page and the full-screen map. Included by ais_compact.cpp inside its anonymous namespace.
 
 uint16_t g_range_nm = 25;
-EXT_RAM_BSS_ATTR maps::RegionalView g_map;   // camera of the map on screen, for marker taps
+ORCSDR_EXT_RAM_OBJECT(maps::RegionalView, g_map);   // camera of the map on screen, for marker taps
 int g_map_dx = 0, g_map_dy = 0;              // from its coordinates to the screen
 bool g_map_drawn = false;                    // the screen shows a map picture that may stay while the next one is prepared
 bool g_map_pending = false;

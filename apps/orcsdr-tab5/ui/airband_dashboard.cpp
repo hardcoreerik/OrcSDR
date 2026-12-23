@@ -1,3 +1,4 @@
+#include "ext_ram_object.hpp"
 #include "focus_nav.hpp"
 #include "airband_dashboard.hpp"
 
@@ -101,7 +102,7 @@ constexpr Rect kValueBase{896, 8, 232, 50};
 constexpr Rect kPlusBase{1140, 8, 104, 50};
 #endif
 
-EXT_RAM_BSS_ATTR static Snapshot g_snapshot{};
+ORCSDR_EXT_RAM_OBJECT(Snapshot, g_snapshot);
 bool g_active = false;
 Tab g_tab = Tab::listen;
 EXT_RAM_BSS_ATTR uint16_t g_scope_row[kScopeW]{};
@@ -1082,7 +1083,7 @@ Tab dashboard_tab() { return g_tab; }
 bool dashboard_self_check() {
   const bool was_active = g_active;
   const Tab saved_tab = g_tab;
-  EXT_RAM_BSS_ATTR static Snapshot saved;
+  ORCSDR_EXT_RAM_OBJECT(Snapshot, saved);
   saved = g_snapshot;
   g_active = true;
   reset_snapshot(g_snapshot);

@@ -1,6 +1,7 @@
 // RF Lab for the CoreP4X 480x480 panel: the pages, readings, controls, runs, records and RTL_LAB commands of rf_lab.cpp
 // (1280x720) behind the same API. rf_lab_compact_layout.hpp holds the geometry, rf_lab_session_compact.inc the runs and
 // storage, rf_lab_commands_compact.inc the serial commands; this file only draws and handles touch.
+#include "ext_ram_object.hpp"
 #include "rf_lab.hpp"
 
 #include "compact_ui.hpp"
@@ -745,7 +746,8 @@ bool self_check() {
       safe_note("quote\"is_not_json_safe")) return false;
   Page parsed{};
   // Static: two Runtimes are about 700 bytes of the caller's stack.
-  EXT_RAM_BSS_ATTR static Runtime a, b;
+  ORCSDR_EXT_RAM_OBJECT(Runtime, a);
+  ORCSDR_EXT_RAM_OBJECT(Runtime, b);
   a = Runtime{};
   b = Runtime{};
   a.frequency_hz = b.frequency_hz = 100000000;

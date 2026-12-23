@@ -1,3 +1,4 @@
+#include "ext_ram_object.hpp"
 #include "focus_nav.hpp"
 #include "cb_dashboard.hpp"
 
@@ -847,7 +848,7 @@ void update(const Snapshot& snapshot) {
   // Static: two ~2 KB snapshots would otherwise sit on the UI task stack.
   // PSRAM: internal RAM must keep room for the boot-time DMA reserve, and
   // this copy is always overwritten before it is read.
-  EXT_RAM_BSS_ATTR static Snapshot before;
+  ORCSDR_EXT_RAM_OBJECT(Snapshot, before);
   before = g_snapshot;
   g_snapshot = snapshot;
   switch (g_tab) {
@@ -1009,7 +1010,7 @@ bool spectrum_active() { return g_active && g_tab == Tab::spectrum; }
 Tab tab() { return g_tab; }
 
 bool dashboard_self_check() {
-  EXT_RAM_BSS_ATTR static Snapshot saved;  // PSRAM; overwritten before use.
+  ORCSDR_EXT_RAM_OBJECT(Snapshot, saved);  // PSRAM; overwritten before use.
   saved = g_snapshot;
   const bool was_active = g_active;
   const Tab saved_tab = g_tab;

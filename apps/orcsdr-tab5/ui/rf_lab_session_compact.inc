@@ -10,8 +10,8 @@ constexpr size_t kMaxReadings = 3600;
 // other defaults; set_runtime() and initialize() set those before use.
 
 std::atomic<bool> g_active{false};
-EXT_RAM_BSS_ATTR Runtime g_runtime{};
-EXT_RAM_BSS_ATTR Runtime g_initial{};
+ORCSDR_EXT_RAM_OBJECT(Runtime, g_runtime);
+ORCSDR_EXT_RAM_OBJECT(Runtime, g_initial);
 portMUX_TYPE g_runtime_mux = portMUX_INITIALIZER_UNLOCKED;
 Page g_page = Page::live;
 uint8_t g_origin_screen = 0, g_origin_tab = 0;
@@ -22,7 +22,7 @@ uint32_t g_last_revision = 0;
 // PSRAM (~24 KB): a UI copy refreshed from rf_analysis every 100 ms. PSRAM
 // starts zeroed, so initialize() gives it its defaults (-160 dBFS levels)
 // once at boot, before enter() or an RTL_LAB command can read it.
-EXT_RAM_BSS_ATTR rf_analysis::Snapshot g_snapshot{};
+ORCSDR_EXT_RAM_OBJECT(rf_analysis::Snapshot, g_snapshot);
 EXT_RAM_BSS_ATTR Action g_actions[kActionCapacity]{};
 size_t g_action_read = 0, g_action_write = 0;
 bool g_pressed = false;
@@ -76,7 +76,7 @@ struct SaveJob {
   char result[32]{};
 };
 
-EXT_RAM_BSS_ATTR Reference g_reference{};
+ORCSDR_EXT_RAM_OBJECT(Reference, g_reference);
 Reading* g_readings = nullptr;
 size_t g_reading_count = 0;
 bool g_run_active = false;
@@ -85,7 +85,7 @@ uint32_t g_run_started_ms = 0;
 uint32_t g_run_duration_ms = 0;
 uint32_t g_last_reading_ms = 0;
 char g_pending_marker[48]{};
-EXT_RAM_BSS_ATTR SaveJob g_save_job{};
+ORCSDR_EXT_RAM_OBJECT(SaveJob, g_save_job);
 std::atomic<bool> g_save_pending{false};
 std::atomic<bool> g_save_busy{false};
 std::atomic<bool> g_save_ok{false};

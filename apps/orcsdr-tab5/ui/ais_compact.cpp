@@ -1,5 +1,6 @@
 // 480x480 AIS dashboard (CoreP4X). The seven pages of ais_dashboard.cpp; a row opens its inspector as a page of its own.
 // The pages are in ais_compact_map.inc, ais_compact_lists.inc and ais_compact_info.inc.
+#include "ext_ram_object.hpp"
 #include "ais_compact.hpp"
 
 #include "ais_compact_layout.hpp"

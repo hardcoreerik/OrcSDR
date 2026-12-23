@@ -1,6 +1,7 @@
 // Native, snapshot-only AIS dashboard for the M5Stack Tab5.
 // Receiver integration is intentionally separate: a valid app snapshot is the only source of displayed AIS facts.
 // This renderer is UI-task-owned and requires screen_controller to grant screens::Id::ais.
+#include "ext_ram_object.hpp"
 #include "ais_dashboard.hpp"
 #include "ais_dashboard_text.hpp"
 #include "ais_map_policy.hpp"
@@ -64,7 +65,7 @@ uint16_t g_range_nm=25;
 uint8_t g_target_offset=0,g_message_offset=0,g_event_offset=0,g_protocol_offset=0;
 uint32_t g_last_revision=0;
 #if defined(ESP_PLATFORM)
-EXT_RAM_BSS_ATTR maps::RegionalView g_last_map;   // ~0.5 KB: PSRAM, the internal boot pool is nearly full
+ORCSDR_EXT_RAM_OBJECT(maps::RegionalView, g_last_map);   // ~0.5 KB: PSRAM, the internal boot pool is nearly full
 int g_last_map_screen_offset=0;
 #endif
 

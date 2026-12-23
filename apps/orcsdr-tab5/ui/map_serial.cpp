@@ -1,3 +1,4 @@
+#include "ext_ram_object.hpp"
 #include "map_serial.hpp"
 #include "map_screen.hpp"
 #include "map_service.hpp"
@@ -11,7 +12,7 @@
 
 namespace orcsdr::maps::serial_control {
 namespace {
-EXT_RAM_BSS_ATTR MapSnapshot g_serial_inventory;
+ORCSDR_EXT_RAM_OBJECT(MapSnapshot, g_serial_inventory);
 bool equal(const char* a,const char* b){return std::strcmp(a,b)==0;}
 bool consumer(const char* name,preferences::Consumer* out) {
   const char* names[]={"PICKER","LORA","ADSB","FT8"};

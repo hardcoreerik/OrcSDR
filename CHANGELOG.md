@@ -2,6 +2,14 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: starting values in external memory
+
+- Fixed, both boards: more objects kept in external memory started as all zeros instead of their declared values,
+  the same cause as the FT8 fix below. Affected settings, location, pager, LoRa, map, Airband, CB, RF Lab, AIS and
+  web audio state now starts as declared.
+- Added: the build fails if a new object would lose its starting values this way (`tools/check_ext_ram_bss.py`;
+  declare it with `ORCSDR_EXT_RAM_OBJECT` from `ui/ext_ram_object.hpp`).
+
 ## Unreleased: CoreP4X 480x480 dashboards
 
 - Fixed, both boards: the FT8/FT4/JS8 decoder could not start, because its settings were kept in
