@@ -22,6 +22,9 @@ This is the **project-level release and current-source index**. It links the aut
 - Changed: the CoreP4X receiver now runs at 2.56 Msps; the 1.2 Msps cap is gone after a listening A/B.
 - Changed: CI builds the Tab5 firmware with ESP-IDF 6.1, like local builds. The embedded C6 image still builds with
   ESP-IDF 5.5.4, in its own job.
+- Fixed: on the CoreP4X, tapping FM, AM, Shortwave, Airband, Weather, CB, Marine, Satellite or Utilities in the
+  dashboard launcher now shows the receiver; before, the radio retuned but the launcher stayed on screen. Launcher
+  descriptions no longer run past their tiles.
 - Fixed: OrcDial builds again after M5GFX 0.2.31 was removed from the PlatformIO registry; it now comes from the same
   release's Git commit.
 

@@ -273,8 +273,10 @@ void draw_dashboards() {
                              i == 0 ? kAccent : kDim);
     text(entry->title, r.x + 16, r.y + 26, TFT_WHITE, &fonts::DejaVu24,
          middle_left);
-    text(entry->subtitle, r.x + 16, r.y + 56, kMuted, &fonts::DejaVu18,
+    M5.Display.setClipRect(r.x + 16, r.y + 44, r.w - 48, 24);   // long subtitles stop before the arrow
+    text(entry->subtitle, r.x + 16, r.y + 56, kMuted, &fonts::DejaVu12,
          middle_left);
+    M5.Display.clearClipRect();
     text(">", r.x + r.w - 20, r.cy(), kAccent, &fonts::DejaVu24);
   }
   for (size_t i = 0; i < pages; ++i) {

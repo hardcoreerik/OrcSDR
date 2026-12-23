@@ -16117,6 +16117,7 @@ void open_dashboard(orcsdr::dashboards::Id id) {
     if (compact_receiver_preset(id, &preset_hz)) {
       persist_dashboard_open(id);
       if (!orcsdr::home::active()) show_home();
+      else orcsdr::home::close_popup();   // Home may be showing the launcher or a data page: show the receiver being tuned
       const bool tuned = preset_hz == 0 || home_tune_to(preset_hz, true);
       draw_home_dashboard();
       Serial.printf("RTL_COMPACT_RECEIVER dashboard=%d hz=%u tuned=%d\n", static_cast<int>(id),
