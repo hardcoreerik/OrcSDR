@@ -2,10 +2,9 @@
 #include "ft8_dashboard.hpp"
 #include "clock_sync_status.hpp"
 #include "ft8_conditions.hpp"
-#include "ft8_map_source.hpp"
-#include "ft8_world_projection.hpp"
+#include "ft8_view_model.hpp"
+#include "ft8_world_view.hpp"
 #include "map_preferences.hpp"
-#include "memory_reclaim.hpp"
 
 #include "dashboard_audio_control.hpp"
 #include "dashboard_info_button.hpp"
@@ -29,6 +28,9 @@
 
 namespace orcsdr::ft8 {
 namespace {
+
+// Everything the screen says that does not depend on its size is in ft8_view_model.hpp (shared with the 480x480 screen).
+using namespace view;
 
 constexpr uint16_t kPanel = 0x0841;
 constexpr uint16_t kGrid = 0x2945;
@@ -160,74 +162,21 @@ void button(const Rect& r, const char* label, bool selected = false, bool enable
   text(label, cx(r), cy(r), enabled ? (selected ? kGreen : TFT_WHITE) : kMuted, size);
 }
 
-// The family name shown in the header and on the tab title.
-const char* family_title(DigitalMode mode) {
-  if (mode == DigitalMode::ft4) return "FT4 RX";
-  return mode_is_js8(mode) ? "JS8 RX" : "FT8 RX";
-}
 const char* family_brand(DigitalMode mode) {   // longer than 10 characters, so the smaller subtitle fits
   if (mode == DigitalMode::ft4) return "FT4 RECEIVER";
   return mode_is_js8(mode) ? "JS8 RECEIVER" : "FT8 RECEIVER";
 }
-// Only FT8 has a verified band table so far; the other modes must not show FT8's dial frequencies.
-bool mode_has_band_table(DigitalMode mode) { return mode == DigitalMode::ft8 || mode == DigitalMode::ft4 || mode == DigitalMode::js8_normal; }
+bool mode_available(DigitalMode mode) { return view::mode_available(g_snapshot, mode); }
+bool family_available(size_t family) { return view::family_available(g_snapshot, family); }
 
-// "15", "7.5", "10", "6", "30", "4"
-void slot_seconds_text(char* out, size_t size, DigitalMode mode) {
-  const uint32_t ms = slot_ms(mode);
-  if (ms % 1000u == 0) std::snprintf(out, size, "%u", static_cast<unsigned>(ms / 1000u));
-  else std::snprintf(out, size, "%.1f", static_cast<double>(ms) / 1000.0);
-}
-
-// A mode can be chosen only when the bound decoder reports it. While no decoder is bound the dashboard stays on its
-// default FT8 and every other mode is unavailable; selecting a mode never makes it operational.
-bool mode_available(DigitalMode mode) {
-  if (g_snapshot.decoder_capabilities == 0) return mode == DigitalMode::ft8;
-  return mode_supported(g_snapshot.decoder_capabilities, mode);
-}
-
-bool has_holders(const Snapshot& v) { return v.mem_holders != nullptr && v.mem_holders[0] != 0; }
-// The NOT ENOUGH MEMORY block prints free and needed memory in tenths of a MB (rounded, as %.1f does), the largest block in whole KB and
-// the holder text. Repaint exactly when one of those printed values changes.
-uint32_t tenths_mb(uint32_t bytes) { return static_cast<uint32_t>((static_cast<uint64_t>(bytes) * 10u + 524288u) >> 20); }
+// Repaint the NOT ENOUGH MEMORY block exactly when a value it prints changes.
 bool same_memory_text(const Snapshot& a, const Snapshot& b) {
   return tenths_mb(a.mem_free) == tenths_mb(b.mem_free) && (a.mem_largest >> 10) == (b.mem_largest >> 10) &&
          tenths_mb(a.mem_needed) == tenths_mb(b.mem_needed) && a.mem_holders_rev == b.mem_holders_rev;
 }
 
-const char* decoder_name() {
-  switch (g_snapshot.decoder_state) {
-    case DecoderState::unbound: return "UNBOUND";
-    case DecoderState::armed: return "ARMED";
-    case DecoderState::listening: return "LISTENING";
-    case DecoderState::decoding: return "DECODING";
-    case DecoderState::ready: return "READY";
-    case DecoderState::error: return "ERROR";
-    case DecoderState::no_memory: return "NO MEMORY";
-  }
-  return "UNBOUND";
-}
-
-uint16_t decoder_color() {
-  switch (g_snapshot.decoder_state) {
-    case DecoderState::armed:
-    case DecoderState::listening:
-    case DecoderState::ready: return kGreen;
-    case DecoderState::decoding: return kYellow;
-    case DecoderState::error: return TFT_RED;
-    case DecoderState::no_memory: return TFT_RED;
-    case DecoderState::unbound: return kAmber;
-  }
-  return kMuted;
-}
-
-void format_utc(char* out, size_t size, uint32_t epoch) {
-  if (out == nullptr || size == 0 || epoch == 0) return;
-  const time_t raw = static_cast<time_t>(epoch);
-  tm value{};
-  if (gmtime_r(&raw, &value) == nullptr) return;
-  std::snprintf(out, size, "%02d:%02d:%02d", value.tm_hour, value.tm_min, value.tm_sec);
-}
+const char* decoder_name() { return view::decoder_name(g_snapshot.decoder_state); }
+uint16_t decoder_color() { return view::decoder_color(g_snapshot.decoder_state); }
 
 void draw_utc() {
   char utc[24] = "UTC --:--:--";
@@ -298,61 +247,11 @@ void draw_clock_chip(const Rect& r) {
   chip(r, title, value, color);
 }
 
-uint32_t clock_chip_key(const Snapshot& v) {
-  return clock_sync::display_key(static_cast<clock_sync::Level>(v.clock_sync_level), v.clock_sync_age_s);
-}
-
-const Decode* decode_newest(size_t offset) {
-  if (offset >= g_snapshot.decode_count || g_snapshot.decode_count > kDecodeCapacity) return nullptr;
-  return &g_snapshot.decodes[g_snapshot.decode_count - 1 - offset];
-}
-
-size_t unique_calls() {
-  size_t total = 0;
-  const size_t n = std::min(g_snapshot.decode_count, kDecodeCapacity);
-  for (size_t i = 0; i < n; ++i) {
-    if (!g_snapshot.decodes[i].callsign[0]) continue;
-    bool seen = false;
-    for (size_t j = 0; j < i; ++j)
-      if (std::strcmp(g_snapshot.decodes[i].callsign, g_snapshot.decodes[j].callsign) == 0) {
-        seen = true;
-        break;
-      }
-    if (!seen) ++total;
-  }
-  return total;
-}
-
-// Distance and bearing from the receiver to a decode's grid centre. False when the receiver position or the grid is unknown.
-bool decode_geometry(const Decode& d, float* km, float* bearing) {
-  if (!g_snapshot.station_known || !maidenhead_valid(d.grid)) return false;
-  GeoPoint there{};
-  if (!maidenhead_center(d.grid, &there)) return false;
-  const GeoPoint here{g_snapshot.station_latitude, g_snapshot.station_longitude, 0};
-  return distance_bearing(here, there, km, bearing);
-}
-
-// The farthest station with a known grid in this session, or false when nothing qualifies.
-bool farthest_heard(float* km, char* call, size_t call_size) {
-  bool found = false;
-  float best = 0.0f;
-  for (size_t i = 0; i < g_snapshot.decode_count; ++i) {
-    float d_km = 0.0f, bearing = 0.0f;
-    if (!decode_geometry(g_snapshot.decodes[i], &d_km, &bearing) || d_km <= best) continue;
-    best = d_km;
-    found = true;
-    std::snprintf(call, call_size, "%s", g_snapshot.decodes[i].callsign);
-  }
-  *km = best;
-  return found;
-}
-
-size_t cq_count() {
-  size_t total = 0;
-  const size_t n = std::min(g_snapshot.decode_count, kDecodeCapacity);
-  for (size_t i = 0; i < n; ++i) total += g_snapshot.decodes[i].kind == DecodeKind::cq;
-  return total;
-}
+const Decode* decode_newest(size_t offset) { return view::decode_newest(g_snapshot, offset); }
+size_t unique_calls() { return view::unique_calls(g_snapshot); }
+size_t cq_count() { return view::cq_count(g_snapshot); }
+bool decode_geometry(const Decode& d, float* km, float* bearing) { return view::decode_geometry(g_snapshot, d, km, bearing); }
+bool farthest_heard(float* km, char* call, size_t call_size) { return view::farthest_heard(g_snapshot, km, call, call_size); }
 
 // The 15 s slot dial. It is composed in a small off-screen canvas and pushed once, so the 10 Hz countdown never
 // clears or repaints anything on screen.
@@ -409,29 +308,6 @@ void draw_live_rows() {
   }
 }
 
-
-// A 256-entry palette (dark blue -> cyan -> green -> yellow -> red) for the waterfall.
-uint16_t waterfall_color(uint8_t v) {
-  static uint16_t lut[256];
-  static bool ready = false;
-  if (!ready) {
-    for (int i = 0; i < 256; ++i) {
-      const float t = static_cast<float>(i) / 255.0f;
-      float r, g, b;
-      if (t < 0.25f) { r = 0.0f; g = t * 2.0f; b = 0.12f + t * 3.0f; }
-      else if (t < 0.5f) { r = 0.0f; g = 0.5f + (t - 0.25f) * 2.0f; b = 0.87f - (t - 0.25f) * 3.4f; }
-      else if (t < 0.75f) { r = (t - 0.5f) * 4.0f; g = 1.0f; b = 0.0f; }
-      else { r = 1.0f; g = 1.0f - (t - 0.75f) * 4.0f; b = 0.0f; }
-      auto clamp01 = [](float x) { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x); };
-      const uint16_t R = static_cast<uint16_t>(clamp01(r) * 31.0f), G = static_cast<uint16_t>(clamp01(g) * 63.0f),
-                     B = static_cast<uint16_t>(clamp01(b) * 31.0f);
-      const uint16_t rgb = static_cast<uint16_t>((R << 11) | (G << 5) | B);
-      lut[i] = static_cast<uint16_t>((rgb >> 8) | (rgb << 8));   // pushImage takes byte-swapped RGB565 on this panel
-    }
-    ready = true;
-  }
-  return lut[v];
-}
 
 uint32_t g_drawn_waterfall = UINT32_MAX;
 uint32_t g_wf_last_paint_ms = 0;
@@ -649,7 +525,7 @@ void draw_decodes() {
     const int y = 246 + static_cast<int>(row) * 42;
     if (row & 1u) M5.Display.fillRect(34, y - 18, 1212, 36, 0x0821);
     {   // heard-before colour bar: gold = a contact is logged, blue = heard on an earlier occasion, green = first time heard
-      const uint16_t bar = (d->flags & decode_flag_worked) ? kAmber : (d->flags & decode_flag_heard_before) ? 0x041F : (d->flags & decode_flag_new_station) ? kGreen : 0;
+      const uint16_t bar = heard_bar_color(*d);
       if (bar != 0) M5.Display.fillRect(34, y - 16, 6, 32, bar);
     }
     char utc[16] = "--:--:--", item[20];
@@ -696,127 +572,15 @@ void draw_decodes() {
 }
 
 
-M5Canvas g_map_canvas(&M5.Display); // FT8's completed, overlay-composited whole-world frame
-M5Canvas g_world_canvas(&M5.Display); // one OrcMaps Mercator world; NEVER sampled while pending
-bool g_map_canvas_ready = false, g_world_canvas_ready = false;
-bool g_map_composed = false, g_map_composed_labels = true;
-uint32_t g_map_revision_seen = 0;
-uint32_t g_map_poll_ms = 0, g_map_poll_revision = 0;
-bool g_map_pending = false;
-bool g_map_memory_retry = false, g_map_memory_attempted = false;
-uint32_t g_map_memory_attempt_ms = 0;
-constexpr uint32_t kMapMemoryRetryMs = 2000;
-char g_map_attribution[192]{};
-bool g_map_you_valid = false;
-int g_map_you_x = 0, g_map_you_y = 0;
-
-void draw_globe(lgfx::LovyanGFX& d, int sub_x, int sub_y, bool basemap) {
-  constexpr int left=50, top=158, width=824, height=420;
-  d.fillRect(left-sub_x,top-sub_y,width,height,kPanel);
-  if(basemap) {
-    // One geographic revolution: latitude comes from the output row centre,
-    // OrcMaps' Mercator scale from the fixed source square. No invented polar coastlines.
-    // Typed native RGB565 rows preserve color independently of destination
-    // byte-swap settings. Reuse PSRAM scratch instead of per-pixel driver calls.
-#ifdef ESP_PLATFORM
-    EXT_RAM_BSS_ATTR
-#endif
-    static uint16_t source_row[world_map::kMercatorSide];
-#ifdef ESP_PLATFORM
-    EXT_RAM_BSS_ATTR
-#endif
-    static lgfx::rgb565_t output_row[width];
-    const bool swap=g_world_canvas.getSwapBytes();
-    g_world_canvas.setSwapBytes(true);
-    int previous_source_y=-1;
-    for(int row=0;row<height;++row) {
-      int ignored=0,src_y=0;
-      if(!world_map::source_pixel(0,row,width,height,&ignored,&src_y))continue;
-      if(src_y!=previous_source_y) {
-        g_world_canvas.readRect(0,src_y,world_map::kMercatorSide,1,source_row);
-        previous_source_y=src_y;
-        for(int col=0;col<width;++col) {
-          const int src_x=((2*col+1)*world_map::kMercatorSide)/(2*width);
-          output_row[col].raw=source_row[src_x];
-        }
-      }
-      d.pushImage(left-sub_x,top+row-sub_y,width,1,output_row);
-    }
-    g_world_canvas.setSwapBytes(swap);
-  }
-  d.drawRect(left-sub_x,top-sub_y,width,height,kGrid);
-  for(int lon=-180;lon<180;lon+=30) {
-    int x=0,y=0;
-    if(world_map::project(0,lon,width,height,&x,&y))
-      d.drawFastVLine(left+x-sub_x,top-sub_y,height,kGrid);
-  }
-  for(int lat=-90;lat<=90;lat+=30) {
-    int x=0,y=0;
-    if(world_map::project(lat,0,width,height,&x,&y))
-      d.drawFastHLine(left-sub_x,top+y-sub_y,width,kGrid);
-  }
-  const size_t count=std::min(g_snapshot.decode_count,kDecodeCapacity);
-  for(size_t i=0;i<count;++i) {
-    const Decode& dec=g_snapshot.decodes[i];
-    if(!maidenhead_valid(dec.grid))continue;
-    GeoPoint station{};
-    if(!maidenhead_center(dec.grid,&station))continue;
-    int x=0,y=0;
-    if(!world_map::project(station.latitude,station.longitude,width,height,&x,&y))continue;
-    d.fillCircle(left+x-sub_x,top+y-sub_y,4,dec.kind==DecodeKind::cq?kGreen:kYellow);
-  }
-  // Capture the label anchor with the same snapshot as the composed pixels.
-  // Do not recompute from a newer receiver snapshot over a retained old frame.
-  g_map_you_valid=g_snapshot.station_known &&
-      world_map::project(g_snapshot.station_latitude,g_snapshot.station_longitude,
-                         width,height,&g_map_you_x,&g_map_you_y);
-  if(g_map_you_valid) {
-    const int x=left+g_map_you_x-sub_x,y=top+g_map_you_y-sub_y;
-    d.drawCircle(x,y,7,TFT_WHITE);
-    d.drawFastHLine(x-11,y,22,TFT_WHITE);
-    d.drawFastVLine(x,y-11,22,TFT_WHITE);
-  }
-}
+constexpr int kMapLeft=50,kMapTop=158,kMapWidth=824,kMapHeight=420;
+WorldView<kMapWidth,kMapHeight,4,7,11> g_world;   // the off-screen map and its retry state
 
 void draw_map(bool frame_only=false) {
   const Rect map{24,104,884,514};
-  constexpr int left=50,top=158,width=824,height=420;
+  constexpr int left=kMapLeft,top=kMapTop,width=kMapWidth,height=kMapHeight;
   const bool labels=maps::preferences::labels(maps::preferences::Consumer::ft8);
-  const auto now=millis();
-  const bool memory_due=!g_map_memory_attempted ||
-      static_cast<uint32_t>(now-g_map_memory_attempt_ms)>=kMapMemoryRetryMs;
-  if(memory_due && (g_map_memory_retry || !g_map_canvas_ready || !g_world_canvas_ready)) {
-    // Holders protect live captures themselves. Retry busy holders later,
-    // without requiring navigation, a decoder restart or a worker revision.
-    memory_reclaim::reclaim_all(nullptr,0,nullptr);
-    g_map_memory_attempted=true;g_map_memory_attempt_ms=now;
-    if(!g_map_canvas_ready) {
-      g_map_canvas.setPsram(true);
-      g_map_canvas.setColorDepth(16);
-      g_map_canvas_ready=g_map_canvas.createSprite(width,height)!=nullptr;
-    }
-    if(!g_world_canvas_ready) {
-      g_world_canvas.setPsram(true);
-      g_world_canvas.setColorDepth(16);
-      g_world_canvas_ready=g_world_canvas.createSprite(world_map::kMercatorSide,world_map::kMercatorSide)!=nullptr;
-    }
-    if(!g_map_canvas_ready||!g_world_canvas_ready) {
-      // A partial pair cannot display geography; return it before retrying.
-      g_map_canvas.deleteSprite();g_world_canvas.deleteSprite();
-      g_map_canvas_ready=false;g_world_canvas_ready=false;
-    }
-  }
-  // Observe the worker generation BEFORE draw: a publication racing draw()
-  // must remain visible to the next tick, not be marked as already painted.
-  const auto observed_revision=map_source::revision();
-  map_source::Result result{};
-  if(g_map_canvas_ready&&g_world_canvas_ready)result=map_source::draw(g_world_canvas,labels);
-  result.low_memory|=!g_map_canvas_ready||!g_world_canvas_ready;
-  g_map_memory_retry=result.low_memory;
-  g_map_pending=result.state==map_source::State::pending;
-  g_map_poll_ms=now;g_map_poll_revision=observed_revision;
-  if(frame_only&&g_map_pending)return; // retain the displayed frame and all static panels
-  if(g_map_canvas_ready) {
+  if(!g_world.poll(labels,millis())&&frame_only)return; // retain the displayed frame and all static panels
+  if(g_world.frame_ready()) {
     // A retained off-screen frame already covers the map rectangle. Redraw
     // header and footer only; avoid blanking geography before pushSprite.
     M5.Display.fillRect(map.x,map.y,map.w,54,kPanel);
@@ -826,41 +590,20 @@ void draw_map(bool frame_only=false) {
   text("MAIDENHEAD GRID",42,124,kCyan,1,middle_left);
   text("WHOLE WORLD",664,124,kMuted,0,middle_right);
 
-  // A published revision may still be locked. Do not consume it until draw
-  // observes ready/unavailable, so the unchanged revision is retried next tick.
-  if(result.state!=map_source::State::pending)g_map_revision_seen=observed_revision;
-
-
-  const bool ready=result.state==map_source::State::ready && g_map_canvas_ready && g_world_canvas_ready;
-  if(ready) {
-    draw_globe(g_map_canvas,left,top,true);
-    g_map_composed=true;
-    g_map_composed_labels=labels;
-    std::snprintf(g_map_attribution,sizeof(g_map_attribution),"%s",
-                  result.credit[0]?result.credit:"Made with Natural Earth");
-  } else if(!g_map_composed && g_map_canvas_ready) {
-    // A truthful grid-only frame is safe while the worker is busy or unavailable.
-    draw_globe(g_map_canvas,left,top,false);
-  }
-  if(g_map_canvas_ready)g_map_canvas.pushSprite(left,top);
-  else draw_globe(M5.Display,0,0,false); // sprite allocation failure: no stale map/coordinate mismatch
+  g_world.show(g_snapshot,left,top);
 
   // The caption describes actual coverage, not a fictional polar basemap.
-  text(g_map_composed?g_map_attribution:"No geography available",54,594,kMuted,0,middle_left);
+  text(g_world.credit(),54,594,kMuted,0,middle_left);
   text("Polar caps: grid only",530,594,kMuted,0,middle_center);
-  const char* status=ready ? "ORCMAPS WORLD" :
-      g_map_composed ? (result.state==map_source::State::pending && labels!=g_map_composed_labels ?
-                        "APPLYING LABELS" : "LAST MAP FRAME") :
-      result.low_memory ? "LOW MEMORY - GRID ONLY" :
-      result.state==map_source::State::pending ? "LOADING WORLD" : "NO BASEMAP - GRID ONLY";
-  text(status,888,594,kMuted,0,middle_right);
+  text(g_world.status(),888,594,kMuted,0,middle_right);
   button(kMapLabels,labels?"LABELS ON":"LABELS OFF",labels,true,1);
 
   // The receiver marker and basemap share world_map::project; the YOU
   // annotation is display-space only and must not move the marker.
-  if(g_map_you_valid)
-    text("YOU",std::min(left+width-34,left+g_map_you_x+14),
-         std::clamp(top+g_map_you_y-12,top+14,top+height-14),TFT_WHITE,1,middle_left);
+  int you_x=0,you_y=0;
+  if(g_world.you(&you_x,&you_y))
+    text("YOU",std::min(left+width-34,left+you_x+14),
+         std::clamp(top+you_y-12,top+14,top+height-14),TFT_WHITE,1,middle_left);
   const size_t n=std::min(g_snapshot.decode_count,kDecodeCapacity);
   if(frame_only)return;
   const Rect recent{926,104,330,514};
@@ -886,23 +629,7 @@ constexpr Rect kHunterStop{486, 144, 142, 52};
 constexpr Rect kHunterBest{638, 144, 286, 52};
 constexpr Rect kHunterStatus{934, 144, 304, 52};
 
-bool hunter_active() {
-  const HunterPhase phase = g_snapshot.hunter.phase;
-  return phase == HunterPhase::tuning ||
-         phase == HunterPhase::waiting_slot ||
-         phase == HunterPhase::observing ||
-         phase == HunterPhase::decoding;
-}
-
-uint16_t hunter_evidence_color(HunterEvidence evidence) {
-  switch (evidence) {
-    case HunterEvidence::quiet: return kMuted;
-    case HunterEvidence::energy: return kYellow;
-    case HunterEvidence::signature: return kCyan;
-    case HunterEvidence::decoded: return kGreen;
-  }
-  return kMuted;
-}
+bool hunter_active() { return view::hunter_active(g_snapshot); }
 
 Rect hunter_band_rect(size_t index) {
   const int col = static_cast<int>(index % 4);
@@ -1071,27 +798,8 @@ void draw_heard() {
 
 // Mode selection is one button per family (FT8, FT4, JS8). JS8 has five submodes; they live in a chip row under the JS8 button,
 // shown only while JS8 is the selected family, so the top row stays three large targets.
-constexpr size_t kFamilyCount = 3;
-constexpr size_t kJs8SubmodeCount = 5;   // Normal, Fast, 40, Slow, 60 (experimental)
-
-size_t family_of(DigitalMode mode) { return mode == DigitalMode::ft8 ? 0 : mode == DigitalMode::ft4 ? 1 : 2; }
-DigitalMode family_default(size_t family) { return family == 0 ? DigitalMode::ft8 : family == 1 ? DigitalMode::ft4 : DigitalMode::js8_normal; }
-const char* family_name(size_t family) { return family == 0 ? "FT8" : family == 1 ? "FT4" : "JS8CALL"; }
 Rect family_rect(size_t index) { return {42 + static_cast<int>(index) * 408, 140, 400, 60}; }
 Rect submode_rect(size_t index) { return {42 + static_cast<int>(index) * 240, 206, 232, 30}; }
-DigitalMode submode_mode(size_t index) { return static_cast<DigitalMode>(static_cast<size_t>(DigitalMode::js8_normal) + index); }
-const char* submode_label(size_t index) {
-  static const char* const kNames[kJs8SubmodeCount] = {"NORMAL 15s", "FAST 10s", "40  6s", "SLOW 30s", "60 EXP"};
-  return kNames[index];
-}
-
-bool family_available(size_t family) {
-  if (family != 2) return mode_available(family_default(family));
-  for (size_t i = 0; i < kJs8SubmodeCount; ++i)
-    if (mode_available(submode_mode(i))) return true;
-  return false;
-}
-
 void draw_family_button(size_t family) {
   const Rect r = family_rect(family);
   const bool available = family_available(family);
@@ -1140,23 +848,6 @@ void draw_setup_status_rows() {
   }
   setup_row(kSetupStatusRow, "DECODER BINDING", decoder_name(), decoder_color());
   draw_setup_clock_row();
-}
-
-// What the selected standard is, as the decoder implements it. Shown in Setup so each mode's own parameters are visible when it is selected.
-struct StandardFacts {
-  const char* signal;     // slot length, symbol count, tones
-  const char* code;       // forward error correction and CRC
-  const char* messages;   // what the decoder turns into text today
-  const char* snr;        // where the SNR comes from
-};
-const StandardFacts& standard_facts(DigitalMode mode) {
-  static const StandardFacts kFt8{"15 s slot  /  79 symbols  /  8 tones x 6.25 Hz  /  50 Hz wide", "LDPC(174,91) + CRC-14",
-                                  "CQ, CALLS, GRIDS, REPORTS (CONTEST TYPES PENDING)", "ESTIMATED FROM THE SIGNAL"};
-  static const StandardFacts kFt4{"7.5 s slot  /  105 symbols (with ramps)  /  4 tones x 20.83 Hz", "LDPC(174,91) + CRC-14",
-                                  "CQ, CALLS, GRIDS, REPORTS (CONTEST TYPES PENDING)", "ESTIMATED FROM THE SIGNAL"};
-  static const StandardFacts kJs8{"15 s slot  /  79 symbols  /  8 tones x 6.25 Hz  /  50 Hz wide", "LDPC(174,87) + CRC-12",
-                                  "HEARTBEAT SNR REPLIES (OTHER FRAME TYPES PENDING)", "SENT BY THE STATION, NOT MEASURED"};
-  return mode == DigitalMode::ft8 ? kFt8 : mode == DigitalMode::ft4 ? kFt4 : kJs8;
 }
 
 // A real checkbox in a highlighted bar: unmistakable and large enough for a fingertip. The whole bar is the touch target.
@@ -1238,18 +929,7 @@ void draw_live_dynamic(const Snapshot& previous) {
 }
 
 // ---- Information popup and quick mode switcher ---------------------------------------------------------------------------------------------
-info::Topic info_topic() {
-  switch (g_tab) {
-    case Tab::live: return info::Topic::live;
-    case Tab::decodes: return info::Topic::decodes;
-    case Tab::map: return info::Topic::map;
-    case Tab::hunter: return info::Topic::hunter;
-    case Tab::heard: return info::Topic::heard;
-    default: break;
-  }
-  const size_t family = family_of(g_snapshot.mode);
-  return family == 0 ? info::Topic::setup_ft8 : family == 1 ? info::Topic::setup_ft4 : info::Topic::setup_js8;
-}
+info::Topic info_topic() { return view::info_topic(g_tab, g_snapshot.mode); }
 
 size_t info_page_count() {
   const info::Page p = info::page(info_topic());
@@ -1278,36 +958,12 @@ void draw_info_panel() {
   button(kInfoClose, "CLOSE", false, true, 1);
 }
 
-// The up-to-eight unique callsigns the Heard tab lists, newest first (same walk as draw_heard).
-size_t heard_rows(const Decode* out[8]) {
-  size_t count = 0;
-  const size_t n = std::min(g_snapshot.decode_count, kDecodeCapacity);
-  for (size_t offset = 0; offset < n && count < 8; ++offset) {
-    const Decode* d = decode_newest(offset);
-    if (!d || !d->callsign[0]) continue;
-    bool duplicate = false;
-    for (size_t earlier = 0; earlier < count && !duplicate; ++earlier) duplicate = std::strcmp(out[earlier]->callsign, d->callsign) == 0;
-    if (!duplicate) out[count++] = d;
-  }
-  return count;
-}
-
-void format_utc_stamp(uint32_t epoch, char* out, size_t size) {
-  if (epoch == 0) {
-    std::snprintf(out, size, "--");
-    return;
-  }
-  const time_t t = static_cast<time_t>(epoch);
-  struct tm tm_utc{};
-  gmtime_r(&t, &tm_utc);
-  std::snprintf(out, size, "%04d-%02d-%02d  %02d:%02d UTC", tm_utc.tm_year + 1900, tm_utc.tm_mon + 1, tm_utc.tm_mday, tm_utc.tm_hour, tm_utc.tm_min);
-}
+size_t heard_rows(const Decode* out[kHeardRows]) { return view::heard_rows(g_snapshot, out); }
 
 void draw_station_panel() {
   frame(kStationPanel, kCyan);
   text(g_station.callsign, kStationPanel.x + 20, kStationPanel.y + 34, kGreen, 3, middle_left);
-  const char* status = g_station.worked ? "WORKED" : g_station.count > 1 ? "HEARD BEFORE" : "FIRST TIME HEARD";
-  text(status, kStationPanel.x + kStationPanel.w - 20, kStationPanel.y + 34, g_station.worked ? kAmber : g_station.count > 1 ? kCyan : kGreen, 1, middle_right);
+  text(station_status(g_station), kStationPanel.x + kStationPanel.w - 20, kStationPanel.y + 34, station_status_color(g_station), 1, middle_right);
   M5.Display.drawFastHLine(kStationPanel.x + 16, kStationPanel.y + 64, kStationPanel.w - 32, kGrid);
   char line[96], stamp[40];
   int y = kStationPanel.y + 96;
@@ -1323,27 +979,13 @@ void draw_station_panel() {
   std::snprintf(line, sizeof(line), "TIMES HEARD   %u", static_cast<unsigned>(g_station.count));
   text(line, x, y, TFT_WHITE, 1, middle_left);
   y += 34;
-  char bands[64] = "";
-  for (size_t i = 0; i < band_count() && i < 16; ++i)
-    if (g_station.band_mask & (1u << i)) {
-      const BandPreset* b = band(i);
-      if (b && std::strlen(bands) + std::strlen(b->label) + 2 < sizeof(bands)) {
-        if (bands[0]) std::strcat(bands, " ");
-        std::strcat(bands, b->label);
-      }
-    }
+  char bands[64];
+  station_bands(g_station, bands, sizeof(bands));
   std::snprintf(line, sizeof(line), "BANDS         %s", bands[0] ? bands : "--");
   text(line, x, y, TFT_WHITE, 1, middle_left);
   y += 34;
-  char modes[40] = "";
-  for (uint8_t m = 0; m < 8; ++m)
-    if ((g_station.mode_mask & (1u << m)) && valid_mode(m)) {
-      const char* name = m == 0 ? "FT8" : m == 1 ? "FT4" : "JS8";
-      if (!std::strstr(modes, name)) {
-        if (modes[0]) std::strcat(modes, " ");
-        std::strcat(modes, name);
-      }
-    }
+  char modes[40];
+  station_modes(g_station, modes);
   std::snprintf(line, sizeof(line), "MODES         %s", modes[0] ? modes : "--");
   text(line, x, y, TFT_WHITE, 1, middle_left);
   y += 34;
@@ -1369,12 +1011,7 @@ void open_station_popup(const char* callsign) {
 }
 
 // ---- Receiver gain popup ---------------------------------------------------------------------------------------------------------------
-int gain_step_index() {
-  int best = 0;
-  for (int i = 1; i < g_snapshot.gain_step_count; ++i)
-    if (std::abs(g_snapshot.gain_steps_tenth_db[i] - g_snapshot.gain_tenth_db) < std::abs(g_snapshot.gain_steps_tenth_db[best] - g_snapshot.gain_tenth_db)) best = i;
-  return best;
-}
+int gain_step_index() { return view::gain_step_index(g_snapshot); }
 
 void draw_gain_readout() {
   // Mode and value line.
@@ -1388,18 +1025,14 @@ void draw_gain_readout() {
   // Input level and clipping.
   M5.Display.fillRect(196, 336, 888, 136, kPanel);
   const float clip = g_snapshot.iq_clip_pct;
-  const uint16_t level_color = clip >= 1.0f ? TFT_RED : clip >= 0.1f ? kAmber : kGreen;
+  const uint16_t level_color = gain_level_color(g_snapshot);
   std::snprintf(line, sizeof(line), "INPUT LEVEL  %.1f dBFS      CLIPPING  %.2f %%", static_cast<double>(g_snapshot.iq_dbfs), static_cast<double>(clip));
   text(line, 200, 362, level_color, 1, middle_left);
   M5.Display.drawRect(kGainMeter.x, kGainMeter.y, kGainMeter.w, kGainMeter.h, kGrid);
   const float span = (g_snapshot.iq_dbfs + 40.0f) / 40.0f;   // -40 dBFS .. 0 dBFS across the bar
   const int fill = static_cast<int>(std::clamp(span, 0.0f, 1.0f) * static_cast<float>(kGainMeter.w - 4));
   if (fill > 0) M5.Display.fillRect(kGainMeter.x + 2, kGainMeter.y + 2, fill, kGainMeter.h - 4, level_color);
-  const char* advice = clip >= 1.0f ? "OVERLOADED: lower the gain or use AUTO. Clipping hides weak signals."
-                       : clip >= 0.1f ? "Close to overload: do not raise the gain any further."
-                       : g_snapshot.iq_dbfs < -30.0f ? "Level is low: raise the gain to hear weak signals."
-                                                       : "Level looks good.";
-  text(advice, 200, 450, level_color, 1, middle_left);
+  text(gain_advice(g_snapshot), 200, 450, level_color, 1, middle_left);
 }
 
 void draw_gain_panel() {
@@ -1439,11 +1072,7 @@ void open_gain_panel() {
   draw_gain_panel();
 }
 
-Action manual_gain_at(int index) {
-  const int last = std::max(0, static_cast<int>(g_snapshot.gain_step_count) - 1);
-  index = std::clamp(index, 0, last);
-  return {ActionKind::gain_manual, static_cast<uint32_t>(std::max<int>(0, g_snapshot.gain_steps_tenth_db[index]))};
-}
+Action manual_gain_at(int index) { return view::manual_gain_at(g_snapshot, index); }
 
 void draw_body(bool repaint_in_place = false);
 
@@ -1537,13 +1166,7 @@ bool handle_overlay_touch(int32_t x, int32_t y, Action* out) {
     for (size_t i = 0; i < kFamilyCount; ++i) {
       if (!hit(x, y, mode_pick_rect(i))) continue;
       if (!family_available(i)) return true;
-      DigitalMode target = family_default(i);
-      if (i == 2)
-        for (size_t k = 0; k < kJs8SubmodeCount; ++k)
-          if (mode_available(submode_mode(k))) {
-            target = submode_mode(k);
-            break;
-          }
+      const DigitalMode target = family_target(g_snapshot, i);
       const bool change = family_of(g_snapshot.mode) != i && mode_available(target);
       close_overlays();
       if (change) *out = {ActionKind::select_mode, static_cast<uint32_t>(target)};
@@ -1763,10 +1386,7 @@ void update(const Snapshot& snapshot_value) {
                               previous.clock_valid != g_snapshot.clock_valid ||
                               previous.battery_percent != g_snapshot.battery_percent;
   if (g_tab==Tab::map && !overlay_open() && !tab_content_changed(g_tab,previous,g_snapshot) &&
-      !header_changed && ((!g_map_pending || map_source::revision()!=g_map_poll_revision ||
-      static_cast<uint32_t>(millis()-g_map_poll_ms)>=250) &&
-      (map_source::revision()!=g_map_revision_seen ||
-      (g_map_memory_retry && static_cast<uint32_t>(millis()-g_map_memory_attempt_ms)>=kMapMemoryRetryMs)))) {
+      !header_changed && g_world.due(millis())) {
     draw_map(true); // retry publication without repainting static map-tab panels
     return;
   }
@@ -1924,13 +1544,7 @@ Action handle_touch(int32_t x, int32_t y) {
       if (!hit(x, y, family_rect(i))) continue;
       if (family_of(g_snapshot.mode) == i) return {};   // already in this family
       // JS8 opens on its first available submode (Normal today).
-      DigitalMode target = family_default(i);
-      if (i == 2)
-        for (size_t k = 0; k < kJs8SubmodeCount; ++k)
-          if (mode_available(submode_mode(k))) {
-            target = submode_mode(k);
-            break;
-          }
+      const DigitalMode target = family_target(g_snapshot, i);
       if (mode_available(target)) return {ActionKind::select_mode, static_cast<uint32_t>(target)};
       return {};   // an unavailable mode does nothing
     }
@@ -1978,12 +1592,7 @@ Action handle_touch(int32_t x, int32_t y) {
 
 void leave() {
   g_active = false;
-  // FT8 owns both sprites; never retain a map frame across an exit/re-entry.
-  g_map_canvas.deleteSprite();g_world_canvas.deleteSprite();
-  g_map_canvas_ready=false;g_world_canvas_ready=false;g_map_composed=false;
-  g_map_memory_retry=false;g_map_memory_attempted=false;
-  g_map_attribution[0]=0;
-  g_map_you_valid=false;
+  g_world.release();   // FT8 owns both sprites; never retain a map frame across an exit/re-entry.
   g_tune_open = false;
   g_info_open = false;
   g_mode_open = false;

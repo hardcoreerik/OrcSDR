@@ -1,387 +1,837 @@
-// CoreP4X (480x480) Settings: replaces settings_app.cpp in the corep4x build with the same public entry points
-// (settings_app.hpp), drawn as the generic compact data page. Four pages (Wi-Fi, Display, Receiver, System) cycle with
-// the third footer button; the other two buttons act on the page. Anything that needs a keyboard (a new Wi-Fi password,
-// a typed address) is not offered here: saved networks reconnect with one tap, the rest uses the web console.
+// CoreP4X (480x480) Settings: replaces settings_app.cpp in the corep4x build with the same entry points and the same
+// actions. Every section of the 1280x720 screen is here: a section list, then one or more pages per section with
+// SECTIONS, page turning and CLOSE along the bottom. Text is typed in the shared text_editor.
+// settings_compact_pages.inc lists what each page shows; settings_compact_layout.hpp holds the geometry.
 #include "settings_app.hpp"
 
-#include "compact_dash.hpp"
-#include "compact_keyboard.hpp"
+#include "clock_settings.hpp"
+#include "compact_ui.hpp"
+#include "map_catalog_paging.hpp"
+#include "redraw_guard.hpp"
+#include "rf_database.hpp"
+#include "settings_compact_layout.hpp"
+#include "text_editor.hpp"
 
-#include <esp_timer.h>
+#include <M5Unified.h>
+#include <esp_attr.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
-#include <new>
+#include <iterator>
+
+#ifndef ORCSDR_ORCDIAL
+#define ORCSDR_ORCDIAL 0
+#endif
 
 namespace orcsdr::settings {
 namespace {
 
-using compact_dash::Row;
-using compact_dash::View;
+using namespace cui;
+using namespace layout;
 
-constexpr uint16_t kGreen = 0x7784, kOrange = 0xFD20, kMuted = 0x8D71, kWhite = 0xFFFF;
+constexpr int kSections = static_cast<int>(Section::count);
+constexpr const char* kLabels[] = {
+    "CONNECTIVITY", "FIRMWARE & UPDATES", "RECEIVER LOCATION", "DATA & MAPS", "DISPLAY & AUDIO",
+    "RADIO DEFAULTS", "RTL_TCP", "STORAGE", "ACCESSORIES & COMPANION", "SYSTEM"};
+static_assert(kSections == static_cast<int>(std::size(kLabels)));
+constexpr uint16_t kTimeouts[] = {0, 30, 60, 120, 300};
+constexpr int kAreaRows = 8;
+constexpr uint32_t kPressShownMs = 150;
 
-State* g_state = nullptr;
+enum class Mode : uint8_t { list, page, coordinate, area_state, area_county, clock };
+enum class Edit : uint8_t { none, wifi_ssid, wifi_password, location, remote_server };   // the open text_editor
+enum class Kind : uint8_t { heading, status, line, pair, note, text, number, big, progress, pack, button, choice, field };
+enum class Cmd : uint8_t {
+  none, close, sections, open_section, turn, editor_cancel,
+  wifi_scan, wifi_hidden, wifi_power, wifi_boot, wifi_antenna, net_join, saved_connect, saved_up, saved_down, saved_forget,
+  c6_update, c6_dial,
+  loc_latitude, loc_longitude, loc_map, loc_query, loc_ip, loc_area, loc_apply, key, key_save, area_pick, area_all,
+  catalog_check, catalog_install, catalog_remove, local_maps,
+  brightness, timeout, volume, sound, rotate,
+  auto_start, graphics, open_rtl_tcp, usb_retry,
+  rt_source, rt_server, rt_rate, rt_ppm, rt_direct, rt_offset, rt_keepalive,
+  web_console, dial_main, dial_other, dial_boot,
+  set_clock, run_setup, forget_computer, clock_field, clock_offset, clock_ntp, clock_save
+};
+
+// One thing on the page. Zero-initialised: the array lives in PSRAM.
+struct Item {
+  Rect r;
+  Kind kind;
+  Cmd cmd;
+  bool enabled, selected;
+  uint16_t color;
+  int16_t arg;
+  char label[48];
+  char value[120];
+};
+constexpr int kMaxItems = 48;
+
+EXT_RAM_BSS_ATTR State g_state;
+EXT_RAM_BSS_ATTR Item g_items[kMaxItems];
+EXT_RAM_BSS_ATTR ui::RedrawGuard g_guard[kMaxItems];
+int g_item_count = 0;
+uint32_t g_layout_signature = 0;
+int g_pressed_item = -1;                    // drawn highlighted for a moment after the tap
+uint32_t g_pressed_ms = 0;
+
 bool g_active = false;
-uint8_t g_page = 0;          // 0 Wi-Fi, 1 Display, 2 Receiver, 3 Location, 4 System
-uint8_t g_target = 0;        // Wi-Fi Pick cursor: saved networks first, then scanned unsaved ones, then "scan again"
-char g_join_ssid[33]{};      // network the keyboard is collecting a password for
-bool g_join_pending = false; // credentials are ready for take_wifi_credentials()
-char g_join_password[64]{};
-bool g_keyboard_for_location = false;   // the keyboard is collecting a location query, not a Wi-Fi password
-bool g_query_pending = false;
-char g_query[64]{};
-Action g_pending{};
+Section g_section = Section::connectivity;
+Mode g_mode = Mode::page;
+int g_page = 0;
+Edit g_edit = Edit::none;
+audio_header::Control g_audio_control;      // the volume tray itself belongs to the application
 
-uint32_t now_ms() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
+char g_wifi_edit_ssid[33]{};
+char g_wifi_request_ssid[33]{};
+char g_wifi_request_password[64]{};
+bool g_wifi_request_pending = false;
+char g_location_query[64]{};
+bool g_location_request_pending = false;
+char g_remote_pending[72]{};
+bool g_remote_request_pending = false;
 
-void row(View& v, const char* main, const char* sub, uint16_t color = kWhite) {
-  if (v.row_count >= compact_dash::kMaxRows) return;
-  Row& r = v.rows[v.row_count++];
-  strlcpy(r.main, main, sizeof(r.main));
-  strlcpy(r.sub, sub, sizeof(r.sub));
-  r.color = color;
+// Latitude / longitude keypad. A coordinate typed while its partner is still missing stays here, because the
+// application only keeps complete locations.
+bool g_edit_latitude = true;
+bool g_latitude_set = false, g_longitude_set = false;
+bool g_entry_invalid = false;
+char g_entry[20]{};
+
+// US area picker, read once when it opens.
+EXT_RAM_BSS_ATTR rf_db::StateInfo g_area_states[64];
+EXT_RAM_BSS_ATTR rf_db::CountyInfo g_area_counties[260];
+size_t g_area_total = 0;
+int g_area_page = 0;
+uint8_t g_area_state = 0;
+char g_area_abbr[3]{};
+
+bool g_clock_dirty = false;                 // a date or time field was touched, so re-derive nothing from the RTC
+clock_settings::LocalTime g_clock_local;
+int32_t g_clock_offset = 0;
+bool g_ntp_tapped = false;                  // SYNC NTP was tapped and the new state has not arrived yet
+
+map_catalog_paging::Cursor g_catalog_cursor;
+bool g_forget_computer_armed = false;       // the second tap proves that someone is at the device
+bool g_dial_forget_armed = false;
+
+Item& add(Kind kind, const Rect& r, const char* label, const char* value = "", uint16_t color = kCyan) {
+  Item& item = g_items[std::min(g_item_count, kMaxItems - 1)];
+  if (g_item_count < kMaxItems) ++g_item_count;
+  item.r = r;
+  item.kind = kind;
+  item.cmd = Cmd::none;
+  item.enabled = true;
+  item.selected = false;
+  item.color = color;
+  item.arg = 0;
+  strlcpy(item.label, label ? label : "", sizeof(item.label));
+  strlcpy(item.value, value ? value : "", sizeof(item.value));
+  return item;
+}
+Item& button(const Rect& r, const char* title, Cmd cmd, int arg = 0, uint16_t color = kCyan, bool enabled = true) {
+  Item& item = add(Kind::button, r, title, "", color);
+  item.cmd = cmd;
+  item.arg = static_cast<int16_t>(arg);
+  item.enabled = enabled;
+  return item;
 }
 
-// Join targets: saved networks (0..saved), then scanned networks that are not saved, then one "scan again" slot.
-size_t unsaved_count(const State& s) {
-  size_t n = 0;
-  for (uint8_t i = 0; i < s.network_count && i < 6; ++i)
-    if (!s.networks[i].saved) ++n;
-  return n;
-}
-const WifiNetwork* unsaved_at(const State& s, size_t k) {
-  for (uint8_t i = 0; i < s.network_count && i < 6; ++i)
-    if (!s.networks[i].saved && k-- == 0) return &s.networks[i];
-  return nullptr;
-}
-size_t target_count(const State& s) { return std::min<size_t>(s.saved_network_count, 4) + unsaved_count(s) + 1; }
+}  // namespace
+}  // namespace orcsdr::settings
 
-void fill_wifi(View& v, const State& s) {
-  strlcpy(v.title, "Settings: Wi-Fi", sizeof(v.title));
-  strlcpy(v.action[0], "Pick", sizeof(v.action[0]));
-  strlcpy(v.action[1], s.wifi_scanning ? "Scanning" : "Join", sizeof(v.action[1]));
-  strlcpy(v.chip, s.wifi_connected ? "CONNECTED" : (s.wifi_connecting ? "JOINING" : "OFFLINE"), sizeof(v.chip));
-  v.chip_color = s.wifi_connected ? kGreen : kMuted;
-  snprintf(v.stat[0], sizeof(v.stat[0]), "%s", s.wifi_connected ? s.wifi_ssid : "Not connected");
-  snprintf(v.stat[1], sizeof(v.stat[1]), "IP %s   %d dBm", s.wifi_connected ? s.wifi_ip : "-", static_cast<int>(s.wifi_rssi));
-  const size_t saved = std::min<size_t>(s.saved_network_count, 4);
-  const size_t total = target_count(s);
-  const size_t t = g_target < total ? g_target : 0;
-  if (t < saved) snprintf(v.stat[2], sizeof(v.stat[2]), "Join: %.30s (saved)", s.profiles[t].ssid);
-  else if (const WifiNetwork* n = unsaved_at(s, t - saved)) snprintf(v.stat[2], sizeof(v.stat[2]), "Join: %.30s%s", n->ssid, n->secure ? " (password)" : " (open)");
-  else strlcpy(v.stat[2], s.wifi_message[0] ? s.wifi_message : "Join: scan for networks again", sizeof(v.stat[2]));
-  for (uint8_t i = 0; i < saved; ++i)
-    row(v, s.profiles[i].ssid, t == i ? "saved   <- target" : "saved", s.profiles[i].connected ? kGreen : kWhite);
-  size_t k = 0;
-  for (uint8_t i = 0; i < s.network_count && i < 6; ++i) {
-    if (s.networks[i].saved) continue;
-    char sub[48];
-    snprintf(sub, sizeof(sub), "%d dBm  %s%s", static_cast<int>(s.networks[i].rssi), s.networks[i].secure ? "secured" : "open",
-             t == saved + k ? "   <- target" : "");
-    row(v, s.networks[i].ssid, sub, kMuted);
-    ++k;
-  }
+namespace orcsdr::settings {
+#include "settings_compact_pages.inc"
+
+namespace {
+
+// ---- Drawing ----
+bool fits(const char* value, const Font* font, int width) {
+  M5.Display.setFont(font);
+  M5.Display.setTextSize(1);
+  const bool ok = M5.Display.textWidth(value) <= width;
+  M5.Display.setFont(nullptr);
+  return ok;
+}
+// The largest of the two reading sizes in which `value` fits.
+const Font* font_for(const char* value, int width) { return fits(value, kBody, width) ? kBody : kSmall; }
+
+void draw_button_title(const Item& item, uint16_t color) {
+  const Rect& r = item.r;
+  const int width = r.w - 10;
+  if (fits(item.label, kBody, width)) text(item.label, r.cx(), r.cy(), color, kBody);
+  else if (r.h >= 56 && strchr(item.label, ' ')) text_wrapped(item.label, r.cx(), r.cy() - 11, width, 22, 2, color, kBody);
+  else if (fits(item.label, kSmall, width) || !strchr(item.label, ' ')) text_fit(item.label, r.cx(), r.cy(), width, color, kSmall, middle_center);
+  else text_wrapped(item.label, r.cx(), r.cy() - 8, width, 16, 2, color, kSmall);
 }
 
-void fill_display(View& v, const State& s) {
-  strlcpy(v.title, "Settings: Display", sizeof(v.title));
-  strlcpy(v.action[0], "Bright", sizeof(v.action[0]));
-  strlcpy(v.action[1], "Volume", sizeof(v.action[1]));
-  snprintf(v.stat[0], sizeof(v.stat[0]), "Brightness %u / 255", static_cast<unsigned>(s.brightness));
-  snprintf(v.stat[1], sizeof(v.stat[1]), "Volume %u / 255   sound %s", static_cast<unsigned>(s.volume),
-           s.sound_default ? "ON" : "OFF");
-  if (s.screen_timeout_sec) snprintf(v.stat[2], sizeof(v.stat[2]), "Screen off after %u s", static_cast<unsigned>(s.screen_timeout_sec));
-  else strlcpy(v.stat[2], "Screen stays on", sizeof(v.stat[2]));
-  strlcpy(v.chip, "DISPLAY", sizeof(v.chip));
-  row(v, "Bright", "steps the backlight; wraps at the top");
-  row(v, "Volume", "steps the speaker volume; steps down, then off, then loud");
-}
-
-void fill_receiver(View& v, const State& s) {
-  strlcpy(v.title, "Settings: Receiver", sizeof(v.title));
-  strlcpy(v.action[0], "Source", sizeof(v.action[0]));
-  strlcpy(v.action[1], s.auto_start_reception ? "Auto:ON" : "Auto:OFF", sizeof(v.action[1]));
-  strlcpy(v.chip, "RECEIVER", sizeof(v.chip));
-  const char* source = s.receiver_source == 1 ? "Local USB" : (s.receiver_source == 2 ? "Remote rtl_tcp" : "Automatic");
-  snprintf(v.stat[0], sizeof(v.stat[0]), "Source: %s", source);
-  strlcpy(v.stat[1], "Remote: ", sizeof(v.stat[1]));
-  strlcat(v.stat[1], s.remote_server[0] ? s.remote_server : "not set", sizeof(v.stat[1]));
-  snprintf(v.stat[2], sizeof(v.stat[2]), "%s", s.remote_status[0] ? s.remote_status : "No remote link");
-  row(v, "Start reception at boot", s.auto_start_reception ? "ON" : "OFF");
-  if (s.location_configured) {
-    char sub[48];
-    snprintf(sub, sizeof(sub), "%.4f, %.4f", static_cast<double>(s.latitude_e7) / 1e7, static_cast<double>(s.longitude_e7) / 1e7);
-    row(v, s.location_label[0] ? s.location_label : "Location", sub);
-  } else {
-    row(v, "Location", "not set (Next page: Location)", kOrange);
-  }
-  row(v, "Default band", s.default_band[0] ? s.default_band : "-");
-  char fm[24];
-  snprintf(fm, sizeof(fm), "%lu.%03lu MHz", static_cast<unsigned long>(s.fm_frequency_hz / 1000000),
-           static_cast<unsigned long>((s.fm_frequency_hz % 1000000) / 1000));
-  row(v, "FM start frequency", fm);
-}
-
-void fill_location(View& v, const State& s) {
-  strlcpy(v.title, "Settings: Location", sizeof(v.title));
-  strlcpy(v.action[0], "Find", sizeof(v.action[0]));
-  strlcpy(v.action[1], "Use", sizeof(v.action[1]));
-  strlcpy(v.chip, "LOCATION", sizeof(v.chip));
-  if (s.location_configured)
-    snprintf(v.stat[0], sizeof(v.stat[0]), "Set: %.4f, %.4f", static_cast<double>(s.latitude_e7) / 1e7,
-             static_cast<double>(s.longitude_e7) / 1e7);
-  else
-    strlcpy(v.stat[0], "Location not set", sizeof(v.stat[0]));
-  if (s.ip_location_busy) strlcpy(v.stat[1], "Looking up...", sizeof(v.stat[1]));
-  else if (s.ip_location_ready) snprintf(v.stat[1], sizeof(v.stat[1]), "Found: %.30s", s.ip_location_label);
-  else snprintf(v.stat[1], sizeof(v.stat[1]), "%s", s.ip_location_message[0] ? s.ip_location_message : "Find, then Use");
-  strlcpy(v.stat[2], "city, address or lat,lon; blank = network", sizeof(v.stat[2]));
-  if (s.location_configured) row(v, s.location_label[0] ? s.location_label : "Current location", "used for ADS-B range and maps");
-  if (s.ip_location_ready) {
-    char sub[48];
-    snprintf(sub, sizeof(sub), "%.4f, %.4f", static_cast<double>(s.ip_latitude_e7) / 1e7, static_cast<double>(s.ip_longitude_e7) / 1e7);
-    row(v, s.ip_location_label[0] ? s.ip_location_label : "Found", sub, kGreen);
-  }
-}
-
-void fill_system(View& v, const State& s) {
-  strlcpy(v.title, "Settings: System", sizeof(v.title));
-  strlcpy(v.action[0], "Sync NTP", sizeof(v.action[0]));
-  strlcpy(v.action[1], s.wifi_power_enabled ? "WiFi:ON" : "WiFi:OFF", sizeof(v.action[1]));
-  strlcpy(v.chip, s.sd_ready ? "SD READY" : "NO SD", sizeof(v.chip));
-  v.chip_color = s.sd_ready ? kGreen : kOrange;
-  snprintf(v.stat[0], sizeof(v.stat[0]), "%s", s.build_identity);
-  snprintf(v.stat[1], sizeof(v.stat[1]), "Up %lu h %lu min", static_cast<unsigned long>(s.uptime_seconds / 3600),
-           static_cast<unsigned long>((s.uptime_seconds / 60) % 60));
-  snprintf(v.stat[2], sizeof(v.stat[2]), "%s", s.rtc_valid ? s.rtc_local : "Clock not set");
-  char sub[48];
-  if (s.battery_level >= 0) {
-    snprintf(sub, sizeof(sub), "%ld %%   %d mV   %s", static_cast<long>(s.battery_level), static_cast<int>(s.battery_mv), s.charging_state);
-    row(v, "Battery", sub);
-  }
-  if (s.sd_ready) {
-    snprintf(sub, sizeof(sub), "%llu MB free of %llu MB", static_cast<unsigned long long>(s.sd_free_bytes >> 20),
-             static_cast<unsigned long long>(s.sd_total_bytes >> 20));
-    row(v, "SD card", sub);
-  }
-  row(v, "Web console", s.web_console_listening ? s.web_console_url : (s.web_console_enabled ? "starting" : "off"));
-  snprintf(sub, sizeof(sub), "%s", s.ntp_state == 1 ? "syncing" : s.ntp_state == 2 ? "done" : s.ntp_state == 3 ? "failed" : "idle");
-  row(v, "Network time", sub);
-  row(v, "UTC offset", s.utc_offset_minutes % 60 == 0 ? "whole hours (change from the web console)" : "minutes");
-}
-
-void fill(View& v) {
-  strlcpy(v.empty_text, "Nothing to show", sizeof(v.empty_text));
-  strlcpy(v.action[2], "Next", sizeof(v.action[2]));
-  if (g_state == nullptr) {
-    strlcpy(v.chip, "STARTING", sizeof(v.chip));
-    return;
-  }
-  const State& s = *g_state;
-  switch (g_page) {
-    case 0: fill_wifi(v, s); break;
-    case 1: fill_display(v, s); break;
-    case 2: fill_receiver(v, s); break;
-    case 3: fill_location(v, s); break;
-    default: fill_system(v, s); break;
-  }
-}
-
-void next_page() { g_page = static_cast<uint8_t>((g_page + 1) % 5); }
-
-void action(int index) {
-  if (g_state == nullptr) return;
-  State& s = *g_state;
-  if (index == 2) {   // the last button always moves to the next page
-    next_page();
-    compact_dash::draw_full();
-    return;
-  }
-  switch (g_page) {
-    case 0: {
-      const size_t total = target_count(s);
-      const size_t saved = std::min<size_t>(s.saved_network_count, 4);
-      if (index == 0) {
-        g_target = static_cast<uint8_t>((g_target + 1) % total);
-      } else if (g_target < saved) {
-        g_pending = Action{ActionKind::connect_saved_wifi, g_target, 0};
-      } else if (const WifiNetwork* n = unsaved_at(s, g_target - saved)) {
-        strlcpy(g_join_ssid, n->ssid, sizeof(g_join_ssid));
-        if (n->secure) {
-          char title[48];
-          snprintf(title, sizeof(title), "Password for %.28s", n->ssid);
-          compact_keyboard::open(title, true);
-          compact_keyboard::draw();
-        } else {   // an open network needs no password
-          strlcpy(g_join_password, "", sizeof(g_join_password));
-          g_join_pending = true;
-          g_pending = Action{ActionKind::connect_wifi, 0, 0};
-        }
-      } else {
-        g_pending = Action{ActionKind::scan_wifi, 0, 0};
+void draw_item(const Item& item, bool pressed) {
+  const Rect& r = item.r;
+  const bool target = item.kind == Kind::button || item.kind == Kind::choice || item.kind == Kind::field;
+  const uint16_t frame = item.enabled ? item.color : kGrid;
+  const uint16_t ink = !item.enabled ? kMuted : (item.selected || pressed) && item.color != TFT_RED ? item.color : TFT_WHITE;
+  if (target) cui::button(r, "", frame, item.selected || pressed);
+  else if (item.kind != Kind::pack) clear(r);
+  switch (item.kind) {
+    case Kind::heading: text_fit(item.label, r.x, r.cy(), r.w, kCyan, font_for(item.label, r.w)); break;
+    case Kind::status: {   // one line, or the network name over its address
+      char name[40];
+      strlcpy(name, item.value, sizeof(name));
+      char* address = strchr(name, '\n');
+      if (address) *address = '\0';
+      text_fit(name, r.x + r.w, address ? r.y + 7 : r.cy(), r.w, item.color, kSmall, middle_right);
+      if (address) text_fit(strchr(item.value, '\n') + 1, r.x + r.w, r.y + 21, r.w, item.color, kSmall, middle_right);
+      break;
+    }
+    case Kind::text: text_fit(item.value, r.x, r.cy(), r.w, item.color, font_for(item.value, r.w)); break;
+    case Kind::line: {
+      M5.Display.setFont(kSmall);
+      M5.Display.setTextSize(1);
+      const int room = r.w - M5.Display.textWidth(item.label) - 12;
+      text(item.label, r.x, r.cy(), kMuted, kSmall, middle_left);
+      text_fit(item.value, r.x + r.w, r.cy(), room, item.color, font_for(item.value, room), middle_right);
+      M5.Display.drawFastHLine(r.x, r.y + r.h - 1, r.w, kGrid);
+      break;
+    }
+    case Kind::pair:
+      text(item.label, r.x, r.cy() - 12, kMuted, kSmall, middle_left);
+      text_fit(item.value, r.x, r.cy() + 9, r.w, item.color, font_for(item.value, r.w));
+      M5.Display.drawFastHLine(r.x, r.y + r.h - 1, r.w, kGrid);
+      break;
+    case Kind::note:
+      if (r.h >= 18 && fits(item.value, kBody, r.w)) text(item.value, r.cx(), r.y + (r.h < 40 ? r.h / 2 : 14), item.color, kBody);
+      else text_wrapped(item.value, r.cx(), r.y + 8, r.w, 16, std::max(1, r.h / 16), item.color, kSmall);
+      break;
+    case Kind::number: text(item.value, r.cx(), r.cy(), item.color, kTitle); break;
+    case Kind::big:
+      text(item.label, r.cx(), r.y + 9, kMuted, kSmall);
+      text(item.value, r.cx(), r.y + 40, item.color, kLarge);
+      break;
+    case Kind::progress:
+      M5.Display.drawRect(r.x, r.y, r.w, r.h, kMuted);
+      M5.Display.fillRect(r.x + 2, r.y + 2, (r.w - 4) * std::clamp<int>(item.arg, 0, 100) / 100, r.h - 4, item.color);
+      break;
+    case Kind::pack: {
+      M5.Display.fillRoundRect(r.x, r.y, r.w, r.h, 8, kPanel);
+      M5.Display.drawRoundRect(r.x, r.y, r.w, r.h, 8, kCyan);
+      text_fit(item.label, r.x + 8, r.y + 12, r.w - 16, kCyan, font_for(item.label, r.w - 16));
+      char lines[sizeof(item.value)];
+      strlcpy(lines, item.value, sizeof(lines));
+      char* p = lines;
+      for (int i = 0; i < 3 && p; ++i) {
+        char* end = strchr(p, '\n');
+        if (end) *end++ = '\0';
+        text_fit(p, r.x + 8, r.y + 27 + i * 14, r.w - 16, i == 2 ? item.color : TFT_WHITE, kSmall);
+        p = end;
       }
       break;
     }
-    case 1:
-      if (index == 0) {
-        s.brightness = s.brightness >= 240 ? 32 : static_cast<uint8_t>(s.brightness + 32);
-        g_pending = Action{ActionKind::brightness_changed, s.brightness, 0};
-      } else {
-        // 224 -> 160 -> 96 -> 32 -> sound off -> back on at 224.
-        if (!s.sound_default) {
-          s.sound_default = true;
-          s.volume = 224;
-          g_pending = Action{ActionKind::volume_changed, s.volume, 0};   // main turns sound back on with the volume
-        } else if (s.volume <= 32) {
-          s.sound_default = false;
-          g_pending = Action{ActionKind::sound_changed, 0, 0};
-        } else {
-          s.volume = s.volume > 64 ? static_cast<uint8_t>(s.volume - 64) : 32;
-          g_pending = Action{ActionKind::volume_changed, s.volume, 0};
-        }
-      }
+    case Kind::button: draw_button_title(item, ink); break;
+    case Kind::choice: {
+      M5.Display.setFont(kSmall);
+      M5.Display.setTextSize(1);
+      const int width = M5.Display.textWidth(item.value);
+      text(item.value, r.x + r.w - 10, r.cy(), item.enabled ? item.color : kMuted, kSmall, middle_right);
+      const int room = r.w - width - 32;
+      text_fit(item.label, r.x + 10, r.cy(), room, ink, font_for(item.label, room));
       break;
-    case 2:
-      if (index == 0) {
-        const uint8_t next = static_cast<uint8_t>((s.receiver_source + 1) % 3);
-        s.receiver_source = next;
-        g_pending = Action{ActionKind::receiver_source_changed, next, 0};
-      } else {
-        s.auto_start_reception = !s.auto_start_reception;
-        g_pending = Action{ActionKind::auto_start_changed, s.auto_start_reception ? 1 : 0, 0};
-      }
-      break;
-    case 3:
-      if (index == 0) {
-        g_keyboard_for_location = true;
-        compact_keyboard::open("Location", false, "Find");
-        compact_keyboard::draw();
-      } else {
-        g_pending = Action{ActionKind::location_ip_confirm, 0, 0};
-      }
-      break;
-    default:
-      if (index == 0) {
-        g_pending = Action{ActionKind::clock_ntp_sync, 0, 0};
-      } else {
-        s.wifi_power_enabled = !s.wifi_power_enabled;
-        g_pending = Action{ActionKind::wifi_power_changed, s.wifi_power_enabled ? 1 : 0, 0};
-      }
+    }
+    case Kind::field:
+      text(item.label, r.cx(), r.y + 13, kMuted, kSmall);
+      text_fit(item.value, r.cx(), r.y + 34, r.w - 12, ink, font_for(item.value, r.w - 12), middle_center);
       break;
   }
 }
 
-void begin(Section section) {
-  g_page = section == Section::display_audio ? 1 : (section == Section::radio_defaults || section == Section::rtl_tcp) ? 2
-           : section == Section::connectivity ? 0 : section == Section::location_adsb ? 3 : 4;
-  compact_dash::register_provider({dashboards::Id::settings, fill, action, nullptr});
-  if (compact_dash::open(dashboards::Id::settings)) {
-    g_active = true;
-    compact_dash::draw_full();
+// Repaints what changed. A different arrangement of items (another page, a list that grew) clears the page first;
+// new values only touch their own rectangle.
+void refresh(bool full = false) {
+  if (!g_active || g_edit != Edit::none) return;
+  build();
+  ui::Signature arrangement;
+  for (int i = 0; i < g_item_count; ++i) {
+    const Item& item = g_items[i];
+    arrangement.add(static_cast<uint8_t>(item.kind)).add(item.r.x).add(item.r.y).add(item.r.w).add(item.r.h);
   }
+  if (full || arrangement.value() != g_layout_signature) {
+    g_layout_signature = arrangement.value();
+    g_pressed_item = -1;
+    M5.Display.clearScrollRect();
+    clear({0, kHeaderH, 480, 480 - kHeaderH});
+    for (auto& guard : g_guard) guard.invalidate();
+  }
+  if (g_pressed_item >= 0 && millis() - g_pressed_ms >= kPressShownMs) g_pressed_item = -1;
+  for (int i = 0; i < g_item_count; ++i) {
+    const Item& item = g_items[i];
+    const bool pressed = i == g_pressed_item;
+    if (g_guard[i].changed(ui::Signature().add(item.color).add(item.enabled).add(item.selected).add(pressed)
+                               .add(item.kind == Kind::progress ? item.arg : 0).add(item.label).add(item.value)))
+      draw_item(item, pressed);
+  }
+}
+
+void draw_header() {
+  dashboard_header("SETTINGS", g_audio_control, g_state.volume, g_state.sound_default, g_state.battery_level);
+}
+
+// ---- Navigation ----
+void disarm() {
+  g_forget_computer_armed = g_dial_forget_armed = false;
+  g_catalog_cursor.armed = -1;
+}
+void show(Mode mode, int page = 0) {
+  disarm();
+  g_mode = mode;
+  g_page = page;
+  g_catalog_cursor.page = page > 0 ? static_cast<size_t>(page - 1) : 0;
+  refresh(true);
+}
+void show_section(Section section) {
+  g_section = section;
+  show(Mode::page);
+}
+
+// ---- Text entry ----
+void open_editor(Edit edit, const char* title, const char* initial, size_t maximum, bool masked, const char* accept) {
+  g_edit = edit;
+  text_editor::begin(title, initial, maximum, masked, accept);
+  if (g_active) text_editor::draw();
+}
+void open_password_editor() {
+  char title[32];
+  snprintf(title, sizeof(title), "PASSWORD: %.20s", g_wifi_edit_ssid);
+  open_editor(Edit::wifi_password, title, "", sizeof(g_wifi_request_password) - 1, true, "CONNECT");
+}
+// Closes the editor and forgets what was typed: it may have been a password.
+void close_editor() {
+  if (g_edit == Edit::none) return;
+  g_edit = Edit::none;
+  text_editor::begin("", "", 0, false, "");
+  text_editor::close();
+}
+
+Action queue_wifi_request(const char* ssid, const char* password) {
+  if (!ssid || !ssid[0]) return {};
+  strlcpy(g_wifi_request_ssid, ssid, sizeof(g_wifi_request_ssid));
+  strlcpy(g_wifi_request_password, password ? password : "", sizeof(g_wifi_request_password));
+  g_wifi_request_pending = true;
+  return {ActionKind::connect_wifi, 0};
+}
+bool accept_location_query() {
+  if (!g_location_query[0]) return false;
+  g_location_request_pending = true;
+  return true;
+}
+
+Action handle_editor(int x, int y) {
+  const auto result = text_editor::handle_touch(x, y);
+  if (result != text_editor::Result::accepted && result != text_editor::Result::cancelled) return {};
+  const bool accepted = result == text_editor::Result::accepted;
+  Action action{};
+  switch (g_edit) {
+    case Edit::wifi_ssid:
+      if (!accepted) break;
+      strlcpy(g_wifi_edit_ssid, text_editor::value(), sizeof(g_wifi_edit_ssid));
+      if (g_wifi_edit_ssid[0]) open_password_editor();
+      else open_editor(Edit::wifi_ssid, "HIDDEN NETWORK SSID", "", sizeof(g_wifi_edit_ssid) - 1, false, "NEXT");
+      return {};
+    case Edit::wifi_password:
+      if (accepted) action = queue_wifi_request(g_wifi_edit_ssid, text_editor::value());
+      break;
+    case Edit::location:
+      strlcpy(g_location_query, text_editor::value(), sizeof(g_location_query));
+      if (accepted && accept_location_query()) action = {ActionKind::location_query_lookup, 0};
+      break;
+    case Edit::remote_server:
+      if (!accepted) break;
+      strlcpy(g_remote_pending, text_editor::value(), sizeof(g_remote_pending));
+      g_remote_request_pending = g_remote_pending[0] != '\0';
+      if (g_remote_request_pending) action = {ActionKind::remote_server_changed, 0};
+      break;
+    default: break;
+  }
+  close_editor();
+  refresh(true);
+  return action;
+}
+
+// ---- Coordinates ----
+bool valid_coordinate(bool latitude, double value) {
+  const double limit = latitude ? 90.0 : 180.0;
+  return std::isfinite(value) && value >= -limit && value <= limit;
+}
+void start_coordinate(bool latitude) {
+  g_edit_latitude = latitude;
+  g_entry_invalid = false;
+  g_entry[0] = '\0';
+  if (g_state.location_configured || (latitude ? g_latitude_set : g_longitude_set))
+    snprintf(g_entry, sizeof(g_entry), "%.7f", (latitude ? g_state.latitude_e7 : g_state.longitude_e7) / 10000000.0);
+  show(Mode::coordinate);
+}
+void type_key(int index) {
+  static constexpr char kKeys[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9', '-', '0', '.', '\b'};
+  const size_t length = strlen(g_entry);
+  g_entry_invalid = false;
+  if (kKeys[index] == '\b') {
+    if (length) g_entry[length - 1] = '\0';
+  } else if (length + 1 < sizeof(g_entry)) {
+    g_entry[length] = kKeys[index];
+    g_entry[length + 1] = '\0';
+  }
+  refresh();
+}
+Action save_coordinate() {
+  char* end = nullptr;
+  const double value = strtod(g_entry, &end);
+  if (end == g_entry || *end != '\0' || !valid_coordinate(g_edit_latitude, value)) {
+    g_entry_invalid = true;
+    refresh();
+    return {};
+  }
+  (g_edit_latitude ? g_state.latitude_e7 : g_state.longitude_e7) = static_cast<int32_t>(llround(value * 10000000.0));
+  (g_edit_latitude ? g_latitude_set : g_longitude_set) = true;
+  g_state.location_configured = g_latitude_set && g_longitude_set;
+  show(Mode::page);
+  // Half a location is not saved; the page asks for the other half.
+  return g_state.location_configured ? Action{ActionKind::location_changed, 0} : Action{};
+}
+
+// ---- US area ----
+void open_area_states() {
+  g_area_total = std::min<size_t>(rf_db::list_states(g_area_states, std::size(g_area_states)), std::size(g_area_states));
+  g_area_page = 0;
+  show(Mode::area_state);
+}
+Action pick_area(int row) {
+  const size_t index = static_cast<size_t>(g_area_page * kAreaRows + row);
+  if (index >= g_area_total) return {};
+  if (g_mode == Mode::area_state) {
+    g_area_state = g_area_states[index].state_fips;
+    strlcpy(g_area_abbr, g_area_states[index].abbr, sizeof(g_area_abbr));
+    g_area_total = std::min<size_t>(rf_db::list_counties(g_area_state, g_area_counties, std::size(g_area_counties)),
+                                    std::size(g_area_counties));
+    g_area_page = 0;
+    show(Mode::area_county);
+    return {};
+  }
+  show(Mode::page);
+  return {ActionKind::location_area_changed, static_cast<int32_t>(g_area_state), g_area_counties[index].county_fips};
+}
+
+// ---- Clock ----
+void clock_load_fields() {
+  g_clock_offset = g_state.utc_offset_minutes;
+  clock_settings::LocalTime local;
+  const bool known = g_state.rtc_valid && clock_settings::utc_to_local(g_state.rtc_epoch, g_clock_offset, &local);
+  g_clock_local = known ? local : clock_settings::LocalTime{};
+}
+void start_clock_edit() {
+  g_clock_dirty = g_ntp_tapped = false;
+  clock_load_fields();
+  show(Mode::clock);
+}
+void step_clock_offset(int direction) {
+  const int32_t next = clock_settings::step_offset(g_clock_offset, direction);
+  if (next == g_clock_offset) return;
+  g_clock_offset = next;   // nothing is stored until SAVE
+  // If only the zone is being changed the RTC is already right: show the same instant in the new zone.
+  clock_settings::LocalTime local;
+  if (!g_clock_dirty && g_state.rtc_valid && clock_settings::utc_to_local(g_state.rtc_epoch, next, &local))
+    g_clock_local = local;
+}
+Action save_clock() {
+  if (!g_clock_dirty && g_state.rtc_valid) {   // only the zone can have changed; the RTC is already right
+    show(Mode::page);
+    return g_clock_offset != g_state.utc_offset_minutes ? Action{ActionKind::clock_offset_changed, g_clock_offset} : Action{};
+  }
+  uint32_t utc = 0;
+  if (!clock_settings::local_to_utc(g_clock_local, g_clock_offset, &utc)) return {};
+  show(Mode::page);
+  return {ActionKind::clock_set_utc, g_clock_offset, utc};
+}
+
+// ---- Commands ----
+Action join_network(int index) {
+  const WifiNetwork& network = g_state.networks[index];
+  if (network.saved) {
+    for (int i = 0; i < std::min<int>(g_state.saved_network_count, 4); ++i)
+      if (strcmp(network.ssid, g_state.profiles[i].ssid) == 0) return {ActionKind::connect_saved_wifi, i};
+    return {};
+  }
+  if (!network.secure) return queue_wifi_request(network.ssid, "");
+  strlcpy(g_wifi_edit_ssid, network.ssid, sizeof(g_wifi_edit_ssid));
+  open_password_editor();
+  return {};
+}
+
+Action dial_command(bool main) {
+  const bool storage_failed = strcmp(g_state.orcdial_failure, "Storage failed") == 0;
+  if (g_dial_forget_armed) {
+    g_dial_forget_armed = false;
+    return main ? Action{} : Action{ActionKind::orcdial_forget, 1};
+  }
+  if (g_state.orcdial_verifying)
+    return main ? Action{ActionKind::orcdial_confirm, static_cast<int32_t>(g_state.orcdial_code)}
+                : Action{ActionKind::orcdial_cancel, 0};
+  if (!main) {
+    g_dial_forget_armed = true;
+    return {};
+  }
+  if (storage_failed) return {ActionKind::orcdial_forget, 0};
+  return {g_state.orcdial_pairing     ? ActionKind::orcdial_cancel
+          : g_state.orcdial_connected ? ActionKind::orcdial_disconnect
+          : g_state.orcdial_paired    ? ActionKind::orcdial_connect
+                                      : ActionKind::orcdial_pair,
+          0};
+}
+
+uint8_t step_level(uint8_t level, int direction, int floor) {
+  return static_cast<uint8_t>(std::clamp<int>(level + direction * 16, floor, 255));
+}
+uint16_t next_timeout(uint16_t current) {
+  size_t i = 0;
+  while (i < std::size(kTimeouts) && kTimeouts[i] != current) ++i;
+  return kTimeouts[(i + 1) % std::size(kTimeouts)];
+}
+
+// Carries out a command. Changes the page's own state at once; the application confirms it with its next update().
+Action run(Cmd cmd, int arg) {
+  State& s = g_state;
+  switch (cmd) {
+    case Cmd::none: return {};
+    case Cmd::close: g_active = false; close_editor(); return {ActionKind::close, 0};
+    case Cmd::sections: show(Mode::list); return {};
+    case Cmd::open_section: show_section(static_cast<Section>(arg)); return {};
+    case Cmd::turn:
+      if (g_mode == Mode::page) show(Mode::page, g_page + arg);
+      else g_area_page += arg;
+      return {};
+    case Cmd::editor_cancel: show(Mode::page, g_page); return {};
+
+    case Cmd::wifi_scan:
+      if (g_page == 0) show(Mode::page, 1);   // where the results appear
+      return {ActionKind::scan_wifi, 0};
+    case Cmd::wifi_hidden:
+      open_editor(Edit::wifi_ssid, "HIDDEN NETWORK SSID", "", sizeof(g_wifi_edit_ssid) - 1, false, "NEXT");
+      return {};
+    case Cmd::wifi_power: return {ActionKind::wifi_power_changed, s.wifi_power_enabled ? 0 : 1};
+    case Cmd::wifi_boot: return {ActionKind::wifi_start_at_boot_changed, s.wifi_start_at_boot ? 0 : 1};
+    case Cmd::wifi_antenna: return {ActionKind::wifi_antenna_changed, s.wifi_external_antenna ? 0 : 1};
+    case Cmd::net_join: return join_network(arg);
+    case Cmd::saved_connect: return {ActionKind::connect_saved_wifi, arg};
+    case Cmd::saved_up: return {ActionKind::move_wifi_up, arg};
+    case Cmd::saved_down: return {ActionKind::move_wifi_down, arg};
+    case Cmd::saved_forget: return {ActionKind::forget_wifi, arg};
+
+    case Cmd::c6_update: return {ActionKind::c6_update_confirm, 0};
+    case Cmd::c6_dial: return {ActionKind::orcdial_c6_update, 0};
+
+    case Cmd::loc_latitude: start_coordinate(true); return {};
+    case Cmd::loc_longitude: start_coordinate(false); return {};
+    case Cmd::loc_map: return {ActionKind::open_location_picker, 0};
+    case Cmd::loc_query:
+      open_editor(Edit::location, "ZIP, ADDRESS OR LAT,LON", g_location_query, sizeof(g_location_query) - 1, false, "LOOK UP");
+      return {};
+    case Cmd::loc_ip: return {ActionKind::location_ip_lookup, 0};
+    case Cmd::loc_area: open_area_states(); return {};
+    case Cmd::loc_apply:
+      s.latitude_e7 = s.ip_latitude_e7;
+      s.longitude_e7 = s.ip_longitude_e7;
+      strlcpy(s.location_label, s.ip_location_label, sizeof(s.location_label));
+      s.location_configured = g_latitude_set = g_longitude_set = true;
+      return {ActionKind::location_ip_confirm, 0};
+    case Cmd::key: type_key(arg); return {};
+    case Cmd::key_save: return save_coordinate();
+    case Cmd::area_pick: return pick_area(arg);
+    case Cmd::area_all: {
+      const int32_t fips = g_mode == Mode::area_state ? 0 : g_area_state;   // 0 = outside the US
+      show(Mode::page);
+      return {ActionKind::location_area_changed, fips, 0u};
+    }
+
+    case Cmd::catalog_check: return {ActionKind::catalog_check, 0};
+    case Cmd::catalog_install: {
+      const int index = g_catalog_cursor.install(s.catalog_packs, static_cast<size_t>(arg), s.catalog_ready, s.catalog_busy);
+      return index >= 0 ? Action{ActionKind::catalog_install, index} : Action{};
+    }
+    case Cmd::catalog_remove: {   // the first tap arms, the second confirms
+      const int index = g_catalog_cursor.remove(s.catalog_packs, static_cast<size_t>(arg), s.catalog_busy);
+      return index >= 0 ? Action{ActionKind::catalog_remove, index} : Action{};
+    }
+    case Cmd::local_maps: return {ActionKind::open_local_maps, 0};
+
+    case Cmd::brightness: s.brightness = step_level(s.brightness, arg, 16); return {ActionKind::brightness_changed, s.brightness};
+    case Cmd::timeout: s.screen_timeout_sec = next_timeout(s.screen_timeout_sec); return {ActionKind::timeout_changed, s.screen_timeout_sec};
+    case Cmd::volume: s.volume = step_level(s.volume, arg, 0); return {ActionKind::volume_changed, s.volume};
+    case Cmd::sound: s.sound_default = !s.sound_default; return {ActionKind::sound_changed, s.sound_default};
+    case Cmd::rotate: s.rotation = static_cast<uint8_t>((s.rotation + 1) % 5);   // 4 = follow the sensor
+      return {ActionKind::rotation_changed, s.rotation};
+
+    case Cmd::auto_start: s.auto_start_reception = !s.auto_start_reception; return {ActionKind::auto_start_changed, s.auto_start_reception};
+    case Cmd::graphics: s.graphics_default = !s.graphics_default; return {ActionKind::graphics_changed, s.graphics_default};
+    case Cmd::open_rtl_tcp: show_section(Section::rtl_tcp); return {};
+    case Cmd::usb_retry: return {ActionKind::rtl_usb_safe_mode_reset, 0};
+
+    case Cmd::rt_source: s.receiver_source = static_cast<uint8_t>((s.receiver_source + 1) % 3); return {ActionKind::receiver_source_changed, s.receiver_source};
+    case Cmd::rt_server:
+      open_editor(Edit::remote_server, "REMOTE RTL_TCP SERVER", s.remote_server, sizeof(s.remote_server) - 1, false, "SAVE");
+      return {};
+    case Cmd::rt_rate: s.rt_rate_cap = static_cast<uint8_t>((s.rt_rate_cap + 1) % 3); return {ActionKind::rtl_rate_cap_changed, s.rt_rate_cap};
+    case Cmd::rt_ppm:
+      s.rt_ppm = static_cast<int16_t>(std::clamp<int>((s.rt_ppm_set ? s.rt_ppm : 0) + arg, -1000, 1000));
+      s.rt_ppm_set = true;
+      return {ActionKind::rtl_ppm_changed, s.rt_ppm};
+    case Cmd::rt_direct:
+      s.rt_direct = static_cast<uint8_t>(s.rt_direct_set ? (s.rt_direct + 1) % 3 : 1);
+      s.rt_direct_set = true;
+      return {ActionKind::rtl_direct_changed, s.rt_direct};
+    case Cmd::rt_offset:
+      s.rt_offset_on = s.rt_offset_set ? !s.rt_offset_on : true;
+      s.rt_offset_set = true;
+      return {ActionKind::rtl_offset_changed, s.rt_offset_on ? 1 : 0};
+    case Cmd::rt_keepalive: s.rt_wifi_keep = !s.rt_wifi_keep; return {ActionKind::rtl_wifi_keepalive_changed, s.rt_wifi_keep ? 1 : 0};
+
+    case Cmd::web_console: return {ActionKind::web_console_changed, s.web_console_enabled ? 0 : 1};
+    case Cmd::dial_main: return dial_command(true);
+    case Cmd::dial_other: return dial_command(false);
+    case Cmd::dial_boot: return {ActionKind::orcdial_boot, s.orcdial_boot_connect ? 0 : 1};
+
+    case Cmd::set_clock: start_clock_edit(); return {};
+    case Cmd::run_setup: return {ActionKind::run_setup, 0};
+    case Cmd::forget_computer:
+      g_forget_computer_armed = !g_forget_computer_armed;
+      return g_forget_computer_armed ? Action{} : Action{ActionKind::forget_paired_computer, 0};
+    case Cmd::clock_field: {
+      using clock_settings::Field;
+      static constexpr Field kFields[] = {Field::year, Field::month, Field::day, Field::hour, Field::minute};
+      g_clock_local = clock_settings::adjust(g_clock_local, kFields[arg / 2], arg % 2 ? 1 : -1);
+      g_clock_dirty = true;
+      return {};
+    }
+    case Cmd::clock_offset: step_clock_offset(arg); return {};
+    case Cmd::clock_ntp: g_ntp_tapped = true; return {ActionKind::clock_ntp_sync, 0};   // one request per tap
+    case Cmd::clock_save: return save_clock();
+  }
+  return {};
+}
+
+int item_at(int x, int y) {
+  for (int i = 0; i < g_item_count; ++i)
+    if (g_items[i].cmd != Cmd::none && g_items[i].enabled && g_items[i].r.contains(x, y)) return i;
+  return -1;
+}
+
+Action tap(int x, int y) {
+  build();
+  const int index = item_at(x, y);
+  const Cmd cmd = index < 0 ? Cmd::none : g_items[index].cmd;
+  const int arg = index < 0 ? 0 : g_items[index].arg;
+  // While FORGET COMPUTER waits for its second tap, any other tap on the page cancels it and does nothing else.
+  const bool leaves = cmd == Cmd::close || cmd == Cmd::sections || cmd == Cmd::turn;
+  if (g_forget_computer_armed && cmd != Cmd::forget_computer && !leaves) {
+    g_forget_computer_armed = false;
+    refresh();
+    return {};
+  }
+  if (index < 0) return {};
+  if (g_active) {                           // the press shows before any slow work
+    g_pressed_item = index;
+    g_pressed_ms = millis();
+    draw_item(g_items[index], true);
+    g_guard[index].invalidate();
+  }
+  const Action action = run(cmd, arg);
+  refresh();
+  return action;
 }
 
 }  // namespace
 
-void enter(const State& state, Section section) {
-  if (g_state == nullptr) g_state = new (std::nothrow) State();
-  if (g_state == nullptr) return;
-  *g_state = state;
-  begin(section);
+void enter(const State& state_value, Section section) {
+  close_editor();
+  g_state = state_value;
+  g_section = section < Section::count ? section : Section::connectivity;
+  g_mode = Mode::page;
+  g_page = 0;
+  g_catalog_cursor = {};
+  disarm();
+  g_latitude_set = g_longitude_set = state_value.location_configured;
+  audio_header::reset(g_audio_control);
+  g_active = true;
+  draw();
 }
 
 void leave() {
-  compact_keyboard::close();
-  compact_keyboard::wipe();
+  close_editor();
+  disarm();
+  g_mode = Mode::page;
   g_active = false;
-  compact_dash::close();
 }
 
 void draw() {
   if (!g_active) return;
-  if (compact_keyboard::active()) compact_keyboard::draw();
-  else compact_dash::draw_full();
+  draw_header();
+  if (g_edit != Edit::none) text_editor::draw();
+  else refresh(true);
 }
 
-void update(const State& state) {
-  if (g_state == nullptr) return;
-  // Keep the values this page just changed: the app confirms them in its next state.
-  *g_state = state;
-  if (g_active && !compact_keyboard::active()) compact_dash::refresh(now_ms());
+void update(const State& state_value) {
+  // Paired or forgotten from elsewhere (serial PAIR) while armed: start over rather than confirm a stale question.
+  if (g_state.host_paired != state_value.host_paired) g_forget_computer_armed = false;
+  const bool ntp_changed = g_state.ntp_state != state_value.ntp_state;
+  if (ntp_changed) g_ntp_tapped = false;
+  const bool rtc_flipped = g_state.rtc_valid != state_value.rtc_valid;
+  if (g_state.catalog_ready != state_value.catalog_ready || g_state.catalog_busy != state_value.catalog_busy ||
+      strcmp(g_state.catalog_date, state_value.catalog_date) != 0 ||
+      memcmp(g_state.catalog_packs, state_value.catalog_packs, sizeof(g_state.catalog_packs)) != 0)
+    g_catalog_cursor.catalog_changed(state_value.catalog_packs);
+  const int32_t battery = g_state.battery_level;
+  const bool sound = g_state.sound_default;
+  const int32_t latitude = g_state.latitude_e7, longitude = g_state.longitude_e7;
+  g_state = state_value;
+  if (g_state.location_configured) {
+    g_latitude_set = g_longitude_set = true;
+  } else {
+    if (g_latitude_set) g_state.latitude_e7 = latitude;
+    if (g_longitude_set) g_state.longitude_e7 = longitude;
+  }
+  // Keep the clock editor live: a finished NTP sync or a newly valid RTC refreshes untouched fields.
+  if (g_mode == Mode::clock && !g_clock_dirty && ((ntp_changed && g_state.ntp_state == 2) || rtc_flipped)) clock_load_fields();
+  if (!g_active) return;
+  dashboard_header_update(battery, g_state.battery_level, sound, g_state.sound_default);
+  refresh();
 }
 
-Action begin_location_method(int) { return {}; }
-bool begin_clock_edit() { return false; }
+bool begin_clock_edit() {
+  if (!g_active || g_section != Section::system) return false;
+  start_clock_edit();
+  return true;
+}
+
+Action begin_location_method(int method) {
+  if (method == 0) return {ActionKind::location_ip_lookup, 0};
+  if (method == 1) return run(Cmd::loc_query, 0);
+  if (method == 2) return run(Cmd::loc_latitude, 0);
+  return {};
+}
 
 Action handle_touch(int32_t x, int32_t y) {
-  g_pending = Action{};
   if (!g_active) return {};
-  if (compact_keyboard::active()) {
-    switch (compact_keyboard::touch(x, y)) {
-      case compact_keyboard::Result::done:
-        if (g_keyboard_for_location) {
-          g_keyboard_for_location = false;
-          strlcpy(g_query, compact_keyboard::text(), sizeof(g_query));
-          compact_keyboard::wipe();
-          g_query_pending = g_query[0] != '\0';
-          compact_dash::draw_full();
-          return Action{g_query_pending ? ActionKind::location_query_lookup : ActionKind::location_ip_lookup, 0, 0};
-        }
-        strlcpy(g_join_password, compact_keyboard::text(), sizeof(g_join_password));
-        compact_keyboard::wipe();
-        g_join_pending = true;
-        compact_dash::draw_full();
-        return Action{ActionKind::connect_wifi, 0, 0};
-      case compact_keyboard::Result::cancel:
-        g_keyboard_for_location = false;
-        compact_dash::draw_full();
-        return {};
-      default:
-        return {};
+  if (y < kHeaderH) {
+    if (audio_header::home_hit(x, y)) return run(Cmd::close, 0);
+    if (audio_header::settings_hit(x, y) && (g_mode != Mode::list || g_edit != Edit::none)) {   // back to the section list
+      close_editor();
+      show(Mode::list);
     }
+    return {};
   }
-  const compact_dash::TouchResult result = compact_dash::touch(x, y, now_ms());
-  if (result == compact_dash::TouchResult::home) return {ActionKind::close, 0, 0};
-  const Action out = g_pending;
-  g_pending = Action{};
-  return out;
+  return g_edit != Edit::none ? handle_editor(x, y) : tap(x, y);
 }
 
 bool active() { return g_active; }
+const State& state() { return g_state; }
+Section section() { return g_section; }
 
-const State& state() {
-  static const State empty{};
-  return g_state != nullptr ? *g_state : empty;
+void show_documentation_section(Section section, const State& state_value, bool show_wifi_keyboard) {
+  if (section >= Section::count) return;
+  enter(state_value, section);
+  if (!show_wifi_keyboard) return;
+  strlcpy(g_wifi_edit_ssid, "Demo Network", sizeof(g_wifi_edit_ssid));
+  open_password_editor();
 }
 
-Section section() {
-  switch (g_page) {
-    case 0: return Section::connectivity;
-    case 1: return Section::display_audio;
-    case 2: return Section::radio_defaults;
-    case 3: return Section::location_adsb;
-    default: return Section::system;
-  }
-}
-
-void show_documentation_section(Section section, const State& state, bool) { enter(state, section); }
 bool take_wifi_credentials(char* ssid, size_t ssid_size, char* password, size_t password_size) {
-  if (!g_join_pending || ssid == nullptr || password == nullptr || ssid_size == 0 || password_size == 0) return false;
-  strlcpy(ssid, g_join_ssid, ssid_size);
-  strlcpy(password, g_join_password, password_size);
-  memset(g_join_password, 0, sizeof(g_join_password));
-  g_join_pending = false;
+  if (!g_wifi_request_pending || !ssid || !password || ssid_size == 0 || password_size == 0) return false;
+  strlcpy(ssid, g_wifi_request_ssid, ssid_size);
+  strlcpy(password, g_wifi_request_password, password_size);
+  memset(g_wifi_request_password, 0, sizeof(g_wifi_request_password));
+  g_wifi_request_ssid[0] = '\0';
+  g_wifi_request_pending = false;
   return true;
 }
+
+bool take_remote_server(char* server, size_t server_size) {
+  if (!g_remote_request_pending || !server || server_size == 0) return false;
+  strlcpy(server, g_remote_pending, server_size);
+  g_remote_request_pending = false;
+  return server[0] != '\0';
+}
+
 bool take_location_query(char* query, size_t query_size) {
-  if (!g_query_pending || query == nullptr || query_size == 0) return false;
-  strlcpy(query, g_query, query_size);
-  g_query_pending = false;
-  return true;
+  if (!g_location_request_pending || !query || query_size == 0) return false;
+  strlcpy(query, g_location_query, query_size);
+  g_location_request_pending = false;
+  return query[0] != '\0';
 }
-bool take_remote_server(char*, size_t) { return false; }
-bool self_check() { return true; }
+
+// The same rules as the 1280x720 screen, checked without drawing: refresh() and the press highlight need g_active.
+bool self_check() {
+  if (!valid_coordinate(true, 90.0) || valid_coordinate(true, 90.00001) || !valid_coordinate(false, -180.0) ||
+      valid_coordinate(false, -180.00001) || next_timeout(0) != 30 || next_timeout(300) != 0)
+    return false;
+  char ssid[33]{}, password[64]{}, query[64]{};
+  bool ok = queue_wifi_request("SELF-CHECK", "not-a-real-password").kind == ActionKind::connect_wifi &&
+            take_wifi_credentials(ssid, sizeof(ssid), password, sizeof(password)) && strcmp(ssid, "SELF-CHECK") == 0 &&
+            strcmp(password, "not-a-real-password") == 0 && g_wifi_request_password[0] == '\0' &&
+            queue_wifi_request("", "x").kind == ActionKind::none;
+  g_location_query[0] = '\0';
+  ok = ok && !accept_location_query() && !g_location_request_pending;
+  strlcpy(g_location_query, "97401", sizeof(g_location_query));
+  ok = ok && accept_location_query() && take_location_query(query, sizeof(query)) && strcmp(query, "97401") == 0;
+  g_location_query[0] = '\0';
+
+  static EXT_RAM_BSS_ATTR State saved_state;
+  saved_state = g_state;
+  const Section saved_section = g_section;
+  const Mode saved_mode = g_mode;
+  const int saved_page = g_page;
+  const bool saved_active = g_active;
+  g_active = false;
+  g_mode = Mode::page;
+  const auto routes = [&](Section section, int page, const Rect& r, ActionKind kind) {
+    g_section = section;
+    g_mode = Mode::page;
+    g_page = page;
+    return tap(r.cx(), r.cy()).kind == kind;
+  };
+  const auto c6 = [&](const char* name) { strlcpy(g_state.wifi_c6_update_state, name, sizeof(g_state.wifi_c6_update_state)); };
+  g_state.wifi_hosted_update_required = false;
+  g_state.wifi_power_enabled = true;
+  c6("ready");
+  ok = ok && routes(Section::firmware_updates, 0, kFwButton, ActionKind::c6_update_confirm);
+  c6("optional");
+  ok = ok && routes(Section::firmware_updates, 0, kFwButton, ActionKind::c6_update_confirm);
+  c6("current");
+  g_state.wifi_c6_image_embedded = true;
+  ok = ok && routes(Section::firmware_updates, 0, kFwButton, ActionKind::orcdial_c6_update);
+  ok = ok && routes(Section::connectivity, 0, control(kNetBoot, kRtlControls, 0, 1), ActionKind::wifi_start_at_boot_changed);
+#if ORCSDR_ORCDIAL
+  g_state.orcdial_paired = g_state.orcdial_pairing = g_state.orcdial_connected = g_state.orcdial_verifying = false;
+  g_state.orcdial_failure[0] = '\0';
+  ok = ok && routes(Section::companion, 1, cell(kDialButtons, 0, 2), ActionKind::orcdial_pair);
+#endif
+  g_state.rtl_usb_safe_mode = true;
+  ok = ok && routes(Section::radio_defaults, 0, kUsbRetry, ActionKind::rtl_usb_safe_mode_reset);
+  // Forgetting the paired computer takes two taps, and any other tap cancels.
+  g_state.host_paired = true;
+  ok = ok && routes(Section::system, 1, kForget, ActionKind::none) && g_forget_computer_armed &&
+       routes(Section::system, 1, kRunSetup, ActionKind::none) && !g_forget_computer_armed &&
+       routes(Section::system, 1, kForget, ActionKind::none) &&
+       routes(Section::system, 1, kForget, ActionKind::forget_paired_computer);
+  // The longest page still fits the item table.
+  g_mode = Mode::clock;
+  build();
+  ok = ok && g_item_count < kMaxItems;
+  disarm();
+  g_state = saved_state;
+  g_section = saved_section;
+  g_mode = saved_mode;
+  g_page = saved_page;
+  g_active = saved_active;
+  return ok;
+}
 
 }  // namespace orcsdr::settings

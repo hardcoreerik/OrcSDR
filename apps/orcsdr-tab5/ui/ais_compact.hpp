@@ -1,6 +1,6 @@
 #pragma once
-// CoreP4X (480x480) stand-in for the AIS dashboard renderer: same entry points ais_app drives, drawn as the generic
-// compact data page. UI task only.
+// CoreP4X (480x480) AIS dashboard: the same seven pages, readings and actions as the 1280x720 one (ais_dashboard.hpp),
+// behind the same entry points ais_app drives. UI task only. The snapshot passed in must stay valid until leave().
 #include "ais_dashboard.hpp"
 
 namespace orcsdr::ais_ui_compact {

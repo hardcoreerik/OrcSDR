@@ -4,32 +4,21 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased: CoreP4X 480x480 dashboards
 
-- On the CoreP4X, serial `RTL_UI TAP` reaches the open compact page, RF Lab no longer ignores taps (Home was closing its page), and Settings > Display Volume steps down, then sound off, then back to loud. Settings gained a Location page: Find takes a city, address or lat,lon on the on-screen keyboard (blank looks it up by network), Use accepts the result.
-
-- Added: every radio dashboard now has a 480x480 screen on the CoreP4X. FM, AM, Shortwave, Weather, CB, Airband, Marine,
-  Satellite and Utilities are band presets on the compact receiver page. ADS-B, POCSAG, LoRa, AIS, ACARS, Digital Voice
-  (and P25), FT8, SSTV and Dead Air use one shared compact data page (status lines, a scrolling list, and up to three
-  action buttons) that repaints only the parts that changed. Settings has four compact pages (Wi-Fi, Display, Receiver,
-  System), RF Lab shows runtime figures with rate, gain and AGC controls, and Wi-Fi Analysis lists scanned networks. Wi-Fi joins saved networks, or scanned ones with an on-screen keyboard for the password.
-- Added: the CoreP4X Visualizer has its own 480x480 screen with ten views (spectrum, waterfall, phosphor, 3D history,
-  peak/average, occupancy, constellation, IQ scope, polar, audio spectrogram), Freeze and Span. Doppler and the
-  channelizer are not available at this size.
-- Fixed: on the CoreP4X, ADS-B Range now shows its value without a location, and with one shows distances and marks the
-  aircraft inside the range in green; the Location keyboard's confirm key says Find instead of Join;
-  Home's SPAN reading is no longer cut off above 1 GHz; and the
-  on-screen keyboard no longer leaves scraps of the previous keys when switching to symbols.
-- Changed: a typed "lat,lon" receiver location is accepted directly, without Wi-Fi or an online address search.
-- Changed: the CoreP4X receiver now runs at 2.56 Msps; the 1.2 Msps cap is gone after a listening A/B.
+- Added: on the M5Stack CoreP4X, every Tab5 dashboard now has its own 480x480 screen with the Tab5's tabs, readings
+  and controls: FM, AM, Shortwave, Airband, CB, ADS-B, Pagers (POCSAG/FLEX), LoRa, AIS, ACARS/VDL2, FT8/JS8, SSTV,
+  Dead Air, Digital Voice (with P25), Wi-Fi Analysis, RF Lab, Visualizer (all twelve views), Settings (all sections)
+  and Maps with the setup wizard. Weather, Marine, Satellite and Utilities tune Home, as on the Tab5.
+  `docs/COREP4X_DASHBOARDS.md` records the differences.
+- Added: the CoreP4X screen turns with the motion sensor. Settings > Display & Audio cycles Auto (default), 0, 90, 180
+  and 270 degrees.
+- Added: the CoreP4X runs the map service, so map downloads, the location picker and the download notice work there.
+- Changed: the CoreP4X receiver runs at 2.56 Msps; the 1.2 Msps cap is gone after a listening A/B.
 - Changed: CI builds the Tab5 firmware with ESP-IDF 6.1, like local builds. The embedded C6 image still builds with
   ESP-IDF 5.5.4, in its own job.
-- Fixed: on the CoreP4X, tapping FM, AM, Shortwave, Airband, Weather, CB, Marine, Satellite or Utilities in the
-  dashboard launcher now shows the receiver; before, the radio retuned but the launcher stayed on screen. Launcher
-  descriptions no longer run past their tiles.
-- Added: FM on the CoreP4X is now its own 480x480 dashboard with the Tab5's five tabs (Listen, Spectrum, Station/RDS, RF
-  Health, Settings), direct frequency entry, stereo meters, tap-to-tune and the gain slider, instead of the shared receiver
-  page. It also has the shared header with Home, the volume popup, Settings and the BIAS badge. AM follows with its four
-  tabs (Listen, Finder, Spectrum, Settings), and the on-screen text editor has a 480x480 layout.
-  `docs/COREP4X_DASHBOARDS.md` lists what each remaining dashboard still lacks.
+- Changed: a typed "lat,lon" receiver location is accepted directly, without Wi-Fi or an online address search.
+- Fixed: the Wi-Fi Analysis screen owns its touches, so tapping it no longer retunes the radio (both boards).
+- Fixed: picking channel 9-16 in the Visualizer channelizer no longer writes past its channel table (both boards).
+- Fixed: Airband no longer draws over Settings or the header popups (both boards).
 - Fixed: OrcDial builds again after M5GFX 0.2.31 was removed from the PlatformIO registry; it now comes from the same
   release's Git commit.
 

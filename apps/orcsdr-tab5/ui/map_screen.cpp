@@ -16,16 +16,26 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#if ORCSDR_COMPACT_UI
+#include "map_screen_compact_paint.hpp"
+#include "redraw_guard.hpp"
+#include <new>
+#endif
 
 namespace orcsdr::map_screen {
 namespace {
 // Match Settings: charcoal panels, cyan controls and green primary actions.
 constexpr uint16_t kBg=0x0841,kPanel=0x1082,kInk=0xc618,kAccent=0x04ff,kGreen=0x6fe8;
+#if ORCSDR_COMPACT_UI
+constexpr int kMapX=layout::kMap.x,kMapY=layout::kMap.y,kMapW=layout::kMap.w,kMapH=layout::kMap.h;
+#else
 constexpr int kMapX=16,kMapY=72,kMapW=1248,kMapH=568;
 constexpr int kLatX=250,kLonX=612,kCoordinateY=10,kCoordinateW=350;
 constexpr int kZoomX=1188,kZoomInY=84,kZoomOutY=148,kZoomW=64,kZoomH=52;
-constexpr int kPanX=28,kPanY=84,kPanStepX=kMapW/2,kPanStepY=kMapH/2;
+constexpr int kPanX=28,kPanY=84;
 constexpr int kUseX=920,kFooterY=650,kUseW=344;
+#endif
+constexpr int kPanStepX=kMapW/2,kPanStepY=kMapH/2;
 Hooks g_hooks;
 NvsStore* g_preferences=nullptr;
 setup::Flow g_saved,g_flow;
@@ -52,6 +62,10 @@ EXT_RAM_BSS_ATTR maps::MapSnapshot g_packs;
 uint32_t g_last_map_revision=0,g_last_tick=0;
 
 bool hit(int x,int y,int bx,int by,int w,int h) {return x>=bx&&x<bx+w&&y>=by&&y<by+h;}
+#if ORCSDR_COMPACT_UI
+int visible_rows() {return layout::list_rows(g_mode==Mode::setup);}
+#else
+int visible_rows() {return 4;}
 void text(const char* s,int x,int y,int size=2,uint16_t color=kInk) {
   M5.Display.setTextDatum(top_left);M5.Display.setTextSize(size);M5.Display.setTextColor(color,kBg);
   M5.Display.drawString(s,x,y);
@@ -70,6 +84,12 @@ void wrapped(const char* value,int x,int y,int columns=100,int size=1) {
     text(part,x,y,size);y+=8*size+8;
   }
 }
+#endif
+// Drawn by the view of this board (below, or map_screen_compact.inc).
+void show_saving();
+void show_clearing();
+void draw_map();
+void draw_download_progress();
 bool checkpoint() {
   // A rerun stays in RAM until Finish; Cancel retains the old completion record.
   if(!g_auto)return true;
@@ -107,6 +127,9 @@ void finish_edit() {
   else {g_lon=static_cast<int32_t>(value);g_lon_set=true;}
   g_edit=0;g_has_proposal=g_lat_set&&g_lon_set;picker_at(g_lat,g_lon);g_dirty=true;g_message[0]=0;
 }
+#if !ORCSDR_COMPACT_UI
+void show_saving() {button("SAVING...",kUseX,kFooterY,kUseW,60,true);}
+void show_clearing() {button("CLEARING...",320,520,310,56);}
 void draw_map() {
   g_last_map_revision=maps::revision();
   if(!g_picker_ready) {
@@ -190,16 +213,14 @@ void draw_inventory() {
     text("Files + checksum: github.com/hardcoreerik/OrcMaps/releases",32,606,2);
   }
 }
+#endif
 bool download_busy() {return g_downloads.busy;}
 void download_size(uint64_t bytes,char* value,size_t capacity) {
   if(bytes>=1024ULL*1024ULL*1024ULL)
     std::snprintf(value,capacity,"%.1f GB",static_cast<double>(bytes)/(1024.0*1024.0*1024.0));
   else std::snprintf(value,capacity,"%.1f MB",static_cast<double>(bytes)/(1024.0*1024.0));
 }
-void draw_download_progress();
-void draw_downloads() {
-  (void)maps::downloads::snapshot(&g_downloads);
-  text("Get offline maps",32,92,3);
+const char* download_hint() {
   const char* hint=g_downloads.busy?"Back to the device: downloads continue. Stop Transfer pauses the download.":
       g_downloads.pending?"Use original SD. RESET STUCK forgets the saved install.":
       !g_downloads.configured?"Map source is not configured. Installed maps remain available.":
@@ -216,7 +237,31 @@ void draw_downloads() {
   }
   if(world_only&&g_downloads.catalog_ready&&g_downloads.sd_available&&!g_downloads.busy)
     hint="Only world maps are published so far; there are no regional (country) packs yet.";
-  text(hint,32,132,2);
+  return hint;
+}
+void download_status(char* status,size_t capacity) {
+  const bool verifying=g_downloads.phase==maps::downloads::Phase::verifying;
+  if(verifying&&g_downloads.verify_total_bytes) {
+    char checked[24],total[24];
+    download_size(g_downloads.verified_bytes,checked,sizeof(checked));
+    download_size(g_downloads.verify_total_bytes,total,sizeof(total));
+    const auto percent=std::min(g_downloads.verified_bytes,g_downloads.verify_total_bytes)*100/g_downloads.verify_total_bytes;
+    std::snprintf(status,capacity,"Checking map file: %s / %s (%u%%)",checked,total,static_cast<unsigned>(percent));
+  } else if(verifying)std::snprintf(status,capacity,"Checking map file and installing...");
+  else if(g_downloads.phase==maps::downloads::Phase::downloading) {
+    char received[24],total[24];download_size(g_downloads.completed_bytes,received,sizeof(received));
+    download_size(g_downloads.total_bytes,total,sizeof(total));
+    std::snprintf(status,capacity,"Downloading: %s / %s",received,total);
+  } else if(g_downloads.phase==maps::downloads::Phase::complete)
+    std::snprintf(status,capacity,"Installed. Open INSTALLED, select the map, then USE THIS MAP.");
+  else std::snprintf(status,capacity,"%.95s",g_downloads.message);
+}
+#if !ORCSDR_COMPACT_UI
+void draw_downloads() {
+  (void)maps::downloads::snapshot(&g_downloads);
+  text("Get offline maps",32,92,3);
+  text(download_hint(),32,132,2);
+  const int count=static_cast<int>(g_downloads.count);
   g_download_index=std::clamp(g_download_index,0,std::max(0,count-1));
   g_download_scroll=std::clamp(g_download_scroll,0,std::max(0,count-4));
   for(int row=0;row<4&&g_download_scroll+row<count;++row) {
@@ -252,20 +297,7 @@ void draw_download_progress() {
   M5.Display.fillRect(32,580,1216,44,kBg);
   const bool verifying=g_downloads.phase==maps::downloads::Phase::verifying;
   char status[120]{};
-  if(verifying&&g_downloads.verify_total_bytes) {
-    char checked[24],total[24];
-    download_size(g_downloads.verified_bytes,checked,sizeof(checked));
-    download_size(g_downloads.verify_total_bytes,total,sizeof(total));
-    const auto percent=std::min(g_downloads.verified_bytes,g_downloads.verify_total_bytes)*100/g_downloads.verify_total_bytes;
-    std::snprintf(status,sizeof(status),"Checking map file: %s / %s (%u%%)",checked,total,static_cast<unsigned>(percent));
-  } else if(verifying)std::snprintf(status,sizeof(status),"Checking map file and installing...");
-  else if(g_downloads.phase==maps::downloads::Phase::downloading) {
-    char received[24],total[24];download_size(g_downloads.completed_bytes,received,sizeof(received));
-    download_size(g_downloads.total_bytes,total,sizeof(total));
-    std::snprintf(status,sizeof(status),"Downloading: %s / %s",received,total);
-  } else if(g_downloads.phase==maps::downloads::Phase::complete)
-    std::snprintf(status,sizeof(status),"Installed. Open INSTALLED, select the map, then USE THIS MAP.");
-  else std::snprintf(status,sizeof(status),"%.95s",g_downloads.message);
+  download_status(status,sizeof(status));
   text(status,32,584,2,g_downloads.phase==maps::downloads::Phase::failed?TFT_ORANGE:kInk);
   if(verifying||g_downloads.phase==maps::downloads::Phase::downloading) {
     M5.Display.drawRect(32,612,1216,10,kAccent);
@@ -286,6 +318,7 @@ void draw_edit() {
   for(int i=0;i<12;++i) {char label[2]{keys[i],0};button(label,400+(i%3)*120,220+(i/3)*80,100,60);}
   button("SAVE FIELD",820,300,250);button("CANCEL FIELD",820,400,250);
 }
+#endif
 void close_screen() {
   if(g_mode==Mode::setup)setup_ui::reset();
   g_edit=0;maps::cancel();screens::begin_transition(g_return,millis());screens::finish_transition();
@@ -388,7 +421,7 @@ bool control(Control action,int32_t first,int32_t second,const char* identity) {
   if(g_mode==Mode::setup&&g_location_menu)return false;
   if(action==Control::save) {
     if((!g_has_proposal&&!g_picker_ready)||!g_hooks.location)return false;
-    button("SAVING...",kUseX,kFooterY,kUseW,60,true);
+    show_saving();
     if(!g_hooks.location(g_lat,g_lon)) {
       std::snprintf(g_message,sizeof(g_message),"Location could not be saved. Please retry.");g_dirty=true;return false;
     }
@@ -406,13 +439,101 @@ bool control(Control action,int32_t first,int32_t second,const char* identity) {
   if(changed){g_dirty=true;}
   return changed;
 }
-void draw() {
-  if(!screens::is_active(screens::Id::maps))return;
-  M5.Display.setFont(nullptr);
-  const uint32_t layout=static_cast<uint32_t>(g_mode) |
+namespace {
+uint32_t layout_signature() {
+  return static_cast<uint32_t>(g_mode) |
       (static_cast<uint32_t>(g_flow.step)<<4) | (static_cast<uint32_t>(g_edit)<<8) |
       (static_cast<uint32_t>(g_location_menu)<<12) | (static_cast<uint32_t>(g_download_view)<<13) |
       (static_cast<uint32_t>(setup_ui::input_active())<<14);
+}
+// What a touch does, shared by both views; each view only knows where its controls are.
+void list_drag(int y,bool new_press,int step,bool* scrolled) {
+  if(new_press) {g_drag=true;g_last_y=y;}
+  else if(g_drag&&std::abs(y-g_last_y)>=step) {
+    int& scroll=g_download_view?g_download_scroll:g_scroll;
+    const int count=g_download_view?g_downloads.count:g_packs.count;
+    scroll=std::clamp(scroll+(y<g_last_y?1:-1),0,std::max(0,count-visible_rows()));
+    g_last_y=y;g_details=false;g_dirty=true;*scrolled=true;
+  }
+}
+void setup_touch(int x,int y) {
+  const auto result=setup_ui::touch(g_flow.step==setup::Step::network?setup_ui::Page::network:setup_ui::Page::location,x,y);
+  if(result==setup_ui::Result::picker){g_location_menu=false;const auto current=receiver_location::snapshot();g_lat=current.latitude_e7;g_lon=current.longitude_e7;picker_at(g_lat,g_lon);g_has_proposal=true;g_lat_set=g_lon_set=true;}
+  g_dirty=true;
+}
+constexpr char kEditKeys[]="123456789-0<";
+void edit_key(char value) {
+  keyboard_input::Key key;if(value=='<')key.special=keyboard_input::Special::backspace;else key.ch=value;
+  (void)keyboard_input::apply_edit(g_entry,sizeof(g_entry),11,key);g_dirty=true;
+}
+void toggle_labels() {
+  using maps::preferences::Consumer;
+  if(!maps::preferences::set_labels(Consumer::picker,!maps::preferences::labels(Consumer::picker)))
+    std::snprintf(g_message,sizeof(g_message),"Label preference could not be saved. Please retry.");
+  else g_message[0]=0;
+  g_dirty=true;
+}
+void map_touch(int x,int y,bool new_press) {
+  if(!g_picker_ready)return;
+  // Decide tap versus drag before changing the camera; touch-down must not
+  // jump to the finger and queue a render that the first drag supersedes.
+  if(new_press) {g_drag=true;g_map_touch=true;g_map_moved=false;g_last_x=x;g_last_y=y;}
+  else if(g_drag&&(g_map_moved||std::abs(x-g_last_x)>=6||std::abs(y-g_last_y)>=6)&&
+          (x!=g_last_x||y!=g_last_y)) {
+    g_map_moved=true;g_picker.DragByGesture(x-g_last_x,y-g_last_y);
+    g_last_x=x;g_last_y=y;moved_picker();
+  }
+}
+void touch_released(int x,int y) {
+  if(g_map_touch&&!g_map_moved&&hit(x,y,kMapX,kMapY,kMapW,kMapH)) {
+    g_picker.RecenterAtScreen(g_last_x-kMapX,g_last_y-kMapY);moved_picker();
+  }
+  g_drag=false;g_map_touch=false;
+}
+// CHECK CATALOG, or RESET STUCK while a saved install blocks it (that forgets the saved install; it deletes no map).
+bool check_or_reset() {
+  if(maps::downloads::can_check(g_downloads)){g_message[0]=0;(void)maps::downloads::check_catalog();return true;}
+  if(maps::downloads::can_reset(g_downloads)){show_clearing();(void)maps::downloads::reset_pending();return true;}
+  if(const char* why=maps::downloads::blocked_reason(g_downloads,false)) {
+    std::snprintf(g_message,sizeof(g_message),"%s",why);return true;
+  }
+  return false;
+}
+bool download_or_explain() {
+  maps::downloads::Entry pack;
+  const bool listed=maps::downloads::entry(g_download_index,&pack);
+  const char* why=listed&&pack.installed?nullptr:maps::downloads::blocked_reason(g_downloads,true);
+  if(why)std::snprintf(g_message,sizeof(g_message),"%s",why);
+  else if(listed&&!pack.installed) {
+    g_message[0]=0;
+    if(!maps::downloads::request_install(g_download_index))
+      std::snprintf(g_message,sizeof(g_message),"Could not start the download. Try again.");
+  }
+  return why!=nullptr||(listed&&!pack.installed);
+}
+void open_download_view() {
+  g_download_view=true;g_details=false;g_message[0]=0;g_dirty=true;
+  // Fetch the list at once: Download does nothing until the catalog is in.
+  (void)maps::downloads::snapshot(&g_downloads);
+  if(!g_downloads.catalog_ready&&maps::downloads::can_check(g_downloads))(void)maps::downloads::check_catalog();
+}
+void close_download_view() {g_download_view=false;g_details=false;g_message[0]=0;g_dirty=true;}
+void use_selected_map() {
+  g_index=std::clamp(g_index,0,static_cast<int>(g_packs.count)-1);
+  char identity[256];std::snprintf(identity,sizeof(identity),"%s",g_packs.packs[g_index].identity);
+  (void)control(Control::select_pack,0,0,identity);
+}
+#if ORCSDR_COMPACT_UI
+#include "map_screen_compact.inc"
+#endif
+} // namespace
+void draw() {
+  if(!screens::is_active(screens::Id::maps))return;
+#if ORCSDR_COMPACT_UI
+  draw_compact();
+#else
+  M5.Display.setFont(nullptr);
+  const uint32_t layout=layout_signature();
   const bool structural=!g_layout_valid||layout!=g_layout;
   g_layout=layout;g_layout_valid=true;
   const bool preserve=g_map_visible&&location_step()&&!g_edit&&!structural;
@@ -451,8 +572,12 @@ void draw() {
   if(g_edit)draw_edit();
   if(g_message[0])text(g_message,32,location_step()&&!g_edit?704:610,2,TFT_ORANGE);
   g_dirty=false;
+#endif
 }
 void service_navigation() {
+#if ORCSDR_COMPACT_UI
+  if(!screens::is_active(screens::Id::maps))left_compact();
+#endif
   if(g_setup_paused&&!screens::is_active(screens::Id::maps)) {
     setup_ui::reset();
     g_setup_paused=false;if(g_hooks.setup_reception)g_hooks.setup_reception(false);
@@ -491,39 +616,26 @@ void tick() {
 }
 void touch(int x,int y,bool pressed,bool new_press) {
   if(!screens::owns(screens::Id::maps))return;
-  if(!pressed) {
-    if(g_map_touch&&!g_map_moved&&hit(x,y,kMapX,kMapY,kMapW,kMapH)) {
-      g_picker.RecenterAtScreen(g_last_x-kMapX,g_last_y-kMapY);moved_picker();
-    }
-    g_drag=false;g_map_touch=false;return;
-  }
+  if(!pressed) {touch_released(x,y);return;}
   if(new_press)g_map_touch=false;
+#if ORCSDR_COMPACT_UI
+  touch_compact(x,y,new_press);
+#else
   if(maps_step()&&hit(x,y,32,174,1070,336)) {
-    if(new_press) {g_drag=true;g_last_y=y;}
-    else if(g_drag&&std::abs(y-g_last_y)>=60) {
-      int& scroll=g_download_view?g_download_scroll:g_scroll;
-      const int count=g_download_view?g_downloads.count:g_packs.count;
-      scroll=std::clamp(scroll+(y<g_last_y?1:-1),0,std::max(0,count-4));
-      g_last_y=y;g_details=false;g_dirty=true;return;
-    }
+    bool scrolled=false;list_drag(y,new_press,60,&scrolled);
+    if(scrolled)return;
   }
   if(g_mode==Mode::setup&&new_press&&
       (setup_ui::input_active()||((g_flow.step==setup::Step::network||
        (location_step()&&g_location_menu))&&y>=100&&y<632))) {
-    const auto result=setup_ui::touch(g_flow.step==setup::Step::network?setup_ui::Page::network:setup_ui::Page::location,x,y);
-    if(result==setup_ui::Result::picker){g_location_menu=false;const auto current=receiver_location::snapshot();g_lat=current.latitude_e7;g_lon=current.longitude_e7;picker_at(g_lat,g_lon);g_has_proposal=true;g_lat_set=g_lon_set=true;}
-    g_dirty=true;return;
+    setup_touch(x,y);return;
   }
   if(g_edit) {
     if(!new_press)return;
     if(hit(x,y,820,300,250,46))finish_edit();
     else if(hit(x,y,820,400,250,46)) {g_edit=0;g_dirty=true;}
     else {
-      constexpr char keys[]="123456789-0<";
-      for(int i=0;i<12;++i)if(hit(x,y,400+(i%3)*120,220+(i/3)*80,100,60)) {
-        keyboard_input::Key key;if(keys[i]=='<')key.special=keyboard_input::Special::backspace;else key.ch=keys[i];
-        (void)keyboard_input::apply_edit(g_entry,sizeof(g_entry),11,key);g_dirty=true;
-      }
+      for(int i=0;i<12;++i)if(hit(x,y,400+(i%3)*120,220+(i/3)*80,100,60))edit_key(kEditKeys[i]);
     }
     return;
   }
@@ -532,13 +644,7 @@ void touch(int x,int y,bool pressed,bool new_press) {
     if(hit(x,y,kLatX,kCoordinateY,kCoordinateW,46)) {begin_edit(1);return;}
     if(hit(x,y,kLonX,kCoordinateY,kCoordinateW,46)) {begin_edit(2);return;}
     // Overlay controls take precedence over panning the map underneath.
-    if(hit(x,y,940,84,232,52)) {
-      using maps::preferences::Consumer;
-      if(!maps::preferences::set_labels(Consumer::picker,!maps::preferences::labels(Consumer::picker)))
-        std::snprintf(g_message,sizeof(g_message),"Label preference could not be saved. Please retry.");
-      else g_message[0]=0;
-      g_dirty=true;return;
-    }
+    if(hit(x,y,940,84,232,52)) {toggle_labels();return;}
     if(hit(x,y,kZoomX,kZoomInY,kZoomW,kZoomH)) {(void)control(Control::zoom_in);return;}
     if(hit(x,y,kZoomX,kZoomOutY,kZoomW,kZoomH)) {(void)control(Control::zoom_out);return;}
     if(hit(x,y,kPanX+72,kPanY,kZoomW,kZoomH)) {(void)control(Control::pan,0,-kPanStepY);return;}
@@ -551,15 +657,7 @@ void touch(int x,int y,bool pressed,bool new_press) {
     }
   }
   if(location_step()&&!(g_mode==Mode::setup&&g_location_menu)&&hit(x,y,kMapX,kMapY,kMapW,kMapH)) {
-    if(!g_picker_ready)return;
-    // Decide tap versus drag before changing the camera; touch-down must not
-    // jump to the finger and queue a render that the first drag supersedes.
-    if(new_press) {g_drag=true;g_map_touch=true;g_map_moved=false;g_last_x=x;g_last_y=y;}
-    else if(g_drag&&(g_map_moved||std::abs(x-g_last_x)>=6||std::abs(y-g_last_y)>=6)&&
-            (x!=g_last_x||y!=g_last_y)) {
-      g_map_moved=true;g_picker.DragByGesture(x-g_last_x,y-g_last_y);
-      g_last_x=x;g_last_y=y;moved_picker();
-    }
+    map_touch(x,y,new_press);
     return;
   }
   if(!new_press)return;
@@ -572,7 +670,7 @@ void touch(int x,int y,bool pressed,bool new_press) {
   }
   if(maps_step()) {
     if(g_download_view) {
-      if(hit(x,y,32,520,270,56)) {g_download_view=false;g_details=false;g_message[0]=0;g_dirty=true;return;}
+      if(hit(x,y,32,520,270,56)) {close_download_view();return;}
       const int old_scroll=g_download_scroll,old_index=g_download_index;
       bool acted=false;
       if(hit(x,y,1120,174,128,70))g_download_scroll=std::max(0,g_download_scroll-1);
@@ -585,27 +683,10 @@ void touch(int x,int y,bool pressed,bool new_press) {
       } else if(download_busy()) {
         if(hit(x,y,930,520,320,56)){maps::downloads::cancel();acted=true;}
       } else {
-        if(hit(x,y,320,520,310,56)&&maps::downloads::can_check(g_downloads)){g_message[0]=0;(void)maps::downloads::check_catalog();acted=true;}
-        else if(hit(x,y,320,520,310,56)&&maps::downloads::can_reset(g_downloads)){button("CLEARING...",320,520,310,56);(void)maps::downloads::reset_pending();acted=true;}
+        if(hit(x,y,320,520,310,56))acted=check_or_reset();
         else if(hit(x,y,1038,520,210,56)&&maps::downloads::can_retry(g_downloads))
           {(void)maps::downloads::retry();acted=true;}
-        else if(hit(x,y,320,520,310,56)) {
-          if(const char* why=maps::downloads::blocked_reason(g_downloads,false)) {
-            std::snprintf(g_message,sizeof(g_message),"%s",why);acted=true;
-          }
-        }
-        else if(hit(x,y,650,520,370,56)) {
-          maps::downloads::Entry pack;
-          const bool listed=maps::downloads::entry(g_download_index,&pack);
-          const char* why=listed&&pack.installed?nullptr:maps::downloads::blocked_reason(g_downloads,true);
-          if(why)std::snprintf(g_message,sizeof(g_message),"%s",why);
-          else if(listed&&!pack.installed) {
-            g_message[0]=0;
-            if(!maps::downloads::request_install(g_download_index))
-              std::snprintf(g_message,sizeof(g_message),"Could not start the download. Try again.");
-          }
-          acted=why!=nullptr||(listed&&!pack.installed);
-        }
+        else if(hit(x,y,650,520,370,56))acted=download_or_explain();
       }
       if(acted||old_scroll!=g_download_scroll||old_index!=g_download_index) {
         (void)maps::downloads::snapshot(&g_downloads);g_dirty=true;
@@ -617,18 +698,10 @@ void touch(int x,int y,bool pressed,bool new_press) {
     else if(hit(x,y,1120,426,128,70)) {g_scroll=std::min(std::max(0,static_cast<int>(g_packs.count)-4),g_scroll+1);g_dirty=true;}
     else if(hit(x,y,32,520,200,56)) {maps::rescan();g_packs.loaded=false;g_dirty=true;}
     else if(hit(x,y,250,520,200,56)) {g_details=!g_details;g_dirty=true;}
-    else if(hit(x,y,470,520,310,56)) {
-      g_download_view=true;g_details=false;g_message[0]=0;g_dirty=true;
-      // Fetch the list at once: Download does nothing until the catalog is in.
-      (void)maps::downloads::snapshot(&g_downloads);
-      if(!g_downloads.catalog_ready&&maps::downloads::can_check(g_downloads))(void)maps::downloads::check_catalog();
-    }
-    else if(hit(x,y,800,520,300,56)&&g_packs.count&&g_hooks.pack) {
-      g_index=std::clamp(g_index,0,static_cast<int>(g_packs.count)-1);
-      char identity[256];std::snprintf(identity,sizeof(identity),"%s",g_packs.packs[g_index].identity);
-      (void)control(Control::select_pack,0,0,identity);
-    }
+    else if(hit(x,y,470,520,310,56))open_download_view();
+    else if(hit(x,y,800,520,300,56)&&g_packs.count&&g_hooks.pack)use_selected_map();
   }
+#endif
 }
 void key(const keyboard_input::Key& key) {
   using keyboard_input::Special;
@@ -659,6 +732,9 @@ void key(const keyboard_input::Key& key) {
   else if(key.special==Special::down||key.special==Special::tab)direction=focus_nav::Direction::down;
   else move=false;
   if(move&&focus_nav::move(direction)) {
+#if ORCSDR_COMPACT_UI
+    erase_focus();
+#endif
     focus_nav::Rect rect;if(focus_nav::focused(&rect))M5.Display.drawRect(rect.x-2,rect.y-2,rect.w+4,rect.h+4,TFT_YELLOW);
   } else if(key.special==Special::enter) {
     focus_nav::Rect rect;if(focus_nav::focused(&rect))touch(rect.x+rect.w/2,rect.y+rect.h/2,true,true);

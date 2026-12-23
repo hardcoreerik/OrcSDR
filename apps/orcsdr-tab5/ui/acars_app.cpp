@@ -11,14 +11,14 @@
 #include "acars_dashboard.hpp"
 #include "acars_dashboard_ui.hpp"
 #if ORCSDR_BOARD_COREP4X
-#include "acars_compact.hpp"
+#include "acars_compact_view.hpp"
 #endif
 #include "acars_receiver.hpp"
 #include "screen_controller.hpp"
 
 namespace orcsdr::acars_app {
 #if ORCSDR_BOARD_COREP4X
-namespace acars_dashboard = acars_dashboard_compact;   // 480x480: same entry points, drawn as the compact data page
+namespace acars_dashboard = acars_dashboard_compact;   // 480x480: same entry points, drawn for the small panel
 #endif
 namespace {
 
@@ -117,11 +117,10 @@ void draw(bool static_panel) {
 void touch(int32_t x, int32_t y) {
   if (!g_state || !acars_dashboard::active()) return;
 #if ORCSDR_BOARD_COREP4X
-  // 480x480: the compact page owns its taps; Home is its own footer button (no shared header).
-  if (acars_dashboard::touch(x, y, millis()) && g_hooks.go_home) g_hooks.go_home();
-  return;
-#endif
+  const acars_ui::Action action = acars_dashboard::touch(x, y);   // the compact view maps the tap onto the same Controller
+#else
   const acars_ui::Action action = g_state->ui.touch(x, y, g_state->model);
+#endif
   if (action.kind == acars_ui::ActionKind::tune_requested) {
     (void)acars_receiver::request_channel(action.value);
     if (g_hooks.request_tune) g_hooks.request_tune(action.value);

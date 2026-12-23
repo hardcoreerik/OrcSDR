@@ -17,7 +17,7 @@
 
 namespace orcsdr::ais_app {
 #if ORCSDR_BOARD_COREP4X
-namespace ais_ui = ais_ui_compact;   // 480x480: the same entry points, drawn as the compact data page
+namespace ais_ui = ais_ui_compact;   // 480x480: the same entry points and pages, laid out for this panel
 #endif
 namespace {
 
@@ -211,7 +211,7 @@ void touch(int32_t x, int32_t y) {
   // actions; none is applied yet, so the SETUP page keeps showing the real (unchanged) state.
   const auto action = ais_ui::handle_touch(x, y);
 #if ORCSDR_BOARD_COREP4X
-  if (action.kind == ais_ui::ActionKind::close && g_hooks.go_home) g_hooks.go_home();   // no shared header at 480
+  if (action.kind == ais_ui::ActionKind::close && g_hooks.go_home) g_hooks.go_home();   // Home, when the firmware did not take the tap
 #else
   (void)action;
 #endif

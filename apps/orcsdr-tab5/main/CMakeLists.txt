@@ -11,14 +11,14 @@ if(ORCSDR_BOARD STREQUAL "corep4x")
     set(ORCSDR_HOME_SRC "../ui/compact_home.cpp")
     set(ORCSDR_FM_DASH_SRC "../ui/fm_dashboard_compact.cpp" "../ui/compact_ui.cpp")
     set(ORCSDR_FT8_DASH_SRC "../ui/ft8_dashboard_compact.cpp")
-    set(ORCSDR_SETTINGS_SRC "../ui/settings_app_compact.cpp" "../ui/compact_keyboard.cpp")
+    set(ORCSDR_SETTINGS_SRC "../ui/settings_app_compact.cpp")
     set(ORCSDR_RF_LAB_SRC "../ui/rf_lab_compact.cpp")
     set(ORCSDR_VISUALIZER_SRC "../ui/rf_visualizer_compact.cpp")
     set(ORCSDR_RF24_SRC "../ui/rf24_dashboard_compact.cpp")
     set(ORCSDR_DEAD_AIR_DASH_SRC "../ui/dead_air_dashboard_compact.cpp")
     set(ORCSDR_SSTV_DASH_SRC "../ui/sstv_dashboard_compact.cpp")
     set(ORCSDR_BOARD_SRCS "../ui/board_corep4x.cpp" "../ui/esp_eth_phy_ip101_compat.c"
-        "../ui/compact_dash.cpp" "../ui/compact_dash_providers.cpp" "../ui/ais_compact.cpp" "../ui/acars_compact.cpp" "../ui/digital_voice_compact.cpp")
+        "../ui/ais_compact.cpp" "../ui/acars_compact.cpp" "../ui/digital_voice_compact.cpp" "../ui/auto_rotate_device.cpp")
     set(ORCSDR_SPLASH_EMBED "orc_badge_384.rgb565")
 else()
     set(ORCSDR_HOME_SRC "../ui/home_dashboard.cpp")
@@ -535,7 +535,7 @@ target_compile_options(${COMPONENT_LIB} PRIVATE
 set(ORCSDR_KEEP_EXCEPTIONS
     adsb_dashboard airband_catalog airband_catalog_storage airband_dashboard airband_runtime airband_scanner
     am_dashboard cb_dashboard cb_scanner clock_settings clock_sync_status dashboard_audio_control
-    dashboard_registry filter_standards fm_dashboard focus_nav freq_keypad ft8_conditions ft8_dashboard
+    dashboard_registry filter_standards fm_dashboard focus_nav freq_keypad ft8_conditions ft8_dashboard ft8_dashboard_compact
     ft8_hunter ft8_info_text ft8_map_source ft8_model ft8_tuning home_dashboard keyboard_input
     compact_home compact_ui fm_dashboard_compact board_corep4x lora_channel_control lora_dashboard memory_reclaim navigation_service nvs_store orcsdr_restart
     orcsdr_storage p25_config p25_decoder_core pager_app_layer pocsag_dashboard receiver_location
@@ -550,3 +550,8 @@ foreach(_source IN LISTS _orcsdr_sources)
             -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables)
     endif()
 endforeach()
+
+# The 480x480 screens cut long labels to fit their fixed boxes on purpose.
+if(ORCSDR_BOARD STREQUAL "corep4x")
+    target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error=format-truncation)
+endif()

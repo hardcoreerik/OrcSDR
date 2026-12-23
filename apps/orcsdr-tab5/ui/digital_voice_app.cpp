@@ -51,7 +51,7 @@ namespace orcsdr::digital_voice_app {
 namespace {
 using namespace digital_voice_ui;
 #if ORCSDR_BOARD_COREP4X
-using Surface = SurfaceCompact;   // 480x480: the same calls, drawn as the compact data page
+using Surface = SurfaceCompact;   // 480x480: the same calls, drawn as the 480x480 dashboard
 #endif
 
 // Everything lives in PSRAM for the lifetime of a visit: the Tab5 internal boot pool is nearly full.
@@ -518,7 +518,13 @@ void refresh_plot(State& st, const dv_radio::Status& rs, const dv_radio::SignalD
 }
 
 // The shared direct-tune number pad (the one FM, AM and Home use), offered to the dashboard through two small wrappers.
-void keypad_draw(const char* title, const char* hint, const char* unit, const char* entry) { freq_keypad::draw(104, 0x0000, title, hint, unit, entry); }
+void keypad_draw(const char* title, const char* hint, const char* unit, const char* entry) {
+#if ORCSDR_BOARD_COREP4X
+  freq_keypad::draw(cui::kHeaderH, 0x0000, title, hint, unit, entry);
+#else
+  freq_keypad::draw(104, 0x0000, title, hint, unit, entry);
+#endif
+}
 int keypad_touch(int x, int y, char* entry, size_t n) {
   switch (freq_keypad::handle_touch(x, y, entry, n)) {
     case freq_keypad::Result::changed: return 1;
@@ -2081,7 +2087,11 @@ void run_match(State& st) {
   if (verified && (s.protocol == Protocol::p25_phase1 || s.protocol == Protocol::p25_phase2)) emission = freq_match::kEmissionP25;
   else if (verified && s.protocol == Protocol::dmr) emission = freq_match::kEmissionDmr;
   else if (verified && (s.protocol == Protocol::nxdn48 || s.protocol == Protocol::nxdn96)) emission = freq_match::kEmissionNxdn;
+#if ORCSDR_BOARD_COREP4X
+  freq_match_view::draw_searching(M5.Display, cui::kLeft, compact::kStrip.y, cui::kWidth, cui::kTabsY - 6 - compact::kStrip.y);
+#else
   freq_match_view::draw_searching(M5.Display, layout::kContent.x, layout::kContent.y, layout::kContent.w, layout::kContent.h);
+#endif
   st.match_channel = channel_of(st, hz);       // USE names this channel, wherever the receiver has gone by then
   st.surface.set_match_used(0);
   st.surface.set_match(freq_match_service::run(hz, freq_match::Context::land_mobile, emission,
@@ -2656,12 +2666,6 @@ void draw(bool static_panel) {
 void touch(int32_t x, int32_t y) {
   if (!g_state) return;
   const Action action = g_state->surface.touch(x, y, g_state->snapshot, overlay());
-#if ORCSDR_BOARD_COREP4X
-  if (g_state->surface.take_home_request()) {   // the compact page's own Home button (no shared header at 480)
-    if (g_hooks.go_home) g_hooks.go_home();
-    return;
-  }
-#endif
   if (action.kind != ActionKind::none) apply_radio_action(*g_state, action);
 }
 

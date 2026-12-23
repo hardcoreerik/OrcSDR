@@ -10,7 +10,6 @@
 #include "home_dashboard.hpp"
 
 #include "board_corep4x.hpp"
-#include "compact_dash.hpp"
 #include "compact_home_layout.hpp"
 #include "orc_badge.hpp"
 #include "plot_cadence.hpp"
@@ -362,14 +361,13 @@ void draw_page() {
     case Page::receiver: draw_receiver(); break;
     case Page::dashboards: draw_dashboards(); break;
     case Page::pending: draw_pending(); break;
-    case Page::data: compact_dash::draw_full(); break;
+    case Page::data: break;   // retired: every dashboard has its own screen
     case Page::keypad: draw_keypad(); break;
     case Page::bias_confirm: draw_bias_confirm(); break;
   }
 }
 
 void set_page(Page next) {
-  if (page == Page::data && next != Page::data) compact_dash::close();
   page = next;
   if (shown) draw_page();
 }
@@ -400,7 +398,6 @@ void enter(const Snapshot& snapshot) {
 }
 
 void leave() {
-  compact_dash::close();
   shown = false;
   M5.Display.clearScrollRect();
   if (g_trace != nullptr) {
@@ -417,10 +414,6 @@ void draw() {
 void update(const Snapshot& snapshot) {
   const Snapshot previous = current;
   current = snapshot;
-  if (shown && page == Page::data) {
-    compact_dash::refresh(millis());
-    return;
-  }
   if (!shown || page != Page::receiver) return;
   // Revision-gated partial repaint: only the region whose value changed.
   if (snapshot.status_revision != previous.status_revision) {
@@ -623,15 +616,8 @@ Action handle_touch(int32_t x, int32_t y, bool pressed) {
     case Target::data_page:
     case Target::data_action0:
     case Target::data_action1:
-    case Target::data_action2: {
-      const int index = target == Target::data_home      ? 0
-                        : target == Target::data_page    ? 1
-                        : target == Target::data_action0 ? 2
-                        : target == Target::data_action1 ? 3 : 4;
-      if (compact_dash::handle_target(index, millis()) == compact_dash::TouchResult::home)
-        set_page(Page::receiver);
+    case Target::data_action2:
       return {};
-    }
     case Target::launcher_back:
     case Target::pending_back:
       set_page(Page::receiver);
@@ -747,13 +733,6 @@ void show_compact_pending_title(const char* title) {
           sizeof(pending_title));
   shown = true;
   set_page(Page::pending);
-}
-
-bool show_compact_data(dashboards::Id id) {
-  if (!compact_dash::open(id)) return false;
-  shown = true;
-  set_page(Page::data);
-  return true;
 }
 
 }  // namespace orcsdr::home

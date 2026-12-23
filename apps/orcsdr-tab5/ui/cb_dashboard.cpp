@@ -1,6 +1,11 @@
 #include "focus_nav.hpp"
 #include "cb_dashboard.hpp"
 
+#if ORCSDR_COMPACT_UI
+#include "cb_compact_layout.hpp"
+#include "compact_ui.hpp"
+#include "redraw_guard.hpp"
+#endif
 #include "dashboard_audio_control.hpp"
 
 #include "scope_canvas.hpp"
@@ -26,6 +31,14 @@ constexpr uint16_t kAmber = 0xfd20;
 constexpr uint16_t kRedDim = 0x6000;
 constexpr uint16_t kSelected = 0x1264;
 
+constexpr float kBarMaxSnrDb = 40.0f;
+constexpr uint32_t kViewLowHz = 26955000;
+constexpr uint32_t kViewHighHz = 27415000;
+
+#if ORCSDR_COMPACT_UI
+using namespace layout;
+constexpr int kProbeY = kWaterfallY + 20;   // self-check tap clear of the plot's style chips
+#else
 struct Rect {
   int x;
   int y;
@@ -50,11 +63,8 @@ constexpr Rect kStrip{24, 372, 1232, 250};
 constexpr int kBarTop = 408;
 constexpr int kBarH = 170;
 constexpr int kBarLabelY = 592;
-constexpr float kBarMaxSnrDb = 40.0f;
 
 // SPECTRUM
-constexpr uint32_t kViewLowHz = 26955000;
-constexpr uint32_t kViewHighHz = 27415000;
 constexpr int kSpectrumX = 24;
 constexpr int kSpectrumW = 1232;
 constexpr int kSpectrumY = 146;
@@ -83,6 +93,9 @@ constexpr int kSetupRowH = 65;
 constexpr Rect kSetupMinus{760, 3, 110, 52};
 constexpr Rect kSetupPlus{1140, 3, 110, 52};
 constexpr Rect kSetupValue{880, 3, 250, 52};
+constexpr int kMinBarW = 28;
+constexpr int kProbeY = kSpectrumY + 20;
+#endif  // ORCSDR_COMPACT_UI
 
 Snapshot g_snapshot{};
 bool g_active = false;
@@ -90,8 +103,10 @@ Tab g_tab = Tab::listen;
 size_t g_log_page = 0;
 uint32_t g_activity_drawn_ms = 0;
 uint16_t g_activity_signature = 0;
+#if !ORCSDR_COMPACT_UI
 float g_bar_drawn[kChannelCount]{};
 uint8_t g_bar_flags[kChannelCount]{};
+#endif
 EXT_RAM_BSS_ATTR uint16_t g_waterfall_row[kSpectrumW]{};
 
 bool hit(int32_t x, int32_t y, const Rect& rect) {
@@ -105,6 +120,7 @@ bool overlaps(const Rect& a, const Rect& b) {
 int center_x(const Rect& rect) { return rect.x + rect.w / 2; }
 int center_y(const Rect& rect) { return rect.y + rect.h / 2; }
 
+#if !ORCSDR_COMPACT_UI
 void text(const char* value, int x, int y, uint16_t color = TFT_WHITE, int size = 2,
           textdatum_t datum = middle_center) {
   M5.Display.setTextDatum(datum);
@@ -131,6 +147,7 @@ Rect control_rect(int column, int row) {
   return {kControlX + column * (kControlW + kControlGap),
           kControlY + row * (kControlH + 12), kControlW, kControlH};
 }
+#endif
 
 // LISTEN control grid, row-major.
 enum class Control : uint8_t {
@@ -140,6 +157,9 @@ enum class Control : uint8_t {
 };
 constexpr int kControlCount = 12;
 
+#if ORCSDR_COMPACT_UI
+Rect control_rect(Control control) { return layout::control_rect(static_cast<int>(control)); }
+#else
 Rect control_rect(Control control) {
   const int index = static_cast<int>(control);
   return control_rect(index % 4, index / 4);
@@ -152,6 +172,12 @@ Rect bar_slot(size_t channel) {
   return {x0, kBarTop, x1 - x0, kBarH};
 }
 
+// A bar and its label.
+Rect bar_touch(size_t channel) {
+  const Rect slot = bar_slot(channel);
+  return {slot.x, slot.y, slot.w, kBarLabelY + 20 - slot.y};
+}
+
 Rect grid_cell(size_t channel) {
   const int column = static_cast<int>(channel % kGridCols);
   const int row = static_cast<int>(channel / kGridCols);
@@ -162,6 +188,8 @@ Rect setup_rect(const Rect& base, int row) {
   return {base.x, kSetupY + row * kSetupRowH + base.y, base.w, base.h};
 }
 
+Rect setup_value_rect(int row) { return setup_rect(kSetupValue, row); }
+
 Rect log_row(int row) { return {24, kLogRowY + row * kLogRowH, 1232, kLogRowH - 8}; }
 
 constexpr Rect kLogPrev{24, 130, 80, 52};
@@ -169,6 +197,7 @@ constexpr Rect kLogNext{240, 130, 80, 52};
 constexpr Rect kLogClear{1016, 130, 240, 52};
 constexpr Rect kLockClear{760, 130, 240, 52};
 constexpr Rect kLockSsb{1016, 130, 240, 52};
+#endif  // ORCSDR_COMPACT_UI
 
 double mhz(uint32_t hz) { return static_cast<double>(hz) / 1000000.0; }
 
@@ -195,6 +224,7 @@ uint16_t state_color() {
   return kMuted;
 }
 
+#if !ORCSDR_COMPACT_UI
 void draw_header() {
   audio_header::draw_brand("CB SCANNER");
   M5.Display.drawFastVLine(350, 18, 58, kCyan);
@@ -307,6 +337,8 @@ void draw_controls() {
   button(control_rect(Control::squelch_up), "SQL +");
 }
 
+#endif  // !ORCSDR_COMPACT_UI
+
 uint8_t bar_flags(size_t channel) {
   const ChannelView& view = g_snapshot.channels[channel];
   return static_cast<uint8_t>((view.active ? 1u : 0u) | (view.locked ? 2u : 0u) |
@@ -323,6 +355,7 @@ int bar_height(size_t channel) {
   return static_cast<int>(snr / kBarMaxSnrDb * (kBarH - 4));
 }
 
+#if !ORCSDR_COMPACT_UI
 int threshold_y() {
   const float threshold = std::clamp(g_snapshot.scan.threshold_db, 0.0f, kBarMaxSnrDb);
   return kBarTop + kBarH - 2 - static_cast<int>(threshold / kBarMaxSnrDb * (kBarH - 4));
@@ -386,6 +419,8 @@ void draw_listen() {
   draw_strip_static();
 }
 
+#endif  // !ORCSDR_COMPACT_UI
+
 // -------------------------------------------------------------- SPECTRUM
 
 int x_for_hz(uint32_t hz) {
@@ -393,6 +428,7 @@ int x_for_hz(uint32_t hz) {
                                        static_cast<int64_t>(kViewHighHz - kViewLowHz));
 }
 
+#if !ORCSDR_COMPACT_UI
 void draw_spectrum_static() {
   M5.Display.clearScrollRect();
   draw_page_title("BAND SPECTRUM", "26.955 - 27.415 MHz. Tap a signal to tune its channel.");
@@ -416,6 +452,8 @@ void draw_spectrum_static() {
   M5.Display.setScrollRect(kSpectrumX + 1, kWaterfallY + 1, kSpectrumW - 2, kWaterfallH - 2,
                            TFT_BLACK);
 }
+
+#endif  // !ORCSDR_COMPACT_UI
 
 uint16_t waterfall_color(float level) {
   return waterfall_style::color565(waterfall_style::Screen::cb, level);
@@ -445,6 +483,7 @@ uint16_t activity_signature() {
   return signature;
 }
 
+#if !ORCSDR_COMPACT_UI
 void draw_activity() {
   draw_page_title("ACTIVITY LOG", "");
   g_log_page = std::min(g_log_page, log_pages() - 1);
@@ -526,6 +565,8 @@ void draw_channels() {
   for (size_t channel = 0; channel < kChannelCount; ++channel) draw_cell(channel);
 }
 
+#endif  // !ORCSDR_COMPACT_UI
+
 // ---------------------------------------------------------------- SETUP
 
 void setup_value(int row, char* value, size_t size) {
@@ -561,6 +602,10 @@ void setup_value(int row, char* value, size_t size) {
 constexpr const char* kSetupLabels[kSetupRows] = {
     "DEMOD MODE", "CLARIFIER (SSB)", "AUDIO SQUELCH", "SCAN THRESHOLD", "HANG TIME",
     "MAX HOLD", "PRIORITY CHANNEL", "AUTO SIDEBAND"};
+
+#if ORCSDR_COMPACT_UI
+#include "cb_dashboard_compact.inc"   // the 480x480 view: drawing only
+#else
 constexpr const char* kSetupHelp[kSetupRows] = {
     "AM for channels 1-40, USB/LSB for sideband",
     "Fine-tune sideband voices by ear",
@@ -643,6 +688,8 @@ bool grid_changed(const Snapshot& before, const Snapshot& after, size_t channel)
          was_tuned != is_tuned || was_pri != is_pri;
 }
 
+#endif  // ORCSDR_COMPACT_UI
+
 Action tab_touch(int32_t x) {
   const int index = std::clamp<int32_t>(x / kTabW, 0, kTabCount - 1);
   g_tab = static_cast<Tab>(index);
@@ -675,14 +722,17 @@ Action listen_touch(int32_t x, int32_t y) {
     }
   }
   for (size_t channel = 0; channel < kChannelCount; ++channel) {
-    const Rect slot = bar_slot(channel);
-    if (hit(x, y, {slot.x, slot.y, slot.w, kBarLabelY + 20 - slot.y}))
+    if (hit(x, y, bar_touch(channel)))
       return {ActionKind::tune_channel, static_cast<int32_t>(channel)};
   }
   return {};
 }
 
 Action spectrum_touch(int32_t x, int32_t y) {
+#if ORCSDR_COMPACT_UI
+  if (hit(x, y, kSpecDown)) return {ActionKind::channel_down};
+  if (hit(x, y, kSpecUp)) return {ActionKind::channel_up};
+#endif
   if (scope::style_chip_tap(x, y, kSpectrumX + 1, kSpectrumY + 1, kSpectrumW - 2, waterfall_style::Screen::cb))
     return {};
   if (!hit(x, y, {kSpectrumX, kSpectrumY, kSpectrumW, kWaterfallY + kWaterfallH - kSpectrumY}))
@@ -735,7 +785,7 @@ Action setup_touch(int32_t x, int32_t y) {
       ActionKind::priority_cycle, ActionKind::auto_sideband_toggle};
   for (int row = 0; row < kSetupRows; ++row) {
     const bool cycle = row == 0 || row >= 5;
-    if (hit(x, y, setup_rect(kSetupValue, row)))
+    if (hit(x, y, setup_value_rect(row)))
       return cycle ? Action{minus[row]} : Action{};
     if (!cycle && hit(x, y, setup_rect(kSetupMinus, row))) return {minus[row]};
     if (!cycle && hit(x, y, setup_rect(kSetupPlus, row))) return {plus[row]};
@@ -788,6 +838,12 @@ void draw() {
 
 void update(const Snapshot& snapshot) {
   if (!g_active) return;
+#if ORCSDR_COMPACT_UI
+  cui::dashboard_header_update(g_snapshot.battery_percent, snapshot.battery_percent, g_snapshot.sound_enabled,
+                               snapshot.sound_enabled);
+  g_snapshot = snapshot;
+  draw_dynamic();
+#else
   // Static: two ~2 KB snapshots would otherwise sit on the UI task stack.
   // PSRAM: internal RAM must keep room for the boot-time DMA reserve, and
   // this copy is always overwritten before it is read.
@@ -837,6 +893,7 @@ void update(const Snapshot& snapshot) {
       if (settings_changed(before, snapshot)) draw_setup();
       break;
   }
+#endif
 }
 
 scope::FrameStats g_scope_stats;
@@ -934,6 +991,9 @@ Action handle_touch(int32_t x, int32_t y) {
   if (audio_header::home_hit(x, y)) return {ActionKind::exit_home};
   if (audio_header::settings_hit(x, y)) return {ActionKind::open_settings};
   if (y >= kTabsY) return tab_touch(x);
+#if ORCSDR_COMPACT_UI
+  note_press(x, y);
+#endif
   switch (g_tab) {
     case Tab::listen: return listen_touch(x, y);
     case Tab::spectrum: return spectrum_touch(x, y);
@@ -977,12 +1037,21 @@ bool dashboard_self_check() {
   const Rect last_bar = bar_slot(kChannelCount - 1);
   ok = ok && touch(first_bar).kind == ActionKind::tune_channel && touch(first_bar).value == 0 &&
        touch(last_bar).value == static_cast<int32_t>(kChannelCount - 1) &&
-       last_bar.x + last_bar.w <= kStrip.x + kStrip.w && first_bar.w >= 28;
+       last_bar.x + last_bar.w <= kStrip.x + kStrip.w && first_bar.w >= kMinBarW;
   g_snapshot.scan_state = State::off;
   ok = ok && touch(control_rect(Control::hold)).kind == ActionKind::none &&
        touch(control_rect(Control::skip)).kind == ActionKind::none;
 
   // Geometry: every control inside its card, no overlaps, all on screen.
+#if ORCSDR_COMPACT_UI
+  bool geometry = kWaterfallY + kWaterfallH <= kSpecDown.y && kStrip.y + kStrip.h <= kTabsY &&
+                  !overlaps(kNowCard, kControlCard) && !overlaps(kControlCard, kStrip) &&
+                  setup_row(kSetupRows - 1).y + setup_row(kSetupRows - 1).h <= kTabsY &&
+                  log_row(kLogRows - 1).y + log_row(kLogRows - 1).h <= kTabsY &&
+                  grid_cell(kChannelCount - 1).y + grid_cell(kChannelCount - 1).h <= kTabsY &&
+                  spectrum_touch(center_x(kSpecDown), center_y(kSpecDown)).kind == ActionKind::channel_down &&
+                  spectrum_touch(center_x(kSpecUp), center_y(kSpecUp)).kind == ActionKind::channel_up;
+#else
   bool geometry = kTabsY + 90 <= 720 && kWaterfallY + kWaterfallH <= kTabsY &&
                   kStrip.y + kStrip.h <= kTabsY && kNowCard.y + kNowCard.h < kStrip.y &&
                   kGridY + 5 * kCellH <= kTabsY + 8 &&
@@ -990,6 +1059,7 @@ bool dashboard_self_check() {
                   kSetupY + kSetupRows * kSetupRowH <= kTabsY + 7 &&
                   log_row(kLogRows - 1).y + log_row(kLogRows - 1).h <= kTabsY &&
                   !overlaps(kNowCard, kControlCard);
+#endif
   for (int i = 0; i < kControlCount; ++i) {
     const Rect a = control_rect(static_cast<Control>(i));
     geometry = geometry && a.x >= kControlCard.x && a.y >= kControlCard.y &&
@@ -1004,7 +1074,7 @@ bool dashboard_self_check() {
   ok = ok && geometry;
 
   g_tab = Tab::spectrum;
-  const Action tuned = spectrum_touch(x_for_hz(kChannelsHz[kHighwayChannel]), kSpectrumY + 20);
+  const Action tuned = spectrum_touch(x_for_hz(kChannelsHz[kHighwayChannel]), kProbeY);
   ok = ok && tuned.kind == ActionKind::tune_channel &&
        tuned.value == static_cast<int32_t>(kHighwayChannel) &&
        spectrum_touch(x_for_hz(kChannelsHz[0]), kWaterfallY + 10).value == 0 &&
@@ -1023,10 +1093,11 @@ bool dashboard_self_check() {
                  ActionKind::threshold_down &&
        setup_touch(center_x(setup_rect(kSetupPlus, 4)), center_y(setup_rect(kSetupPlus, 4)))
                .kind == ActionKind::hang_up &&
-       setup_touch(center_x(setup_rect(kSetupValue, 6)), center_y(setup_rect(kSetupValue, 6)))
+       setup_touch(center_x(setup_value_rect(6)), center_y(setup_value_rect(6)))
                .kind == ActionKind::priority_cycle &&
        setup_touch(center_x(setup_rect(kSetupMinus, 6)), center_y(setup_rect(kSetupMinus, 6)))
-               .kind == ActionKind::none;
+               // 480x480 draws a cycling row as one full-width button, so the "-" spot cycles too.
+               .kind == (ORCSDR_COMPACT_UI ? ActionKind::priority_cycle : ActionKind::none);
   int over = 0;
   ok = ok && s_units(-36.0f, &over) == 9 && over == 0 && s_units(-26.0f, &over) == 9 &&
        over == 10 && s_units(-42.0f, nullptr) == 8 && s_units(-120.0f, nullptr) == 0;

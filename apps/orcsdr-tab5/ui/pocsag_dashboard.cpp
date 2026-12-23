@@ -10,6 +10,10 @@
 #include "dashboard_audio_control.hpp"
 #include "dashboard_info_button.hpp"
 #include "orc_badge.hpp"
+#if ORCSDR_COMPACT_UI
+#include "compact_ui.hpp"
+#include "pocsag_compact_layout.hpp"
+#endif
 
 #include <M5Unified.h>
 #include <esp_heap_caps.h>
@@ -32,9 +36,12 @@ constexpr uint16_t kYellow = 0xffe0;
 constexpr uint16_t kRed = 0xf800;
 constexpr uint16_t kPurple = 0xB3DF;
 constexpr uint16_t kMuted = 0x9cf3;
+constexpr int kTabCount = 5;
+#if ORCSDR_COMPACT_UI
+using namespace layout;   // the 480x480 geometry, under the names the shared code below uses
+#else
 constexpr int kHeaderH = 100;
 constexpr int kTabsY = 646;
-constexpr int kTabCount = 5;
 constexpr int tab_x(int i) { return (i * 1280) / kTabCount; }
 constexpr int tab_w(int i) { return tab_x(i + 1) - tab_x(i); }
 // The receiver row (frequency; tap to tune) sits under the status-bar divider on every tab, so the frequency is
@@ -44,11 +51,11 @@ constexpr int kRowY = kHeaderH + 4, kRowH = 48;
 // 12px bottom margin so cards never overlap the tab strip.
 constexpr int kBodyY = kRowY + kRowH + 6;
 constexpr int kContentH = kTabsY - kBodyY - 12;
-constexpr int kListRows = 12;   // rows the IDs and Session lists show: everything the snapshot retains
-constexpr int kListPitch = 32;
-constexpr size_t kWrapLineCap = 96;
 // The widest card: the session list. Everything repainted on a live tick is composed off screen (pocsag_canvas.hpp).
 constexpr size_t kLargestCardPixels = 740u * static_cast<size_t>(kContentH);
+#endif
+constexpr int kListRows = 12;   // rows the IDs and Session lists show: everything the snapshot retains
+constexpr size_t kWrapLineCap = 96;
 Ink ink;
 OffScreen g_off;
 template <class Fn> void compose(int x, int y, int w, int h, uint16_t background, Fn&& fn) {
@@ -381,6 +388,7 @@ const char* message_quality(const DisplayMessage& m, uint16_t* color) {
   return "CLEAN DECODE";
 }
 
+#if !ORCSDR_COMPACT_UI
 void tab_icon(int index, int x, int y, uint16_t color) {
   switch (index) {
     case 0:  // LIVE
@@ -442,6 +450,7 @@ void draw_header_live_values() {
 constexpr int kRowModeBtnX = 32, kRowModeBtnW = 124;
 constexpr int kRowScanBtnX = 884, kRowScanBtnW = 196;
 constexpr int kRowKeypadBtnX = 1090, kRowKeypadBtnW = 160;
+#endif
 
 uint32_t row_db_hash(const char* s) {
   uint32_t h = 2166136261u;
@@ -453,6 +462,42 @@ uint32_t row_db_hash(const char* s) {
 void resolve_receiver_row_display(const Snapshot& snapshot, uint32_t* out_hz,
                                   const char** out_label, bool* out_from_page);
 
+// The receiver row's mode pill: its wording and colours.
+void mode_pill(const Snapshot& snapshot, char (&mode_lbl)[16], uint16_t* mode_col, uint16_t* mode_fill) {
+  if (snapshot.scan_holding) {
+    snprintf(mode_lbl, sizeof(mode_lbl), "HOLD");
+    *mode_col = kGreen;
+    *mode_fill = 0x0320;
+  } else if (snapshot.burst_watch || snapshot.monitor_mode == 3) {
+    snprintf(mode_lbl, sizeof(mode_lbl),
+             snapshot.burst_rate_sps >= 3000000u ? "BURST 3.1M" : "BURST 2.3M");
+    *mode_col = kYellow;
+    *mode_fill = 0x4200;
+  } else if (snapshot.monitor_mode == 2 || (snapshot.scanning && snapshot.monitor_mode != 1)) {
+    snprintf(mode_lbl, sizeof(mode_lbl), "SCAN");
+    *mode_col = kYellow;
+    *mode_fill = 0x4200;
+  } else if (snapshot.monitor_mode == 1) {
+    snprintf(mode_lbl, sizeof(mode_lbl), "WATCH %u", static_cast<unsigned>(snapshot.watchlist_count));
+    *mode_col = kGreen;
+    *mode_fill = 0x0320;
+  } else {
+    snprintf(mode_lbl, sizeof(mode_lbl), "SINGLE");
+    *mode_col = kCyan;
+    *mode_fill = 0x0928;
+  }
+}
+
+void remember_row(const Snapshot& snapshot, uint32_t hz, const char* label) {
+  g_row_hz = hz;
+  g_row_scanning = snapshot.scanning;
+  g_row_mode = snapshot.monitor_mode;
+  g_row_wl_count = snapshot.watchlist_count;
+  g_row_holding = snapshot.scan_holding;
+  g_row_db_hash = row_db_hash(label);
+}
+
+#if !ORCSDR_COMPACT_UI
 void draw_receiver_row() {
   compose(20, kRowY, 1240, kRowH, kBg, [&] {
     const Snapshot& snapshot = live_snapshot();
@@ -462,39 +507,13 @@ void draw_receiver_row() {
     resolve_receiver_row_display(snapshot, &hz, &label, &from_page);
     const uint32_t live_hz = snapshot.scanning ? snapshot.scan_frequency_hz
                              : snapshot.frequency_hz ? snapshot.frequency_hz : g_settings.frequency_hz;
-    g_row_hz = hz;
-    g_row_scanning = snapshot.scanning;
-    g_row_mode = snapshot.monitor_mode;
-    g_row_wl_count = snapshot.watchlist_count;
-    g_row_holding = snapshot.scan_holding;
-    g_row_db_hash = row_db_hash(label);
+    remember_row(snapshot, hz, label);
     card(20, kRowY, 1240, kRowH);
 
     char mode_lbl[16];
     uint16_t mode_col = kCyan;
     uint16_t mode_fill = 0x0928;
-    if (snapshot.scan_holding) {
-      snprintf(mode_lbl, sizeof(mode_lbl), "HOLD");
-      mode_col = kGreen;
-      mode_fill = 0x0320;
-    } else if (snapshot.burst_watch || snapshot.monitor_mode == 3) {
-      snprintf(mode_lbl, sizeof(mode_lbl),
-               snapshot.burst_rate_sps >= 3000000u ? "BURST 3.1M" : "BURST 2.3M");
-      mode_col = kYellow;
-      mode_fill = 0x4200;
-    } else if (snapshot.monitor_mode == 2 || (snapshot.scanning && snapshot.monitor_mode != 1)) {
-      snprintf(mode_lbl, sizeof(mode_lbl), "SCAN");
-      mode_col = kYellow;
-      mode_fill = 0x4200;
-    } else if (snapshot.monitor_mode == 1) {
-      snprintf(mode_lbl, sizeof(mode_lbl), "WATCH %u", static_cast<unsigned>(snapshot.watchlist_count));
-      mode_col = kGreen;
-      mode_fill = 0x0320;
-    } else {
-      snprintf(mode_lbl, sizeof(mode_lbl), "SINGLE");
-      mode_col = kCyan;
-      mode_fill = 0x0928;
-    }
+    mode_pill(snapshot, mode_lbl, &mode_col, &mode_fill);
     ink.fillRoundRect(kRowModeBtnX, kRowY + 6, kRowModeBtnW, kRowH - 12, 7, mode_fill);
     ink.drawRoundRect(kRowModeBtnX, kRowY + 6, kRowModeBtnW, kRowH - 12, 7, mode_col);
     text(mode_lbl, kRowModeBtnX + kRowModeBtnW / 2, kRowY + kRowH / 2, mode_col, 1);
@@ -558,10 +577,12 @@ void draw_tabs() {
     text(labels[i], x0 + 82, kTabsY + 39, color, 1, middle_left);
   }
 }
+#endif
 
 // ---- LIVE: the page feed ---------------------------------------------------------------------------------------
 // Left: newest page, earlier pages, and the 8-channel monitoring list. Right: receiver status, last codewords,
 // and SCAN & MONITOR controls. Each region repaints only when what it shows changed.
+#if !ORCSDR_COMPACT_UI
 constexpr int kLeftX = 20, kLeftW = 800;
 constexpr int kHeroX = kLeftX, kHeroY = kBodyY, kHeroW = kLeftW, kHeroH = 156;
 constexpr int kFeedX = kLeftX, kFeedY = kHeroY + kHeroH + 12, kFeedW = kLeftW, kFeedH = 152;
@@ -582,6 +603,7 @@ constexpr int kModeWatchBtnX = kMode1ChBtnX + kMode1ChBtnW + 8, kModeWatchBtnW =
 constexpr int kScanButtonX = kModeWatchBtnX + kModeWatchBtnW + 8, kScanButtonY = kModeBtnY, kScanButtonW = 144, kScanButtonH = kModeBtnH;
 constexpr int kMultiBtnX = kScanCardX + 16, kMultiBtnY = kScanCardY + 98, kMultiBtnW = 190, kMultiBtnH = 36;
 constexpr int kChanBtnX = kMultiBtnX + kMultiBtnW + 12, kChanBtnY = kMultiBtnY, kChanBtnW = 190, kChanBtnH = 36;
+#endif
 
 uint16_t type_color(MessageType type) {
   switch (type) {
@@ -605,43 +627,46 @@ void age_label(uint64_t timestamp_ms, char* out, size_t size) {
   else snprintf(out, size, "%lu h", static_cast<unsigned long>(seconds / 3600u));
 }
 
-// Greedy word wrap of a page's text into at most max_lines lines of the given pixel width (the font must be set).
-// Control characters become spaces; text that does not fit ends in "...".
+// Takes one greedily word-wrapped line of the given pixel width (the font must be set) from source at pos, and moves pos
+// past it. Control characters become spaces. False when nothing was taken.
+bool wrap_line(const char* source, size_t length, size_t& pos, int width, bool hard_newlines, char* line) {
+  size_t n = 0;
+  size_t last_space = 0;
+  while (pos + n < length && n + 1 < kWrapLineCap) {
+    char c = source[pos + n];
+    if (hard_newlines && c == '\n') {
+      ++pos;   // consume the break
+      break;
+    }
+    if (static_cast<unsigned char>(c) < ' ') c = ' ';
+    const size_t bytes = utf8_char_bytes(c);
+    if (pos + n + bytes > length || n + bytes >= kWrapLineCap) break;
+    line[n] = c;
+    for (size_t i = 1; i < bytes; ++i) line[n + i] = source[pos + n + i];
+    line[n + bytes] = '\0';
+    if (ink.textWidth(line) > width) {
+      if (last_space > 0) n = last_space;   // break at the last space
+      line[n] = '\0';
+      break;
+    }
+    if (c == ' ') last_space = n;
+    n += bytes;
+  }
+  line[n] = '\0';
+  if (n == 0) return false;
+  pos += n;
+  while (pos < length && source[pos] == ' ') ++pos;
+  return true;
+}
+
+// Word wrap of a page's text into at most max_lines lines. Text that does not fit ends in "...".
 size_t wrap_text(const char* source, int width, size_t max_lines, char (*lines)[kWrapLineCap],
                  bool hard_newlines = false) {
   size_t line_count = 0;
   size_t length = std::strlen(source);
   size_t pos = 0;
-  while (pos < length && line_count < max_lines) {
-    size_t n = 0;
-    size_t last_space = 0;
-    char* line = lines[line_count];
-    while (pos + n < length && n + 1 < kWrapLineCap) {
-      char c = source[pos + n];
-      if (hard_newlines && c == '\n') {
-        ++pos;   // consume the break
-        break;
-      }
-      if (static_cast<unsigned char>(c) < ' ') c = ' ';
-      const size_t bytes = utf8_char_bytes(c);
-      if (pos + n + bytes > length || n + bytes >= kWrapLineCap) break;
-      line[n] = c;
-      for (size_t i = 1; i < bytes; ++i) line[n + i] = source[pos + n + i];
-      line[n + bytes] = '\0';
-      if (ink.textWidth(line) > width) {
-        if (last_space > 0) n = last_space;   // break at the last space
-        line[n] = '\0';
-        break;
-      }
-      if (c == ' ') last_space = n;
-      n += bytes;
-    }
-    line[n] = '\0';
-    if (n == 0) break;
-    pos += n;
-    while (pos < length && source[pos] == ' ') ++pos;
+  while (pos < length && line_count < max_lines && wrap_line(source, length, pos, width, hard_newlines, lines[line_count]))
     ++line_count;
-  }
   if (pos < length && line_count > 0) {   // more text than room: mark the cut
     char* last = lines[line_count - 1];
     size_t n = std::strlen(last);
@@ -661,6 +686,7 @@ void draw_type_chip(int x, int y, int w, int h, const DisplayMessage& m) {
   text(message_type_label(m), x + w / 2, y + h / 2, color, 1);
 }
 
+#if !ORCSDR_COMPACT_UI
 // The rate / function / age line of the hero; repainted alone every second while the page is young.
 void draw_hero_detail(const DisplayMessage& m) {
   compose(kHeroX + 480, kHeroY + 36, kHeroW - 480 - 16, 32, kPanel, [&] {
@@ -857,7 +883,7 @@ void draw_fec_region(const Snapshot& snapshot) {
     }
   });
 }
-
+#endif
 uint16_t watch_tier_color(uint8_t tier) {
   switch (tier) {
     case 4: return kGreen;
@@ -868,6 +894,61 @@ uint16_t watch_tier_color(uint8_t tier) {
   }
 }
 
+void watch_hint(size_t wl_count, char* hint, size_t size, uint16_t* hint_col) {
+  if (wl_count == 0) {
+    snprintf(hint, size, "Tap EDIT or CHANNELS to select");
+  } else if (wl_count <= 4) {
+    snprintf(hint, size, "FAST ~%.1fs/cyc (1-4 optimal)", wl_count * 0.15);
+    *hint_col = kGreen;
+  } else {
+    snprintf(hint, size, "~%.1fs/cyc (>4 slower scan)", wl_count * 0.15);
+    *hint_col = kYellow;
+  }
+}
+
+void watch_badge(const WatchlistChip& chip, char* badge, size_t size) {
+  if (chip.tier == 4) snprintf(badge, size, "POCSAG");
+  else if (chip.tier == 3) snprintf(badge, size, "SYNC");
+  else if (chip.tier == 2) snprintf(badge, size, "RF %u%%", static_cast<unsigned>(chip.ratio_pct));
+  else if (chip.tier == 1) snprintf(badge, size, "QUIET");
+  else snprintf(badge, size, "WATCH");
+}
+
+// The line under the scan buttons: what the receiver is doing, or what the scan would use.
+void scan_note(const Snapshot& snapshot, char* note, size_t size, uint16_t* note_col) {
+  const bool scanning = snapshot.scanning, is_watch = snapshot.monitor_mode == 1;
+  if (snapshot.scan_holding) {
+    snprintf(note, size, "HOLDING on carrier - decoding");
+    *note_col = kGreen;
+  } else if (is_watch && scanning) {
+    const double cyc_s = snapshot.watchlist_count * 0.15;
+    if (snapshot.watchlist_count > 4) {
+      snprintf(note, size, "Watch %u ch (~%.1fs/cyc, >4 slow)",
+               static_cast<unsigned>(snapshot.watchlist_count), cyc_s);
+      *note_col = kYellow;
+    } else {
+      snprintf(note, size, "Fast watch %u ch (~%.1fs/cyc)",
+               static_cast<unsigned>(snapshot.watchlist_count), cyc_s);
+      *note_col = kGreen;
+    }
+  } else if (scanning) {
+    snprintf(note, size, "Pass %u (%u/%u) fast probe",
+             static_cast<unsigned>(std::max<uint16_t>(1, snapshot.scan_pass)),
+             static_cast<unsigned>(snapshot.scan_index + 1),
+             static_cast<unsigned>(snapshot.scan_count));
+    *note_col = kYellow;
+  } else {
+    const char* src = snapshot.scan_source[0] ? snapshot.scan_source : "Local DB";
+    if (snapshot.verified_count > 0) {
+      snprintf(note, size, "%s - %u verified", src, static_cast<unsigned>(snapshot.verified_count));
+      *note_col = kGreen;
+    } else {
+      snprintf(note, size, "SINGLE monitor | %s", src);
+    }
+  }
+}
+
+#if !ORCSDR_COMPACT_UI
 void draw_watch_region(const Snapshot& snapshot) {
   compose(kWatchX, kWatchY, kWatchW, kWatchH, kBg, [&] {
     card(kWatchX, kWatchY, kWatchW, kWatchH);
@@ -881,15 +962,7 @@ void draw_watch_region(const Snapshot& snapshot) {
 
     char hint[44];
     uint16_t hint_col = kMuted;
-    if (wl_count == 0) {
-      snprintf(hint, sizeof(hint), "Tap EDIT or CHANNELS to select");
-    } else if (wl_count <= 4) {
-      snprintf(hint, sizeof(hint), "FAST ~%.1fs/cyc (1-4 optimal)", wl_count * 0.15);
-      hint_col = kGreen;
-    } else {
-      snprintf(hint, sizeof(hint), "~%.1fs/cyc (>4 slower scan)", wl_count * 0.15);
-      hint_col = kYellow;
-    }
+    watch_hint(wl_count, hint, sizeof(hint), &hint_col);
     text(hint, kWatchX + 340, kWatchY + 20, hint_col, 1, middle_left);
 
     ink.fillRoundRect(kWatchEditBtnX, kWatchEditBtnY, kWatchEditBtnW, kWatchEditBtnH, 6, 0x0928);
@@ -920,11 +993,7 @@ void draw_watch_region(const Snapshot& snapshot) {
         text(fbuf, cx + 8, cy + 13, TFT_WHITE, 1, middle_left);
 
         char badge[12];
-        if (chip.tier == 4) snprintf(badge, sizeof(badge), "POCSAG");
-        else if (chip.tier == 3) snprintf(badge, sizeof(badge), "SYNC");
-        else if (chip.tier == 2) snprintf(badge, sizeof(badge), "RF %u%%", static_cast<unsigned>(chip.ratio_pct));
-        else if (chip.tier == 1) snprintf(badge, sizeof(badge), "QUIET");
-        else snprintf(badge, sizeof(badge), "WATCH");
+        watch_badge(chip, badge, sizeof(badge));
         text(badge, cx + kWatchChipW - 8, cy + 13, tcol, 1, middle_right);
 
         char sub_lbl[20];
@@ -983,35 +1052,7 @@ void draw_scan_region(const Snapshot& snapshot) {
 
     char note[64];
     uint16_t note_col = kMuted;
-    if (snapshot.scan_holding) {
-      snprintf(note, sizeof(note), "HOLDING on carrier - decoding");
-      note_col = kGreen;
-    } else if (is_watch && scanning) {
-      const double cyc_s = snapshot.watchlist_count * 0.15;
-      if (snapshot.watchlist_count > 4) {
-        snprintf(note, sizeof(note), "Watch %u ch (~%.1fs/cyc, >4 slow)",
-                 static_cast<unsigned>(snapshot.watchlist_count), cyc_s);
-        note_col = kYellow;
-      } else {
-        snprintf(note, sizeof(note), "Fast watch %u ch (~%.1fs/cyc)",
-                 static_cast<unsigned>(snapshot.watchlist_count), cyc_s);
-        note_col = kGreen;
-      }
-    } else if (scanning) {
-      snprintf(note, sizeof(note), "Pass %u (%u/%u) fast probe",
-               static_cast<unsigned>(std::max<uint16_t>(1, snapshot.scan_pass)),
-               static_cast<unsigned>(snapshot.scan_index + 1),
-               static_cast<unsigned>(snapshot.scan_count));
-      note_col = kYellow;
-    } else {
-      const char* src = snapshot.scan_source[0] ? snapshot.scan_source : "Local DB";
-      if (snapshot.verified_count > 0) {
-        snprintf(note, sizeof(note), "%s - %u verified", src, static_cast<unsigned>(snapshot.verified_count));
-        note_col = kGreen;
-      } else {
-        snprintf(note, sizeof(note), "SINGLE monitor | %s", src);
-      }
-    }
+    scan_note(snapshot, note, sizeof(note), &note_col);
     text(note, kScanCardX + kScanCardW / 2, kModeBtnY + kModeBtnH + 11, note_col, 1);
 
     // Secondary row: MULTI-PASS toggle + CHANNELS / VERIFIED button
@@ -1035,6 +1076,7 @@ void draw_scan_region(const Snapshot& snapshot) {
          has_ver ? kGreen : kCyan, 1);
   });
 }
+#endif
 
 // Region keys: a region repaints only when its key changes, so a quiet screen does not flash every second.
 struct LiveKeys {
@@ -1123,6 +1165,7 @@ LiveKeys compute_live_keys(const Snapshot& snapshot) {
   return k;
 }
 
+#if !ORCSDR_COMPACT_UI
 // Full repaint (tab change, entry, keypad close): every region.
 void draw_live() {
   const Snapshot& snapshot = live_snapshot();
@@ -1156,11 +1199,13 @@ void update_live() {
   if (now.scan != g_live_keys.scan) draw_scan_region(snapshot);
   g_live_keys = now;
 }
+#endif
 
 // ---- SIGNAL: how well the receiver is reading the channel ---------------------------------------------------------
 // Left: the session's pages and the selected page's details. Middle: the soft-decision trace, the FEC strip and the
 // decoder's counters. Right: decoder health, the symbol lattice and the baud/polarity selectors. Every region repaints
 // only when its own key changes (update_signal); there is no spectrum here because the decoder does not see one.
+#if !ORCSDR_COMPACT_UI
 constexpr int kSgLX = 20, kSgLW = 400;
 constexpr int kSgMX = 432, kSgMW = 470;
 constexpr int kSgRX = 914, kSgRW = 346;
@@ -1171,8 +1216,11 @@ constexpr int kSgHealthH = 176, kSgLatY = kBodyY + kSgHealthH + 12, kSgLatH = 14
 constexpr int kSgCtlY = kSgLatY + kSgLatH + 12, kSgCtlH = kBodyY + kContentH - kSgCtlY;
 constexpr int kSgRowH = 44, kSgRows = 5, kSgRowY0 = kBodyY + 44;
 constexpr int kSgSegH = 34, kSgBaudY = kSgCtlY + 28, kSgPolY = kSgCtlY + 90;
+#endif
 constexpr uint16_t kBaudChoices[4] = {0, 512, 1200, 2400};
+#if !ORCSDR_COMPACT_UI
 constexpr int kSgBaudSegW = (kSgRW - 32 - 3 * 6) / 4, kSgPolSegW = kSgBaudSegW;  // 3 polarities + the character set
+#endif
 
 size_t g_sig_selected = 0;
 
@@ -1186,11 +1234,13 @@ size_t sig_selected(const Snapshot& snapshot) {
   return snapshot.message_count ? std::min(g_sig_selected, snapshot.message_count - 1) : 0;
 }
 
+#if !ORCSDR_COMPACT_UI
 void draw_segment(int x, int y, int w, const char* label, bool selected) {
   ink.fillRoundRect(x, y, w, kSgSegH, 7, selected ? 0x0928 : kBg);
   ink.drawRoundRect(x, y, w, kSgSegH, 7, selected ? kCyan : kBorder);
   text(label, x + w / 2, y + kSgSegH / 2, selected ? kCyan : TFT_LIGHTGREY, 1);
 }
+#endif
 
 void draw_bar(int x, int y, int w, float fraction, uint16_t color) {
   ink.fillRoundRect(x, y, w, 10, 4, kBg);
@@ -1199,6 +1249,7 @@ void draw_bar(int x, int y, int w, float fraction, uint16_t color) {
   if (fill > 0) ink.fillRoundRect(x + 2, y + 2, fill, 6, 2, color);
 }
 
+#if !ORCSDR_COMPACT_UI
 void draw_sig_messages(const Snapshot& snapshot) {
   compose(kSgLX, kBodyY, kSgLW, kSgMsgH, kBg, [&] {
     if (g_painted) std::fill(std::begin(g_painted->signal), std::end(g_painted->signal), 0u);
@@ -1258,15 +1309,19 @@ void draw_sig_details(const Snapshot& snapshot) {
       text(lines[i], kSgLX + 20, kSgDetY + 136 + static_cast<int>(i) * 26, TFT_WHITE, 1, middle_left);
   });
 }
+#endif
 
 // The moving part of the tab: the trace, the lattice and the codeword strip repaint every kSignalAnimationMs, only the
 // marks that changed, over cards drawn once. With no lock they show the live noise, dimmed (pocsag_signal_anim.hpp).
 constexpr uint16_t kIdleUpper = 0x3C05, kIdleLower = 0x1B34, kNoiseBar = 0x6A95;
 constexpr size_t kDots = Stats::kSoftSymbolCapacity;
+#if !ORCSDR_COMPACT_UI
 constexpr int kTraceX = kSgMX + 20, kTraceY = kBodyY + 44, kTraceW = kSgMW - 40, kTraceH = kSgTraceH - 62;
 constexpr int kLatSide = 100, kLatX = kSgRX + (kSgRW - kLatSide) / 2, kLatY = kSgLatY + 36;
 constexpr int kStripX = kSgMX + 20, kStripY = kSgFecY + 44, kStripH = kSgFecH - 62;
 constexpr int kStripBarW = (kSgMW - 40) / static_cast<int>(CodewordStrip::kBars);
+constexpr int kTagX = kSgMX + kSgMW - 150, kTagY = kBodyY + 10, kTagW = 134;
+#endif
 
 struct SignalAnim {
   CodewordStrip strip;
@@ -1352,14 +1407,15 @@ void paint_trace_tag(const Stats& stats) {
   const int8_t tag = !stats.soft_symbol_count ? 0 : ((stats.soft_idle_mask >> last) & 1u) ? 1 : 2;
   if (tag == g_anim->tag) return;
   g_anim->tag = tag;
-  compose(kSgMX + kSgMW - 150, kBodyY + 10, 134, 24, kPanel, [&] {
+  compose(kTagX, kTagY, kTagW, 24, kPanel, [&] {
     if (tag)
-      text(tag == 1 ? "NOISE" : "SYMBOLS", kSgMX + kSgMW - 20, kBodyY + 22, tag == 1 ? kMuted : kGreen, 1, middle_right);
+      text(tag == 1 ? "NOISE" : "SYMBOLS", kTagX + kTagW - 4, kTagY + 12, tag == 1 ? kMuted : kGreen, 1, middle_right);
     else
-      ink.fillRect(kSgMX + kSgMW - 150, kBodyY + 10, 134, 24, kPanel);
+      ink.fillRect(kTagX, kTagY, kTagW, 24, kPanel);
   });
 }
 
+#if !ORCSDR_COMPACT_UI
 void animate_signal() {
   if (!g_anim) return;
   const Stats& stats = live_snapshot().decoder_stats;
@@ -1394,32 +1450,74 @@ void draw_sig_animated() {
   g_anim->tag = -1;
   animate_signal();
 }
+#endif
 
+struct StatusCell { const char* label; char value[24]; uint16_t color; };
+
+void status_cells(const Stats& stats, StatusCell (&cells)[10]) {
+  const StatusCell labels[10] = {{"SYNC", "", TFT_WHITE}, {"BAUD", "", TFT_WHITE}, {"POLAR", "", TFT_WHITE},
+                   {"DEV", "", TFT_WHITE}, {"OFFSET", "", TFT_WHITE}, {"BATCHES", "", TFT_WHITE}, {"SYNC LOSS", "", TFT_WHITE},
+                   {"CODEWORDS", "", TFT_WHITE}, {"PARITY BAD", "", kRed},
+                   {"ADDR LOST", "", TFT_WHITE}};
+  std::copy(std::begin(labels), std::end(labels), cells);
+  snprintf(cells[0].value, sizeof(cells[0].value), "%s", lock_state_label(stats.lock));
+  cells[0].color = lock_state_color(stats.lock);
+  if (stats.detected_baud) snprintf(cells[1].value, sizeof(cells[1].value), "%u bps", stats.detected_baud);
+  else snprintf(cells[1].value, sizeof(cells[1].value), "--");
+  snprintf(cells[2].value, sizeof(cells[2].value), "%s", stats.detected_baud ? (stats.inverted ? "INVERTED" : "NORMAL") : "--");
+  snprintf(cells[3].value, sizeof(cells[3].value), "%+.0f Hz", static_cast<double>(stats.fsk_deviation_hz));
+  snprintf(cells[5].value, sizeof(cells[5].value), "%lu", static_cast<unsigned long>(stats.batches_synced));
+  snprintf(cells[6].value, sizeof(cells[6].value), "%lu", static_cast<unsigned long>(stats.sync_losses));
+  snprintf(cells[7].value, sizeof(cells[7].value), "%lu", static_cast<unsigned long>(stats.codewords_total));
+  snprintf(cells[8].value, sizeof(cells[8].value), "%lu", static_cast<unsigned long>(stats.parity_failures));
+  // Tuning error of the carrier, to the nearest 50 Hz; only meaningful once something is locked.
+  if (stats.detected_baud)
+    snprintf(cells[4].value, sizeof(cells[4].value), "%+d Hz",
+             static_cast<int>(std::lround(stats.frequency_offset_hz / 50.0f)) * 50);
+  else snprintf(cells[4].value, sizeof(cells[4].value), "--");
+  snprintf(cells[9].value, sizeof(cells[9].value), "%lu", static_cast<unsigned long>(stats.addresses_dropped));
+}
+
+// FLEX network identity and over-the-air time, empty when neither was received.
+void flex_net_info(const Stats& stats, char* net_info, size_t size) {
+  net_info[0] = '\0';
+  if (!stats.flex_has_ssid && !stats.flex_has_time) return;
+  if (stats.flex_has_ssid && stats.flex_has_time) {
+    snprintf(net_info, size, "LID %u CZ %u %02u:%02u:%02u",
+             static_cast<unsigned>(stats.flex_lid), static_cast<unsigned>(stats.flex_cov),
+             static_cast<unsigned>(stats.flex_hour), static_cast<unsigned>(stats.flex_min),
+             static_cast<unsigned>(stats.flex_sec));
+  } else if (stats.flex_has_ssid) {
+    snprintf(net_info, size, "LID %u CZ %u",
+             static_cast<unsigned>(stats.flex_lid), static_cast<unsigned>(stats.flex_cov));
+  } else {
+    snprintf(net_info, size, "OTA %02u:%02u:%02u",
+             static_cast<unsigned>(stats.flex_hour), static_cast<unsigned>(stats.flex_min),
+             static_cast<unsigned>(stats.flex_sec));
+  }
+}
+
+struct HealthRow { const char* label; float fraction; bool known; uint16_t color; };
+
+void health_rows(const Stats& stats, HealthRow (&rows)[3]) {
+  const uint32_t scored = stats.codewords_valid + stats.codewords_corrected + stats.codewords_uncorrectable;
+  const float ratio = std::clamp(stats.in_channel_ratio, 0.0f, 1.0f);
+  const float corrected_share = scored ? static_cast<float>(stats.codewords_valid + stats.codewords_corrected) / scored : 0.0f;
+  const float clean_share = scored ? static_cast<float>(stats.codewords_valid) / scored : 0.0f;
+  const HealthRow values[3] = {
+      {"CHANNEL ENERGY", ratio, true, ratio < 0.08f ? kRed : ratio < 0.22f ? kMuted : ratio < 0.45f ? kCyan : kGreen},
+      {"ERROR CORRECTION", corrected_share, scored > 0, corrected_share >= 0.9f ? kGreen : kYellow},
+      {"CLEAN CODEWORDS", clean_share, scored > 0, clean_share >= 0.9f ? kGreen : kYellow}};
+  std::copy(std::begin(values), std::end(values), rows);
+}
+
+#if !ORCSDR_COMPACT_UI
 void draw_sig_status(const Stats& stats) {
   compose(kSgMX, kSgStatY, kSgMW, kSgStatH, kBg, [&] {
     card(kSgMX, kSgStatY, kSgMW, kSgStatH);
     text("DECODER STATUS", kSgMX + 20, kSgStatY + 22, kCyan, 1, middle_left);
-    struct Cell { const char* label; char value[24]; uint16_t color; };
-    Cell cells[10] = {{"SYNC", "", TFT_WHITE}, {"BAUD", "", TFT_WHITE}, {"POLAR", "", TFT_WHITE},
-                     {"DEV", "", TFT_WHITE}, {"OFFSET", "", TFT_WHITE}, {"BATCHES", "", TFT_WHITE}, {"SYNC LOSS", "", TFT_WHITE},
-                     {"CODEWORDS", "", TFT_WHITE}, {"PARITY BAD", "", kRed},
-                     {"ADDR LOST", "", TFT_WHITE}};
-    snprintf(cells[0].value, sizeof(cells[0].value), "%s", lock_state_label(stats.lock));
-    cells[0].color = lock_state_color(stats.lock);
-    if (stats.detected_baud) snprintf(cells[1].value, sizeof(cells[1].value), "%u bps", stats.detected_baud);
-    else snprintf(cells[1].value, sizeof(cells[1].value), "--");
-    snprintf(cells[2].value, sizeof(cells[2].value), "%s", stats.detected_baud ? (stats.inverted ? "INVERTED" : "NORMAL") : "--");
-    snprintf(cells[3].value, sizeof(cells[3].value), "%+.0f Hz", static_cast<double>(stats.fsk_deviation_hz));
-    snprintf(cells[5].value, sizeof(cells[5].value), "%lu", static_cast<unsigned long>(stats.batches_synced));
-    snprintf(cells[6].value, sizeof(cells[6].value), "%lu", static_cast<unsigned long>(stats.sync_losses));
-    snprintf(cells[7].value, sizeof(cells[7].value), "%lu", static_cast<unsigned long>(stats.codewords_total));
-    snprintf(cells[8].value, sizeof(cells[8].value), "%lu", static_cast<unsigned long>(stats.parity_failures));
-    // Tuning error of the carrier, to the nearest 50 Hz; only meaningful once something is locked.
-    if (stats.detected_baud)
-      snprintf(cells[4].value, sizeof(cells[4].value), "%+d Hz",
-               static_cast<int>(std::lround(stats.frequency_offset_hz / 50.0f)) * 50);
-    else snprintf(cells[4].value, sizeof(cells[4].value), "--");
-    snprintf(cells[9].value, sizeof(cells[9].value), "%lu", static_cast<unsigned long>(stats.addresses_dropped));
+    StatusCell cells[10];
+    status_cells(stats, cells);
     const int col_w = (kSgMW - 40) / 2;
     for (int i = 0; i < 10; ++i) {
       const int col = i / 5, row = i % 5;
@@ -1436,31 +1534,12 @@ void draw_sig_health(const Stats& stats) {
     card(kSgRX, kBodyY, kSgRW, kSgHealthH);
     text("DECODER HEALTH", kSgRX + 20, kBodyY + 22, kCyan, 1, middle_left);
     if (stats.flex_has_ssid || stats.flex_has_time) {
-      char net_info[40]{};
-      if (stats.flex_has_ssid && stats.flex_has_time) {
-        snprintf(net_info, sizeof(net_info), "LID %u CZ %u %02u:%02u:%02u",
-                 static_cast<unsigned>(stats.flex_lid), static_cast<unsigned>(stats.flex_cov),
-                 static_cast<unsigned>(stats.flex_hour), static_cast<unsigned>(stats.flex_min),
-                 static_cast<unsigned>(stats.flex_sec));
-      } else if (stats.flex_has_ssid) {
-        snprintf(net_info, sizeof(net_info), "LID %u CZ %u",
-                 static_cast<unsigned>(stats.flex_lid), static_cast<unsigned>(stats.flex_cov));
-      } else {
-        snprintf(net_info, sizeof(net_info), "OTA %02u:%02u:%02u",
-                 static_cast<unsigned>(stats.flex_hour), static_cast<unsigned>(stats.flex_min),
-                 static_cast<unsigned>(stats.flex_sec));
-      }
+      char net_info[40];
+      flex_net_info(stats, net_info, sizeof(net_info));
       text(net_info, kSgRX + kSgRW - 20, kBodyY + 22, kCyan, 1, middle_right);
     }
-    const uint32_t scored = stats.codewords_valid + stats.codewords_corrected + stats.codewords_uncorrectable;
-    const float ratio = std::clamp(stats.in_channel_ratio, 0.0f, 1.0f);
-    const float corrected_share = scored ? static_cast<float>(stats.codewords_valid + stats.codewords_corrected) / scored : 0.0f;
-    const float clean_share = scored ? static_cast<float>(stats.codewords_valid) / scored : 0.0f;
-    struct Row { const char* label; float fraction; bool known; uint16_t color; };
-    const Row rows[3] = {
-        {"CHANNEL ENERGY", ratio, true, ratio < 0.08f ? kRed : ratio < 0.22f ? kMuted : ratio < 0.45f ? kCyan : kGreen},
-        {"ERROR CORRECTION", corrected_share, scored > 0, corrected_share >= 0.9f ? kGreen : kYellow},
-        {"CLEAN CODEWORDS", clean_share, scored > 0, clean_share >= 0.9f ? kGreen : kYellow}};
+    HealthRow rows[3];
+    health_rows(stats, rows);
     for (int i = 0; i < 3; ++i) {
       const int y = kBodyY + 46 + i * 36;
       text(rows[i].label, kSgRX + 20, y, kMuted, 1, middle_left);
@@ -1497,7 +1576,7 @@ void draw_sig_controls() {
                  charset_labels[g_settings.charset < 5 ? g_settings.charset : 0], g_settings.charset != 0);
   });
 }
-
+#endif
 SigKeys compute_sig_keys(const Snapshot& snapshot) {
   const Stats& s = snapshot.decoder_stats;
   SigKeys k;
@@ -1527,6 +1606,7 @@ SigKeys compute_sig_keys(const Snapshot& snapshot) {
   return k;
 }
 
+#if !ORCSDR_COMPACT_UI
 constexpr int kMsgPopX = 20, kMsgPopY = 236, kMsgPopW = 882, kMsgPopH = 398;
 constexpr int kMsgPopCloseX = kMsgPopX + kMsgPopW - 108, kMsgPopCloseY = kMsgPopY + 5;
 constexpr int kMsgPopCloseW = 94, kMsgPopCloseH = 26;
@@ -1545,6 +1625,7 @@ constexpr int kDetProfLblX = kDetPrevX + kDetPrevW + 6, kDetProfLblW = 284;
 constexpr int kDetNextX = kDetProfLblX + kDetProfLblW + 6, kDetNextW = 46;
 constexpr int kDetRstX = kDetNextX + kDetNextW + 6, kDetRstW = 60;
 constexpr int kDetBodyY = 416;
+#endif
 
 const char* inspect_view_label(InspectView v) {
   switch (v) {
@@ -1659,29 +1740,35 @@ void draw_condition_icon(char condition, int cx, int cy) {
 
 // The forecast as a picture: town and current temperature on top, five day columns below. Draws nothing and
 // returns false when the page is not a readable weather page.
+#if ORCSDR_COMPACT_UI
+constexpr int kFcTitle = 14, kFcRule = 26, kFcDay = 38, kFcIcon = 68, kFcHigh = 40, kFcLow = 14;
+#else
+constexpr int kFcTitle = 20, kFcRule = 38, kFcDay = 58, kFcIcon = 104, kFcHigh = 50, kFcLow = 20;
+#endif
+
 bool draw_forecast_card(const DisplayMessage& m, int x, int y, int w, int h) {
   static constexpr const char* kDays[7] = {"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"};
   pager_app::Forecast f;
   if (!weather_forecast(m, &f)) return false;
   ink.fillRoundRect(x, y, w, h, 8, 0x0861);
   ink.drawRoundRect(x, y, w, h, 8, kBorder);
-  preview(f.location, x + 14, y + 20, f.has_now ? w - 150 : w - 28);   // clipped so a long town cannot run into NOW
+  preview(f.location, x + 14, y + kFcTitle, f.has_now ? w - 150 : w - 28);   // clipped so a long town cannot run into NOW
   if (f.has_now) {
     char now[16];
     snprintf(now, sizeof(now), "NOW %d F", static_cast<int>(f.now));
-    text(now, x + w - 14, y + 20, kCyan, 1, middle_right);
+    text(now, x + w - 14, y + kFcTitle, kCyan, 1, middle_right);
   }
-  ink.drawFastHLine(x + 10, y + 38, w - 20, kBorder);
+  ink.drawFastHLine(x + 10, y + kFcRule, w - 20, kBorder);
   const int col_w = w / static_cast<int>(pager_app::kForecastDays);
   for (size_t d = 0; d < pager_app::kForecastDays; ++d) {
     const int cx = x + static_cast<int>(d) * col_w + col_w / 2;
-    text(kDays[(f.first_weekday + d) % 7], cx, y + 58, kMuted, 1);
-    draw_condition_icon(f.condition[d], cx, y + 104);
+    text(kDays[(f.first_weekday + d) % 7], cx, y + kFcDay, kMuted, 1);
+    draw_condition_icon(f.condition[d], cx, y + kFcIcon);
     char hi[8], lo[8];
     snprintf(hi, sizeof(hi), "%d", static_cast<int>(f.high[d]));
     snprintf(lo, sizeof(lo), "%d", static_cast<int>(f.low[d]));
-    text(hi, cx, y + h - 50, TFT_WHITE, 2);
-    text(lo, cx, y + h - 20, kMuted, 1);
+    text(hi, cx, y + h - kFcHigh, TFT_WHITE, 2);
+    text(lo, cx, y + h - kFcLow, kMuted, 1);
   }
   return true;
 }
@@ -1909,6 +1996,41 @@ void build_inspector_body(const DisplayMessage& m, char* out, size_t out_cap,
            static_cast<unsigned>(orig_len));
 }
 
+// What is known about how the payload is protected or encoded; empty for plain text.
+void security_line(const DisplayMessage& m, char* out, size_t size, uint16_t* color) {
+  out[0] = '\0';
+  if (m.app.security == pager_app::SecurityClass::decrypt_authenticated) {
+    snprintf(out, size, "%s", "Authenticated plaintext");
+    *color = kGreen;
+  } else if (m.app.security == pager_app::SecurityClass::decrypt_app_valid) {
+    snprintf(out, size, "%s", "App-validated (unauthenticated)");
+    *color = kCyan;
+  } else if (m.app.security == pager_app::SecurityClass::decrypt_candidate || m.decrypted) {
+    snprintf(out, size, "%s",
+             m.decrypt_wildcard ? "Candidate plaintext (wildcard key)" : "Candidate plaintext (unauthenticated)");
+    *color = kCyan;
+  } else if (m.app.transport == pager_app::TransportEncoding::armor64_0x30_lsb) {
+    snprintf(out, size, "%s / %s / %uB%s",
+             pager_app::vector_type_name(m.vector_type),
+             pager_app::transport_name(m.app.transport),
+             static_cast<unsigned>(m.app.decoded_bytes),
+             m.app.aligned16 ? " (16B)" : "");
+    *color = kYellow;
+  } else if (is_flex_binary_msg(m) && m.flex_binary_header.has_first()) {
+    const auto& h = m.flex_binary_header;
+    snprintf(out, size, "BIN %ub N%u B%u %s K:%s S:%s",
+             static_cast<unsigned>(m.payload_bit_len), static_cast<unsigned>(h.number()),
+             h.has_second() ? static_cast<unsigned>(h.blocking()) : 0u,
+             h.has_second() ? (h.header_message() ? "HDR" : "DATA") : "?",
+             flex::integrity_name(h.fragment_checksum), flex::integrity_name(h.message_signature));
+    *color = kCyan;
+  } else if (m.app.security != pager_app::SecurityClass::plain_text) {
+    snprintf(out, size, "%s", pager_app::security_class_detail(m.app.security));
+    *color = kMuted;
+  }
+}
+
+#if !ORCSDR_COMPACT_UI
 void draw_message_popup() {
   if (!ensure_inspector()) return;
   compose(kMsgPopX, kMsgPopY, kMsgPopW, kMsgPopH, kBg, [&] {
@@ -2012,6 +2134,7 @@ void update_signal() {
   if (now.ctl != g_sig_keys.ctl) draw_sig_controls();
   g_sig_keys = now;
 }
+#endif
 
 // Where the page painted with this id is now; SIZE_MAX for a blank row or a page that has gone.
 size_t painted_page(const Snapshot& snapshot, uint32_t id) {
@@ -2021,6 +2144,7 @@ size_t painted_page(const Snapshot& snapshot, uint32_t id) {
   return SIZE_MAX;
 }
 
+#if !ORCSDR_COMPACT_UI
 // Touch on the Signal tab: a page row selects it, details/codewords open non-blocking popups, segments set baud/polarity.
 bool signal_touch(int32_t x, int32_t y, Action* action) {
   const Snapshot& snapshot = live_snapshot();
@@ -2084,7 +2208,22 @@ bool signal_touch(int32_t x, int32_t y, Action* action) {
   }
   return false;
 }
+#endif
 
+// The snapshot's capcodes, most hits first. Returns how many.
+size_t rank_capcodes(size_t (&order)[kIdentityCapacity]) {
+  const size_t identity_count = std::min(live_snapshot().identity_count, kIdentityCapacity);
+  // Insertion sort, most hits first: at most twelve entries (std::sort here trips a false array-bounds error in GCC 14).
+  for (size_t i = 0; i < identity_count; ++i) {
+    size_t at = i;
+    for (; at > 0 && live_snapshot().identities[order[at - 1]].hit_count < live_snapshot().identities[i].hit_count; --at)
+      order[at] = order[at - 1];
+    order[at] = i;
+  }
+  return identity_count;
+}
+
+#if !ORCSDR_COMPACT_UI
 void kpi_card(int x, int y, int w, int h, const char* label, const char* value,
               uint16_t value_color) {
   card(x, y, w, h);
@@ -2162,14 +2301,7 @@ void draw_activity_top() {
     return;
   }
   size_t order[kIdentityCapacity];
-  const size_t identity_count = std::min(live_snapshot().identity_count, kIdentityCapacity);
-  // Insertion sort, most hits first: at most twelve entries (std::sort here trips a false array-bounds error in GCC 14).
-  for (size_t i = 0; i < identity_count; ++i) {
-    size_t at = i;
-    for (; at > 0 && live_snapshot().identities[order[at - 1]].hit_count < live_snapshot().identities[i].hit_count; --at)
-      order[at] = order[at - 1];
-    order[at] = i;
-  }
+  const size_t identity_count = rank_capcodes(order);
   const size_t top_count = std::min<size_t>(identity_count, kTopRows);
   uint32_t top_max = 1;
   for (size_t i = 0; i < top_count; ++i)
@@ -2203,6 +2335,7 @@ constexpr int kCapPrevX = 36, kCapNextX = 464, kCapNavY = 580, kCapNavW = 120, k
 constexpr int kCapBtnY1 = 386, kCapBtnY2 = 436, kCapBtnH = 40;
 constexpr int kCapAliasX = 636, kCapGroupX = 838, kCapWatchX = 1040, kCapBtnW1 = 190, kCapWatchW = 196;
 constexpr int kCapMuteX = 636, kCapViewPagesX = 838, kCapViewPagesW = 398;
+#endif
 
 const IdentitySummary* capcode_source(size_t* out_count) {
   if (g_capcode_store && g_capcode_store->count > 0) {
@@ -2240,6 +2373,7 @@ size_t collect_filtered_capcodes(const Snapshot& snapshot, size_t* out_indices, 
   return n;
 }
 
+#if !ORCSDR_COMPACT_UI
 void draw_ids_list() {
   const auto& snapshot = live_snapshot();
   if (g_painted) std::fill(std::begin(g_painted->ids), std::end(g_painted->ids), 0u);
@@ -2402,6 +2536,7 @@ constexpr int kPagesClearX = 634, kPagesClearY = 168, kPagesClearW = 112, kPages
 constexpr int kPagesPrevX = 36, kPagesNextX = 614, kPagesNavY = 578, kPagesNavW = 130, kPagesNavH = 42;
 constexpr int kPagesFilterY = 208, kPagesFilterH = 30, kPagesFilterCount = 6;
 constexpr int kPagesFilterX0 = 34, kPagesFilterW = 112, kPagesFilterGap = 8;
+#endif
 
 const DisplayMessage* pages_source(size_t* out_count, uint32_t* out_rev) {
   if (g_page_history && g_page_history->count > 0) {
@@ -2509,8 +2644,10 @@ void resolve_receiver_row_display(const Snapshot& snapshot, uint32_t* out_hz,
   *out_label = (!snapshot.scanning && snapshot.db_match[0]) ? snapshot.db_match : nullptr;
 }
 
+static constexpr const char* kPageFilterLabels[kPagesFilterCount] = {"ALL", "PLAIN", "OPAQ", "FLEX", "POC", "NUM"};
+
+#if !ORCSDR_COMPACT_UI
 void draw_pages_list() {
-  static constexpr const char* kFilterLabels[kPagesFilterCount] = {"ALL", "PLAIN", "OPAQ", "FLEX", "POC", "NUM"};
   size_t src_count = 0;
   uint32_t rev = 0;
   const DisplayMessage* src = pages_source(&src_count, &rev);
@@ -2566,7 +2703,7 @@ void draw_pages_list() {
       const bool sel = (g_pages_filter == static_cast<uint8_t>(f));
       ink.fillRoundRect(fx, kPagesFilterY, kPagesFilterW, kPagesFilterH, 6, sel ? 0x0928 : 0x1082);
       ink.drawRoundRect(fx, kPagesFilterY, kPagesFilterW, kPagesFilterH, 6, sel ? kCyan : kBorder);
-      text(kFilterLabels[f], fx + kPagesFilterW / 2, kPagesFilterY + kPagesFilterH / 2,
+      text(kPageFilterLabels[f], fx + kPagesFilterW / 2, kPagesFilterY + kPagesFilterH / 2,
            sel ? kCyan : TFT_LIGHTGREY, 1);
     }
 
@@ -2666,33 +2803,10 @@ void draw_pages_detail() {
     const char* quality = message_quality(m, &quality_color);
     snprintf(value, sizeof(value), "%s / fixed %u / bad %u", quality, m.corrected_bits, m.uncorrectable_words);
     text(value, 800, 304, quality_color, 1, middle_left);
-    if (m.app.security == pager_app::SecurityClass::decrypt_authenticated) {
-      text("Authenticated plaintext", 800, 328, kGreen, 1, middle_left);
-    } else if (m.app.security == pager_app::SecurityClass::decrypt_app_valid) {
-      text("App-validated (unauthenticated)", 800, 328, kCyan, 1, middle_left);
-    } else if (m.app.security == pager_app::SecurityClass::decrypt_candidate || m.decrypted) {
-      text(m.decrypt_wildcard ? "Candidate plaintext (wildcard key)" : "Candidate plaintext (unauthenticated)",
-           800, 328, kCyan, 1, middle_left);
-    } else if (m.app.transport == pager_app::TransportEncoding::armor64_0x30_lsb) {
-      char app_info[64];
-      snprintf(app_info, sizeof(app_info), "%s / %s / %uB%s",
-               pager_app::vector_type_name(m.vector_type),
-               pager_app::transport_name(m.app.transport),
-               static_cast<unsigned>(m.app.decoded_bytes),
-               m.app.aligned16 ? " (16B)" : "");
-      text(app_info, 800, 328, kYellow, 1, middle_left);
-    } else if (is_flex_binary_msg(m) && m.flex_binary_header.has_first()) {
-      char app_info[96];
-      const auto& h = m.flex_binary_header;
-      snprintf(app_info, sizeof(app_info), "BIN %ub N%u B%u %s K:%s S:%s",
-               static_cast<unsigned>(m.payload_bit_len), static_cast<unsigned>(h.number()),
-               h.has_second() ? static_cast<unsigned>(h.blocking()) : 0u,
-               h.has_second() ? (h.header_message() ? "HDR" : "DATA") : "?",
-               flex::integrity_name(h.fragment_checksum), flex::integrity_name(h.message_signature));
-      text(app_info, 800, 328, kCyan, 1, middle_left);
-    } else if (m.app.security != pager_app::SecurityClass::plain_text) {
-      text(pager_app::security_class_detail(m.app.security), 800, 328, kMuted, 1, middle_left);
-    }
+    char security[96];
+    uint16_t security_color = kMuted;
+    security_line(m, security, sizeof(security), &security_color);
+    if (security[0]) text(security, 800, 328, security_color, 1, middle_left);
 
     draw_inspector_controls(effective_view(m), kDetTabX0, kDetTabY, kDetTabW, kDetTabGap, kDetTabH,
                             kDetPrevX, kDetProfLblX, kDetProfLblW,
@@ -2725,6 +2839,7 @@ void draw_pages() {
   draw_pages_list();
   draw_pages_detail();
 }
+#endif
 
 // The inputs of each card of the IDs, Activity and Session tabs: a card is repainted only when its own change.
 struct CardKeys {
@@ -2807,6 +2922,7 @@ CardKeys compute_card_keys() {
   return k;
 }
 
+#if !ORCSDR_COMPACT_UI
 // Repaints, off screen, the cards whose inputs changed. Each draw function stays inside its own card.
 void update_cards() {
   const CardKeys now = compute_card_keys();
@@ -2824,8 +2940,10 @@ void update_cards() {
   }
   g_card_keys = now;
 }
+#endif
 
 // ---- CHANNELS & WATCHLIST sub-view --------------------------------------------------------------------------------
+#if !ORCSDR_COMPACT_UI
 constexpr int kChanX = 20, kChanW = 1240;
 constexpr int kChanBarY = kBodyY, kChanBarH = 44;
 constexpr int kScopeBarY = kBodyY + 48, kScopeBarH = 34;
@@ -2852,6 +2970,7 @@ constexpr int kChPopX = 210, kChPopY = 196, kChPopW = 860, kChPopH = 388;
 constexpr int kChPopBtnW = 264, kChPopBtnH = 48;
 constexpr int kChPopBtnX0 = 230, kChPopBtnX1 = 508, kChPopBtnX2 = 786;
 constexpr int kChPopBtnY1 = 418, kChPopBtnY2 = 478;
+#endif
 
 struct ChanKeys {
   uint32_t bar = 0;
@@ -3082,6 +3201,105 @@ ChanKeys compute_chan_keys(const Snapshot& snapshot) {
   return k;
 }
 
+// The channel page's status line: the last save, burst watch, or how to use the list.
+void channels_status(const Snapshot& snapshot, size_t total, char* sub, size_t size, uint16_t* sub_col) {
+  if (snapshot.save_status[0]) {
+    snprintf(sub, size, "%s", snapshot.save_status);
+    *sub_col = (std::strncmp(snapshot.save_status, "Watchlist full", 14) == 0) ? kYellow : kGreen;
+  } else if (snapshot.burst_watch && snapshot.burst_center_hz > 0) {
+    const char* burst_tag = (snapshot.burst_rate_sps >= 3000000u) ? "BURST 3.1M" : "BURST 2.3M";
+    if (snapshot.burst_ddc_hz > 0) {
+      snprintf(sub, size, "%s @ %.3f -> DDC %.4f MHz",
+               burst_tag,
+               snapshot.burst_center_hz / 1000000.0,
+               snapshot.burst_ddc_hz / 1000000.0);
+    } else {
+      snprintf(sub, size, "%s @ %.3f MHz (watching %u ch + blind)",
+               burst_tag,
+               snapshot.burst_center_hz / 1000000.0,
+               static_cast<unsigned>(total));
+    }
+    *sub_col = kYellow;
+  } else {
+    snprintf(sub, size, "Watch %u/8 | Tap + to watch, row for details",
+             static_cast<unsigned>(snapshot.watchlist_count));
+  }
+}
+
+static constexpr const char* kScopeNames[] = {
+    "LOCAL DB", "WATCHLIST", "152/158 VHF", "454/462 UHF", "931 MHz", "929 MHz", "INTL/HAM"};
+
+const char* channels_empty_text() {
+  return (g_chan_filter == ChannelFilter::verified)
+                        ? "No verified channels yet - run SCAN ALL or BURST 2.3M"
+                    : (g_chan_filter == ChannelFilter::hidden)
+                        ? "No hidden channels - tap any channel row to hide it"
+                    : (g_chan_filter == ChannelFilter::active)
+                        ? "No active RF channels yet"
+                        : "No matching channels in this scope";
+}
+
+void channel_description(const ChannelRow& row, char* desc, size_t size) {
+  if (row.callsign[0] && row.label[0]) snprintf(desc, size, "%s - %s", row.callsign, row.label);
+  else if (row.callsign[0]) snprintf(desc, size, "%s", row.callsign);
+  else snprintf(desc, size, "%s", row.label[0] ? row.label : "Candidate");
+  if (row.notes[0]) {
+    const size_t dl = std::strlen(desc);
+    if (dl + 4 < size) std::strcat(desc, " [N]");
+  }
+}
+
+// The badge text; true when the channel has never been scanned.
+bool channel_status(const ChannelRow& row, char* status_lbl, size_t size, uint16_t* bcol) {
+  const uint8_t badge_val = effective_badge(row);
+  const bool unscanned = (!row.hidden && badge_val == 0 && row.passes == 0 && row.valid == 0 && row.messages == 0);
+  const char* proto_sfx = (row.protocol_mask == 3) ? "F+P"
+                        : (row.protocol_mask & 2)  ? "FLEX"
+                        : (row.protocol_mask & 1)  ? "POC" : "";
+  if (row.hidden) {
+    snprintf(status_lbl, size, "HIDDEN");
+    *bcol = kYellow;
+  } else if (unscanned) {
+    snprintf(status_lbl, size, "UNSCANNED");
+    *bcol = kBorder;
+  } else if (badge_val >= 2 && proto_sfx[0]) {
+    const char* base = (badge_val == 4) ? "MIXED" : (badge_val == 3) ? "ENCR" : "PLAIN";
+    snprintf(status_lbl, size, "%s * %s", base, proto_sfx);
+    *bcol = chan_badge_color(badge_val);
+  } else {
+    snprintf(status_lbl, size, "%s", chan_badge_text(badge_val));
+    *bcol = chan_badge_color(badge_val);
+  }
+  return unscanned;
+}
+
+void channel_activity(const ChannelRow& row, char* activity, size_t size, uint16_t* acol) {
+  const uint32_t total_msgs = row.plain_messages + row.encrypted_messages;
+  if (row.plain_messages > 0 && row.encrypted_messages > 0) {
+    snprintf(activity, size, "%luP / %luO msgs",
+             static_cast<unsigned long>(row.plain_messages),
+             static_cast<unsigned long>(row.encrypted_messages));
+    *acol = kYellow;
+  } else if (total_msgs > 0 || row.messages > 0) {
+    const uint32_t mcnt = total_msgs > 0 ? total_msgs : row.messages;
+    snprintf(activity, size, "%lu msgs", static_cast<unsigned long>(mcnt));
+    *acol = (effective_badge(row) == 3) ? kYellow : kGreen;
+  } else if (row.valid > 0) {
+    snprintf(activity, size, "%lu valid", static_cast<unsigned long>(row.valid));
+    *acol = kCyan;
+  } else if (row.peak_ratio_pct >= 30) {
+    snprintf(activity, size, "RF %u%%", static_cast<unsigned>(row.peak_ratio_pct));
+    *acol = kCyan;
+  } else if (row.passes > 0) {
+    snprintf(activity, size, "Scanned");
+    *acol = kMuted;
+  } else {
+    snprintf(activity, size, "--");
+    *acol = kMuted;
+  }
+}
+
+#if !ORCSDR_COMPACT_UI
 void draw_channels_bar(const Snapshot& snapshot) {
   compose(kChanX, kChanBarY, kChanW, kChanBarH, kBg, [&] {
     card(kChanX, kChanBarY, kChanW, kChanBarH);
@@ -3091,27 +3309,7 @@ void draw_channels_bar(const Snapshot& snapshot) {
     const size_t pages = std::max<size_t>(1, (total + kChanRowsPerPage - 1) / kChanRowsPerPage);
     char sub[96];
     uint16_t sub_col = kMuted;
-    if (snapshot.save_status[0]) {
-      snprintf(sub, sizeof(sub), "%s", snapshot.save_status);
-      sub_col = (std::strncmp(snapshot.save_status, "Watchlist full", 14) == 0) ? kYellow : kGreen;
-    } else if (snapshot.burst_watch && snapshot.burst_center_hz > 0) {
-      const char* burst_tag = (snapshot.burst_rate_sps >= 3000000u) ? "BURST 3.1M" : "BURST 2.3M";
-      if (snapshot.burst_ddc_hz > 0) {
-        snprintf(sub, sizeof(sub), "%s @ %.3f -> DDC %.4f MHz",
-                 burst_tag,
-                 snapshot.burst_center_hz / 1000000.0,
-                 snapshot.burst_ddc_hz / 1000000.0);
-      } else {
-        snprintf(sub, sizeof(sub), "%s @ %.3f MHz (watching %u ch + blind)",
-                 burst_tag,
-                 snapshot.burst_center_hz / 1000000.0,
-                 static_cast<unsigned>(total));
-      }
-      sub_col = kYellow;
-    } else {
-      snprintf(sub, sizeof(sub), "Watch %u/8 | Tap + to watch, row for details",
-               static_cast<unsigned>(snapshot.watchlist_count));
-    }
+    channels_status(snapshot, total, sub, sizeof(sub), &sub_col);
     preview(sub, kChanX + 18, kChanBarY + 32, kChanScanBtnX - kChanX - 28, sub_col);   // stops short of SCAN ALL
 
     const bool scan_on = snapshot.scanning && !snapshot.burst_watch;
@@ -3150,8 +3348,6 @@ void draw_channels_bar(const Snapshot& snapshot) {
 
 void draw_channels_scope_bar(const Snapshot& snapshot) {
   compose(kChanX, kScopeBarY, kChanW, kScopeBarH, kBg, [&] {
-    static constexpr const char* kScopeNames[kScopeCount] = {
-        "LOCAL DB", "WATCHLIST", "152/158 VHF", "454/462 UHF", "931 MHz", "929 MHz", "INTL/HAM"};
     for (int i = 0; i < kScopeCount; ++i) {
       const int bx = kChanX + i * (kScopeBtnW + kScopeBtnGap);
       const bool active = snapshot.discover_scope == static_cast<uint8_t>(i);
@@ -3222,14 +3418,7 @@ void draw_channels_row(const Snapshot& snapshot, int r, const size_t* visible, s
     if (!g_channel_store || vi >= total) {
       ink.fillRect(kChanX, y, kChanW, kChanRowH - 4, kBg);
       if (total == 0 && r == 1) {
-        const char* msg = (g_chan_filter == ChannelFilter::verified)
-                              ? "No verified channels yet - run SCAN ALL or BURST 2.3M"
-                          : (g_chan_filter == ChannelFilter::hidden)
-                              ? "No hidden channels - tap any channel row to hide it"
-                          : (g_chan_filter == ChannelFilter::active)
-                              ? "No active RF channels yet"
-                              : "No matching channels in this scope";
-        text(msg, kChanX + kChanW / 2, y + (kChanRowH - 4) / 2, kMuted, 1);
+        text(channels_empty_text(), kChanX + kChanW / 2, y + (kChanRowH - 4) / 2, kMuted, 1);
       }
       return;
     }
@@ -3254,65 +3443,19 @@ void draw_channels_row(const Snapshot& snapshot, int r, const size_t* visible, s
     text(freq, kChanX + 56, cy, TFT_WHITE, 2, middle_left);
 
     char desc[64];
-    if (row.callsign[0] && row.label[0]) snprintf(desc, sizeof(desc), "%s - %s", row.callsign, row.label);
-    else if (row.callsign[0]) snprintf(desc, sizeof(desc), "%s", row.callsign);
-    else snprintf(desc, sizeof(desc), "%s", row.label[0] ? row.label : "Candidate");
-    if (row.notes[0]) {
-      const size_t dl = std::strlen(desc);
-      if (dl + 4 < sizeof(desc)) std::strcat(desc, " [N]");
-    }
+    channel_description(row, desc, sizeof(desc));
     preview(desc, kChanX + 256, cy, 464, (row.custom_label || row.callsign[0]) ? kCyan : TFT_LIGHTGREY);
 
-    const uint8_t badge_val = effective_badge(row);
-    const bool unscanned = (!row.hidden && badge_val == 0 && row.passes == 0 && row.valid == 0 && row.messages == 0);
-    const char* proto_sfx = (row.protocol_mask == 3) ? "F+P"
-                          : (row.protocol_mask & 2)  ? "FLEX"
-                          : (row.protocol_mask & 1)  ? "POC" : "";
     char status_lbl[24];
     uint16_t bcol = kMuted;
-    if (row.hidden) {
-      snprintf(status_lbl, sizeof(status_lbl), "HIDDEN");
-      bcol = kYellow;
-    } else if (unscanned) {
-      snprintf(status_lbl, sizeof(status_lbl), "UNSCANNED");
-      bcol = kBorder;
-    } else if (badge_val >= 2 && proto_sfx[0]) {
-      const char* base = (badge_val == 4) ? "MIXED" : (badge_val == 3) ? "ENCR" : "PLAIN";
-      snprintf(status_lbl, sizeof(status_lbl), "%s * %s", base, proto_sfx);
-      bcol = chan_badge_color(badge_val);
-    } else {
-      snprintf(status_lbl, sizeof(status_lbl), "%s", chan_badge_text(badge_val));
-      bcol = chan_badge_color(badge_val);
-    }
+    const bool unscanned = channel_status(row, status_lbl, sizeof(status_lbl), &bcol);
     ink.fillRoundRect(kChanX + 736, y + 8, 178, 28, 14, kBg);
     ink.drawRoundRect(kChanX + 736, y + 8, 178, 28, 14, bcol);
     text(status_lbl, kChanX + 825, cy, unscanned ? kMuted : bcol, 1);
 
     char activity[32];
     uint16_t acol = kMuted;
-    const uint32_t total_msgs = row.plain_messages + row.encrypted_messages;
-    if (row.plain_messages > 0 && row.encrypted_messages > 0) {
-      snprintf(activity, sizeof(activity), "%luP / %luO msgs",
-               static_cast<unsigned long>(row.plain_messages),
-               static_cast<unsigned long>(row.encrypted_messages));
-      acol = kYellow;
-    } else if (total_msgs > 0 || row.messages > 0) {
-      const uint32_t mcnt = total_msgs > 0 ? total_msgs : row.messages;
-      snprintf(activity, sizeof(activity), "%lu msgs", static_cast<unsigned long>(mcnt));
-      acol = (badge_val == 3) ? kYellow : kGreen;
-    } else if (row.valid > 0) {
-      snprintf(activity, sizeof(activity), "%lu valid", static_cast<unsigned long>(row.valid));
-      acol = kCyan;
-    } else if (row.peak_ratio_pct >= 30) {
-      snprintf(activity, sizeof(activity), "RF %u%%", static_cast<unsigned>(row.peak_ratio_pct));
-      acol = kCyan;
-    } else if (row.passes > 0) {
-      snprintf(activity, sizeof(activity), "Scanned");
-      acol = kMuted;
-    } else {
-      snprintf(activity, sizeof(activity), "--");
-      acol = kMuted;
-    }
+    channel_activity(row, activity, sizeof(activity), &acol);
     text(activity, kChanX + kChanW - 16, cy, acol, 1, middle_right);
   });
 }
@@ -3448,7 +3591,42 @@ void update_channels_view() {
   }
   g_chan_keys = now;
 }
+#endif
 
+static constexpr const char* kGuide[kInfoPages][8] = {
+    {
+        "1. TABS & RECEIVER MODES",
+        "LIVE: Newest page, earlier feed, 8-ch watchlist, and quick scan controls.",
+        "PAGES: Up to 96 decoded pages in RAM with protocol filters, SAVE SD, and 2-tap CLEAR.",
+        "CHANNELS: Full channel browser & watchlist editor across 7 scopes (Local DB to 931 MHz).",
+        "CAPCODES: Observed pager IDs, hit counts, aliases, and latest session message.",
+        "SIGNAL: 2-FSK soft decisions, codeword FEC strip, symbol lattice, and baud/polarity.",
+        "Top Bar: Mode pill (SINGLE / WATCH N / SCAN / HOLD), quick SCAN/STOP, and KEYPAD.",
+        "Tip: Tap MESSAGE DETAILS (or LIVE newest page) for a non-blocking full reader.",
+    },
+    {
+        "2. SCANNING, BURST WATCH & CHANNELS",
+        "SCAN ALL sweeps the scope; Dwell cycles FAST 6s / PAT 30s / DEEP 5m / EXT 30m.",
+        "BURST 2.3M watches up to 64 ch across 2.304 MHz FFT + blind peaks via zero-retune DDC.",
+        "CHANNELS filters: ALL, VERIFIED, ACTIVE, HIDDEN + FCC: PAGING ONLY / ALL + SORT.",
+        "Tap any channel row for DETAILS: Tune, Watchlist, Rename, Notes, or Hide.",
+        "Notes, custom labels, badges & hidden flags auto-save to /orcsdr/pocsag_channels.csv.",
+        "SIGNAL -> RECENT CODEWORDS opens Activity; popups keep animations running live.",
+        "Tap < PREV / NEXT > below to switch pages, or CLOSE / tap outside to return.",
+    },
+    {
+        "3. CAPCODES & SD FILES",
+        "CAPCODES ties each ID to its frequency (THIS FREQ / ALL FREQS filter).",
+        "Use ALIAS, GROUP, WATCH, MUTE (hides from LIVE), and VIEW PAGES -> filtered PAGES.",
+        "SAVE SD (PAGES) exports /orcsdr/pocsag_pages.csv; 2-tap CLEAR wipes RAM only.",
+        "SD Auto-Save: /orcsdr/pocsag_channels.csv and /orcsdr/pocsag_capcodes.csv.",
+        "Owner Keys: /orcsdr/pocsag_keys.cfg unlocks DECRYPTED for your own AES pagers.",
+        "Local FCC DB: Built-in US county paging lookup labels known transmitters.",
+        "Tap < PREV / NEXT > below to switch pages, or CLOSE / tap outside to return.",
+    },
+};
+
+#if !ORCSDR_COMPACT_UI
 constexpr int kInfoX = 100, kInfoY = 164, kInfoW = 1080, kInfoH = 468;
 constexpr int kInfoBtnY = 574, kInfoBtnW = 150, kInfoBtnH = 42;
 constexpr int kInfoPrevX = 130, kInfoNextX = 300, kInfoCloseX = 1000;
@@ -3463,39 +3641,6 @@ void draw_info_modal() {
   snprintf(hdr, sizeof(hdr), "POCSAG / FLEX MONITOR GUIDE (%u/%u)",
            static_cast<unsigned>(g_info_page + 1), static_cast<unsigned>(kInfoPages));
   text(hdr, kInfoX + 24, kInfoY + 21, kCyan, 1, middle_left);
-
-  static constexpr const char* kGuide[kInfoPages][8] = {
-      {
-          "1. TABS & RECEIVER MODES",
-          "LIVE: Newest page, earlier feed, 8-ch watchlist, and quick scan controls.",
-          "PAGES: Up to 96 decoded pages in RAM with protocol filters, SAVE SD, and 2-tap CLEAR.",
-          "CHANNELS: Full channel browser & watchlist editor across 7 scopes (Local DB to 931 MHz).",
-          "CAPCODES: Observed pager IDs, hit counts, aliases, and latest session message.",
-          "SIGNAL: 2-FSK soft decisions, codeword FEC strip, symbol lattice, and baud/polarity.",
-          "Top Bar: Mode pill (SINGLE / WATCH N / SCAN / HOLD), quick SCAN/STOP, and KEYPAD.",
-          "Tip: Tap MESSAGE DETAILS (or LIVE newest page) for a non-blocking full reader.",
-      },
-      {
-          "2. SCANNING, BURST WATCH & CHANNELS",
-          "SCAN ALL sweeps the scope; Dwell cycles FAST 6s / PAT 30s / DEEP 5m / EXT 30m.",
-          "BURST 2.3M watches up to 64 ch across 2.304 MHz FFT + blind peaks via zero-retune DDC.",
-          "CHANNELS filters: ALL, VERIFIED, ACTIVE, HIDDEN + FCC: PAGING ONLY / ALL + SORT.",
-          "Tap any channel row for DETAILS: Tune, Watchlist, Rename, Notes, or Hide.",
-          "Notes, custom labels, badges & hidden flags auto-save to /orcsdr/pocsag_channels.csv.",
-          "SIGNAL -> RECENT CODEWORDS opens Activity; popups keep animations running live.",
-          "Tap < PREV / NEXT > below to switch pages, or CLOSE / tap outside to return.",
-      },
-      {
-          "3. CAPCODES & SD FILES",
-          "CAPCODES ties each ID to its frequency (THIS FREQ / ALL FREQS filter).",
-          "Use ALIAS, GROUP, WATCH, MUTE (hides from LIVE), and VIEW PAGES -> filtered PAGES.",
-          "SAVE SD (PAGES) exports /orcsdr/pocsag_pages.csv; 2-tap CLEAR wipes RAM only.",
-          "SD Auto-Save: /orcsdr/pocsag_channels.csv and /orcsdr/pocsag_capcodes.csv.",
-          "Owner Keys: /orcsdr/pocsag_keys.cfg unlocks DECRYPTED for your own AES pagers.",
-          "Local FCC DB: Built-in US county paging lookup labels known transmitters.",
-          "Tap < PREV / NEXT > below to switch pages, or CLOSE / tap outside to return.",
-      },
-  };
 
   for (int i = 0; i < 8; ++i) {
     const int y = kInfoY + 64 + i * 42;
@@ -3533,6 +3678,7 @@ void redraw_content() {
   if (g_info_open) draw_info_modal();
   g_card_keys = compute_card_keys();
 }
+#endif
 
 // MHz text from the numpad ("152.0075") to Hz, exactly (up to 6 decimals), inside the receiver's range.
 bool parse_frequency_mhz(const char* entry, uint32_t minimum_hz, uint32_t maximum_hz, uint32_t* hz_out) {
@@ -3565,27 +3711,42 @@ bool parse_frequency_mhz(const char* entry, uint32_t minimum_hz, uint32_t maximu
 }
 
 constexpr char kKeypadTitle[] = "ENTER POCSAG FREQUENCY";
+#if !ORCSDR_COMPACT_UI
 constexpr int kHomeVfoX = 1076, kHomeVfoY = 276, kHomeVfoW = 184, kHomeVfoH = 76;
+#endif
 
 bool has_home_vfo() {
   const uint32_t hz = g_settings.home_vfo_frequency_hz;
   return hz != 0 && hz >= g_settings.min_frequency_hz && hz <= g_settings.max_frequency_hz;
 }
 
+#if !ORCSDR_COMPACT_UI
+bool home_vfo_hit(int32_t x, int32_t y) {
+  return has_home_vfo() && hit(x, y, kHomeVfoX, kHomeVfoY, kHomeVfoW, kHomeVfoH);
+}
+
+void draw_home_vfo() {
+  if (!has_home_vfo()) return;
+  card(kHomeVfoX, kHomeVfoY, kHomeVfoW, kHomeVfoH);
+  text("USE HOME VFO", kHomeVfoX + kHomeVfoW / 2, kHomeVfoY + 23, kCyan, 1, middle_center);
+  char saved[24];
+  snprintf(saved, sizeof(saved), "%.6f MHz", g_settings.home_vfo_frequency_hz / 1000000.0);
+  text(saved, kHomeVfoX + kHomeVfoW / 2, kHomeVfoY + 51, TFT_WHITE, 1, middle_center);
+}
+#endif
+#if ORCSDR_COMPACT_UI
+#include "pocsag_dashboard_compact.inc"   // the 480x480 view: drawing only, over the same state
+#endif
+
 void draw_keypad() {
   char hint[32];
   snprintf(hint, sizeof(hint), "%.3f - %.0f",
            g_settings.min_frequency_hz / 1000000.0, g_settings.max_frequency_hz / 1000000.0);
   freq_keypad::draw(kHeaderH, kBg, kKeypadTitle, hint, "MHz", g_entry);
-  if (has_home_vfo()) {
-    card(kHomeVfoX, kHomeVfoY, kHomeVfoW, kHomeVfoH);
-    text("USE HOME VFO", kHomeVfoX + kHomeVfoW / 2, kHomeVfoY + 23, kCyan, 1, middle_center);
-    char saved[24];
-    snprintf(saved, sizeof(saved), "%.6f MHz", g_settings.home_vfo_frequency_hz / 1000000.0);
-    text(saved, kHomeVfoX + kHomeVfoW / 2, kHomeVfoY + 51, TFT_WHITE, 1, middle_center);
-  }
+  draw_home_vfo();
 }
 
+#if !ORCSDR_COMPACT_UI
 void redraw() {
   if (g_text_edit != TextEditTarget::none && text_editor::active()) {
     text_editor::draw();
@@ -3601,6 +3762,10 @@ void redraw() {
   redraw_content();
   draw_tabs();
 }
+
+void redraw_page() { redraw(); }
+void reset_subpages() {}   // the 1280x720 tabs have none
+#endif
 
 }  // namespace
 
@@ -3622,6 +3787,7 @@ void enter(const Settings& settings_value) {
   g_chan_sort = ChannelSort::verified;
   g_entry_rejected = false;
   g_entry[0] = '\0';
+  reset_subpages();
   ensure_painted();
   ensure_channel_store();
   ensure_capcode_store();
@@ -3755,71 +3921,87 @@ void set_capcode_list(const IdentitySummary* items, size_t count, uint32_t revis
   g_capcode_store->revision = revision;
 }
 
-Action handle_touch(int32_t x, int32_t y) {
-  if (!g_active) return Action::none;
-  if (g_text_edit != TextEditTarget::none && text_editor::active()) {
-    const auto res = text_editor::handle_touch(x, y);
-    if (res == text_editor::Result::cancelled) {
-      text_editor::close();
-      g_text_edit = TextEditTarget::none;
-      redraw();
-      return Action::none;
-    }
-    if (res == text_editor::Result::accepted) {
-      snprintf(g_edited_text, sizeof(g_edited_text), "%s", text_editor::value());
-      const TextEditTarget target = g_text_edit;
-      text_editor::close();
-      g_text_edit = TextEditTarget::none;
-      redraw();
-      if (target == TextEditTarget::channel_label) return Action::channel_renamed;
-      if (target == TextEditTarget::channel_notes) return Action::channel_notes_changed;
-      if (target == TextEditTarget::capcode_alias) return Action::capcode_alias_changed;
-      if (target == TextEditTarget::capcode_group) return Action::capcode_group_changed;
-    }
+namespace {
+
+// A touch while the shared text editor is open.
+Action text_edit_touch(int32_t x, int32_t y) {
+  const auto res = text_editor::handle_touch(x, y);
+  if (res == text_editor::Result::cancelled) {
+    text_editor::close();
+    g_text_edit = TextEditTarget::none;
+    redraw_page();
     return Action::none;
   }
-  if (audio_header::home_hit(x, y)) return Action::exit;
-  if (audio_header::settings_hit(x, y)) return Action::none;
-  if (g_keypad) {
-    if (has_home_vfo() && hit(x, y, kHomeVfoX, kHomeVfoY, kHomeVfoW, kHomeVfoH)) {
-      const auto hz = static_cast<unsigned long>(g_settings.home_vfo_frequency_hz);
-      snprintf(g_entry, sizeof(g_entry), "%lu.%06lu", hz / 1000000ul, hz % 1000000ul);
-      freq_keypad::show_entry(g_entry);  // The shared TUNE action still confirms the retune.
-      if (g_entry_rejected) {
-        freq_keypad::show_title(kKeypadTitle);
-        g_entry_rejected = false;
-      }
-      return Action::none;
-    }
-    const auto result = freq_keypad::handle_touch(x, y, g_entry, sizeof(g_entry));
-    if (result == freq_keypad::Result::cancelled) {
-      g_keypad = false;
-      g_entry_rejected = false;
-      g_entry[0] = '\0';
-      redraw();
-      return Action::none;
-    }
-    if (result == freq_keypad::Result::submitted) {
-      uint32_t hz = 0;
-      if (parse_frequency_mhz(g_entry, g_settings.min_frequency_hz, g_settings.max_frequency_hz, &hz)) {
-        g_settings.frequency_hz = hz;
-        g_keypad = false;
-        g_entry_rejected = false;
-        g_entry[0] = '\0';
-        redraw();
-        return Action::tune_requested;   // the caller knows where the receiver is now
-      }
-      char range[40];
-      snprintf(range, sizeof(range), "USE %.3f - %.0f MHz", g_settings.min_frequency_hz / 1000000.0,
-               g_settings.max_frequency_hz / 1000000.0);
-      freq_keypad::show_title(range, kRed);
-      g_entry_rejected = true;
-    } else if (result == freq_keypad::Result::changed && g_entry_rejected) {
+  if (res == text_editor::Result::accepted) {
+    snprintf(g_edited_text, sizeof(g_edited_text), "%s", text_editor::value());
+    const TextEditTarget target = g_text_edit;
+    text_editor::close();
+    g_text_edit = TextEditTarget::none;
+    redraw_page();
+    if (target == TextEditTarget::channel_label) return Action::channel_renamed;
+    if (target == TextEditTarget::channel_notes) return Action::channel_notes_changed;
+    if (target == TextEditTarget::capcode_alias) return Action::capcode_alias_changed;
+    if (target == TextEditTarget::capcode_group) return Action::capcode_group_changed;
+  }
+  return Action::none;
+}
+
+// A touch while the shared numpad is open.
+Action keypad_touch(int32_t x, int32_t y) {
+  if (home_vfo_hit(x, y)) {
+    const auto hz = static_cast<unsigned long>(g_settings.home_vfo_frequency_hz);
+    snprintf(g_entry, sizeof(g_entry), "%lu.%06lu", hz / 1000000ul, hz % 1000000ul);
+    freq_keypad::show_entry(g_entry);  // The shared TUNE action still confirms the retune.
+    if (g_entry_rejected) {
       freq_keypad::show_title(kKeypadTitle);
       g_entry_rejected = false;
     }
     return Action::none;
   }
+  const auto result = freq_keypad::handle_touch(x, y, g_entry, sizeof(g_entry));
+  if (result == freq_keypad::Result::cancelled) {
+    g_keypad = false;
+    g_entry_rejected = false;
+    g_entry[0] = '\0';
+    redraw_page();
+    return Action::none;
+  }
+  if (result == freq_keypad::Result::submitted) {
+    uint32_t hz = 0;
+    if (parse_frequency_mhz(g_entry, g_settings.min_frequency_hz, g_settings.max_frequency_hz, &hz)) {
+      g_settings.frequency_hz = hz;
+      g_keypad = false;
+      g_entry_rejected = false;
+      g_entry[0] = '\0';
+      redraw_page();
+      return Action::tune_requested;   // the caller knows where the receiver is now
+    }
+    char range[40];
+    snprintf(range, sizeof(range), "USE %.3f - %.0f MHz", g_settings.min_frequency_hz / 1000000.0,
+             g_settings.max_frequency_hz / 1000000.0);
+    freq_keypad::show_title(range, kRed);
+    g_entry_rejected = true;
+  } else if (result == freq_keypad::Result::changed && g_entry_rejected) {
+    freq_keypad::show_title(kKeypadTitle);
+    g_entry_rejected = false;
+  }
+#if ORCSDR_COMPACT_UI
+  if (result == freq_keypad::Result::changed && !g_entry[0]) draw_home_vfo();   // the empty field shows it again
+#endif
+  return Action::none;
+}
+
+}  // namespace
+
+#if ORCSDR_COMPACT_UI
+#include "pocsag_dashboard_compact_touch.inc"   // handle_touch, self_check and interaction_check
+#else
+Action handle_touch(int32_t x, int32_t y) {
+  if (!g_active) return Action::none;
+  if (g_text_edit != TextEditTarget::none && text_editor::active()) return text_edit_touch(x, y);
+  if (audio_header::home_hit(x, y)) return Action::exit;
+  if (audio_header::settings_hit(x, y)) return Action::none;
+  if (g_keypad) return keypad_touch(x, y);
   if (info_button::hit(x, y)) {
     g_info_open = !g_info_open;
     g_info_page = 0;
@@ -4331,6 +4513,7 @@ Action handle_touch(int32_t x, int32_t y) {
   }
   return Action::none;
 }
+#endif
 
 void load_demo_snapshot(uint32_t frequency_hz) {
   if (!ensure_live_snapshot()) return;
@@ -4419,6 +4602,7 @@ void set_view(View v) {
   g_popup_channel_hz = 0;
   g_info_open = false;
   g_clear_confirm_until_ms = 0;
+  reset_subpages();
   g_view = v;
   if (g_active) redraw();
 }
@@ -4585,6 +4769,7 @@ bool active() { return g_active; }
 
 bool keypad_open() { return g_active && g_keypad; }
 
+#if !ORCSDR_COMPACT_UI
 bool self_check() {
   // Runs before the splash: validate layout without drawing or seeding
   // the live dashboard with synthetic messages.
@@ -4624,5 +4809,6 @@ bool interaction_check() {
   redraw();
   return ok;
 }
+#endif
 
 }  // namespace orcsdr::pocsag
