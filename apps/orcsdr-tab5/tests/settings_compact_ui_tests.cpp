@@ -303,7 +303,7 @@ int main(int argc, char** argv) {
   expect(control(display(1), kDisplayControls, 0, 1), K::timeout_changed, 30);
   expect(control(display(2), kDisplayControls, 1, 2), K::volume_changed, 144);
   expect(control(display(3), kDisplayControls, 0, 1), K::sound_changed, 0);
-  expect(control(display(4), kDisplayControls, 0, 1), K::rotation_changed, 1);
+  expect(control(display(4), kDisplayControls, 0, 1), K::rotation_changed, 4);   // 270 degrees -> AUTO
 
   // Radio defaults and rtl_tcp
   enter(s, Section::radio_defaults);

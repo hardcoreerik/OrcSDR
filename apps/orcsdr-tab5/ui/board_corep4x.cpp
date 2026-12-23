@@ -225,6 +225,14 @@ void begin_early() {
   // WAKE GPIO40 (C6 add-on) stays high-Z: no hosted sdkconfig home exists
   // for it and the factory demo leaves it floating.
 
+  // The add-on keeps running when the P4 restarts, and a link start against that left-over session can
+  // fail for good. Reset it now (active low); it has long finished booting before Wi-Fi is first used.
+  gpio_reset_pin(GPIO_NUM_42);
+  gpio_set_direction(GPIO_NUM_42, GPIO_MODE_OUTPUT);
+  gpio_set_level(GPIO_NUM_42, 0);
+  vTaskDelay(pdMS_TO_TICKS(20));
+  gpio_set_level(GPIO_NUM_42, 1);
+
   if (xTaskCreate(ethernet_task, "corep4x_eth", 4096, nullptr, 5, nullptr) !=
       pdPASS)
     ESP_LOGE(kTag, "COREP4X_ETH task_create_failed");

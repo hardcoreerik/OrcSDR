@@ -6,6 +6,9 @@ This is the **project-level release and current-source index**. It links the aut
 
 - Fixed, both boards: the FT8/FT4/JS8 decoder could not start, because its settings were kept in
   external memory that does not load starting values. The boot splash on CoreP4X now stands upright.
+- Fixed, CoreP4X: the screen no longer waits on a Wi-Fi add-on that does not answer. After 4 s the
+  start is reported as failed and the app's usual link recovery retries it. The add-on is
+  now also reset when the board starts, so a restart no longer finds it stuck.
 - Added: on the M5Stack CoreP4X, every Tab5 dashboard now has its own 480x480 screen with the Tab5's tabs, readings
   and controls: FM, AM, Shortwave, Airband, CB, ADS-B, Pagers (POCSAG/FLEX), LoRa, AIS, ACARS/VDL2, FT8/JS8, SSTV,
   Dead Air, Digital Voice (with P25), Wi-Fi Analysis, RF Lab, Visualizer (all twelve views), Settings (all sections)
