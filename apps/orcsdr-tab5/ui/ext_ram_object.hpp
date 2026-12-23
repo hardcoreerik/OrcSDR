@@ -9,7 +9,6 @@
 //
 //   ORCSDR_EXT_RAM_OBJECT(Snapshot, g_snapshot);           // default members apply
 //   ORCSDR_EXT_RAM_OBJECT(Request[2], g_requests);         // arrays too
-//   ORCSDR_EXT_RAM_OBJECT(uint32_t, g_rate, 1'024'000u);   // constructor arguments
 //
 // Also works for function-local statics. tools/check_ext_ram_bss.py fails the
 // build when an object with a starting value is declared without this.
@@ -17,7 +16,6 @@
 #include <cstddef>
 #include <new>
 #include <type_traits>
-#include <utility>
 
 #if __has_include("esp_attr.h")
 #include "esp_attr.h"
@@ -28,24 +26,23 @@
 
 namespace orcsdr {
 
-template <typename T, typename... Args>
-T& construct_in(void* storage, Args&&... args) {
+template <typename T>
+T& construct_in(void* storage) {
   if constexpr (std::is_array_v<T>) {
-    static_assert(sizeof...(Args) == 0, "arrays take their default values");
     using Element = std::remove_all_extents_t<T>;
     Element* element = static_cast<Element*>(storage);
     for (size_t i = 0; i < sizeof(T) / sizeof(Element); ++i) ::new (element + i) Element();
     return *std::launder(reinterpret_cast<T*>(storage));
   } else {
-    return *::new (storage) T(std::forward<Args>(args)...);
+    return *::new (storage) T();
   }
 }
 
 }  // namespace orcsdr
 
 // The reference itself is filled in at startup too, so it can also live in PSRAM.
-#define ORCSDR_EXT_RAM_OBJECT(Type, name, ...)                                    \
+#define ORCSDR_EXT_RAM_OBJECT(Type, name)                                         \
   EXT_RAM_BSS_ATTR alignas(std::remove_all_extents_t<Type>) static unsigned char \
       name##_storage[sizeof(Type)];                                              \
   EXT_RAM_BSS_ATTR static std::add_lvalue_reference_t<Type> name =               \
-      ::orcsdr::construct_in<Type>(name##_storage, ##__VA_ARGS__)
+      ::orcsdr::construct_in<Type>(name##_storage)
