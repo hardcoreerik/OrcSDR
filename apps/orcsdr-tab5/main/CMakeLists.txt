@@ -9,6 +9,7 @@ if(NOT ORCSDR_BOARD STREQUAL "tab5" AND NOT ORCSDR_BOARD STREQUAL "corep4x")
 endif()
 if(ORCSDR_BOARD STREQUAL "corep4x")
     set(ORCSDR_HOME_SRC "../ui/compact_home.cpp")
+    set(ORCSDR_FM_DASH_SRC "../ui/fm_dashboard_compact.cpp" "../ui/compact_ui.cpp")
     set(ORCSDR_FT8_DASH_SRC "../ui/ft8_dashboard_compact.cpp")
     set(ORCSDR_SETTINGS_SRC "../ui/settings_app_compact.cpp" "../ui/compact_keyboard.cpp")
     set(ORCSDR_RF_LAB_SRC "../ui/rf_lab_compact.cpp")
@@ -21,6 +22,7 @@ if(ORCSDR_BOARD STREQUAL "corep4x")
     set(ORCSDR_SPLASH_EMBED "orc_badge_384.rgb565")
 else()
     set(ORCSDR_HOME_SRC "../ui/home_dashboard.cpp")
+    set(ORCSDR_FM_DASH_SRC "../ui/fm_dashboard.cpp")
     set(ORCSDR_FT8_DASH_SRC "../ui/ft8_dashboard.cpp")
     set(ORCSDR_SETTINGS_SRC "../ui/settings_app.cpp")
     set(ORCSDR_RF_LAB_SRC "../ui/rf_lab.cpp")
@@ -297,7 +299,7 @@ idf_component_register(
         "../ui/device_status_service.cpp"
         "../ui/screen_controller.cpp"
         "../ui/scan_engine.cpp"
-        "../ui/fm_dashboard.cpp"
+        ${ORCSDR_FM_DASH_SRC}
         "../ui/fm_config.cpp"
         ${ORCSDR_HOME_SRC}
         "../ui/lora_dashboard.cpp"
@@ -535,7 +537,7 @@ set(ORCSDR_KEEP_EXCEPTIONS
     am_dashboard cb_dashboard cb_scanner clock_settings clock_sync_status dashboard_audio_control
     dashboard_registry filter_standards fm_dashboard focus_nav freq_keypad ft8_conditions ft8_dashboard
     ft8_hunter ft8_info_text ft8_map_source ft8_model ft8_tuning home_dashboard keyboard_input
-    compact_home board_corep4x lora_channel_control lora_dashboard memory_reclaim navigation_service nvs_store orcsdr_restart
+    compact_home compact_ui fm_dashboard_compact board_corep4x lora_channel_control lora_dashboard memory_reclaim navigation_service nvs_store orcsdr_restart
     orcsdr_storage p25_config p25_decoder_core pager_app_layer pocsag_dashboard receiver_location
     receiver_tuning_controls rf24_dashboard rf_database rtl_tcp_header_tag screen_blit screen_controller
     settings_app setup_ui sstv_archive sstv_audio_scope sstv_auto_detect sstv_dashboard sstv_modes

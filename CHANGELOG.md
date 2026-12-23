@@ -25,6 +25,10 @@ This is the **project-level release and current-source index**. It links the aut
 - Fixed: on the CoreP4X, tapping FM, AM, Shortwave, Airband, Weather, CB, Marine, Satellite or Utilities in the
   dashboard launcher now shows the receiver; before, the radio retuned but the launcher stayed on screen. Launcher
   descriptions no longer run past their tiles.
+- Added: FM on the CoreP4X is now its own 480x480 dashboard with the Tab5's five tabs (Listen, Spectrum, Station/RDS, RF
+  Health, Settings), direct frequency entry, stereo meters, tap-to-tune and the gain slider, instead of the shared receiver
+  page. It also has the shared header with Home, the volume popup, Settings and the BIAS badge.
+  `docs/COREP4X_DASHBOARDS.md` lists what each remaining dashboard still lacks.
 - Fixed: OrcDial builds again after M5GFX 0.2.31 was removed from the PlatformIO registry; it now comes from the same
   release's Git commit.
 

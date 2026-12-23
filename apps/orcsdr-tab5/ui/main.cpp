@@ -7611,9 +7611,7 @@ void update_signal_level_from_iq(const uint8_t* iq, size_t bytes) {
 #endif
 
 void draw_global_header_controls() {
-#if ORCSDR_BOARD_COREP4X
-  return;  // shared 1280 header chrome is off-panel at 480
-#endif
+  if (!orcsdr::audio_header::on_screen(orcsdr::screens::status().active)) return;
   orcsdr::audio_header::draw(rtl_header_audio_control, rtl_ui_volume,
                              rtl_audio_user_enabled.load(std::memory_order_acquire),
                              battery_percent_cached());
@@ -7633,15 +7631,13 @@ bool map_download_notice_blocked() {
 bool rtl_bias_is_on();
 
 bool handle_global_header_audio_touch(int32_t x, int32_t y) {
-#if ORCSDR_BOARD_COREP4X
-  (void)x; (void)y;
-  return false;  // compact home owns header/bias/volume taps
-#endif
+  if (!orcsdr::audio_header::on_screen(orcsdr::screens::status().active)) return false;
   // The red BIAS ON rectangle: tapping it asks to turn bias OFF (confirmed in a popup). While the popup is open it owns every touch.
   if (orcsdr::bias_confirm::active()) {
     if (orcsdr::bias_confirm::touch(x, y) == orcsdr::bias_confirm::Result::turn_off) {
       (void)rtl_bias_owner_set(false, "header");
-      M5.Display.fillRect(1016, 72, 240, 32, TFT_BLACK);        // the rectangle goes away with the bias
+      using namespace orcsdr::bias_confirm;
+      M5.Display.fillRect(kBadgeX, kBadgeY, kBadgeW, kBadgeH, TFT_BLACK);        // the rectangle goes away with the bias
     }
     return true;
   }
@@ -7683,9 +7679,6 @@ bool handle_global_header_audio_touch(int32_t x, int32_t y) {
 // slider), while ui_touch_detail() keeps every dashboard blind. The Home, visualizer and Settings buttons stay live: a tap on one
 // closes the tray and goes through to the dashboard.
 void service_volume_tray_touch() {
-#if ORCSDR_BOARD_COREP4X
-  return;  // compact home owns volume; the 840px tray is off-panel
-#endif
   orcsdr::screens::set_draw_hold(rtl_header_audio_control.expanded);   // dashboards hold still under the open tray
   // Keep the tray the top drawn item: re-composite it over anything painted there since the last loop.
   orcsdr::audio_header::refresh_tray_overlay(rtl_header_audio_control, rtl_live_volume.load(std::memory_order_acquire),
@@ -7763,13 +7756,14 @@ bool rtl_bias_is_on() {
 }
 
 void draw_global_bias_warning() {
-  if (!rtl_bias_is_on()) return;
-  M5.Display.fillRoundRect(1016, 72, 240, 32, 6, TFT_RED);
+  if (!rtl_bias_is_on() || !orcsdr::audio_header::on_screen(orcsdr::screens::status().active)) return;
+  using namespace orcsdr::bias_confirm;
+  M5.Display.fillRoundRect(kBadgeX, kBadgeY, kBadgeW, kBadgeH, 6, TFT_RED);
   M5.Display.setFont(nullptr);
   M5.Display.setTextDatum(middle_center);
   M5.Display.setTextColor(TFT_WHITE, TFT_RED);
   M5.Display.setTextSize(2);
-  M5.Display.drawString("BIAS ON", 1136, 88);
+  M5.Display.drawString(kBadgeText, kBadgeX + kBadgeW / 2, kBadgeY + kBadgeH / 2);
 }
 
 orcsdr::airband::LiveState airband_live_state() {
@@ -16011,7 +16005,6 @@ const orcsdr::sstv_diag::Hooks kSstvDiagHooks = {
 bool compact_receiver_preset(orcsdr::dashboards::Id id, uint32_t* hz) {
   using Id = orcsdr::dashboards::Id;
   switch (id) {
-    case Id::fm: *hz = rtl_saved_fm_hz; return true;
     case Id::am:
       *hz = rtl_ui_band == RtlBand::am ? rtl_ui_frequency_hz : orcsdr::am::saved_frequency();
       return true;
@@ -16111,6 +16104,9 @@ void open_dashboard(orcsdr::dashboards::Id id) {
     if (id != Id::settings && orcsdr::settings::active()) close_global_settings();
     if (id != Id::rf_lab && orcsdr::rf_lab::active()) orcsdr::rf_lab::leave();
     if (id != Id::wifi_analysis && orcsdr::rf24::active()) orcsdr::rf24::leave();
+  }
+  // Dashboards with their own 480x480 screen (fm_dashboard_compact.cpp) take the same path as on the 1280x720 build.
+  if (id != Id::home && id != Id::fm) {
     // Receiver dashboards are band presets on the compact receiver page: Home already tunes the whole range and
     // picks band, mode and filter from the frequency, so a preset is one tune, not a second screen.
     uint32_t preset_hz = 0;
@@ -19312,11 +19308,12 @@ void handle_sdr_touch(int32_t x, int32_t y) {
     open_visualizer();
     return;
   }
-  if (orcsdr::audio_header::home_hit(x, y)) {
+  const bool shared_header = orcsdr::audio_header::on_screen(orcsdr::screens::status().active);
+  if (shared_header && orcsdr::audio_header::home_hit(x, y)) {
     show_home();
     return;
   }
-  if (orcsdr::audio_header::settings_hit(x, y)) {
+  if (shared_header && orcsdr::audio_header::settings_hit(x, y)) {
     open_global_settings(orcsdr::ft8::active() || orcsdr::acars_app::active() || orcsdr::ais_app::active() || orcsdr::digital_voice_app::active() || orcsdr::dead_air_app::active()
                              ? orcsdr::settings::Section::system :
                          rtl_ui_band == RtlBand::adsb
@@ -24815,11 +24812,9 @@ void loop() {
 
   if (radio_ui) service_rtl_speaker_watchdog();
   service_volume_tray_touch();
-#if !ORCSDR_BOARD_COREP4X
   if (orcsdr::audio_header::service_timeout(rtl_header_audio_control, millis())) {
     orcsdr::audio_header::restore_volume_background();
   }
-#endif
 
   if (orcsdr::screens::owns(orcsdr::screens::Id::maps)) {
     const auto touch = ui_touch_detail(0);
@@ -24937,8 +24932,8 @@ void loop() {
       orcsdr::map_download_notice::update(
           notice, orcsdr::screens::status().active, blocked, rtl_dashboard_tune_warning());
     }
-    service_rtl_tcp_header_tag(now);
 #endif
+    service_rtl_tcp_header_tag(now);
   }
   if (!rtl_ui_active.load(std::memory_order_acquire) &&
       now - last_power_draw_ms >= 10000) {
