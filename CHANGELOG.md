@@ -7,6 +7,8 @@ This is the **project-level release and current-source index**. It links the aut
 - Added, CoreP4X: Home has the Tab5's waterfall palette and speed buttons, in the bottom row beside Dashboards and Gain.
 - Added, CoreP4X: Home has the dashboards' Home, speaker (volume tray with mute) and Settings buttons in the upper right.
 - Removed, CoreP4X: Home's bottom Vol-, Vol+ and Mute buttons; the speaker button replaces them.
+- Changed: typed text in the on-screen keyboard's entry field (Wi-Fi password and others) and its SHOW button are green
+  instead of dark blue.
 
 ## Unreleased: JS8 frame text and weak-signal HF reception
 
