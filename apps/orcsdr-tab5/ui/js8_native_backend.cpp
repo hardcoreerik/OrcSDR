@@ -237,13 +237,38 @@ size_t Backend::finish_slot(orcsdr::ft8::Decode* output, size_t capacity, bool i
   // ---- soft decoding of each raw frame: LLR -> BP -> bounded OSD; a message needs parity AND CRC (see js8_decoder.hpp)
   size_t written = 0;
   const uint32_t t_decode = clock_ms();
+  struct Nudge { int16_t samples; float hz; };
+  static constexpr Nudge kNudges[] = {{-120, 0.0f}, {0, -1.2f}, {120, 0.0f}, {0, 1.2f}, {-120, -0.8f}, {120, 0.8f}};
+  constexpr unsigned kRetryFrames = 3;
+  constexpr uint32_t kRetryBudgetMs = 2000;
+  unsigned retry_frames = 0;
   for (size_t i = 0; i < raw_count_; ++i) {
     RawResult& r = raw_[i];
     if (r.sync_hits < config_.min_decode_sync_hits) continue;
     ++stats_.decode_attempts;
     r.attempted = true;
     decoder::Result dr;
-    const bool ok = decoder::decode(raw_energy_[r.energy_index], config_.decoder, decoder_ws_, &dr);
+    bool ok = decoder::decode(raw_energy_[r.energy_index], config_.decoder, decoder_ws_, &dr);
+    // A weak frame can pass the sync search a few milliseconds or about a hertz away from where its bits read. Try a few neighbours of the strongest
+    // failures. More tries mean more chances for a false CRC match, so a retry counts only if its message has checkable fields.
+    if (!ok && retry_frames < kRetryFrames) {
+      ++retry_frames;
+      for (const Nudge& n : kNudges) {
+        if (clock_ms() - t_decode > kRetryBudgetMs) break;
+        const int64_t start = static_cast<int64_t>(r.start_sample) + n.samples;
+        const float hz = r.audio_hz + n.hz;
+        DemodStats st{};
+        if (start < 0 || !demodulate_energies(samples_, filled_, submode_, static_cast<size_t>(start), hz, raw_energy_[r.energy_index], &st)) continue;
+        decoder::Result again;
+        if (!decoder::decode(raw_energy_[r.energy_index], config_.decoder, decoder_ws_, &again) || !again.rendered || !again.message.strict) continue;
+        dr = again;
+        ok = true;
+        r.audio_hz = hz;
+        r.start_sample = static_cast<uint32_t>(start);
+        r.dt_ms = static_cast<int32_t>(std::lround((static_cast<double>(start) / sample_rate_ - 0.5) * 1000.0));
+        break;
+      }
+    }
     r.initial_syndrome = dr.initial_syndrome;
     r.final_syndrome = dr.final_syndrome;
     r.bp_iterations = dr.bp_iterations;
