@@ -202,6 +202,9 @@ void scope_frame(const ScopeView& v, const float* levels, size_t first_bin, size
   g_scope_span = v.span_hz;
   g_scope_ms = started_ms;
   int px = 0, py = h - 1;
+  float sum = 0.0f;
+  for (int i = 0; i < pw; ++i) sum += spectrum::peak_for_pixel(levels, first_bin, visible_bins, i, pw);
+  const float wf_floor = waterfall_style::compact_floor(sum / pw, floor);
   for (int i = 0; i < pw; ++i) {
     const float level = spectrum::peak_for_pixel(levels, first_bin, visible_bins, i, pw);
     const float normalized = std::clamp((level - floor) / 48.0f, 0.0f, 1.0f);
@@ -216,7 +219,8 @@ void scope_frame(const ScopeView& v, const float* levels, size_t first_bin, size
     }
     px = x;
     py = y;
-    g_row[i] = waterfall_style::color565(v.screen, normalized);
+    g_row[i] = waterfall_style::color565(
+        v.screen, std::clamp((level - wf_floor) / waterfall_style::kCompactRangeDb, 0.0f, 1.0f));
   }
   const int64_t span = v.span_hz ? v.span_hz : 1;
   const auto edge = [&](int32_t hz) {

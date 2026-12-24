@@ -44,6 +44,7 @@ enum class Target : uint8_t {
   gain_cycle,       // tap cycles AUTO -> gain steps -> AUTO
   home_button,      // header Home, shown for consistency with every other screen
   settings_open,    // header gear
+  plot_tune,        // tap the spectrum or waterfall to tune there
   speaker,          // header speaker; the shared volume tray takes this tap before Home sees it
   bias_open,
   tile,             // index via tile_at()
@@ -197,6 +198,7 @@ constexpr Target tap_target(Page page, int x, int y) {
       if (kHomeBtn.contains(x, y)) return Target::home_button;
       if (kSettingsBtn.contains(x, y)) return Target::settings_open;
       if (kSpeakerBtn.contains(x, y)) return Target::speaker;
+      if (kSpectrum.contains(x, y) || kWaterfall.contains(x, y)) return Target::plot_tune;
       return Target::none;
     case Page::dashboards:
       if (tile_at(x, y) >= 0) return Target::tile;
@@ -246,6 +248,8 @@ constexpr size_t collect_rects(Page page, Rect* out, size_t capacity) {
       add(kGainBtn);
       add(kHomeBtn);
       add(kSpeakerBtn);
+      add(kSpectrum);
+      add(kWaterfall);
       add(kSettingsBtn);
       break;
     case Page::dashboards:

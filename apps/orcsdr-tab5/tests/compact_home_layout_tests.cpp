@@ -41,6 +41,8 @@ int main() {
   assert(tap_target(Page::receiver, kDashboardsBtn.cx(), kDashboardsBtn.cy()) ==
          Target::dashboards_open);
   assert(tap_target(Page::receiver, 2, 2) == Target::none);
+  for (const Rect plot : {kSpectrum, kWaterfall})
+    assert(tap_target(Page::receiver, plot.cx(), plot.cy()) == Target::plot_tune);
   assert(tap_target(Page::receiver, kHomeBtn.cx(), kHomeBtn.cy()) ==
          Target::home_button);
   assert(tap_target(Page::receiver, kSettingsBtn.cx(), kSettingsBtn.cy()) ==

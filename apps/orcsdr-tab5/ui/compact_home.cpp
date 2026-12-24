@@ -529,13 +529,16 @@ void draw_spectrum(const float* levels, size_t first_bin, size_t visible_bins,
     M5.Display.setScrollRect(kWaterfall.x + 1, kWaterfall.y + 1,
                              kWaterfall.w - 2, waterfall_h, kBg);
     M5.Display.scroll(0, -static_cast<int>(rows));
+    float sum = 0.0f;
+    for (int x = 0; x < w; ++x) sum += g_px_smooth[x];
+    const float wf_floor = waterfall_style::compact_floor(sum / w, floor);
     for (int x0 = 0; x0 < w; x0 += 2) {
       const int width = std::min(2, w - x0);
       const float level =
           width > 1 ? std::max(g_px_smooth[x0], g_px_smooth[x0 + 1])
                     : g_px_smooth[x0];
       const float norm =
-          std::clamp((level - floor) / range_db, 0.0f, 1.0f);
+          std::clamp((level - wf_floor) / waterfall_style::kCompactRangeDb, 0.0f, 1.0f);
       M5.Display.fillRect(kWaterfall.x + 1 + x0,
                           kWaterfall.y + 1 + waterfall_h -
                               static_cast<int>(rows),
@@ -607,6 +610,12 @@ Action handle_touch(int32_t x, int32_t y, bool pressed) {
     case Target::settings_open:
       return {ActionKind::open_device_settings};
     case Target::speaker: return {};
+    case Target::plot_tune: {   // as on the Tab5 Home: the frequency under the finger
+      const int64_t hz = static_cast<int64_t>(current.frequency_hz) +
+                         static_cast<int64_t>(x - kSpectrum.cx()) * current.span_hz / kSpectrum.w;
+      return {ActionKind::tune_frequency, dashboards::Id::count,
+              hz > 0 ? static_cast<uint32_t>(hz) : 0};
+    }
     case Target::home_button:   // already Home: just repaint it
       draw_page();
       return {};
