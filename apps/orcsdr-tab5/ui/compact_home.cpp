@@ -208,6 +208,28 @@ void draw_bottom_bar() {
          !current.sound_enabled, TFT_ORANGE);
 }
 
+// Drawn into the spectrum sprite every frame (origin = the sprite's screen position) or,
+// with no signal, straight onto the display.
+void draw_plot_chips(lgfx::LovyanGFX& g, int origin_x, int origin_y) {
+  constexpr auto screen = waterfall_style::Screen::home;
+  const struct {
+    Rect r;
+    const char* label;
+  } chips[] = {{kPaletteChip, waterfall_style::palette_name(waterfall_style::palette(screen))},
+               {kSpeedChip, waterfall_style::speed_name(waterfall_style::speed(screen))}};
+  g.setFont(&fonts::DejaVu18);
+  g.setTextSize(1);
+  g.setTextDatum(middle_center);
+  g.setTextColor(kAccent, kPanel);
+  for (const auto& chip : chips) {
+    const int x = chip.r.x - origin_x, y = chip.r.y - origin_y;
+    g.fillRoundRect(x, y, chip.r.w, chip.r.h, 10, kPanel);
+    g.drawRoundRect(x, y, chip.r.w, chip.r.h, 10, kDim);
+    g.drawString(chip.label, x + chip.r.w / 2, y + chip.r.h / 2);
+  }
+  g.setFont(nullptr);
+}
+
 void draw_plot_frames() {
   M5.Display.drawRect(kSpectrum.x, kSpectrum.y, kSpectrum.w, kSpectrum.h,
                       kDim);
@@ -217,6 +239,7 @@ void draw_plot_frames() {
     text(current.driver_ready ? "Not receiving" : "RTL-SDR not detected",
          kSpectrum.cx(), kSpectrum.cy(), TFT_LIGHTGREY, &fonts::DejaVu18);
   }
+  draw_plot_chips(M5.Display, 0, 0);
 }
 
 void draw_receiver() {
@@ -504,6 +527,7 @@ void draw_spectrum(const float* levels, size_t first_bin, size_t visible_bins,
     py = y;
   }
   g_trace->drawFastVLine(w / 2, 0, h, kPeakColor);
+  draw_plot_chips(*g_trace, kSpectrum.x + 1, kSpectrum.y + 1);
   const int64_t push_started_us = esp_timer_get_time();
   plot_stats.raster_us =
       static_cast<uint32_t>(push_started_us - draw_started_us);
@@ -512,7 +536,9 @@ void draw_spectrum(const float* levels, size_t first_bin, size_t visible_bins,
   plot_stats.push_us =
       static_cast<uint32_t>(waterfall_started_us - push_started_us);
 
-  const unsigned rows = waterfall_clock.rows(now, 10);
+  // 10 rows per 100 ms at NORMAL, scaled by the chosen speed as on the Tab5 Home.
+  const unsigned rows = waterfall_clock.rows(
+      now, 5 * waterfall_style::rows_per_frame(waterfall_style::Screen::home));
   if (rows != 0) {
     const int waterfall_h = kWaterfall.h - 2;
     M5.Display.startWrite();
@@ -548,6 +574,14 @@ Action handle_touch(int32_t x, int32_t y, bool pressed) {
   const Target target = tap_target(page, x, y);
   switch (target) {
     case Target::none: return {};
+    case Target::waterfall_palette:
+      waterfall_style::next_palette(waterfall_style::Screen::home);
+      draw_plot_chips(M5.Display, 0, 0);
+      return {};
+    case Target::waterfall_speed:
+      waterfall_style::next_speed(waterfall_style::Screen::home);
+      draw_plot_chips(M5.Display, 0, 0);
+      return {};
     case Target::freq_readout:
       keypad_entry[0] = '\0';
       keypad_error = false;
