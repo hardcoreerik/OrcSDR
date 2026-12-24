@@ -262,7 +262,8 @@ size_t Backend::finish_slot(orcsdr::ft8::Decode* output, size_t capacity, bool i
     std::memcpy(r.text, dr.message.text, sizeof(r.text));
     bool duplicate = false;   // the same frame found at two alignments
     for (size_t k = 0; k < written; ++k)
-      if (std::strcmp(output[k].message, dr.message.text) == 0) duplicate = true;
+      // Unreadable frames share one label, so the pitch has to match too.
+      if (std::strcmp(output[k].message, dr.message.text) == 0 && std::fabs(output[k].audio_hz - r.audio_hz) < 10.0f) duplicate = true;
     if (duplicate || written >= capacity) continue;
     orcsdr::ft8::Decode& d = output[written++];
     d = orcsdr::ft8::Decode{};
@@ -271,7 +272,8 @@ size_t Backend::finish_slot(orcsdr::ft8::Decode* output, size_t capacity, bool i
     d.audio_hz = static_cast<uint16_t>(std::lround(r.audio_hz));
     d.sync_score = static_cast<int16_t>(std::lround(r.sync_score * 100.0f));
     d.mode = orcsdr::ft8::DigitalMode::js8_normal;
-    d.kind = orcsdr::ft8::DecodeKind::unknown;
+    d.kind = dr.message.cq ? orcsdr::ft8::DecodeKind::cq : orcsdr::ft8::DecodeKind::unknown;
+    std::snprintf(d.grid, sizeof(d.grid), "%s", dr.message.grid);
     d.flags = orcsdr::ft8::decode_flag_snr_unavailable;   // the SNR inside the message is the sender's report, not a measurement
     std::snprintf(d.message, sizeof(d.message), "%s", dr.message.text);
     std::snprintf(d.callsign, sizeof(d.callsign), "%s", dr.message.source);

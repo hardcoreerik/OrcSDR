@@ -2,6 +2,14 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: JS8 frame text and weak-signal HF reception
+
+- JS8 Normal now shows every frame it can verify, not only `HEARTBEAT SNR`: heartbeats and CQs (with the grid), compound calls, all directed
+  commands, group names such as `@ALLCALL` and `@HB`, `/P` calls, and Huffman text. Dictionary-compressed text is shown as `[compressed text]`
+  because OrcSDR does not carry JS8Call's word list. The ordered-statistics fallback still accepts only frames with checkable fields.
+- FT8, FT4 and JS8 turn the dongle's digital AGC on when the band has no tuner gain (HF direct sampling) and restore it afterwards. On 20 m FT8
+  (CoreP4X, Nooelec SMArt v5) three alternating 90 second rounds gave 46 decodes with it and 26 without.
+
 ## Unreleased: starting values in external memory
 
 - Fixed, both boards: more objects kept in external memory started as all zeros instead of their declared values,

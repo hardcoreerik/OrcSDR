@@ -32,7 +32,7 @@ bool accept_word(const uint8_t* codeword, void* ctx) {
   codec::Fields f;
   codec::extract_fields(codeword, &f);
   message::Rendered r;
-  return message::render(f, &r);
+  return message::render(f, &r) && r.strict;
 }
 
 void finish(const uint8_t* codeword, const uint8_t* hard, Method method, Result* r) {

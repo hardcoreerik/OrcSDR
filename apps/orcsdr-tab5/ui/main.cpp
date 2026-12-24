@@ -80,6 +80,7 @@
 #include "ft8_hunter.hpp"
 #include "ft8_model.hpp"
 #include "ft8_dial_delivery.hpp"
+#include "ft8_hf_agc.hpp"
 #include "ft8_runtime.hpp"
 #include "memory_reclaim.hpp"
 #include "buffer_claim.hpp"
@@ -15011,7 +15012,23 @@ void ft8_hunt_service(const orcsdr::ft8_runtime::Status& rt) {
 }
 
 // Called every loop(): hands decodes from the decoder task to the store, so a headless run keeps the list current.
+// Digital AGC on HF while the decoder listens (ft8_hf_agc.hpp).
+void ft8_hf_agc_service() {
+  static orcsdr::ft8::HfDigitalAgc agc;
+  static uint32_t last_ms = 0;
+  if (millis() - last_ms < 500) return;
+  last_ms = millis();
+  if (g_rtl == nullptr || !rtl_has_device_capability(ESP_RTL_SDR_CAP_RTL_AGC)) return;
+  bool on = false;
+  if (esp_rtl_sdr_get_rtl_agc(g_rtl, &on) != ESP_OK) return;
+  using Action = orcsdr::ft8::HfDigitalAgc::Action;
+  const Action action = agc.step(orcsdr::ft8_runtime::active(), rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running,
+                                 !rtl_tuner_gain_available(rtl_ui_frequency_hz), on);
+  if (action != Action::none) (void)rtl_gain_set_rtl_agc("FT8", action == Action::enable);
+}
+
 void ft8_native_service() {
+  ft8_hf_agc_service();
   if (!orcsdr::ft8_runtime::active()) {
     ft8_native_release_rate();   // the decoder stopped (screen left): later band starts use their normal rate
     if (g_ft8_rate_restart_pending.exchange(false)) {
