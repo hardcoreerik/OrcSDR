@@ -47,13 +47,11 @@ int main() {
          Target::settings_open);
   assert(tap_target(Page::receiver, kSpeakerBtn.cx(), kSpeakerBtn.cy()) ==
          Target::speaker);
-  // Waterfall palette and speed sit inside the spectrum plot.
-  for (const Rect chip : {kPaletteChip, kSpeedChip})
-    assert(chip.x >= kSpectrum.x && chip.x + chip.w <= kSpectrum.x + kSpectrum.w &&
-           chip.y >= kSpectrum.y && chip.y + chip.h <= kSpectrum.y + kSpectrum.h);
-  assert(tap_target(Page::receiver, kPaletteChip.cx(), kPaletteChip.cy()) ==
+  // Waterfall palette and speed share the bottom row.
+  assert(kPaletteBtn.y == kGainBtn.y && kSpeedBtn.y == kGainBtn.y);
+  assert(tap_target(Page::receiver, kPaletteBtn.cx(), kPaletteBtn.cy()) ==
          Target::waterfall_palette);
-  assert(tap_target(Page::receiver, kSpeedChip.cx(), kSpeedChip.cy()) ==
+  assert(tap_target(Page::receiver, kSpeedBtn.cx(), kSpeedBtn.cy()) ==
          Target::waterfall_speed);
   // Tile launcher: 8 tiles/page, 22-entry registry = 3 pages.
   assert(tile_page_count(22) == 3);

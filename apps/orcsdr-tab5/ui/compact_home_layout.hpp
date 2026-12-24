@@ -63,7 +63,7 @@ enum class Target : uint8_t {
   data_action0,
   data_action1,
   data_action2,
-  waterfall_palette,  // chips over the spectrum's top right corner
+  waterfall_palette,
   waterfall_speed,
 };
 
@@ -73,9 +73,6 @@ constexpr Rect kStatusLine{kMargin, 50, kContentW, 44};
 constexpr Rect kSpectrum{kMargin, 100, kContentW, 104};
 constexpr Rect kWaterfall{kMargin, 208, kContentW, 68};
 constexpr Rect kFreqReadout{kMargin, 280, kContentW, 56};
-// Waterfall palette and speed, drawn over the spectrum: the page has no free row.
-constexpr Rect kSpeedChip{kSpectrum.x + kSpectrum.w - 96, kSpectrum.y + 2, 92, 44};
-constexpr Rect kPaletteChip{kSpeedChip.x - 110, kSpectrum.y + 2, 104, 44};
 // Tune row: [<< SPAN] [< STEP] [STEP >] [SPAN >>]
 constexpr int kTuneRowY = 342;
 constexpr int kTuneRowH = 56;
@@ -87,11 +84,13 @@ constexpr Rect tune_button(int index) {
 constexpr Rect kHomeBtn{300, 2, 54, 44};
 constexpr Rect kSpeakerBtn{360, 2, 54, 44};
 constexpr Rect kSettingsBtn{420, 2, 54, 44};
-// Bottom bar: [Dashboards] [Gain]
+// Bottom bar: [Dashboards] [Gain] [Palette] [Speed]
 constexpr int kBottomY = 404;
 constexpr int kBottomH = 60;
-constexpr Rect kDashboardsBtn{kMargin, kBottomY, 224, kBottomH};
-constexpr Rect kGainBtn{kMargin + 232, kBottomY, 224, kBottomH};
+constexpr Rect kDashboardsBtn{kMargin, kBottomY, 128, kBottomH};
+constexpr Rect kGainBtn{kMargin + 136, kBottomY, 108, kBottomH};
+constexpr Rect kPaletteBtn{kMargin + 252, kBottomY, 108, kBottomH};
+constexpr Rect kSpeedBtn{kMargin + 368, kBottomY, 88, kBottomH};
 // Bias chip overlays the readout's right end (mode-pill spot) when bias is
 // available (44 px target; tap_target checks it before the readout).
 constexpr Rect kBiasChip{kScreenW - kMargin - 88, 286, 88, 44};
@@ -186,8 +185,8 @@ constexpr Target tap_target(Page page, int x, int y) {
   switch (page) {
     case Page::receiver:
       if (kBiasChip.contains(x, y)) return Target::bias_open;
-      if (kPaletteChip.contains(x, y)) return Target::waterfall_palette;
-      if (kSpeedChip.contains(x, y)) return Target::waterfall_speed;
+      if (kPaletteBtn.contains(x, y)) return Target::waterfall_palette;
+      if (kSpeedBtn.contains(x, y)) return Target::waterfall_speed;
       if (kFreqReadout.contains(x, y)) return Target::freq_readout;
       if (tune_button(0).contains(x, y)) return Target::span_down;
       if (tune_button(1).contains(x, y)) return Target::step_down;
@@ -240,8 +239,8 @@ constexpr size_t collect_rects(Page page, Rect* out, size_t capacity) {
   switch (page) {
     case Page::receiver:
       add(kFreqReadout);
-      add(kPaletteChip);
-      add(kSpeedChip);
+      add(kPaletteBtn);
+      add(kSpeedBtn);
       for (int i = 0; i < 4; ++i) add(tune_button(i));
       add(kDashboardsBtn);
       add(kGainBtn);

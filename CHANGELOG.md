@@ -4,7 +4,7 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased: CoreP4X Home header
 
-- Added, CoreP4X: Home has the Tab5's waterfall palette and speed buttons, over the top right of the spectrum.
+- Added, CoreP4X: Home has the Tab5's waterfall palette and speed buttons, in the bottom row beside Dashboards and Gain.
 - Added, CoreP4X: Home has the dashboards' Home, speaker (volume tray with mute) and Settings buttons in the upper right.
 - Removed, CoreP4X: Home's bottom Vol-, Vol+ and Mute buttons; the speaker button replaces them.
 
