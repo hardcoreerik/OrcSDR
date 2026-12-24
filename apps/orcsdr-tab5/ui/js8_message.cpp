@@ -104,18 +104,39 @@ bool unpack_callsign50(uint64_t value, char out[12]) {
   return true;
 }
 
-// A callsign worth trusting: 3..10 characters, a letter and a digit, no group marker inside.
+// A station callsign in the usual shape: one or two prefix characters (or three starting with a digit), a digit, then one to three letters.
+bool call_shape(const char* s, size_t n) {
+  if (n < 3 || n > 6) return false;
+  size_t d = n;
+  while (d > 0 && is_letter(s[d - 1])) --d;   // the suffix after the last digit
+  const size_t suffix = n - d;
+  if (suffix < 1 || suffix > 3 || d < 2 || !is_digit(s[d - 1])) return false;
+  const size_t prefix = d - 1;
+  if (prefix > 3 || (prefix == 3 && !is_digit(s[0]))) return false;
+  bool letter = false;
+  for (size_t i = 0; i < prefix; ++i) letter |= is_letter(s[i]);
+  return letter;
+}
+
+// What may stand after a slash: a portable or mobile mark, or one call area digit.
+bool call_mark(const char* s) {
+  if (s[0] != '\0' && s[1] == '\0' && is_digit(s[0])) return true;
+  for (const char* m : {"P", "M", "MM", "AM", "QRP", "A", "B"})
+    if (std::strcmp(s, m) == 0) return true;
+  return false;
+}
+
+// A callsign worth trusting from a guessed codeword (OSD or a retry): a normal call, alone, with a portable mark, or behind a country prefix.
+// A CRC-12 match alone lets nonsense such as "Z4ZRBY/383" through.
 bool plausible_call(const char* call) {
-  const size_t n = std::strlen(call);
-  if (n < 3 || n > 10) return false;
-  bool letter = false, digit = false;
-  for (size_t i = 0; i < n; ++i) {
-    if (call[i] == '@' && i != 0) return false;
-    letter |= is_letter(call[i]);
-    digit |= is_digit(call[i]);
-  }
-  const bool slash = std::strchr(call, '/') != nullptr;
-  return call[0] != '@' && letter && digit && (slash || n <= 7);
+  const char* slash = std::strchr(call, '/');
+  if (slash == nullptr) return call_shape(call, std::strlen(call));
+  const size_t left = static_cast<size_t>(slash - call);
+  const char* right = slash + 1;
+  if (call_shape(call, left) && call_mark(right)) return true;
+  bool letter = false;
+  for (size_t i = 0; i < left; ++i) letter |= is_letter(call[i]);
+  return letter && left >= 1 && left <= 4 && call_shape(right, std::strlen(right));
 }
 
 bool unpack_grid(uint32_t value, char out[5]) {

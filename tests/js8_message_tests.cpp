@@ -45,6 +45,8 @@ int main() {
   expect("XpFFx+++++++", 3, "HELLO", "", false);
   expect("SN5-lUt13RaQ", 4, "[compressed text]", "", false);   // data flag: the same bits are compressed text
   expect("s+++++++++++", 0, "[compressed text]", "", false);   // first bits 11: compressed text
+  // A wrong codeword a retry once published (-18 dB synthetic slot, CRC matched): it renders, but must not count as trustworthy.
+  if (run("KLqwEUmJkbw0", 0).strict) ++failures;
   if (!run("2Y-pe-ukvkfO", 3).cq || run("2Y-pe-ukukfO", 3).cq) ++failures;
   char call[12];
   if (!message::unpack_callsign(262177562u, call) || std::strcmp(call, "@ALLCALL") != 0) ++failures;
