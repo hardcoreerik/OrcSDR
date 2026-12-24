@@ -14,7 +14,7 @@ enum textdatum_t { top_left, middle_left, middle_center, middle_right };
 constexpr uint16_t
   TFT_BLACK = 0x0000, TFT_WHITE = 0xFFFF, TFT_NAVY = 0x000F, TFT_LIGHTGREY = 0xD69A, TFT_DARKGREY = 0x7BEF,
   TFT_MAROON = 0x7800, TFT_DARKCYAN = 0x03EF, TFT_DARKGREEN = 0x03E0, TFT_ORANGE = 0xFDA0, TFT_YELLOW = 0xFFE0,
-  TFT_RED = 0xF800;
+  TFT_RED = 0xF800, TFT_GREEN = 0x07E0;
 inline size_t strlcpy(char* out, const char* in, size_t capacity) {
   const size_t size = std::strlen(in);
   if (capacity) {
