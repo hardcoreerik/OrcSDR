@@ -29,9 +29,19 @@ added pixels averaged). Touch is mapped back to 480x480, so `RTL_UI TAP` uses 0.
 ## Powering an RTL-SDR
 
 The high-speed USB Type-C port has sink resistors on its CC pins and a diode that blocks output on VBUS, so the board
-does not supply 5 V to a dongle. Use a powered hub or a powered OTG adapter.
+should not supply 5 V to a dongle. Use a powered hub or a powered OTG adapter. This is read from the schematic;
+how the dongle on the test unit is powered has not been checked.
+
+## Checked on one unit
+
+Boot, display and touch, the palette and speed buttons on Home (screenshot), FM stereo from a Blog V4, and the
+speaker. Not checked: SD card, the visualizer, and the Shortwave, Airband, CB, POCSAG, FT8, ACARS, SSTV, Dead Air,
+AIS and Maps screens.
 
 ## Not supported yet
 
+- Wi-Fi. The ESP32-C6 comes up on SDIO but the link to it times out (`RTL_WIFI_C6_STATUS state=unreachable`). The
+  likely cause is factory C6 firmware that does not match esp-hosted 3.0.6; this is not confirmed. Do not flash the
+  Tab5 C6 image to this board.
 - The on-board microphones (Dead Air ambient audio).
 - Native 720x720 layouts and fonts.
