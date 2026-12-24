@@ -2,6 +2,12 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: Guition JC8012P4A1 10.1" board
+
+- Added: a build target for the Guition JC8012P4A1 (`tools/build-guition10-idf.ps1`), an ESP32-P4 rev 3 board with a
+  10.1" 1280x800 panel. It shows the Tab5's 1280x720 screens at full size. Touch needs a file read from the owner's own
+  board, which OrcSDR cannot distribute (`docs/GUITION_JC8012P4A1.md`). Serial commands use UART0 at 115200.
+
 ## Unreleased: Waveshare ESP32-P4 4B (720x720) board
 
 - Fixed, 4B: the time can be set. The board has no clock chip, so network time now goes to the system clock and is

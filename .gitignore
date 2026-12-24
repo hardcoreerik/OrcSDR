@@ -3,6 +3,7 @@ build/
 build-native-hosted3/
 build-corep4x/
 build-ws4b/
+build-guition10/
 .pio/
 sdkconfig
 sdkconfig.old
@@ -43,6 +44,8 @@ Thumbs.db
 *.pem
 tmp/
 .local/
+# Vendor files read from the developer's own board; no licence to distribute them.
+apps/orcsdr-tab5/local/
 site/
 artifacts/help-media/
 artifacts/data-source-cache/

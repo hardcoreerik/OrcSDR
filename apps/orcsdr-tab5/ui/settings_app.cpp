@@ -737,7 +737,7 @@ void draw_system() {
     return;
   }
   text(g_state.rtc_valid ?
-#if ORCSDR_BOARD_WS4B
+#if ORCSDR_PLAIN_BOARD
          "No clock chip: the time is fetched over Wi-Fi after each restart."
 #else
          "The hardware clock holds UTC; the time zone is only an offset."

@@ -214,8 +214,8 @@ void on_ip_event(void*, esp_event_base_t, int32_t, void* data) {
 }
 
 namespace {
-#if ORCSDR_COMPACT_UI
-// The C6 is an add-on: when it does not answer, the connect call retries for a long time, and it is made from the
+#if !ORCSDR_TAB5_HW
+// When the C6 does not answer (an add-on that is missing, or old C6 firmware), the connect call retries for a long time, and it is made from the
 // loop that draws the screen. So it runs in a helper task with a bounded wait, like esp_hosted_deinit() below.
 constexpr uint32_t kConnectTimeoutMs = 4000;
 enum : int { kConnectIdle = 0, kConnectRunning = 1, kConnectDone = 2 };

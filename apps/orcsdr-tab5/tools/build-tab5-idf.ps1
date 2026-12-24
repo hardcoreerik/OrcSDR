@@ -1,5 +1,5 @@
 param(
-  [ValidateSet('Tab5','CoreP4X','WS4B')]
+  [ValidateSet('Tab5','CoreP4X','WS4B','Guition10')]
   [string]$Board = 'Tab5',
   [string]$IdfPath = 'C:\Espressif\v6.1\esp-idf',
   # The embedded C6 slave image stays on its pinned IDF (see
@@ -38,6 +38,7 @@ $env:PATH = "$env:IDF_PYTHON_ENV_PATH\Scripts;$env:PATH"
 $resolvedC6Firmware = $null
 $isCoreP4X = $Board -eq 'CoreP4X'
 $isWs4b = $Board -eq 'WS4B'   # Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (720x720)
+$isGuition10 = $Board -eq 'Guition10'   # Guition JC8012P4A1 10.1" (1280x800)
 if ($WithoutC6 -and $C6Firmware) { throw 'Use either -C6Firmware or -WithoutC6, not both.' }
 # CoreP4X: the Stamp-AddOn C6 ships its own slave firmware and there is no
 # pinned update image for it yet, so C6 embedding is forced off (the existing
@@ -47,6 +48,8 @@ if ($isCoreP4X) { $WithoutC6 = $true }
 # WS4B: its C6 has its own wiring and firmware; the Tab5 C6 image must never be written to it.
 if ($isWs4b -and $C6Firmware) { throw 'WS4B builds do not embed a C6 image; -C6Firmware is Tab5-only.' }
 if ($isWs4b) { $WithoutC6 = $true }
+if ($isGuition10 -and $C6Firmware) { throw 'Guition10 builds do not embed a C6 image; -C6Firmware is Tab5-only.' }
+if ($isGuition10) { $WithoutC6 = $true }
 if (-not $WithoutC6 -and -not $C6Firmware) {
   $C6Firmware = & (Join-Path $PSScriptRoot 'resolve-hosted-c6.ps1') -IdfPath $C6IdfPath
 }
@@ -58,8 +61,8 @@ if ($C6Firmware) {
 }
 . (Join-Path $IdfPath 'export.ps1')
 Set-Location (Join-Path $PSScriptRoot '..')
-$buildDir = if ($isCoreP4X) { 'build-corep4x' } elseif ($isWs4b) { 'build-ws4b' } else { 'build-native-hosted3' }
-$overlay = if ($isCoreP4X) { 'sdkconfig.defaults.corep4x' } elseif ($isWs4b) { 'sdkconfig.defaults.ws4b' } else { $null }
+$buildDir = if ($isCoreP4X) { 'build-corep4x' } elseif ($isWs4b) { 'build-ws4b' } elseif ($isGuition10) { 'build-guition10' } else { 'build-native-hosted3' }
+$overlay = if ($isCoreP4X) { 'sdkconfig.defaults.corep4x' } elseif ($isWs4b) { 'sdkconfig.defaults.ws4b' } elseif ($isGuition10) { 'sdkconfig.defaults.guition10' } else { $null }
 $sdkconfigDefaults = if ($overlay) { "sdkconfig.defaults;$overlay" } else { 'sdkconfig.defaults' }
 
 # sdkconfig.defaults is the source; regenerate the per-build Kconfig cache so
@@ -103,7 +106,22 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & (Join-Path $PSScriptRoot 'apply-m5gfx-tab5-pageflip.ps1')
 & (Join-Path $PSScriptRoot 'apply-esp-hosted-trampoline-fix.ps1')
 
-$required = if ($isWs4b) { @(
+$required = if ($isGuition10) { @(
+  '# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set',
+  'CONFIG_ESP32P4_REV_MIN_300=y',
+  'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=400',
+  'CONFIG_SPIRAM_SPEED=200',
+  'CONFIG_ESP_CONSOLE_UART_DEFAULT=y',
+  'CONFIG_ESP_HOSTED_P4_DEV_BOARD_FUNC_BOARD=y',
+  '# CONFIG_ESP32P4_TAB5_C6_BOARD is not set',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=18',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD=19',
+  'CONFIG_ESP_HOSTED_HOST_RESET_GPIO=54',
+  'CONFIG_ESP_BROWNOUT_DET=y',
+  'CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384',
+  'CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y',
+  'CONFIG_ESP_TASK_WDT_PANIC=y'
+) } elseif ($isWs4b) { @(
   'CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y',
   'CONFIG_ESP_CONSOLE_UART_DEFAULT=y',
   'CONFIG_ESP_HOSTED_P4_DEV_BOARD_FUNC_BOARD=y',

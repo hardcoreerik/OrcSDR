@@ -3,12 +3,22 @@ include("${CMAKE_CURRENT_LIST_DIR}/map_catalog_config.cmake")
 # Board selection (tools/build-tab5-idf.ps1 -Board, always passed so a cached
 # value cannot leak between boards). Compile-time only: Tab5 geometry and its
 # hardware hazards must not exist in the CoreP4X image, and vice versa.
-set(ORCSDR_BOARD "tab5" CACHE STRING "Target board: tab5, corep4x or ws4b")
-if(NOT ORCSDR_BOARD MATCHES "^(tab5|corep4x|ws4b)$")
-    message(FATAL_ERROR "ORCSDR_BOARD must be tab5, corep4x or ws4b, got: ${ORCSDR_BOARD}")
+set(ORCSDR_BOARD "tab5" CACHE STRING "Target board: tab5, corep4x, ws4b or guition10")
+if(NOT ORCSDR_BOARD MATCHES "^(tab5|corep4x|ws4b|guition10)$")
+    message(FATAL_ERROR "ORCSDR_BOARD must be tab5, corep4x, ws4b or guition10, got: ${ORCSDR_BOARD}")
 endif()
 # corep4x (480x480) and ws4b (720x720, the same screens drawn at 1.5x) share the square UI.
-if(NOT ORCSDR_BOARD STREQUAL "tab5")
+# guition10 (1280x800) shows the Tab5's 1280x720 screens.
+set(ORCSDR_COMPACT_UI 0)
+if(ORCSDR_BOARD MATCHES "^(corep4x|ws4b)$")
+    set(ORCSDR_COMPACT_UI 1)
+endif()
+# No I/O expander, clock chip or battery gauge OrcSDR can use; the serial port is UART0.
+set(ORCSDR_PLAIN_BOARD 0)
+if(ORCSDR_BOARD MATCHES "^(ws4b|guition10)$")
+    set(ORCSDR_PLAIN_BOARD 1)
+endif()
+if(ORCSDR_COMPACT_UI)
     set(ORCSDR_HOME_SRC "../ui/compact_home.cpp")
     set(ORCSDR_FM_DASH_SRC "../ui/fm_dashboard_compact.cpp" "../ui/compact_ui.cpp")
     set(ORCSDR_FT8_DASH_SRC "../ui/ft8_dashboard_compact.cpp")
@@ -35,7 +45,11 @@ else()
     set(ORCSDR_RF24_SRC "../ui/rf24_dashboard.cpp")
     set(ORCSDR_DEAD_AIR_DASH_SRC "../ui/dead_air_dashboard.cpp")
     set(ORCSDR_SSTV_DASH_SRC "../ui/sstv_dashboard.cpp")
-    set(ORCSDR_BOARD_SRCS "../ui/tab5_keyboard.cpp")
+    if(ORCSDR_BOARD STREQUAL "guition10")
+        set(ORCSDR_BOARD_SRCS "../ui/board_guition10.cpp" "../ui/touch_gsl3680.cpp")
+    else()
+        set(ORCSDR_BOARD_SRCS "../ui/tab5_keyboard.cpp")
+    endif()
     set(ORCSDR_SPLASH_EMBED "orcsdr_splash_1280x720.jpg")
 endif()
 
@@ -46,6 +60,19 @@ set(ORCSDR_EMBED_FILES
     "../ui/web_console.html"
     "../ui/web_audio.js"
     "orcsdr_us_fcc.ordb.z")
+# The Guition's touch controller program cannot be distributed: it is read from the owner's board
+# (tools/extract-gsl3680-firmware.py). Without it the build works but touch is off.
+set(ORCSDR_GSL3680_FIRMWARE 0)
+if(ORCSDR_BOARD STREQUAL "guition10")
+    set(_gsl3680_fw "${CMAKE_CURRENT_LIST_DIR}/../local/gsl3680_fw.bin")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_gsl3680_fw}")
+    if(EXISTS "${_gsl3680_fw}")
+        set(ORCSDR_GSL3680_FIRMWARE 1)
+        list(APPEND ORCSDR_EMBED_FILES "${_gsl3680_fw}")
+    elseif(NOT CMAKE_BUILD_EARLY_EXPANSION)
+        message(WARNING "local/gsl3680_fw.bin is missing: this build has no touch (docs/GUITION_JC8012P4A1.md)")
+    endif()
+endif()
 set(ORCSDR_LDFRAGMENTS)
 if(C6_FIRMWARE_BIN)
     get_filename_component(C6_FIRMWARE_BIN "${C6_FIRMWARE_BIN}" ABSOLUTE)
@@ -522,7 +549,10 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     ORCSDR_BOARD_COREP4X=$<STREQUAL:${ORCSDR_BOARD},corep4x>
     ORCSDR_BOARD_WS4B=$<STREQUAL:${ORCSDR_BOARD},ws4b>
     ORCSDR_TAB5_HW=$<STREQUAL:${ORCSDR_BOARD},tab5>
-    ORCSDR_COMPACT_UI=$<NOT:$<STREQUAL:${ORCSDR_BOARD},tab5>>
+    ORCSDR_BOARD_GUITION10=$<STREQUAL:${ORCSDR_BOARD},guition10>
+    ORCSDR_PLAIN_BOARD=${ORCSDR_PLAIN_BOARD}
+    ORCSDR_GSL3680_FIRMWARE=${ORCSDR_GSL3680_FIRMWARE}
+    ORCSDR_COMPACT_UI=${ORCSDR_COMPACT_UI}
     ORCSDR_MONO_SPEAKER=$<NOT:$<STREQUAL:${ORCSDR_BOARD},tab5>>
     "ORCSDR_ID_PREFIX=\"$<IF:$<STREQUAL:${ORCSDR_BOARD},tab5>,m5tab5,${ORCSDR_BOARD}>\""
     ORCSDR_HAS_EMBEDDED_C6_FIRMWARE=$<BOOL:${C6_FIRMWARE_BIN}>
@@ -550,7 +580,7 @@ set(ORCSDR_KEEP_EXCEPTIONS
     compact_home compact_ui fm_dashboard_compact board_corep4x lora_channel_control lora_dashboard memory_reclaim navigation_service nvs_store orcsdr_restart
     orcsdr_storage p25_config p25_decoder_core pager_app_layer pocsag_dashboard receiver_location
     receiver_tuning_controls rf24_dashboard rf_database rtl_tcp_header_tag screen_blit screen_controller
-    settings_app setup_ui board_ws4b sstv_archive sstv_audio_scope sstv_auto_detect sstv_dashboard sstv_modes
+    settings_app setup_ui board_ws4b board_guition10 touch_gsl3680 sstv_archive sstv_audio_scope sstv_auto_detect sstv_dashboard sstv_modes
     sstv_receiver sstv_status sstv_tune text_editor time_service waterfall_style wifi_service)
 get_target_property(_orcsdr_sources ${COMPONENT_LIB} SOURCES)
 foreach(_source IN LISTS _orcsdr_sources)
@@ -562,6 +592,6 @@ foreach(_source IN LISTS _orcsdr_sources)
 endforeach()
 
 # The 480x480 screens cut long labels to fit their fixed boxes on purpose.
-if(NOT ORCSDR_BOARD STREQUAL "tab5")
+if(ORCSDR_COMPACT_UI)
     target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error=format-truncation)
 endif()

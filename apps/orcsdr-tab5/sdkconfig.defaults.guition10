@@ -1,0 +1,28 @@
+# OrcSDR Guition JC8012P4A1 (10.1" 800x1280 JD9365, ESP32-P4 rev v3.2, 16 MB flash, 32 MB PSRAM)
+# Overlay on sdkconfig.defaults; applied second, later keys win.
+
+# Silicon rev >= 3.0: such a build does not start on the rev < 3 chips of the Tab5 and Waveshare 4B, nor theirs here.
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=n
+CONFIG_ESP32P4_REV_MIN_300=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y
+CONFIG_SPIRAM_SPEED_200M=y
+
+# The programming connector is a CH340 bridge on UART0 (GPIO37/38).
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=n
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# The Tab5 turns brownout detection off for PC VBUS sag; keep it on here.
+CONFIG_ESP_BROWNOUT_DET=y
+
+# On-board ESP32-C6: the SDIO wiring of Espressif's P4 function EV board (CLK18 CMD19 D0-D3 14-17, reset GPIO54), as the
+# factory firmware's boot log reports it. Always reset it, with a low pulse, as on the Waveshare 4B.
+CONFIG_ESP_HOSTED_P4_DEV_BOARD_FUNC_BOARD=y
+# CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ONLY_IF_NECESSARY is not set
+CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ALWAYS=y
+# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH is not set
+CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y
+
+# The rev >= 3 bootloader outgrows its slot with full logging (see sdkconfig.defaults.corep4x).
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+CONFIG_BOOTLOADER_COMPILE_TIME_DATE=n

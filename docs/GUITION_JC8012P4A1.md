@@ -1,0 +1,57 @@
+# Guition JC8012P4A1 (10.1")
+
+Build target `guition10`. It shows the Tab5's 1280x720 screens at full size; the panel is 1280x800 on its side, so an
+80-pixel strip stays unused.
+
+```powershell
+apps\orcsdr-tab5\tools\build-guition10-idf.ps1
+```
+
+## Touch needs one file from your own board
+
+The GSL3680 touch controller has no flash, so OrcSDR must load the controller's program at every start. That program
+carries no licence that lets OrcSDR distribute it. Read it from your board **before** flashing OrcSDR:
+
+```powershell
+esptool --port COMx --baud 921600 read-flash 0x0 0x570000 factory.bin
+python apps\orcsdr-tab5\tools\extract-gsl3680-firmware.py factory.bin
+```
+
+This writes `apps/orcsdr-tab5/local/gsl3680_fw.bin`, which git ignores, and the next build includes it. Without the file
+the build still works, but touch is off. A firmware image built with it must not be published.
+
+## Hardware
+
+Sources: Guition's board support package `guition/guition_boards` 0.3.0, and `esptool` plus the factory boot log of one
+unit.
+
+| Part | Detail |
+|---|---|
+| SoC | ESP32-P4 rev v3.2, 32 MB PSRAM, 16 MB flash. Tab5 and Waveshare 4B images (rev < 3) do not run on it |
+| Display | JD9365, 800x1280, 2 DSI lanes at 1500 Mbps, 70 MHz pixel clock; reset GPIO27, backlight GPIO23 (PWM) |
+| Touch | GSL3680 on I2C (SDA 7, SCL 8, address 0x40), reset GPIO22, interrupt GPIO21 (not used, polled) |
+| Audio | ES8311 codec (MCLK 13, BCLK 12, LRCK 10, DOUT 9, DIN 11), amplifier enable GPIO20, high = on |
+| SD card | SDMMC slot 0 (D0-D3 39-42, CLK 43, CMD 44), on-chip LDO 4 |
+| Wi-Fi | ESP32-C6 over SDIO (CLK 18, CMD 19, D0-D3 14-17, reset GPIO54) |
+| Serial | UART0 through a CH340 bridge, 115200 |
+
+### Panel versions
+
+Guition ships two panels that need different settings, and publishes no way to tell them apart. OrcSDR supports version 2.
+A unit's factory image shows which one it has: its JD9365 table sets page 1 register `0x01` to `0x44` for version 2 and
+`0x39` for version 1.
+
+## Checked on one unit
+
+From the serial log only: the board starts, the display and touch controllers initialise, the audio codec answers, and all
+start-up self-checks pass. Not checked: the picture and touch position by eye, sound, an SD card, an RTL-SDR on USB, and
+Wi-Fi.
+
+## Not supported yet
+
+- Keeping time across a restart. A device answers at I2C address 0x32, a common clock chip address, but it is not
+  identified and OrcSDR does not use it. The time is fetched over Wi-Fi once connected.
+- The camera (address 0x36) and the microphone.
+- Wi-Fi may need newer ESP32-C6 firmware: the factory reports esp-hosted 2.3.0, OrcSDR uses 3.0.6. See
+  [WAVESHARE_4B.md](WAVESHARE_4B.md) for how the 4B was updated. Do not flash the Tab5 C6 image to this board.
+- The panel's unused 80-pixel strip.

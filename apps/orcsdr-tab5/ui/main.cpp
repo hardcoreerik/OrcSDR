@@ -187,6 +187,8 @@
 #endif
 #if ORCSDR_BOARD_WS4B
 #include "board_ws4b.hpp"
+#elif ORCSDR_BOARD_GUITION10
+#include "board_guition10.hpp"
 #endif
 #include "focus_nav.hpp"
 #include "waterfall_style.hpp"
@@ -16872,7 +16874,7 @@ void service_clock() {
   if(orcsdr::maps::downloads::take_time_sync_request() &&
      !orcsdr::time_service::now().wallclock_valid)
     (void)orcsdr::ntp_sync::start(orcsdr::wifi::connected());
-#if ORCSDR_BOARD_WS4B
+#if ORCSDR_PLAIN_BOARD
   // No RTC chip: fetch the time whenever Wi-Fi is up and the clock is still unset.
   if (!orcsdr::time_service::now().wallclock_valid && orcsdr::ntp_sync::ms_since_last_attempt() >= 60000u)
     (void)orcsdr::ntp_sync::start(orcsdr::wifi::connected());
@@ -22799,7 +22801,7 @@ static constexpr orcsdr::serial_wifi::Hooks kSerialWifiHooks{
 #if ORCSDR_BOARD_COREP4X
       bus.wlan_enable = orcsdr::board_corep4x::status().l3b_on;
       bus.wlan_input = bus.wlan_enable;
-#elif ORCSDR_BOARD_WS4B
+#elif ORCSDR_PLAIN_BOARD
       bus.wlan_enable = true;  // the C6 rail is not switchable
       bus.wlan_input = true;
 #else
@@ -23652,8 +23654,8 @@ void set_boot_init_stage(BootInitStage stage) {
 void set_usb_host_power(bool enable) {
 #if ORCSDR_BOARD_COREP4X
   orcsdr::board_corep4x::set_usb_a_vbus(enable);
-#elif ORCSDR_BOARD_WS4B
-  (void)enable;  // the OTG port has no VBUS switch and does not source 5 V
+#elif ORCSDR_PLAIN_BOARD
+  (void)enable;  // no VBUS switch on these boards
 #else
   M5.Power.setExtOutput(enable, m5::ext_USB);
 #endif
@@ -24152,6 +24154,8 @@ void setup() {
 #endif
 #if ORCSDR_BOARD_WS4B
   orcsdr::board_ws4b::begin(config);  // this board is unknown to M5Unified; it wraps M5.begin()
+#elif ORCSDR_BOARD_GUITION10
+  orcsdr::board_guition10::begin(config);  // likewise
 #else
   M5.begin(config);
 #endif

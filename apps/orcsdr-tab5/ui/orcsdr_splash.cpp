@@ -48,7 +48,9 @@ constexpr int kReadyButtonH = 68;
 char g_log_lines[6][64]{};
 int g_log_count = 0;
 #else
+#if ORCSDR_TAB5_HW
 constexpr int kTab5SdPowerPin = 45;
+#endif
 /** Status text sits in the black band at the top of the art. */
 constexpr int kStatusY = 18;
 constexpr int kStatusBarH = 28;
@@ -83,12 +85,14 @@ void splash_log(const char* fmt, ...) {
  */
 #if !ORCSDR_COMPACT_UI
 void splash_sd_begin() {
+#if ORCSDR_TAB5_HW
   gpio_config_t power{};
   power.pin_bit_mask = 1ULL << kTab5SdPowerPin;
   power.mode = GPIO_MODE_OUTPUT;
   gpio_config(&power);
   gpio_set_level(static_cast<gpio_num_t>(kTab5SdPowerPin), 1);
   delay(80);
+#endif
   splash_log(orcsdr::storage::mount_tab5_sd() ? "SPLASH_SD ready bus=sdmmc"
                                               : "SPLASH_SD fail sdmmc");
 }
