@@ -108,6 +108,8 @@ bool decode(const float energy[codec::kChannelTones][8], const Config& config, W
   if (energy == nullptr) return false;
   float llr[codec::kCodewordBits];
   codec::tone_llrs(energy, config.llr_gain, llr);
+  if (decode_llrs(llr, config, ws, result)) return true;
+  codec::tone_likelihood_llrs(energy, llr);
   return decode_llrs(llr, config, ws, result);
 }
 

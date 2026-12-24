@@ -11,6 +11,8 @@ This is the **project-level release and current-source index**. It links the aut
   before now decodes on the same audio. A retry counts only if its message has checkable fields.
 - Fixed: a guessed JS8 codeword whose checksum happened to match could be shown as a message (`Z4ZRBY/383: HO28`). Guesses (ordered
   statistics and retries) must now name a normally shaped callsign.
+- JS8 now reads each weak frame two ways (amplitude ratios, then a noise-measured likelihood). In 150 synthetic slots per level, decodes rose
+  from 43 to 53 at -20 dB, with smaller gains at -16 and -18 dB.
 - FT8, FT4 and JS8 turn the dongle's digital AGC on when the band has no tuner gain (HF direct sampling) and restore it afterwards. On 20 m FT8
   (CoreP4X, Nooelec SMArt v5) three alternating 90 second rounds gave 46 decodes with it and 26 without.
 
