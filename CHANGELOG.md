@@ -4,6 +4,8 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased: Waveshare ESP32-P4 4B (720x720) board
 
+- Fixed, 4B: the ESP32-C6 is reset with the correct polarity. Wi-Fi also needs new C6 firmware
+  (`docs/WAVESHARE_4B.md`).
 - Added, 4B and CoreP4X: Home has the Tab5's waterfall palette and speed buttons, over the top right of the
   spectrum.
 

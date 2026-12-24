@@ -32,6 +32,20 @@ The high-speed USB Type-C port has sink resistors on its CC pins and a diode tha
 should not supply 5 V to a dongle. Use a powered hub or a powered OTG adapter. This is read from the schematic;
 how the dongle on the test unit is powered has not been checked.
 
+## Wi-Fi needs new ESP32-C6 firmware
+
+The factory C6 firmware reports version `0.0.0` and esp-hosted 3.0.6 refuses it. The test unit was updated over SDIO,
+with no wiring, and Wi-Fi then scanned networks:
+
+1. Build the stock coprocessor example `examples/wifi/sta/cp` from esp-hosted 3.0.6 (source revision as in
+   `tools/release/hosted-c6-release.json`) for `esp32c6`.
+2. Build a temporary P4 app on esp-hosted host 2.13.1 that embeds that image and calls
+   `esp_hosted_slave_ota_begin/write/end` (FUNC_BOARD pins). The 2.x host can still talk to the factory firmware.
+3. Flash it, let it finish, then flash OrcSDR again.
+
+That image is Wi-Fi only: no Bluetooth and no OrcDial ESP-NOW relay, so OrcDial will not work on this board with it.
+Do not flash the Tab5 C6 image to this board.
+
 ## Checked on one unit
 
 Boot, display and touch, the palette and speed buttons on Home (screenshot), FM stereo from a Blog V4, and the
@@ -40,9 +54,5 @@ AIS and Maps screens.
 
 ## Not supported yet
 
-- Wi-Fi. The host resets the ESP32-C6 and the C6 reports in over SDIO, but its factory firmware is too old: it
-  reports version `0.0.0`, does not answer the host's version request, and esp-hosted 3.0.6 refuses the link. The C6
-  needs new firmware. Whether it accepts an update from the P4 over SDIO has not been tried. Do not flash the Tab5 C6
-  image to this board.
 - The on-board microphones (Dead Air ambient audio).
 - Native 720x720 layouts and fonts.
