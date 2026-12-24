@@ -40,8 +40,9 @@ AIS and Maps screens.
 
 ## Not supported yet
 
-- Wi-Fi. The ESP32-C6 comes up on SDIO but the link to it times out (`RTL_WIFI_C6_STATUS state=unreachable`). The
-  likely cause is factory C6 firmware that does not match esp-hosted 3.0.6; this is not confirmed. Do not flash the
-  Tab5 C6 image to this board.
+- Wi-Fi. The host resets the ESP32-C6 and the C6 reports in over SDIO, but its factory firmware is too old: it
+  reports version `0.0.0`, does not answer the host's version request, and esp-hosted 3.0.6 refuses the link. The C6
+  needs new firmware. Whether it accepts an update from the P4 over SDIO has not been tried. Do not flash the Tab5 C6
+  image to this board.
 - The on-board microphones (Dead Air ambient audio).
 - Native 720x720 layouts and fonts.
