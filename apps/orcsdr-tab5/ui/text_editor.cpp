@@ -115,7 +115,7 @@ void draw_field() {
   while (*tail && M5.Display.textWidth(tail) > kWidth - 20) ++tail;
   while ((static_cast<uint8_t>(*tail) & 0xC0) == 0x80) ++tail;
 #endif
-  button(tail[0] ? tail : " ", kLeft, kFieldY, kWidth, kFieldH, TFT_NAVY, 3);
+  button(tail[0] ? tail : " ", kLeft, kFieldY, kWidth, kFieldH, TFT_GREEN, 3);
 }
 }  // namespace
 
@@ -168,7 +168,7 @@ void draw() {
   button(g.symbols ? "ABC" : kSymbolsLabel, kSymbols, TFT_DARKCYAN);
   button("SPACE", kSpace, TFT_DARKGREY);
   button("BACK", kBack, TFT_DARKGREY);
-  if (g.masked) button(g.reveal ? "HIDE" : "SHOW", kReveal, TFT_NAVY);
+  if (g.masked) button(g.reveal ? "HIDE" : "SHOW", kReveal, TFT_GREEN);
   button("CANCEL", kCancel, TFT_MAROON);
   button(g.accept, kAccept, TFT_DARKGREEN);
 }
