@@ -17,7 +17,7 @@
 #include <nvs_flash.h>
 #include <mbedtls/md.h>
 #include "orcsdr_sha256_compat.hpp"
-#include <driver/usb_serial_jtag.h>
+#include "console_port.hpp"
 #include <usb/usb_helpers.h>
 #include <usb/usb_host.h>
 #include <freertos/FreeRTOS.h>
@@ -185,6 +185,9 @@
 #else
 #include "tab5_keyboard.hpp"
 #endif
+#if ORCSDR_BOARD_WS4B
+#include "board_ws4b.hpp"
+#endif
 #include "focus_nav.hpp"
 #include "waterfall_style.hpp"
 #include "airband_audio_filter.hpp"
@@ -316,12 +319,9 @@ void apply_serial_verbosity(SerialVerbosity level) {
 class OrcConsole {
  public:
   void begin(uint32_t) {
-    if (usb_serial_jtag_is_driver_installed()) return;
-    usb_serial_jtag_driver_config_t config = {
-        .tx_buffer_size = 4096,
-        .rx_buffer_size = 8192,   // scripted FT8 recording uploads send long lines in bursts
-    };
-    usb_serial_jtag_driver_install(&config);
+    if (orcsdr::console_port::installed()) return;
+    // The large receive buffer is for scripted FT8 recording uploads: long lines in bursts.
+    orcsdr::console_port::install(4096, 8192);
   }
 
   int available() {
@@ -329,7 +329,7 @@ class OrcConsole {
     // A zero-tick USB Serial/JTAG poll can miss a packet handed off just
     // after this loop iteration. One RTOS tick keeps the CLI responsive
     // without moving radio/DSP work off its existing task.
-    has_pending_ = usb_serial_jtag_read_bytes(&pending_, 1, pdMS_TO_TICKS(1)) == 1;
+    has_pending_ = orcsdr::console_port::read(&pending_, 1, pdMS_TO_TICKS(1)) == 1;
     return has_pending_ ? 1 : 0;
   }
 
@@ -347,7 +347,7 @@ class OrcConsole {
       has_pending_ = false;
     }
     while (received < size) {
-      const int count = usb_serial_jtag_read_bytes(
+      const int count = orcsdr::console_port::read(
           output + received, size - received, pdMS_TO_TICKS(timeout_ms));
       if (count <= 0) break;
       received += static_cast<size_t>(count);
@@ -375,7 +375,7 @@ class OrcConsole {
   size_t writeBytes(const uint8_t* data, size_t size) {
     size_t written = 0;
     while (written < size) {
-      const int count = usb_serial_jtag_write_bytes(
+      const int count = orcsdr::console_port::write(
           data + written, size - written, pdMS_TO_TICKS(3000));
       if (count <= 0) break;
       written += static_cast<size_t>(count);
@@ -393,10 +393,10 @@ class OrcConsole {
   void write(const void* data, size_t size) {
     const uint32_t now = millis();
     if (stalled_ && now - stalled_since_ms_ < kStallRetryMs) {
-      usb_serial_jtag_write_bytes(data, size, 0);
+      orcsdr::console_port::write(data, size, 0);
       return;
     }
-    const int written = usb_serial_jtag_write_bytes(data, size, pdMS_TO_TICKS(100));
+    const int written = orcsdr::console_port::write(data, size, pdMS_TO_TICKS(100));
     if (written < 0 || static_cast<size_t>(written) < size) {
       stalled_ = true;
       stalled_since_ms_ = now;
@@ -5223,7 +5223,7 @@ bool restart_rtl_speaker_i2s(uint8_t volume) {
   if (mutex == nullptr || xSemaphoreTake(mutex, pdMS_TO_TICKS(250)) != pdTRUE)
     return false;
   auto speaker_config = M5.Speaker.config();
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_MONO_SPEAKER
   // ES8311/M5Unified native rate is 24 kHz. At cfg 48k the speaker consumed
   // playRaw batches at 24k frames/s (blocking playRaw capped DSP producer
   // at exactly 24,000 samples/s, half the IQ dropped = robot/chipmunk).
@@ -5232,7 +5232,7 @@ bool restart_rtl_speaker_i2s(uint8_t volume) {
 #else
   speaker_config.sample_rate = 48000;
 #endif
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_MONO_SPEAKER
   speaker_config.stereo = false;  // ES8311 mono speaker; stereo slot path halved consumption
 #else
   speaker_config.stereo = true;
@@ -5443,7 +5443,7 @@ void flush_audio_play_batch(bool force) {
   const size_t submitted_index = rtl_audio_play_block_index;
   orcsdr::web_console::tap_audio(rtl_audio_play_blocks[submitted_index],
                                  rtl_audio_play_count, 2);
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_MONO_SPEAKER
   if (M5.Speaker.playRaw(rtl_audio_play_blocks[submitted_index], rtl_audio_play_count,
                          48000, false, 1, 0, false)) {
 #else
@@ -8318,7 +8318,7 @@ void close_rf_lab() {
   draw_global_bias_warning();
 }
 
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
 struct RfLabSerialTap { volatile int32_t x = 0, y = 0; volatile uint8_t phase = 0; };
 static RfLabSerialTap g_rf_lab_serial_tap;
 #endif
@@ -8332,7 +8332,7 @@ void service_rf_lab() {
     orcsdr::rf_lab::set_runtime(rf_lab_runtime());
   }
   const auto touch = ui_touch_detail(0);
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
   // Serial RTL_UI TAP: RF Lab polls touch each loop, so a tap is replayed as a
   // press on one pass and a release on the next.
   if (g_rf_lab_serial_tap.phase != 0) {
@@ -8451,7 +8451,7 @@ void service_rtl_speaker_watchdog() {
 }
 
 void service_headphone_speaker_route() {
-#if ORCSDR_BOARD_COREP4X
+#if !ORCSDR_TAB5_HW
   return;  // no headphone detect; expander pin 1 is audio power here
 #endif
   if (!rtl_speaker_start_allowed.load(std::memory_order_acquire)) return;
@@ -9055,7 +9055,7 @@ void queue_audio_samples_unfiltered(int16_t* audio, size_t audio_count) {
       if (!rtl_audio_select_writable_block(millis())) break;
     }
     int16_t* const output = rtl_audio_play_blocks[rtl_audio_play_block_index];
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_MONO_SPEAKER
     output[rtl_audio_play_count] = audio[i];
 #else
     output[rtl_audio_play_count * 2] = audio[i];
@@ -11228,7 +11228,7 @@ void select_wifi_profile(uint8_t index) {
 }
 
 void apply_wifi_antenna() {
-#if ORCSDR_BOARD_COREP4X
+#if !ORCSDR_TAB5_HW
   Serial.println("RTL_WIFI_ANTENNA fixed_addon");
   return;
 #endif
@@ -11238,8 +11238,8 @@ void apply_wifi_antenna() {
 }
 
 void log_radio_power_registers(const char* reason) {
-#if ORCSDR_BOARD_COREP4X
-  Serial.printf("RTL_RADIO_POWER reason=%s bus=corep4x_addon no_0x44\n", reason);
+#if !ORCSDR_TAB5_HW
+  Serial.printf("RTL_RADIO_POWER reason=%s bus=" ORCSDR_ID_PREFIX "_addon no_0x44\n", reason);
   return;
 #endif
   uint8_t direction = 0, output = 0, input = 0;
@@ -11256,11 +11256,11 @@ void log_radio_power_registers(const char* reason) {
 
 void prepare_wifi_coprocessor() {
   if (wifi_c6_power_prepared) return;
-#if ORCSDR_BOARD_COREP4X
-  // Add-on C6 power is the L3B rail; hosted reset is GPIO42 via sdkconfig.
+#if !ORCSDR_TAB5_HW
+  // No switched C6 rail on these boards; hosted reset is set in sdkconfig.
   // No Tab5 0x44 WLAN_PWR_EN cycle exists on this board.
   wifi_c6_power_prepared = true;
-  Serial.println("RTL_WIFI_C6_POWER corep4x_addon l3b=on reset_gpio=42");
+  Serial.println("RTL_WIFI_C6_POWER board=" ORCSDR_ID_PREFIX " switch=none");
   return;
 #endif
   // Tab5 IO expander #2 (0x44), P0 is WLAN_PWR_EN.  Cycle the rail once
@@ -14449,7 +14449,7 @@ void show_home(bool demo) {
     orcsdr::rf_lab::leave();
     acquire_radio_owner(orcsdr::radio::owner_for_band(rtl_ui_band));
   }
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
   if (orcsdr::visualizer::active()) {
     orcsdr::visualizer::leave();
     acquire_radio_owner(orcsdr::radio::owner_for_band(rtl_ui_band));
@@ -14476,7 +14476,7 @@ void show_home(bool demo) {
 
 void draw_home_dashboard() {
   orcsdr::navigation::draw_home();
-#if !ORCSDR_BOARD_COREP4X
+#if !ORCSDR_COMPACT_UI
   draw_global_bias_warning();  // x1016 badge is off-panel at 480
 #endif
 }
@@ -16014,7 +16014,7 @@ const orcsdr::sstv_diag::Hooks kSstvDiagHooks = {
     [](uint32_t hz) { return orcsdr::sstv_app::tune_to(hz); },
     [](const char* args, char* reply, size_t size) { return orcsdr::sstv_app::tune_command(args, reply, size); },
     [](char* out, size_t size) { orcsdr::sstv_app::tune_summary(out, size); }};
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
 // Dashboards converted to 480x480: they open the way they do on the 1280x720 build.
 constexpr bool compact_has_own_screen(orcsdr::dashboards::Id id) {
   using Id = orcsdr::dashboards::Id;
@@ -16042,7 +16042,7 @@ bool compact_receiver_preset(orcsdr::dashboards::Id id, uint32_t* hz) {
 #endif
 void open_dashboard(orcsdr::dashboards::Id id) {
   using Id = orcsdr::dashboards::Id;
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
   if (id != Id::visualizer && orcsdr::visualizer::active()) show_home();   // any other page closes the Visualizer
   // Every dashboard with a 1280x720 screen has a 480x480 one and takes the shared path below. The rest
   // (Weather, Marine, Satellite, Utilities) are receiver presets on Home.
@@ -17101,7 +17101,7 @@ __attribute__((noinline)) void load_state() {  // 576-byte frame; kept out of se
   }
   settings_brightness = preferences.getUChar("set_bright", 180);
   if (settings_brightness < 16) settings_brightness = 16;
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
   settings_rotation = M5.Display.getRotation();  // the splash already stands upright; AUTO keeps following
   settings_rotation_mode = std::min<uint8_t>(preferences.getUChar("c_rotate", orcsdr::auto_rotate::kAutoMode),
                                              orcsdr::auto_rotate::kAutoMode);
@@ -18773,7 +18773,7 @@ void route_key(const orcsdr::keyboard_input::Key& key) {
 }
 
 void service_keyboard() {
-#if !ORCSDR_BOARD_COREP4X
+#if ORCSDR_TAB5_HW
   orcsdr::tab5_keyboard::service(millis());
 #endif
   service_tap_queue();
@@ -18793,7 +18793,7 @@ void service_keyboard() {
     }
   }
   orcsdr::keyboard_input::Key key;
-#if ORCSDR_BOARD_COREP4X
+#if !ORCSDR_TAB5_HW
   while (false) {
 #else
   while (orcsdr::tab5_keyboard::pop(&key)) {
@@ -19159,7 +19159,7 @@ void poll_sdr_touch(bool from_stream) {
 }
 
 void handle_sdr_touch(int32_t x, int32_t y) {
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
   // Serial RTL_UI TAP routing: compact home has no header chrome, so taps
   // on home go straight to it (physical taps already do via loop()).
   // Home stays "active" underneath the full-screen compact pages, so those
@@ -19999,7 +19999,7 @@ bool ui_doc_view_for_suffix(const char* suffix, orcsdr::fm::View* view) {
 // stack frame. It uses the same production Settings drawing and touch layout.
 [[gnu::noinline]] bool ui_doc_render_settings(const char* screen_id, bool demo) {
   if (!ui_doc_screen_exists(screen_id, demo ? "demo" : "live")) return false;
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
   show_home(demo);
   orcsdr::home::show_compact_pending_title(screen_id);
   if (demo) ui_doc_badge();
@@ -20055,7 +20055,7 @@ __attribute__((noinline)) void ui_doc_show_lora(orcsdr::lora::View view) {
 /* noinline: inlined into process_command it put its frame on every serial command's stack (see ui_doc_enter). */
 __attribute__((noinline)) bool ui_doc_render(const char* screen_id, bool demo) {
   if (!ui_doc_screen_exists(screen_id, demo ? "demo" : "live")) return false;
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
   if (strcmp(screen_id, "home") != 0) {
     // Honest 480x480 pending evidence instead of clipped 1280 art.
     show_home(demo);
@@ -22207,7 +22207,7 @@ static constexpr orcsdr::serial_decoder_diag::Hooks kSerialDecoderDiagHooks{
 static constexpr orcsdr::serial_keyboard::Hooks kSerialKeyboardHooks{
     [](const char* text) { Serial.print(text); },
     [](const char* text) { Serial.println(text); },
-#if ORCSDR_BOARD_COREP4X
+#if !ORCSDR_TAB5_HW
     []() { return orcsdr::tab5_keyboard::Status{}; },  // no Tab5 keyboard
 #else
     orcsdr::tab5_keyboard::status,
@@ -22760,7 +22760,7 @@ static constexpr orcsdr::serial_wifi::Hooks kSerialWifiHooks{
     []() -> bool { return disconnect_wifi(); },
 #if ORCSDR_C6_FAULT_TEST
     [](bool enable) -> bool {
-#if ORCSDR_BOARD_COREP4X
+#if !ORCSDR_TAB5_HW
       (void)enable;
       return false;  // no 0x44 WLAN rail on CoreP4X
 #else
@@ -22779,6 +22779,9 @@ static constexpr orcsdr::serial_wifi::Hooks kSerialWifiHooks{
 #if ORCSDR_BOARD_COREP4X
       bus.wlan_enable = orcsdr::board_corep4x::status().l3b_on;
       bus.wlan_input = bus.wlan_enable;
+#elif ORCSDR_BOARD_WS4B
+      bus.wlan_enable = true;  // the C6 rail is not switchable
+      bus.wlan_input = true;
 #else
       bus.wlan_enable = M5.getIOExpander(1).getWriteValue(0);
       bus.wlan_input = M5.getIOExpander(1).digitalRead(0);
@@ -22853,7 +22856,7 @@ static constexpr orcsdr::serial_wifi::Hooks kSerialWifiHooks{
       status.match = orcsdr::wifi::hosted_versions_match() ? 1 : 0;
       return status;
     },
-#if ORCSDR_BOARD_COREP4X
+#if !ORCSDR_TAB5_HW
     []() -> bool { return false; },  // no embedded C6 image for the add-on
 #else
     []() -> bool { return orcsdr::wifi::begin_c6_update(); },
@@ -22886,7 +22889,7 @@ static constexpr orcsdr::serial_status::Hooks kSerialStatusHooks{
     },
     [] { print_adsb_status(); },
     [](uint8_t reg) -> uint8_t {
-#if ORCSDR_BOARD_COREP4X
+#if !ORCSDR_TAB5_HW
       (void)reg;
       return 0;  // ES8311 codec, not ES8388; register dump is a later diagnostic
 #else
@@ -22896,7 +22899,7 @@ static constexpr orcsdr::serial_status::Hooks kSerialStatusHooks{
     },
     []() -> orcsdr::serial_status::AudioState {
       orcsdr::serial_status::AudioState a;
-#if ORCSDR_BOARD_COREP4X
+#if !ORCSDR_TAB5_HW
       a.hp_detect = 0;
       a.amp_pin = 0;
 #else
@@ -23054,7 +23057,7 @@ static constexpr orcsdr::serial_bench::Hooks kSerialBenchHooks{
     [](const char* text) { Serial.println(text); },
     []() { (void)orcsdr::storage::run_file_semantics_check(); },
     [](unsigned file_mib) { (void)orcsdr::storage::run_write_benchmark(file_mib); },
-#if ORCSDR_BOARD_COREP4X
+#if !ORCSDR_TAB5_HW
     []() {},  // no expander-1 WLAN rail; getIOExpander(1) would null-deref
 #else
     []() { M5.getIOExpander(1).digitalWrite(0, false); },
@@ -23629,6 +23632,8 @@ void set_boot_init_stage(BootInitStage stage) {
 void set_usb_host_power(bool enable) {
 #if ORCSDR_BOARD_COREP4X
   orcsdr::board_corep4x::set_usb_a_vbus(enable);
+#elif ORCSDR_BOARD_WS4B
+  (void)enable;  // the OTG port has no VBUS switch and does not source 5 V
 #else
   M5.Power.setExtOutput(enable, m5::ext_USB);
 #endif
@@ -23921,11 +23926,7 @@ __attribute__((noinline)) static void setup_boot_to_home() {
   uint8_t mac[6];
   esp_read_mac(mac, ESP_MAC_BASE);
   snprintf(node_id, sizeof(node_id),
-#if ORCSDR_BOARD_COREP4X
-           "corep4x_%02x%02x%02x%02x%02x%02x",
-#else
-           "m5tab5_%02x%02x%02x%02x%02x%02x",
-#endif
+           ORCSDR_ID_PREFIX "_%02x%02x%02x%02x%02x%02x",
            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   load_state();
   orcsdr::sd_pack_loader::start();  // load_state() left the SD pack for this
@@ -23978,11 +23979,7 @@ __attribute__((noinline)) static void setup_boot_to_home() {
   uint8_t mac[6];
   esp_read_mac(mac, ESP_MAC_BASE);
   snprintf(node_id, sizeof(node_id),
-#if ORCSDR_BOARD_COREP4X
-           "corep4x_%02x%02x%02x%02x%02x%02x",
-#else
-           "m5tab5_%02x%02x%02x%02x%02x%02x",
-#endif
+           ORCSDR_ID_PREFIX "_%02x%02x%02x%02x%02x%02x",
            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   // Issue #66: read Wi-Fi prefs early; Hosted bring-up is deferred to loop().
   // Slot 0 (SD) may be active before Slot 1 (Hosted) — intentional.
@@ -24133,20 +24130,24 @@ void setup() {
 #if ORCSDR_BOARD_COREP4X
   config.external_display_value = 0;
 #endif
+#if ORCSDR_BOARD_WS4B
+  orcsdr::board_ws4b::begin(config);  // this board is unknown to M5Unified; it wraps M5.begin()
+#else
   M5.begin(config);
+#endif
 #if ORCSDR_BOARD_COREP4X
   orcsdr::board_corep4x::begin_early();
-#else
+#elif ORCSDR_TAB5_HW
   orcsdr::tab5_keyboard::begin();
 #endif
   // Tab5 codec/amp remains owned by M5Unified. Configure its one worker before first begin.
   auto speaker_config = M5.Speaker.config();
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_MONO_SPEAKER
   speaker_config.sample_rate = 48000;  // see restart_rtl_speaker_i2s
 #else
   speaker_config.sample_rate = 48000;
 #endif
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_MONO_SPEAKER
   speaker_config.stereo = false;
 #else
   speaker_config.stereo = true;
@@ -24161,7 +24162,7 @@ void setup() {
   M5.Speaker.config(speaker_config);
   log_dram_budget("boot");
   log_lora_memory("boot");
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
   settings_rotation = 0;
 #else
   {
@@ -24349,7 +24350,7 @@ void loop() {
     }
   }
   static bool c6_probe_done = false;
-#if ORCSDR_BOARD_COREP4X
+#if !ORCSDR_TAB5_HW
   // CoreP4X: do not bring up ESP-Hosted just to read the C6 version. The
   // add-on slave (2.12.1) in SDIO streaming mode against host 3.0.6 left
   // core 1 starved: IQ pipeline delivered exactly half rate (producer
@@ -24788,7 +24789,7 @@ void loop() {
     was_pressed = pressed;
   } else if (home_ui) {
     const auto touch = ui_touch_detail(0);
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
     // No shared header chrome at 480: compact home owns every tap.
     if (touch.wasPressed())
       handle_home_action(orcsdr::home::handle_touch(touch.x, touch.y, touch.isPressed()));
@@ -24905,11 +24906,7 @@ void loop() {
     last_heartbeat_ms = now;
     ++heartbeat_sequence;
     Serial.printf(
-#if ORCSDR_BOARD_COREP4X
-        "{\"type\":\"heartbeat\",\"message_id\":\"corep4x_heartbeat_%llu\","
-#else
-        "{\"type\":\"heartbeat\",\"message_id\":\"m5tab5_heartbeat_%llu\","
-#endif
+        "{\"type\":\"heartbeat\",\"message_id\":\"" ORCSDR_ID_PREFIX "_heartbeat_%llu\","
         "\"protocol_version\":{\"major\":1,\"minor\":0},"
         "\"payload\":{\"node_id\":\"%s\",\"sequence\":%llu,"
         "\"uptime_ms\":%u,\"free_heap_bytes\":%u,\"journal_pending\":%u}}\n",

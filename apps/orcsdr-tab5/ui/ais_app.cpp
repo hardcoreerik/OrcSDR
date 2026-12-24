@@ -5,7 +5,7 @@
 #include <new>
 
 #include "ais_dashboard.hpp"
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
 #include "ais_compact.hpp"
 #endif
 #include "ais_radio.hpp"
@@ -16,7 +16,7 @@
 #endif
 
 namespace orcsdr::ais_app {
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
 namespace ais_ui = ais_ui_compact;   // 480x480: the same entry points and pages, laid out for this panel
 #endif
 namespace {
@@ -210,7 +210,7 @@ void touch(int32_t x, int32_t y) {
   // Header buttons are handled by the firmware before this is called. Channel, output and logging toggles are returned as
   // actions; none is applied yet, so the SETUP page keeps showing the real (unchanged) state.
   const auto action = ais_ui::handle_touch(x, y);
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
   if (action.kind == ais_ui::ActionKind::close && g_hooks.go_home) g_hooks.go_home();   // Home, when the firmware did not take the tap
 #else
   (void)action;

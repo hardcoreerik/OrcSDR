@@ -29,7 +29,7 @@ inline bool draw(int x, int y, int size) {
   return true;
 }
 
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
 // 384px badge generated from Erik's 1254px icon (main/orc_badge_384.rgb565,
 // embedded on CoreP4X only) for the >=75%-of-screen splash badge.
 constexpr int kLargeWidth = 384;

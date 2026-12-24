@@ -135,7 +135,7 @@ bool keypad_open();
 bool self_check();
 // Completed plot submissions, not panel scanout FPS. Read on the UI task.
 void plot_status(char* output, size_t size);
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
 // Compact-pending page entry for the open_dashboard gate (compact_home.cpp).
 void show_compact_pending(dashboards::Id id);
 void show_compact_pending_title(const char* title);

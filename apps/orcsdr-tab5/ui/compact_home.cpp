@@ -9,7 +9,9 @@
 
 #include "home_dashboard.hpp"
 
+#if ORCSDR_BOARD_COREP4X
 #include "board_corep4x.hpp"
+#endif
 #include "compact_home_layout.hpp"
 #include "orc_badge.hpp"
 #include "plot_cadence.hpp"
@@ -94,10 +96,16 @@ void draw_header() {
   badge::draw(kHeader.x, kHeader.y + 2, 40);
   text("OrcSDR", kHeader.x + 52, kHeader.y + 16, TFT_WHITE,
        &fonts::DejaVu24, middle_left);
-  text("CoreP4X", kHeader.x + 52, kHeader.y + 36, kMuted, &fonts::DejaVu18,
+#if ORCSDR_BOARD_COREP4X
+  constexpr const char* kBoardName = "CoreP4X";
+  const bool eth = board_corep4x::ethernet_connected();
+#else
+  constexpr const char* kBoardName = "P4 LCD-4B";
+  const bool eth = false;   // no Ethernet jack on this board
+#endif
+  text(kBoardName, kHeader.x + 52, kHeader.y + 36, kMuted, &fonts::DejaVu18,
        middle_left);
   char right[48];
-  const bool eth = board_corep4x::ethernet_connected();
   const char* net = eth ? "ETH" : current.wifi_connected ? "Wi-Fi" : "no net";
   if (current.battery_percent >= 0)
     snprintf(right, sizeof(right), "%s  %s  %d%%", current.clock, net,
