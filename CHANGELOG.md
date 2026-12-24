@@ -20,6 +20,8 @@ This is the **project-level release and current-source index**. It links the aut
 - Removed, CoreP4X and 4B: Home's bottom Vol-, Vol+ and Mute buttons; the speaker button replaces them.
 - Changed, CoreP4X and 4B: typed text in the on-screen keyboard's entry field (Wi-Fi password and others) and its SHOW
   button are green instead of dark blue.
+- Changed, CoreP4X and 4B: the Home and FM waterfalls use the Tab5's colour scaling (24 dB above a floor near the
+  average level), so signals are no longer drowned in the dim end of the palette.
 
 ## Unreleased: JS8 frame text and weak-signal HF reception
 

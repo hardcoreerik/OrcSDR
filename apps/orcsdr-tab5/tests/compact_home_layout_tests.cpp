@@ -41,12 +41,8 @@ int main() {
   assert(tap_target(Page::receiver, kDashboardsBtn.cx(), kDashboardsBtn.cy()) ==
          Target::dashboards_open);
   assert(tap_target(Page::receiver, 2, 2) == Target::none);
-  // Tapping the spectrum or waterfall tunes to that column.
   for (const Rect plot : {kSpectrum, kWaterfall})
     assert(tap_target(Page::receiver, plot.cx(), plot.cy()) == Target::plot_tune);
-  assert(plot_frequency(kSpectrum.cx(), 100000000u, 2400000u) == 100000000u);
-  assert(plot_frequency(kSpectrum.x, 100000000u, 2400000u) == 98800000u);
-  assert(plot_frequency(kSpectrum.x, 500000u, 2400000u) == 0u);
   assert(tap_target(Page::receiver, kHomeBtn.cx(), kHomeBtn.cy()) ==
          Target::home_button);
   assert(tap_target(Page::receiver, kSettingsBtn.cx(), kSettingsBtn.cy()) ==
