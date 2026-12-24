@@ -20,10 +20,6 @@
 #include <iterator>
 #include <strings.h>
 
-#if ORCSDR_BOARD_WS4B
-#include "board_ws4b.hpp"
-#endif
-
 namespace orcsdr::visualizer {
 namespace {
 
@@ -432,13 +428,6 @@ bool service_page_flip(uint32_t now) {
   return true;
 }
 
-// The 4B shows the canvas only once it has been scaled onto the panel.
-void present_ws4b() {
-#if ORCSDR_BOARD_WS4B
-  M5.Display.display(0, 0, M5.Display.width(), M5.Display.height());
-#endif
-}
-
 void present_canvas(uint32_t now) {
   if (g_page_flip_active) {
     if (g_page_flip_pending || !g_dsi_panel) return;
@@ -451,7 +440,6 @@ void present_canvas(uint32_t now) {
   }
   if (g_canvas.getBuffer() && g_display_buffer && g_canvas.getBuffer() != g_display_buffer)
     memcpy(g_display_buffer, g_canvas.getBuffer(), g_display_buffer_bytes);
-  present_ws4b();
 }
 
 void text(const char* s, int x, int y, uint16_t color = TFT_WHITE, int size = 2,
@@ -1941,18 +1929,12 @@ bool initialize(NvsStore* store, AudioSink audio_sink) {
   g_dsi_panel = panel->getPanelHandle();
   g_dsi_width = panel_config.panel_width;
   g_dsi_height = panel_config.panel_height;
-#if ORCSDR_BOARD_WS4B
-  // The DPI framebuffers are 720x720; draw into the 480x480 canvas instead, without page flipping.
-  g_frame_buffers[0] = orcsdr::board_ws4b::canvas_buffer();
-  g_frame_buffers[1] = nullptr;
-#else
   g_frame_buffers[0] = panel->getFrameBuffer(0);
   g_frame_buffers[1] = panel->getFrameBuffer(1);
-#endif
   g_display_buffer = g_frame_buffers[0];
   g_display_buffer_bytes = static_cast<size_t>(panel_config.panel_width) *
                            panel_config.panel_height * sizeof(uint16_t);
-  if (!g_display_buffer || (!ORCSDR_BOARD_WS4B && !g_frame_buffers[1]) || !g_dsi_panel) return false;
+  if (!g_display_buffer || !g_frame_buffers[1] || !g_dsi_panel) return false;
   g_canvas.setBuffer(g_display_buffer, panel_config.panel_width, panel_config.panel_height);
   g_canvas.setSwapBytes(true);
   g_display_canvas.setColorDepth(lgfx::rgb565_nonswapped);
@@ -2154,7 +2136,6 @@ void service_ui(uint32_t now) {
     present_canvas(now);
   } else if (frame_drawn) {
     g_last_canvas_push_ms = now;
-    present_ws4b();
   }
 }
 

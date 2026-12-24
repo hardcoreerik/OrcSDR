@@ -2,6 +2,12 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: Waveshare ESP32-P4 4B (720x720) board
+
+- Added: a build target for the Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (`tools/build-ws4b-idf.ps1`). It uses the
+  CoreP4X 480x480 screens, scaled to exactly 1.5x with smoothed edges to fill the 720x720 panel; they are not redrawn at
+  native 720x720. Serial commands use UART0 (the board's USB-UART port) at 115200.
+
 ## Unreleased: JS8 frame text and weak-signal HF reception
 
 - JS8 Normal now shows every frame it can verify, not only `HEARTBEAT SNR`: heartbeats and CQs (with the grid), compound calls, all directed
