@@ -202,6 +202,13 @@ void draw_tune_row() {
   button(tune_button(3), "SPAN >>", false, kAccent);
 }
 
+// Waterfall palette and speed: each button shows the current choice.
+void draw_waterfall_buttons() {
+  constexpr auto screen = waterfall_style::Screen::home;
+  button(kPaletteBtn, waterfall_style::palette_name(waterfall_style::palette(screen)));
+  button(kSpeedBtn, waterfall_style::speed_name(waterfall_style::speed(screen)));
+}
+
 void draw_bottom_bar() {
   button(kDashboardsBtn, "Dashboards", false, kAccent);
   char gain[24];
@@ -213,28 +220,7 @@ void draw_bottom_bar() {
     snprintf(gain, sizeof(gain), "Gain %.1f",
              current.gain_tenth_db / 10.0);
   button(kGainBtn, gain);
-}
-
-// Drawn into the spectrum sprite every frame (origin = the sprite's screen position) or,
-// with no signal, straight onto the display.
-void draw_plot_chips(lgfx::LovyanGFX& g, int origin_x, int origin_y) {
-  constexpr auto screen = waterfall_style::Screen::home;
-  const struct {
-    Rect r;
-    const char* label;
-  } chips[] = {{kPaletteChip, waterfall_style::palette_name(waterfall_style::palette(screen))},
-               {kSpeedChip, waterfall_style::speed_name(waterfall_style::speed(screen))}};
-  g.setFont(&fonts::DejaVu18);
-  g.setTextSize(1);
-  g.setTextDatum(middle_center);
-  g.setTextColor(kAccent, kPanel);
-  for (const auto& chip : chips) {
-    const int x = chip.r.x - origin_x, y = chip.r.y - origin_y;
-    g.fillRoundRect(x, y, chip.r.w, chip.r.h, 10, kPanel);
-    g.drawRoundRect(x, y, chip.r.w, chip.r.h, 10, kDim);
-    g.drawString(chip.label, x + chip.r.w / 2, y + chip.r.h / 2);
-  }
-  g.setFont(nullptr);
+  draw_waterfall_buttons();
 }
 
 void draw_plot_frames() {
@@ -246,7 +232,6 @@ void draw_plot_frames() {
     text(current.driver_ready ? "Not receiving" : "RTL-SDR not detected",
          kSpectrum.cx(), kSpectrum.cy(), TFT_LIGHTGREY, &fonts::DejaVu18);
   }
-  draw_plot_chips(M5.Display, 0, 0);
 }
 
 void draw_receiver() {
@@ -535,7 +520,6 @@ void draw_spectrum(const float* levels, size_t first_bin, size_t visible_bins,
     py = y;
   }
   g_trace->drawFastVLine(w / 2, 0, h, kPeakColor);
-  draw_plot_chips(*g_trace, kSpectrum.x + 1, kSpectrum.y + 1);
   const int64_t push_started_us = esp_timer_get_time();
   plot_stats.raster_us =
       static_cast<uint32_t>(push_started_us - draw_started_us);
@@ -584,11 +568,11 @@ Action handle_touch(int32_t x, int32_t y, bool pressed) {
     case Target::none: return {};
     case Target::waterfall_palette:
       waterfall_style::next_palette(waterfall_style::Screen::home);
-      draw_plot_chips(M5.Display, 0, 0);
+      draw_waterfall_buttons();
       return {};
     case Target::waterfall_speed:
       waterfall_style::next_speed(waterfall_style::Screen::home);
-      draw_plot_chips(M5.Display, 0, 0);
+      draw_waterfall_buttons();
       return {};
     case Target::freq_readout:
       keypad_entry[0] = '\0';
