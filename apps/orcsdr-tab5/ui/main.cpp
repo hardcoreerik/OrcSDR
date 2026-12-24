@@ -177,6 +177,7 @@
 #include "scan_engine.hpp"
 #include "cb_dashboard.hpp"
 #include "fm_dashboard.hpp"
+#include "board_defaults.hpp"
 #include "dsp_stats.hpp"
 #include "freq_keypad.hpp"
 #include "text_editor.hpp"
@@ -2466,8 +2467,8 @@ uint32_t wifi_scan_started_ms = 0;
 uint32_t wifi_last_scan_completed_ms = 0;
 uint16_t wifi_last_scan_duration_ms = 0;
 uint32_t wifi_scan_revision = 0;
-uint8_t settings_brightness = 180;
-uint8_t settings_rotation = 3;
+uint8_t settings_brightness = orcsdr::board_defaults::kBrightness;
+uint8_t settings_rotation = orcsdr::board_defaults::kRotation;
 #if ORCSDR_COMPACT_UI
 uint8_t settings_rotation_mode = orcsdr::auto_rotate::kAutoMode;
 #endif
@@ -17120,7 +17121,7 @@ __attribute__((noinline)) void load_state() {  // 576-byte frame; kept out of se
     strlcpy(wifi_ssid, wifi_profiles[0].ssid, sizeof(wifi_ssid));
     strlcpy(wifi_password, wifi_profiles[0].password, sizeof(wifi_password));
   }
-  settings_brightness = preferences.getUChar("set_bright", 180);
+  settings_brightness = preferences.getUChar("set_bright", orcsdr::board_defaults::kBrightness);
   if (settings_brightness < 16) settings_brightness = 16;
 #if ORCSDR_COMPACT_UI
   settings_rotation = M5.Display.getRotation();  // the splash already stands upright; AUTO keeps following
@@ -17128,8 +17129,8 @@ __attribute__((noinline)) void load_state() {  // 576-byte frame; kept out of se
                                              orcsdr::auto_rotate::kAutoMode);
   if (settings_rotation_mode < orcsdr::auto_rotate::kAutoMode) settings_rotation = settings_rotation_mode;
 #else
-  settings_rotation = preferences.getUChar("set_rotation", 3);
-  if (settings_rotation != 1 && settings_rotation != 3) settings_rotation = 3;
+  settings_rotation = preferences.getUChar("set_rotation", orcsdr::board_defaults::kRotation);
+  if (settings_rotation != 1 && settings_rotation != 3) settings_rotation = orcsdr::board_defaults::kRotation;
 #endif
   settings_screen_timeout_sec = preferences.getUShort("set_timeout", 0);
   settings_wifi_power_enabled = preferences.getBool("set_wifi_power", true);
@@ -24192,14 +24193,14 @@ void setup() {
   {
     orcsdr::NvsStore rot_prefs;
     if (rot_prefs.begin("orclink", true)) {
-      settings_rotation = rot_prefs.getUChar("set_rotation", 3);
+      settings_rotation = rot_prefs.getUChar("set_rotation", orcsdr::board_defaults::kRotation);
       rot_prefs.end();
     }
-    if (settings_rotation != 1 && settings_rotation != 3) settings_rotation = 3;
+    if (settings_rotation != 1 && settings_rotation != 3) settings_rotation = orcsdr::board_defaults::kRotation;
   }
 #endif
   M5.Display.setRotation(settings_rotation);
-  M5.Display.setBrightness(180);
+  M5.Display.setBrightness(orcsdr::board_defaults::kBrightness);
   const bool visualizer_initialized =
       orcsdr::visualizer::initialize(nullptr, visualizer_audio_sink);
   if (!visualizer_initialized || !orcsdr::visualizer::self_check()) {

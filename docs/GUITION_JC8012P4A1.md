@@ -43,9 +43,13 @@ A unit's factory image shows which one it has: its JD9365 table sets page 1 regi
 
 ## Checked on one unit
 
-From the serial log only: the board starts, the display and touch controllers initialise, the audio codec answers, and all
-start-up self-checks pass. Not checked: the picture and touch position by eye, sound, an SD card, an RTL-SDR on USB, and
-Wi-Fi.
+- By eye: the picture. It was upside down with the Tab5 default, so this board starts the other way up, at full brightness
+  (255, a 100% backlight signal). Settings can change both, and a saved value wins over the default.
+- From the serial log: the board starts, the display and touch controllers and the audio codec answer, all start-up
+  self-checks pass, and an RTL-SDR Blog V4 on USB is detected and receives FM at 2.56 MS/s with no USB or audio drops.
+- Not confirmed: sound by ear, touch position, an SD card, and Wi-Fi.
+
+The codec takes its clock from the I2S bit clock, as Guition's board files set it (`no_mclk: true`).
 
 ## Not supported yet
 
