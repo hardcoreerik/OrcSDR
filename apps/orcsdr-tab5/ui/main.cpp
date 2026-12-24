@@ -16872,6 +16872,11 @@ void service_clock() {
   if(orcsdr::maps::downloads::take_time_sync_request() &&
      !orcsdr::time_service::now().wallclock_valid)
     (void)orcsdr::ntp_sync::start(orcsdr::wifi::connected());
+#if ORCSDR_BOARD_WS4B
+  // No RTC chip: fetch the time whenever Wi-Fi is up and the clock is still unset.
+  if (!orcsdr::time_service::now().wallclock_valid && orcsdr::ntp_sync::ms_since_last_attempt() >= 60000u)
+    (void)orcsdr::ntp_sync::start(orcsdr::wifi::connected());
+#endif
   orcsdr::ntp_sync::poll();
   ft8_auto_clock_sync();
   bool ok = false;

@@ -54,5 +54,6 @@ AIS and Maps screens.
 
 ## Not supported yet
 
+- Keeping time across a restart (no clock chip). The time is fetched over Wi-Fi once connected.
 - The on-board microphones (Dead Air ambient audio).
 - Native 720x720 layouts and fonts.

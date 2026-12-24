@@ -4,6 +4,8 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased: Waveshare ESP32-P4 4B (720x720) board
 
+- Fixed, 4B: the time can be set. The board has no clock chip, so network time now goes to the system clock and is
+  fetched by itself once Wi-Fi connects.
 - Fixed, 4B: the ESP32-C6 is reset with the correct polarity. Wi-Fi also needs new C6 firmware
   (`docs/WAVESHARE_4B.md`).
 - Added: a build target for the Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (`tools/build-ws4b-idf.ps1`). It uses the
