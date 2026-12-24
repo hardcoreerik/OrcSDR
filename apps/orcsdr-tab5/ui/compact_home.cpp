@@ -574,6 +574,9 @@ Action handle_touch(int32_t x, int32_t y, bool pressed) {
       waterfall_style::next_speed(waterfall_style::Screen::home);
       draw_waterfall_buttons();
       return {};
+    case Target::plot_tune:
+      return {ActionKind::tune_frequency, dashboards::Id::count,
+              plot_frequency(x, current.frequency_hz, current.span_hz)};
     case Target::freq_readout:
       keypad_entry[0] = '\0';
       keypad_error = false;

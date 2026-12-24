@@ -65,6 +65,7 @@ enum class Target : uint8_t {
   data_action2,
   waterfall_palette,
   waterfall_speed,
+  plot_tune,  // tap on the spectrum or waterfall: tune there
 };
 
 // Receiver page regions (header <= 48 px per the compact design).
@@ -170,6 +171,13 @@ constexpr Rect kBiasOnBtn{kMargin, 264, 216, 72};
 constexpr Rect kBiasOffBtn{kMargin + 240, 264, 216, 72};
 constexpr Rect kBiasCancelBtn{80, 368, 320, 64};
 
+// Frequency under a plot tap: the centre column is the tuned frequency, the edges half a span away.
+constexpr uint32_t plot_frequency(int x, uint32_t center_hz, uint32_t span_hz) {
+  const int64_t hz = static_cast<int64_t>(center_hz) +
+                     static_cast<int64_t>(x - kSpectrum.x) * span_hz / kSpectrum.w - span_hz / 2;
+  return hz > 0 ? static_cast<uint32_t>(hz) : 0;
+}
+
 constexpr int tile_at(int x, int y) {
   for (int i = 0; i < kTilesPerPage; ++i)
     if (tile(i).contains(x, y)) return i;
@@ -188,6 +196,7 @@ constexpr Target tap_target(Page page, int x, int y) {
       if (kPaletteBtn.contains(x, y)) return Target::waterfall_palette;
       if (kSpeedBtn.contains(x, y)) return Target::waterfall_speed;
       if (kFreqReadout.contains(x, y)) return Target::freq_readout;
+      if (kSpectrum.contains(x, y) || kWaterfall.contains(x, y)) return Target::plot_tune;
       if (tune_button(0).contains(x, y)) return Target::span_down;
       if (tune_button(1).contains(x, y)) return Target::step_down;
       if (tune_button(2).contains(x, y)) return Target::step_up;

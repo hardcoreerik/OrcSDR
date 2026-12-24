@@ -14,6 +14,7 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased: CoreP4X and 4B Home header
 
+- Added, CoreP4X and 4B: tapping the spectrum or waterfall on Home tunes to that frequency, as on the Tab5.
 - Added, CoreP4X and 4B: Home has the Tab5's waterfall palette and speed buttons, in the bottom row beside Dashboards and Gain.
 - Added, CoreP4X and 4B: Home has the dashboards' Home, speaker (volume tray with mute) and Settings buttons in the upper right.
 - Removed, CoreP4X and 4B: Home's bottom Vol-, Vol+ and Mute buttons; the speaker button replaces them.
