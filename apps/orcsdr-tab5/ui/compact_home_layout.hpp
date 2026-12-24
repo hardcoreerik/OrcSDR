@@ -42,9 +42,9 @@ enum class Target : uint8_t {
   span_up,
   dashboards_open,
   gain_cycle,       // tap cycles AUTO -> gain steps -> AUTO
-  volume_down,
-  volume_up,
-  sound_toggle,
+  home_button,      // header Home, shown for consistency with every other screen
+  settings_open,    // header gear
+  speaker,          // header speaker; the shared volume tray takes this tap before Home sees it
   bias_open,
   tile,             // index via tile_at()
   launcher_prev,
@@ -83,14 +83,15 @@ constexpr int kTuneBtnW = (kContentW - 3 * 8) / 4;  // 108
 constexpr Rect tune_button(int index) {
   return {kMargin + index * (kTuneBtnW + 8), kTuneRowY, kTuneBtnW, kTuneRowH};
 }
-// Bottom bar: [Dashboards] [Gain] [Vol-] [Vol+] [Mute]
+// Header buttons, at the shared dashboard header's positions (dashboard_audio_control.cpp).
+constexpr Rect kHomeBtn{300, 2, 54, 44};
+constexpr Rect kSpeakerBtn{360, 2, 54, 44};
+constexpr Rect kSettingsBtn{420, 2, 54, 44};
+// Bottom bar: [Dashboards] [Gain]
 constexpr int kBottomY = 404;
 constexpr int kBottomH = 60;
-constexpr Rect kDashboardsBtn{kMargin, kBottomY, 128, kBottomH};
-constexpr Rect kGainBtn{kMargin + 136, kBottomY, 108, kBottomH};
-constexpr Rect kVolDownBtn{kMargin + 252, kBottomY, 56, kBottomH};
-constexpr Rect kVolUpBtn{kMargin + 316, kBottomY, 56, kBottomH};
-constexpr Rect kMuteBtn{kMargin + 380, kBottomY, 76, kBottomH};
+constexpr Rect kDashboardsBtn{kMargin, kBottomY, 224, kBottomH};
+constexpr Rect kGainBtn{kMargin + 232, kBottomY, 224, kBottomH};
 // Bias chip overlays the readout's right end (mode-pill spot) when bias is
 // available (44 px target; tap_target checks it before the readout).
 constexpr Rect kBiasChip{kScreenW - kMargin - 88, 286, 88, 44};
@@ -194,9 +195,9 @@ constexpr Target tap_target(Page page, int x, int y) {
       if (tune_button(3).contains(x, y)) return Target::span_up;
       if (kDashboardsBtn.contains(x, y)) return Target::dashboards_open;
       if (kGainBtn.contains(x, y)) return Target::gain_cycle;
-      if (kVolDownBtn.contains(x, y)) return Target::volume_down;
-      if (kVolUpBtn.contains(x, y)) return Target::volume_up;
-      if (kMuteBtn.contains(x, y)) return Target::sound_toggle;
+      if (kHomeBtn.contains(x, y)) return Target::home_button;
+      if (kSettingsBtn.contains(x, y)) return Target::settings_open;
+      if (kSpeakerBtn.contains(x, y)) return Target::speaker;
       return Target::none;
     case Page::dashboards:
       if (tile_at(x, y) >= 0) return Target::tile;
@@ -244,9 +245,9 @@ constexpr size_t collect_rects(Page page, Rect* out, size_t capacity) {
       for (int i = 0; i < 4; ++i) add(tune_button(i));
       add(kDashboardsBtn);
       add(kGainBtn);
-      add(kVolDownBtn);
-      add(kVolUpBtn);
-      add(kMuteBtn);
+      add(kHomeBtn);
+      add(kSpeakerBtn);
+      add(kSettingsBtn);
       break;
     case Page::dashboards:
       for (int i = 0; i < kTilesPerPage; ++i) add(tile(i));

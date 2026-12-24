@@ -7617,7 +7617,20 @@ void update_signal_level_from_iq(const uint8_t* iq, size_t bytes) {
 }
 #endif
 
+// The CoreP4X Home has its own header and only borrows the speaker button and volume tray.
+bool compact_home_header_audio() {
+#if ORCSDR_COMPACT_UI
+  return orcsdr::screens::status().active == orcsdr::screens::Id::home && orcsdr::home::header_audio();
+#else
+  return false;
+#endif
+}
+
 void draw_global_header_controls() {
+  if (compact_home_header_audio()) {
+    orcsdr::audio_header::draw_mute_button(rtl_audio_user_enabled.load(std::memory_order_acquire));
+    return;
+  }
   if (!orcsdr::audio_header::on_screen(orcsdr::screens::status().active)) return;
   orcsdr::audio_header::draw(rtl_header_audio_control, rtl_ui_volume,
                              rtl_audio_user_enabled.load(std::memory_order_acquire),
@@ -7638,7 +7651,7 @@ bool map_download_notice_blocked() {
 bool rtl_bias_is_on();
 
 bool handle_global_header_audio_touch(int32_t x, int32_t y) {
-  if (!orcsdr::audio_header::on_screen(orcsdr::screens::status().active)) return false;
+  if (!compact_home_header_audio() && !orcsdr::audio_header::on_screen(orcsdr::screens::status().active)) return false;
   // The red BIAS ON rectangle: tapping it asks to turn bias OFF (confirmed in a popup). While the popup is open it owns every touch.
   if (orcsdr::bias_confirm::active()) {
     if (orcsdr::bias_confirm::touch(x, y) == orcsdr::bias_confirm::Result::turn_off) {
@@ -8825,6 +8838,7 @@ void draw_spectrum(const uint8_t* iq, size_t bytes) {
       orcsdr::home::active() &&
       (orcsdr::screens::owns(orcsdr::screens::Id::home) || ui_documentation_mode);
   if (home_scope) {
+    if (rtl_header_audio_control.expanded) return;   // the volume tray overlaps the spectrum
     const bool audio_stressed = rtl_audio.dropped_chunks > 0 &&
         rtl_audio.dropped_chunks * 2u > rtl_audio.queued_chunks + 2u;
     orcsdr::home::draw_spectrum(rtl_spectrum_levels, first_bin, visible_bins,
@@ -19180,6 +19194,7 @@ void handle_sdr_touch(int32_t x, int32_t y) {
       !orcsdr::settings::active() && !orcsdr::rf24::active() && !orcsdr::sstv::ui_active() && !orcsdr::acars_app::active() && !orcsdr::ais_app::active() &&
       !orcsdr::digital_voice_app::active() && !orcsdr::dead_air_app::active() &&
       !orcsdr::ft8::active()) {
+    if (handle_global_header_audio_touch(x, y)) return;
     handle_home_action(orcsdr::home::handle_touch(x, y, true));
     return;
   }
@@ -24790,8 +24805,10 @@ void loop() {
   } else if (home_ui) {
     const auto touch = ui_touch_detail(0);
 #if ORCSDR_COMPACT_UI
-    // No shared header chrome at 480: compact home owns every tap.
-    if (touch.wasPressed())
+    // The speaker and its volume tray are shared; compact home owns every other tap.
+    if ((touch.wasPressed() || (rtl_header_audio_control.expanded && touch.isPressed())) &&
+        handle_global_header_audio_touch(touch.x, touch.y)) {
+    } else if (touch.wasPressed())
       handle_home_action(orcsdr::home::handle_touch(touch.x, touch.y, touch.isPressed()));
 #else
     if ((touch.wasPressed() ||

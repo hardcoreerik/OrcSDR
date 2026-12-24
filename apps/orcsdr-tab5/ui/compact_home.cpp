@@ -13,6 +13,7 @@
 #include "board_corep4x.hpp"
 #endif
 #include "compact_home_layout.hpp"
+#include "dashboard_audio_control.hpp"
 #include "orc_badge.hpp"
 #include "plot_cadence.hpp"
 #include "spectrum_resample.hpp"
@@ -92,7 +93,8 @@ void format_freq(char* out, size_t size, uint32_t hz) {
 }
 
 void draw_header() {
-  M5.Display.fillRect(kHeader.x, kHeader.y, kHeader.w, kHeader.h, kBg);
+  // Stops short of the header buttons so a clock tick never repaints them.
+  M5.Display.fillRect(kHeader.x, kHeader.y, kHomeBtn.x - 4 - kHeader.x, kHeader.h, kBg);
   badge::draw(kHeader.x, kHeader.y + 2, 40);
   text("OrcSDR", kHeader.x + 52, kHeader.y + 16, TFT_WHITE,
        &fonts::DejaVu24, middle_left);
@@ -108,13 +110,22 @@ void draw_header() {
   char right[48];
   const char* net = eth ? "ETH" : current.wifi_connected ? "Wi-Fi" : "no net";
   if (current.battery_percent >= 0)
-    snprintf(right, sizeof(right), "%s  %s  %d%%", current.clock, net,
+    snprintf(right, sizeof(right), "%s  %d%%", net,
              static_cast<int>(current.battery_percent));
   else
-    snprintf(right, sizeof(right), "%s  %s", current.clock, net);
-  text(right, kHeader.x + kHeader.w, kHeader.cy(),
-       eth || current.wifi_connected ? kAccent : kMuted,
+    snprintf(right, sizeof(right), "%s", net);
+  // Two short lines: the Home, speaker and settings buttons own the right end.
+  const uint16_t color = eth || current.wifi_connected ? kAccent : kMuted;
+  text(current.clock, kHomeBtn.x - 8, kHeader.y + 12, color,
        &fonts::DejaVu18, middle_right);
+  text(right, kHomeBtn.x - 8, kHeader.y + 34, color, &fonts::DejaVu18,
+       middle_right);
+}
+
+void draw_header_buttons() {
+  audio_header::draw_home_button();
+  audio_header::draw_mute_button(current.sound_enabled);
+  audio_header::draw_settings_button();
 }
 
 void draw_status() {
@@ -202,10 +213,6 @@ void draw_bottom_bar() {
     snprintf(gain, sizeof(gain), "Gain %.1f",
              current.gain_tenth_db / 10.0);
   button(kGainBtn, gain);
-  button(kVolDownBtn, "Vol-");
-  button(kVolUpBtn, "Vol+");
-  button(kMuteBtn, current.sound_enabled ? "Mute" : "Muted",
-         !current.sound_enabled, TFT_ORANGE);
 }
 
 // Drawn into the spectrum sprite every frame (origin = the sprite's screen position) or,
@@ -245,6 +252,7 @@ void draw_plot_frames() {
 void draw_receiver() {
   M5.Display.fillScreen(kBg);
   draw_header();
+  draw_header_buttons();
   draw_status();
   draw_plot_frames();
   draw_freq();
@@ -620,14 +628,12 @@ Action handle_touch(int32_t x, int32_t y, bool pressed) {
       }
       return {ActionKind::gain_auto};
     }
-    case Target::volume_down:
-      button(kVolDownBtn, "Vol-", true);
-      return {ActionKind::volume_down};
-    case Target::volume_up:
-      button(kVolUpBtn, "Vol+", true);
-      return {ActionKind::volume_up};
-    case Target::sound_toggle:
-      return {ActionKind::sound_toggle};
+    case Target::settings_open:
+      return {ActionKind::open_device_settings};
+    case Target::speaker: return {};
+    case Target::home_button:   // already Home: just repaint it
+      draw_page();
+      return {};
     case Target::bias_open:
       if (current.bias_available) set_page(Page::bias_confirm);
       return {};
@@ -719,6 +725,7 @@ Action handle_touch(int32_t x, int32_t y, bool pressed) {
 
 bool active() { return shown; }
 bool popup_open() { return shown && page == Page::bias_confirm; }
+bool header_audio() { return shown && page == Page::receiver; }
 void open_bias_popup() {
   if (shown && current.bias_available) set_page(Page::bias_confirm);
 }

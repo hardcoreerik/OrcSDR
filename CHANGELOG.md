@@ -6,12 +6,15 @@ This is the **project-level release and current-source index**. It links the aut
 
 - Fixed, 4B: the ESP32-C6 is reset with the correct polarity. Wi-Fi also needs new C6 firmware
   (`docs/WAVESHARE_4B.md`).
-- Added, 4B and CoreP4X: Home has the Tab5's waterfall palette and speed buttons, over the top right of the
-  spectrum.
-
 - Added: a build target for the Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (`tools/build-ws4b-idf.ps1`). It uses the
   CoreP4X 480x480 screens, scaled to exactly 1.5x with smoothed edges to fill the 720x720 panel; they are not redrawn at
   native 720x720. Serial commands use UART0 (the board's USB-UART port) at 115200.
+
+## Unreleased: CoreP4X and 4B Home header
+
+- Added, CoreP4X and 4B: Home has the Tab5's waterfall palette and speed buttons, over the top right of the spectrum.
+- Added, CoreP4X and 4B: Home has the dashboards' Home, speaker (volume tray with mute) and Settings buttons in the upper right.
+- Removed, CoreP4X and 4B: Home's bottom Vol-, Vol+ and Mute buttons; the speaker button replaces them.
 
 ## Unreleased: JS8 frame text and weak-signal HF reception
 

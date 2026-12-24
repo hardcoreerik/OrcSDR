@@ -41,6 +41,12 @@ int main() {
   assert(tap_target(Page::receiver, kDashboardsBtn.cx(), kDashboardsBtn.cy()) ==
          Target::dashboards_open);
   assert(tap_target(Page::receiver, 2, 2) == Target::none);
+  assert(tap_target(Page::receiver, kHomeBtn.cx(), kHomeBtn.cy()) ==
+         Target::home_button);
+  assert(tap_target(Page::receiver, kSettingsBtn.cx(), kSettingsBtn.cy()) ==
+         Target::settings_open);
+  assert(tap_target(Page::receiver, kSpeakerBtn.cx(), kSpeakerBtn.cy()) ==
+         Target::speaker);
   // Waterfall palette and speed sit inside the spectrum plot.
   for (const Rect chip : {kPaletteChip, kSpeedChip})
     assert(chip.x >= kSpectrum.x && chip.x + chip.w <= kSpectrum.x + kSpectrum.w &&
