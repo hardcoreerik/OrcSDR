@@ -2,6 +2,12 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: CoreP4X Home header
+
+- Added, CoreP4X: Home has the Tab5's waterfall palette and speed buttons, over the top right of the spectrum.
+- Added, CoreP4X: Home has the dashboards' Home, speaker (volume tray with mute) and Settings buttons in the upper right.
+- Removed, CoreP4X: Home's bottom Vol-, Vol+ and Mute buttons; the speaker button replaces them.
+
 ## Unreleased: JS8 frame text and weak-signal HF reception
 
 - JS8 Normal now shows every frame it can verify, not only `HEARTBEAT SNR`: heartbeats and CQs (with the grid), compound calls, all directed

@@ -5,6 +5,7 @@
 
 #include <cassert>
 #include <cstdio>
+#include <initializer_list>
 
 using namespace orcsdr::compact_layout;
 
@@ -40,6 +41,20 @@ int main() {
   assert(tap_target(Page::receiver, kDashboardsBtn.cx(), kDashboardsBtn.cy()) ==
          Target::dashboards_open);
   assert(tap_target(Page::receiver, 2, 2) == Target::none);
+  assert(tap_target(Page::receiver, kHomeBtn.cx(), kHomeBtn.cy()) ==
+         Target::home_button);
+  assert(tap_target(Page::receiver, kSettingsBtn.cx(), kSettingsBtn.cy()) ==
+         Target::settings_open);
+  assert(tap_target(Page::receiver, kSpeakerBtn.cx(), kSpeakerBtn.cy()) ==
+         Target::speaker);
+  // Waterfall palette and speed sit inside the spectrum plot.
+  for (const Rect chip : {kPaletteChip, kSpeedChip})
+    assert(chip.x >= kSpectrum.x && chip.x + chip.w <= kSpectrum.x + kSpectrum.w &&
+           chip.y >= kSpectrum.y && chip.y + chip.h <= kSpectrum.y + kSpectrum.h);
+  assert(tap_target(Page::receiver, kPaletteChip.cx(), kPaletteChip.cy()) ==
+         Target::waterfall_palette);
+  assert(tap_target(Page::receiver, kSpeedChip.cx(), kSpeedChip.cy()) ==
+         Target::waterfall_speed);
   // Tile launcher: 8 tiles/page, 22-entry registry = 3 pages.
   assert(tile_page_count(22) == 3);
   assert(tile_page_count(8) == 1);
