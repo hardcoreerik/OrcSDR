@@ -12,6 +12,8 @@ This is the **project-level release and current-source index**. It links the aut
 - Changed, CoreP4X: the Home and FM waterfalls use the Tab5's colour scaling (24 dB above a floor near the average
   level), so signals are no longer drowned in the dim end of the palette.
 - Fixed, CoreP4X: tapping the Home spectrum or waterfall tunes there, as on the Tab5.
+- Fixed: a volume tray left open while the screen changed (by a serial or remote command) no longer paints the previous
+  screen's controls over the new one when it times out.
 
 ## Unreleased: JS8 frame text and weak-signal HF reception
 

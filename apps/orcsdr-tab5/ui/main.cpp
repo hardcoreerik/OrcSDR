@@ -7699,6 +7699,8 @@ bool handle_global_header_audio_touch(int32_t x, int32_t y) {
 // slider), while ui_touch_detail() keeps every dashboard blind. The Home, visualizer and Settings buttons stay live: a tap on one
 // closes the tray and goes through to the dashboard.
 void service_volume_tray_touch() {
+  (void)orcsdr::audio_header::discard_if_screen_changed(rtl_header_audio_control,
+                                                        orcsdr::screens::status().transitions);
   orcsdr::screens::set_draw_hold(rtl_header_audio_control.expanded);   // dashboards hold still under the open tray
   // Keep the tray the top drawn item: re-composite it over anything painted there since the last loop.
   orcsdr::audio_header::refresh_tray_overlay(rtl_header_audio_control, rtl_live_volume.load(std::memory_order_acquire),
