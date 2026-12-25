@@ -100,6 +100,8 @@ void stop();
 // Deletes the decoder and waterfall tasks once they have finished. Call from normal application code (never from those tasks);
 // cheap when there is nothing to do.
 void reap();
+// Frees the stopped decoder's buffers, a second or more after it stopped; start() takes them again. Call from the task that calls start().
+void return_idle_memory();
 // The FT8 screen calls this on every refresh. When it has not been called for several seconds the screen is gone and the
 // runtime stops itself, so leaving the screen never needs an explicit hook.
 void touch();

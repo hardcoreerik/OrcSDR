@@ -41,7 +41,8 @@ OrcSDR does not use the RTL-SDR on battery power alone: the "High Speed USB" por
   sound dropped; a 32 GB SD card mounts; a Wi-Fi scan finds networks.
 - By ear: FM, from a speaker on CN1. The schematic shows no built-in speaker, and none was heard. **The battery connector
   (CN4) is also 2-pin: never plug a speaker in there.** It loads the battery line, and the board dropped off USB.
-- Not confirmed: the battery level against a meter, joining a Wi-Fi network, and hours of use.
+- FT8 and JS8 run and process every slot, with Wi-Fi connected.
+- Not confirmed: the battery level against a meter, an FT8 or JS8 message decoded off the air, and hours of use.
 
 ## Faults in ESP-IDF 6.1 that OrcSDR works around here
 
@@ -67,6 +68,17 @@ on `ORCSDR_BOARD_GUITION7`, or on `ORCSDR_NATIVE_WIFI` for a chip with its own W
 Drawing runs on core 0 with USB. The task that scales the picture onto the panel runs on core 1, in the time the signal
 processing leaves. On core 0 it held up the drawing: Home then managed 14 frames a second.
 
+## Memory
+
+The board has 16 MB of PSRAM and 512 KB of internal RAM, against 32 MB and 768 KB on the ESP32-P4 boards. The program takes
+5 MB of the PSRAM and the screen 3 MB, which leaves about 4.9 MB on Home. FT8 needs about 4 MB of that.
+
+- `ui/memory_budget.hpp` holds the limits for this board: how many heard stations FT8 remembers, that FT8 and JS8 take turns
+  with the memory, and that leaving FT8 gives it back.
+- `ORCSDR_SMALL_RAM_OBJECT` (`ui/ext_ram_object.hpp`) puts an object in PSRAM on this board only. Use it for large objects
+  that no DMA or interrupt touches.
+- `RTL_HEALTH` shows what is free. `dma_free` is about 71 KB with Wi-Fi connected.
+
 ## Battery level
 
 OrcSDR estimates the level from the battery's voltage, and shows `--` when none is connected. ESP-IDF 6.1 has no ADC
@@ -76,5 +88,6 @@ tell whether it is charging, and the level reads high with USB power connected.
 ## Not supported
 
 - Decoding LoRa messages: the decoder needs more memory than this board has.
+- Screenshots (`FT8 SNAP`) while FT8 or JS8 is open: the picture needs almost 3 MB in one piece.
 - Keeping time across a restart. The time is fetched over Wi-Fi once connected.
 - Ethernet, RS-485 and the microphones.

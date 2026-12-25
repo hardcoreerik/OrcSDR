@@ -8,6 +8,17 @@ This is the **project-level release and current-source index**. It links the aut
   instead of an ESP32-P4. It shows the Tab5's 1280x720 screens at 0.8x on the 1024x600 panel and uses the chip's own Wi-Fi.
   What works, what does not and the ESP-IDF faults it works around are in `docs/GUITION_JC1060F570C.md`. Sound needs a
   speaker on connector CN1.
+- Fixed, Guition 7": FT8 ran out of memory, and the radio then could not start. FT8 now leaves 0.6 to 1 MB of PSRAM free, and
+  gives its 4 MB back when you leave it. JS8 fits too: it and FT8 take turns with the memory.
+- Changed, Guition 7": FT8 remembers 4096 heard stations instead of 16384. `FT8 DUMP` and `FT8 SAVE` keep a copy of a slot
+  only after they first ask for one, so the first request may answer `no_slot_yet`.
+- Fixed, Guition 7": internal memory for the radio and SD card nearly ran out with Wi-Fi connected (8 bytes at the lowest).
+  At least 29 KB now stays free.
+
+## Unreleased: FT8 after a visit to Settings
+
+- Fixed, all boards: returning to FT8 from Settings left the receiver at 2.4 MS/s instead of FT8's own 240 kS/s. The band's
+  audio then played over the speaker, and on the Guition 7" the screen slowed down and every slot was skipped.
 
 ## Unreleased: Guition JC8012P4A1 10.1" board
 

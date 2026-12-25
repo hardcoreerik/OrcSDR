@@ -54,7 +54,7 @@ constexpr Rect kNewer{760, 556, 150, 46};
 constexpr Rect kOlder{922, 556, 150, 46};
 constexpr size_t kDecodePageSize = 8;
 
-Snapshot g_snapshot{};
+ORCSDR_SMALL_RAM_OBJECT(Snapshot, g_snapshot);
 // UI updates are single-owner; keep the full comparison copy off the main stack.
 ORCSDR_EXT_RAM_OBJECT(Snapshot, g_previous_snapshot);
 bool g_active = false;

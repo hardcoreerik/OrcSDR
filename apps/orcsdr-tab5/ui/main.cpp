@@ -81,6 +81,8 @@
 #include "ft8_model.hpp"
 #include "ft8_dial_delivery.hpp"
 #include "ft8_hf_agc.hpp"
+#include "ft8_rate_keeper.hpp"
+#include "memory_budget.hpp"
 #include "ft8_runtime.hpp"
 #include "memory_reclaim.hpp"
 #include "buffer_claim.hpp"
@@ -2674,7 +2676,7 @@ uint8_t rtl_capture_max = 0;
 double rtl_capture_mean = 0;
 char rtl_capture_sha256[65]{};
 char rtl_capture_error[64] = "not run";
-orcsdr::adsb_rx::Decoder adsb_decoder;
+ORCSDR_SMALL_RAM_OBJECT(orcsdr::adsb_rx::Decoder, adsb_decoder);
 constexpr size_t kAdsbIqBlockBytes = 32768;
 constexpr uint8_t kAdsbIqBlockCount = 4;
 uint8_t* adsb_iq_blocks[kAdsbIqBlockCount]{};
@@ -14545,7 +14547,7 @@ void close_rf24_dashboard() {
 
 // ---- FT8 RX dashboard glue. Opening the screen never retunes the receiver; only a band choice does. The decoder is
 // not bound yet, so Hunter requests are refused and nothing here claims a decode.
-orcsdr::ft8::DecodeStore g_ft8_store;
+ORCSDR_SMALL_RAM_OBJECT(orcsdr::ft8::DecodeStore, g_ft8_store);
 #if ORCSDR_ORCDIAL
 orcsdr::ft8::dial_preview::Delivery g_ft8_dial_delivery;
 #endif
@@ -14561,7 +14563,8 @@ uint32_t g_ft8_capabilities = 0;    // DecoderCapability bits of the bound decod
 
 // Decodes arrive on the decoder task; the UI thread drains them into the store (the store is not thread-safe).
 portMUX_TYPE g_ft8_pending_lock = portMUX_INITIALIZER_UNLOCKED;
-orcsdr::ft8::Decode g_ft8_pending[32];
+using Ft8PendingDecodes = orcsdr::ft8::Decode[32];
+ORCSDR_SMALL_RAM_OBJECT(Ft8PendingDecodes, g_ft8_pending);
 uint8_t g_ft8_pending_band[32];    // band-table index and dial in force when each decode arrived (a retune before the next drain must not re-stamp them)
 uint32_t g_ft8_pending_dial[32];
 size_t g_ft8_pending_count = 0;
@@ -14757,7 +14760,7 @@ static uint32_t g_heard_last_try_ms = 0;
 static uint32_t g_heard_errors = 0;
 // Threading: the table is touched only from the main task (decodes are drained in ft8_native_drain_pending, the dashboard looks stations up while it draws and
 // handles touch, serial commands run in the same loop), so it needs no lock. Anything that moves these calls to another task must add one.
-constexpr size_t kHeardDbEntries = 16384;       // 16384 x 40 bytes = 640 KB of PSRAM
+constexpr size_t kHeardDbEntries = orcsdr::memory_budget::kHeardStations;   // x 40 bytes of PSRAM: 640 KB, 160 KB on a 16 MB board
 constexpr uint32_t kHeardJournalMaxBytes = 8u * 1024u * 1024u;
 constexpr const char* kHeardJournalPath = "/orcsdr/ft8/heard.journal";
 
@@ -14904,7 +14907,7 @@ static bool ft8_heard_lookup(const char* callsign, orcsdr::ft8::HeardInfo* out) 
 }
 
 void ft8_native_drain_pending() {
-  static orcsdr::ft8::Decode local[32];   // static: the main task stack is shared with the screen draw (8 KB snapshots)
+  ORCSDR_SMALL_RAM_OBJECT(Ft8PendingDecodes, local);   // static: the main task stack is shared with the screen draw (8 KB snapshots)
   static uint8_t local_band[32];
   static uint32_t local_dial[32];
   size_t n = 0;
@@ -15047,6 +15050,18 @@ void ft8_hf_agc_service() {
   if (action != Action::none) (void)rtl_gain_set_rtl_agc("FT8", action == Action::enable);
 }
 
+// Chooses the band again when the decoder came back without its receiver rate (ft8_rate_keeper.hpp).
+void ft8_keep_rate() {
+  static orcsdr::ft8::RateKeeper keeper;
+  const bool listening = orcsdr::screens::owns(orcsdr::screens::Id::ft8) &&
+                         rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running;
+  const bool low_rate = !rtl_device_ready() || !esp_rtl_sdr_is_rate_supported(240000u) ||
+                        rtl_active_sample_rate_sps.load(std::memory_order_acquire) == 240000u;
+  if (!keeper.step(listening, rtl_rate_override_sps.load(std::memory_order_acquire) != 0, low_rate, millis())) return;
+  Serial.println("ORC_FT8_RATE restored for the decoder");
+  (void)ft8_select_band(ft8_selected_band());
+}
+
 void ft8_native_service() {
   ft8_hf_agc_service();
   if (!orcsdr::ft8_runtime::active()) {
@@ -15058,8 +15073,11 @@ void ft8_native_service() {
           (rtl_ui_band == RtlBand::shortwave || rtl_ui_band == RtlBand::browse))
         (void)queue_local_rtl_listen(rtl_ui_band, rtl_ui_frequency_hz, false);
     }
+    // Not while the FT8 screen is up: it draws from the decoder's buffers.
+    if (orcsdr::memory_budget::kReturnIdleDecoder && !orcsdr::screens::owns(orcsdr::screens::Id::ft8)) orcsdr::ft8_runtime::return_idle_memory();
     return;
   }
+  ft8_keep_rate();
   ft8_native_drain_pending();
   if (orcsdr::screens::owns(orcsdr::screens::Id::ft8) && orcsdr::ft8::active() && !rtl_header_audio_control.expanded)
     orcsdr::ft8::pump_waterfall(orcsdr::ft8_runtime::waterfall().sequence);
@@ -15355,7 +15373,7 @@ void draw_ft8_dashboard(bool static_panel) {
   if (!static_panel) orcsdr::screens::note_visible_update(orcsdr::screens::Id::ft8);
   orcsdr::ft8::set_header_hook(draw_global_header_controls);
   orcsdr::ft8::set_heard_lookup(ft8_heard_lookup);
-  static orcsdr::ft8::Snapshot snapshot;
+  ORCSDR_SMALL_RAM_OBJECT(orcsdr::ft8::Snapshot, snapshot);
   ft8_dashboard_fill_snapshot(snapshot);
   if (static_panel || !orcsdr::ft8::active()) orcsdr::ft8::enter(snapshot);
   else orcsdr::ft8::update(snapshot);

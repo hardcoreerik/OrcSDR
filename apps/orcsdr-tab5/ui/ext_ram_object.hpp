@@ -46,3 +46,11 @@ T& construct_in(void* storage) {
       name##_storage[sizeof(Type)];                                              \
   EXT_RAM_BSS_ATTR static std::add_lvalue_reference_t<Type> name =               \
       ::orcsdr::construct_in<Type>(name##_storage)
+
+// In PSRAM only on a board that is short of internal RAM: the ESP32-S31 has 512 KB, shared with Wi-Fi, where the ESP32-P4
+// has 768 KB. Every other board keeps the object where it always was.
+#if ORCSDR_BOARD_GUITION7
+#define ORCSDR_SMALL_RAM_OBJECT(Type, name) ORCSDR_EXT_RAM_OBJECT(Type, name)
+#else
+#define ORCSDR_SMALL_RAM_OBJECT(Type, name) static Type name{}
+#endif

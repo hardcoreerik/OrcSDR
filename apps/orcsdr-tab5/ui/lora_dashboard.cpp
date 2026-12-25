@@ -66,7 +66,7 @@ constexpr const char* kNone = "--";   // the 480x480 fonts are ASCII only
 constexpr uint32_t kSpectrumRefreshIntervalMs = 33;
 constexpr size_t kTrafficRows = 5;
 
-Snapshot g_snapshot{};
+ORCSDR_SMALL_RAM_OBJECT(Snapshot, g_snapshot);
 View g_view = View::overview;
 bool g_active = false;
 bool g_channels_open = false;
