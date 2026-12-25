@@ -8448,7 +8448,7 @@ void service_rf_lab() {
 // the codec running. The disconnect callback runs on the USB task and must
 // not touch the speaker, so the main loop powers it down here.
 void service_rtl_speaker_idle() {
-  if (!rtl_device_ready()) idle_rtl_speaker("no_receiver");
+  if (!rtl_device_ready() && !rtl_audio_test_tone.load(std::memory_order_acquire)) idle_rtl_speaker("no_receiver");
 }
 
 void service_rtl_speaker_watchdog() {
@@ -22912,7 +22912,9 @@ static constexpr orcsdr::serial_status::Hooks kSerialStatusHooks{
     },
     [] { print_adsb_status(); },
     [](uint8_t reg) -> uint8_t {
-#if !ORCSDR_TAB5_HW
+#if ORCSDR_BOARD_GUITION10
+      return orcsdr::board_guition10::codec_register(reg);
+#elif !ORCSDR_TAB5_HW
       (void)reg;
       return 0;  // ES8311 codec, not ES8388; register dump is a later diagnostic
 #else
@@ -22922,7 +22924,10 @@ static constexpr orcsdr::serial_status::Hooks kSerialStatusHooks{
     },
     []() -> orcsdr::serial_status::AudioState {
       orcsdr::serial_status::AudioState a;
-#if !ORCSDR_TAB5_HW
+#if ORCSDR_BOARD_GUITION10
+      a.hp_detect = 0;
+      a.amp_pin = orcsdr::board_guition10::amplifier_enabled() ? 1 : 0;
+#elif !ORCSDR_TAB5_HW
       a.hp_detect = 0;
       a.amp_pin = 0;
 #else

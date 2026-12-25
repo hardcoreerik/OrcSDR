@@ -11,4 +11,8 @@ namespace orcsdr::board_guition10 {
 // an 80-pixel strip below.
 void begin(const m5::M5Unified::config_t& config);
 
+// For the AUDIO_CODEC serial command: one ES8311 register, and the level on the amplifier's enable pin.
+uint8_t codec_register(uint8_t reg);
+bool amplifier_enabled();
+
 }  // namespace orcsdr::board_guition10

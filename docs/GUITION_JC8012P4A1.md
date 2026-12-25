@@ -47,15 +47,19 @@ A unit's factory image shows which one it has: its JD9365 table sets page 1 regi
   (255, a 100% backlight signal). Settings can change both, and a saved value wins over the default.
 - From the serial log: the board starts, the display and touch controllers and the audio codec answer, all start-up
   self-checks pass, and an RTL-SDR Blog V4 on USB is detected and receives FM at 2.56 MS/s with no USB or audio drops.
-- Not confirmed: sound by ear, touch position, an SD card, and Wi-Fi.
+- By ear: test tones through the speaker.
+- Wi-Fi connects and gets an address with the factory ESP32-C6 firmware.
+- Not confirmed: touch position and an SD card.
 
-The codec takes its clock from the I2S bit clock, as Guition's board files set it (`no_mclk: true`).
+The factory firmware leaves the ES8311 codec muted (register 0x31 = 0x60), and the codec keeps that through an ESP32
+restart, so OrcSDR clears it whenever the speaker starts. `AUDIO_CODEC` on the serial port prints codec registers in
+decimal (r49 is 0x31, 0 means not muted) and the amplifier pin.
 
 ## Not supported yet
 
 - Keeping time across a restart. A device answers at I2C address 0x32, a common clock chip address, but it is not
   identified and OrcSDR does not use it. The time is fetched over Wi-Fi once connected.
 - The camera (address 0x36) and the microphone.
-- Wi-Fi may need newer ESP32-C6 firmware: the factory reports esp-hosted 2.3.0, OrcSDR uses 3.0.6. See
-  [WAVESHARE_4B.md](WAVESHARE_4B.md) for how the 4B was updated. Do not flash the Tab5 C6 image to this board.
+- The factory ESP32-C6 firmware (esp-hosted 2.3.0) is older than the 3.0.6 OrcSDR uses. Wi-Fi connected with it on one
+  unit; long use is not tested. Do not flash the Tab5 C6 image to this board.
 - The panel's unused 80-pixel strip.
