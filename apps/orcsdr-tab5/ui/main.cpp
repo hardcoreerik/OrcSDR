@@ -2413,6 +2413,13 @@ bool network_connected() {
   return wifi_connected;
 #endif
 }
+// The address to show for the web console: Wi-Fi's, or on CoreP4X the Ethernet one when only that is up.
+const char* web_console_ip() {
+#if ORCSDR_BOARD_COREP4X
+  if (!wifi_connected && orcsdr::board_corep4x::ethernet_connected()) return orcsdr::board_corep4x::ethernet_ip();
+#endif
+  return wifi_connected ? orcsdr::wifi::ip() : "";
+}
 // Power Off remains a separate, conservative path until its freeze is isolated.
 bool wifi_poweroff_radio_paused = false;
 bool wifi_connect_radio_paused = false;
@@ -5441,8 +5448,9 @@ void flush_audio_play_batch(bool force) {
     return;
   }
   const size_t submitted_index = rtl_audio_play_block_index;
+  // CoreP4X queues mono blocks; the Tab5 duplicates each sample into stereo.
   orcsdr::web_console::tap_audio(rtl_audio_play_blocks[submitted_index],
-                                 rtl_audio_play_count, 2);
+                                 rtl_audio_play_count, ORCSDR_BOARD_COREP4X ? 1 : 2);
 #if ORCSDR_BOARD_COREP4X
   if (M5.Speaker.playRaw(rtl_audio_play_blocks[submitted_index], rtl_audio_play_count,
                          48000, false, 1, 0, false)) {
@@ -13906,9 +13914,9 @@ const orcsdr::settings::State& global_settings_state() {
   state.companion_supported = false;
   state.web_console_enabled = settings_web_console_enabled;
   state.web_console_listening = orcsdr::web_console::listening();
-  if (state.web_console_listening && device.wifi_connected)
+  if (state.web_console_listening)
     orcsdr::web_console::format_url(state.web_console_url, sizeof(state.web_console_url),
-                                    device.wifi_ip);
+                                    web_console_ip());
   else
     state.web_console_url[0] = '\0';
   state.battery_level = device.battery_percent;
@@ -21459,8 +21467,8 @@ static constexpr orcsdr::serial_audio_test::Hooks kSerialAudioTestHooks{
 // The web console commands live in serial_web.cpp. The address is only reported while the server listens and Wi-Fi is up.
 static orcsdr::serial_web::Status serial_web_status() {
   orcsdr::serial_web::Status status;
-  if (orcsdr::web_console::listening() && wifi_connected) {
-    orcsdr::web_console::format_url(status.url, sizeof(status.url), orcsdr::wifi::ip());
+  if (orcsdr::web_console::listening()) {
+    orcsdr::web_console::format_url(status.url, sizeof(status.url), web_console_ip());
   }
   status.enabled = orcsdr::web_console::enabled();
   status.listening = orcsdr::web_console::listening();
@@ -21472,8 +21480,8 @@ static orcsdr::serial_web::Status serial_web_apply_enabled(bool enable) {
   orcsdr::web_console::set_enabled(settings_web_console_enabled);
   orcsdr::web_console::poll(network_connected());
   orcsdr::serial_web::Status status;
-  if (orcsdr::web_console::listening() && wifi_connected) {
-    orcsdr::web_console::format_url(status.url, sizeof(status.url), orcsdr::wifi::ip());
+  if (orcsdr::web_console::listening()) {
+    orcsdr::web_console::format_url(status.url, sizeof(status.url), web_console_ip());
   }
   status.enabled = settings_web_console_enabled;
   status.listening = orcsdr::web_console::listening();

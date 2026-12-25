@@ -16,6 +16,9 @@ This is the **project-level release and current-source index**. It links the aut
   screen's controls over the new one when it times out.
 - Fixed: `JS8 STATUS` showed the last slot's decode count as `decodes=` beside the running `slots=` count. `decodes=` is now
   the total since start, and the last slot's count is `last_decodes=`.
+- Fixed, CoreP4X: web console audio read the mono audio block as stereo, skipping samples and playing stale ones.
+- Fixed, CoreP4X: LoRa RF Health shows the waiting message, not an empty packet row, before the first packet.
+- Fixed, CoreP4X: the web console address shows when only Ethernet is connected.
 
 ## Unreleased: JS8 frame text and weak-signal HF reception
 
