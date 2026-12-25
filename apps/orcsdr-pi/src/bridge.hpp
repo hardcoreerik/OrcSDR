@@ -18,6 +18,12 @@
 
 namespace orcsdr::pi {
 
+// Reads the whole of `text` as a switch: "on"/"1" or "off"/"0". Anything else is
+// refused, so a misspelt value never switches something on.
+bool parse_switch(const std::string& text, bool* on);
+// Reads the whole of `text` as a decimal number inside [low, high].
+bool parse_number(const std::string& text, long long low, long long high, long long* value);
+
 class Bridge {
  public:
   explicit Bridge(App& app) : app_(app) {}
@@ -26,8 +32,6 @@ class Bridge {
   // Listens on `port` and serves until stop(). False when the port is taken.
   bool start(uint16_t port);
   void stop();
-  // Blocks until stop() is called from a signal handler.
-  void serve_until_stopped();
 
   uint16_t port() const { return port_; }
 
@@ -52,6 +56,8 @@ class Bridge {
   uint16_t port_ = 0;
   std::atomic<bool> running_{false};
   std::thread accept_thread_;
+  std::mutex client_fd_mutex_;
+  int client_fd_ = -1;  // the connected web server, so stop() can end its blocking read
 
   // IQ comes from the App's own ring, which the library's transfer thread fills
   // and which read_local_iq() drains. A client that is connected holds that ring

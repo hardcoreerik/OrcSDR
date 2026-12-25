@@ -25,15 +25,12 @@ class App {
   App();
   ~App();
 
-  // Opens the dongle and starts the rtl_tcp listen thread. The web server is
-  // started by the caller around this.
-  bool start(const std::string& bind, uint16_t rtl_tcp_port, bool rtl_tcp_enabled, int dongle_index = -1);
   void shutdown();
 
-  // The same start, split for the bridge: prepare() records the settings,
+  // Starting is in three parts: prepare() records the settings,
   // open_receiver() opens the dongle, and start_receiver() begins streaming
   // (which blocks in the library's event loop) and starts the rtl_tcp listen
-  // thread. The bridge binds its socket between open_receiver() and
+  // thread. The caller binds its own socket between open_receiver() and
   // start_receiver(), because a blocked read_async never returns.
   void prepare(uint16_t rtl_tcp_port, bool rtl_tcp_enabled, int dongle_index,
                const std::string& bind = "127.0.0.1");
@@ -48,6 +45,7 @@ class App {
 
   // Ends the listen loop; SIGINT/SIGTERM call this.
   void request_stop() { server_wants_stop_.store(true, std::memory_order_relaxed); }
+  bool stop_requested() const;
 
   // --- Receiver, used by the DSP thread and by the web API -------------------
   Receiver& receiver() { return receiver_; }
@@ -82,15 +80,18 @@ class App {
     return runtime_.commands_unsupported.load(std::memory_order_relaxed);
   }
   bool server_owns_receiver() const { return server_owns_.load(std::memory_order_relaxed); }
-  const std::string& last_error() const { return last_error_; }
+  std::string last_error() const {
+    std::lock_guard<std::mutex> guard(error_mutex_);
+    return last_error_;
+  }
   void set_last_error(std::string text);
 
   // IQ for the local DSP thread. While a client is connected the ring belongs to
   // the server, so this returns 0 and the caller reports why.
   size_t read_local_iq(uint8_t* destination, size_t max_bytes);
 
-  // The bridge's sink routes every received block here while no rtl_tcp client
-  // holds the receiver, so the web side has IQ to pull from the ring.
+  // Every received block arrives here. The ring is what the web side pulls from,
+  // and what the rtl_tcp server sends while a client is connected.
   void push_local_iq(const uint8_t* data, size_t count);
 
   // The bridge installs this as the receiver's callback so IQ it has not sent yet
@@ -105,12 +106,17 @@ class App {
  private:
   static bool server_acquire(void* user);
   static void server_release(void* user);
+  // The receiver's sink when no Bridge has installed its own: blocks go to the ring.
+  static void local_iq_sink(const uint8_t* data, size_t count, void* user);
   void server_thread_main();
-  bool stop_requested() const;
+  // Throws away IQ taken before a tune or rate change, so nothing read afterwards
+  // belongs to the old setting.
+  void discard_stale_iq();
 
   Receiver receiver_;
   ServerRuntime runtime_;
   uint8_t ring_storage_[kIqRingBytes]{};
+  int skip_blocks_ = 0;  // guarded by backend_.iq_mutex()
   ServerBackend backend_;
   std::thread server_thread_;
   std::atomic<bool> server_owns_{false};
@@ -120,7 +126,7 @@ class App {
   std::string last_error_;
   uint16_t rtl_tcp_port_ = kServerDefaultPort;
   int dongle_index_ = -1;
-  std::mutex error_mutex_;
+  mutable std::mutex error_mutex_;
 };
 
 }  // namespace orcsdr::pi

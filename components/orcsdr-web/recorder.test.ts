@@ -41,6 +41,7 @@ test('validateSpec refuses bad input', () => {
     { steps: [{ ...step, frequency_hz: 1_000 }] },
     { steps: [{ ...step, sample_rate_sps: 100_000 }] },
     { steps: [{ ...step, sample_rate_sps: 3_200_000 }] },
+    { steps: [{ ...step, sample_rate_sps: 600_000 }] },           // the RTL2832U has no such rate
     { steps: [{ ...step, gain_tenths_db: 900 }] },
     { steps: [{ ...step, seconds: 0 }] },
     { steps: [{ ...step, offset_s: 5 }] },                       // offset without a period
@@ -151,7 +152,9 @@ test('buildSidecar carries the fields the classifier needs', () => {
 test('the rtl_tcp setting stays on loopback unless chosen, and only known addresses are allowed', () => {
   assert.deepEqual(bridgeArgsFor({ enabled: false, bind: '127.0.0.1' }), []);
   assert.deepEqual(bridgeArgsFor({ enabled: true, bind: '192.168.1.218' }), ['--rtl-tcp', 'on', '--rtl-tcp-bind', '192.168.1.218']);
-  assert.deepEqual(validateRtlTcpSetting({ enabled: true, bind: '0.0.0.0' }, []), { enabled: true, bind: '0.0.0.0' });
+  assert.deepEqual(validateRtlTcpSetting({ enabled: true, bind: '10.0.0.7' }, ['10.0.0.7']), { enabled: true, bind: '10.0.0.7' });
+  // The rtl_tcp server refuses every-interface, so the setting must not offer it.
+  assert.throws(() => validateRtlTcpSetting({ enabled: true, bind: '0.0.0.0' }, ['10.0.0.7']), SpecError);
   assert.throws(() => validateRtlTcpSetting({ enabled: true, bind: '10.9.9.9' }, ['192.168.1.218']), SpecError);
   assert.throws(() => validateRtlTcpSetting({ bind: '127.0.0.1' }, []), SpecError);
 });
@@ -167,20 +170,23 @@ class FakeSource implements IqSource {
   overrun = 0;
   counter = 0;
   bias = false;
+  client = false;
+  accepted = 0;
+  refuseRate = false;
   private listeners = new Set<(chunk: Buffer) => void>();
   available() { return true; }
   async refreshStatus(): Promise<SourceStatus> {
     return {
       present: true, manufacturer: 'Fake', product: 'Dongle', serial: 'SN1', tuner: 'R820T',
       frequency_hz: this.freq, sample_rate_sps: this.rate, ppm: 0, gain_tenths_db: this.gain,
-      gain_manual: this.manual, bias_tee: this.bias, rtl_tcp: { client_active: false, iq_overrun_bytes: this.overrun },
+      gain_manual: this.manual, bias_tee: this.bias, rtl_tcp: { client_active: this.client, clients_accepted: this.accepted, iq_overrun_bytes: this.overrun },
     };
   }
   command(text: string) {
     this.commands.push(text);
     const [k, v] = text.split('=');
     if (k === 'tune') this.freq = Number(v);
-    if (k === 'rate') this.rate = Number(v);
+    if (k === 'rate' && !this.refuseRate) this.rate = Number(v);
     if (k === 'gain') this.gain = Number(v);
     if (k === 'gain_mode') this.manual = v === 'manual';
   }
@@ -286,6 +292,133 @@ test('start refuses a second session and a full disk', async () => {
   await rec2.start({ settle_ms: 0, steps: [{ ...step, seconds: 5 }] });
   await assert.rejects(rec2.start({ steps: [step] }), /already running/);
   await rec2.stop();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+const recording = async (rec: Recorder) => {
+  while (rec.status().state !== 'recording') await new Promise((r) => setTimeout(r, 2));
+};
+
+test('two starts at the same moment make one session', async () => {
+  const dir = await tempDir();
+  const rec = new Recorder({ dir, source: new FakeSource(), pumpIntervalMs: 5, freeBytes: async () => Infinity });
+  const spec = { settle_ms: 0, steps: [{ ...step, seconds: 5 }] };
+  const both = await Promise.allSettled([rec.start(spec), rec.start(spec)]);
+  assert.deepEqual(both.map((r) => r.status), ['fulfilled', 'rejected']);
+  await rec.stop();
+  // A start that failed leaves the recorder free.
+  await assert.rejects(rec.start({ steps: [] }), SpecError);
+  assert.equal(rec.busy(), false);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('a write error fails the step and ends the session, not the server', async () => {
+  const dir = await tempDir();
+  let writes = 0;
+  let finished = 0;
+  const rec = new Recorder({
+    dir, source: new FakeSource(), pumpIntervalMs: 1, freeBytes: async () => Infinity,
+    onFinished: () => { finished += 1; },
+    openFile: async () => ({
+      write: (async (b: Buffer) => {
+        writes += 1;
+        if (writes > 2) throw new Error('ENOSPC: no space left on device');
+        return { bytesWritten: b.length, buffer: b };
+      }) as never,
+      close: async () => {},
+    }),
+  });
+  await rec.start({ settle_ms: 0, steps: [{ ...step, seconds: 5 }, step] });
+  await rec.done();
+  const st = rec.status();
+  assert.deepEqual(st.results.map((r) => r.status), ['failed']);
+  assert.match(st.last_error, /ENOSPC/);
+  assert.equal(finished, 1);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('a short write is finished, not lost', async () => {
+  const dir = await tempDir();
+  const parts: Buffer[] = [];
+  const rec = new Recorder({
+    dir, source: new FakeSource(), pumpIntervalMs: 1, freeBytes: async () => Infinity,
+    openFile: async (file) => {
+      await fs.writeFile(file, '');
+      return {
+        write: (async (b: Buffer, at: number) => {
+          const part = Buffer.from(b.subarray(at, at + 1000));
+          parts.push(part);
+          return { bytesWritten: part.length, buffer: b };
+        }) as never,
+        close: async () => {},
+      };
+    },
+  });
+  await rec.start({ settle_ms: 0, steps: [{ ...step, seconds: 0.02 }] });
+  await rec.done();
+  const [r] = rec.status().results;
+  assert.equal(r.status, 'complete', rec.status().last_error);
+  assert.equal(crypto.createHash('sha256').update(Buffer.concat(parts)).digest('hex'), r.sha256);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('a disk that fills up stops the step cleanly and ends the session', async () => {
+  const dir = await tempDir();
+  let free = Infinity;
+  const rec = new Recorder({ dir, source: new FakeSource(), pumpIntervalMs: 5, freeBytes: async () => free, checkIntervalMs: 20 });
+  await rec.start({ settle_ms: 0, steps: [{ ...step, seconds: 30 }, step] });
+  await recording(rec);
+  free = 1000;
+  await rec.done();
+  const st = rec.status();
+  assert.deepEqual(st.results.map((r) => r.status), ['stopped']);
+  assert.match(st.last_error, /disk space/);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('a receiver that did not take the rate or frequency fails the step', async () => {
+  const dir = await tempDir();
+  const source = new FakeSource();
+  source.refuseRate = true;
+  const rec = new Recorder({ dir, source, pumpIntervalMs: 1, freeBytes: async () => Infinity });
+  await rec.start({ settle_ms: 0, steps: [{ ...step, seconds: 0.01 }] });
+  await rec.done();
+  assert.equal(rec.status().results[0].status, 'failed');
+  assert.match(rec.status().last_error, /2048000 S\/s, not 240000/);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('a retune or an rtl_tcp client during a step fails it', async () => {
+  const faults: Array<[string, RegExp, (s: FakeSource) => void]> = [
+    ['retune', /on 99000000 Hz, not 162475000 Hz/, (s) => { s.freq = 99_000_000; }],
+    ['client', /rtl_tcp client/, (s) => { s.client = true; }],
+    ['client that already left', /rtl_tcp client/, (s) => { s.accepted += 1; }],
+  ];
+  for (const [name, message, change] of faults) {
+    const dir = await tempDir();
+    const source = new FakeSource();
+    const rec = new Recorder({ dir, source, pumpIntervalMs: 5, freeBytes: async () => Infinity, checkIntervalMs: 20 });
+    await rec.start({ settle_ms: 0, steps: [{ ...step, seconds: 30 }] });
+    await recording(rec);
+    await new Promise((r) => setTimeout(r, 20));
+    change(source);
+    await rec.done();
+    assert.equal(rec.status().results[0].status, 'failed', name);
+    assert.match(rec.status().last_error, message, name);
+    assert.equal((await listRecordings(dir)).length, 0, name);
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a source that needs longer to settle gets it', async () => {
+  const dir = await tempDir();
+  const source: IqSource = new FakeSource();
+  source.minSettleMs = () => 150;
+  const rec = new Recorder({ dir, source, pumpIntervalMs: 1, freeBytes: async () => Infinity });
+  const t0 = Date.now();
+  await rec.start({ settle_ms: 0, steps: [{ ...step, seconds: 0.01 }] });
+  await rec.done();
+  assert.ok(Date.now() - t0 >= 145);
   await fs.rm(dir, { recursive: true, force: true });
 });
 

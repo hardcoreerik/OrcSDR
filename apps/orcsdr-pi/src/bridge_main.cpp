@@ -21,14 +21,14 @@
 namespace {
 
 orcsdr::pi::App* g_app = nullptr;
-orcsdr::pi::Bridge* g_bridge = nullptr;
 
 void on_signal(int) {
-  // Cancel first: main is blocked in rtlsdr_read_async() and this is the only
-  // thing that wakes it. Then stop the bridge so serve_until_stopped() falls
-  // through and the device is closed and released.
-  if (g_app != nullptr) g_app->cancel_receiver();
-  if (g_bridge != nullptr) g_bridge->stop();
+  // Main is blocked in rtlsdr_read_async() and the cancel is what wakes it; it then
+  // stops the bridge and releases the dongle. Nothing here may take a lock or join
+  // a thread. request_stop() covers a signal that lands before the stream starts.
+  if (g_app == nullptr) return;
+  g_app->request_stop();
+  g_app->cancel_receiver();
 }
 
 void usage(const char* argv0) {
@@ -37,8 +37,9 @@ void usage(const char* argv0) {
                "  --bridge-port N    line-socket port for the web server\n"
                "  --rtl-tcp-port N   rtl_tcp port (default 1234)\n"
                "  --rtl-tcp on|off   serve the dongle over rtl_tcp (default off)\n"
-               "  --rtl-tcp-bind A   rtl_tcp listen address (default 127.0.0.1; 0.0.0.0 or a\n"
-               "                     LAN address opens it to the network, unauthenticated)\n"
+               "  --rtl-tcp-bind A   rtl_tcp listen address (default 127.0.0.1; one of this\n"
+               "                     computer's LAN addresses opens it to the network,\n"
+               "                     unauthenticated; 0.0.0.0 is refused)\n"
                "  --device N         dongle index (default the first)\n"
                "  --frequency HZ     starting centre frequency\n"
                "  --rate SPS         starting sample rate\n",
@@ -74,8 +75,8 @@ int main(int argc, char** argv) {
     } else if (std::strcmp(arg, "--rtl-tcp-bind") == 0) {
       rtl_tcp_bind = next("--rtl-tcp-bind");
       in_addr probe{};
-      if (::inet_pton(AF_INET, rtl_tcp_bind.c_str(), &probe) != 1) {
-        std::fprintf(stderr, "--rtl-tcp-bind needs an IPv4 address\n");
+      if (::inet_pton(AF_INET, rtl_tcp_bind.c_str(), &probe) != 1 || probe.s_addr == 0) {
+        std::fprintf(stderr, "--rtl-tcp-bind needs one IPv4 address, not 0.0.0.0\n");
         return 2;
       }
     } else if (std::strcmp(arg, "--device") == 0) {
@@ -108,7 +109,6 @@ int main(int argc, char** argv) {
   app.set_sample_rate(rate);
 
   orcsdr::pi::Bridge bridge(app);
-  g_bridge = &bridge;
   ::signal(SIGINT, on_signal);
   ::signal(SIGTERM, on_signal);
 
@@ -130,10 +130,14 @@ int main(int argc, char** argv) {
   // thing main() does.
   app.start_receiver();
 
-  bridge.serve_until_stopped();
+  // It came back: either a signal cancelled it, or the dongle went away. Exit in
+  // both cases, so the web server sees the bridge is gone and starts a new one.
+  const bool asked = app.stop_requested();
+  if (!asked) std::fprintf(stderr, "orcsdr-pi-bridge: the receiver stopped streaming\n");
   bridge.stop();
-  app.shutdown();
-  g_bridge = nullptr;
+  ::signal(SIGINT, SIG_DFL);
+  ::signal(SIGTERM, SIG_DFL);
   g_app = nullptr;
-  return 0;
+  app.shutdown();
+  return asked ? 0 : 1;
 }

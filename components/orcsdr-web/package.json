@@ -7,7 +7,7 @@
     "dev": "tsx watch server.ts",
     "build": "vite build && tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test": "node --test recorder.test.ts backends.test.ts",
+    "test": "node --test recorder.test.ts backends.test.ts bridge.test.ts web-guard.test.ts live-spectrum.test.ts server.test.ts",
     "bundle": "node tools/bundle-server.mjs",
     "start": "node build/app/server.mjs"
   },

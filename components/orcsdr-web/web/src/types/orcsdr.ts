@@ -53,7 +53,7 @@ export interface FirmwareStatus {
   filter_bandwidth_hz: number;
   effective_sps: number;
   battery_percent: number;
-  signal_dbfs: number;
+  signal_dbfs: number | null; // null: a radio is attached but no level is measured yet
   left_dbfs: number;
   right_dbfs: number;
   volume: number;

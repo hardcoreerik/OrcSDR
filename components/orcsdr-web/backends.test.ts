@@ -18,7 +18,9 @@ import {
   PairAligner,
   backendConfigFromEnv,
   parseCommand,
+  isSupportedRate,
   parseHostPort,
+  radioCommand,
   type ReceiverBackend,
 } from './receiver-backend.ts';
 import { RTLTCP_BIAS_TEE, RTLTCP_CMD, RtlTcpBackend, encodeRtlTcpCommand, parseRtlTcpHeader } from './rtltcp-backend.ts';
@@ -113,6 +115,21 @@ test('parseCommand and host:port parsing', () => {
   assert.deepEqual(parseHostPort('pi.local', 1234), { host: 'pi.local', port: 1234 });
   assert.deepEqual(parseHostPort('[::1]:5000', 1), { host: '::1', port: 5000 });
   assert.throws(() => parseHostPort('host:99999', 1), /bad port/);
+});
+
+test('only the rates librtlsdr takes', () => {
+  for (const sps of [225_001, 240_000, 300_000, 900_001, 2_048_000, 3_200_000]) assert.ok(isSupportedRate(sps), String(sps));
+  for (const sps of [0, 225_000, 300_001, 600_000, 900_000, 3_200_001, 240_000.5, NaN]) assert.ok(!isSupportedRate(sps), String(sps));
+});
+
+test('a page can send the listed radio commands and nothing else', () => {
+  for (const ok of ['tune=162475000', 'rate=240000', 'gain=297', 'ppm=-12', 'gain_mode=auto', 'agc=off']) {
+    assert.equal(radioCommand(ok), ok);
+  }
+  for (const bad of ['IQ? 99999999999', 'STATUS?', 'bias=on', 'bias=off', 'bias=1', 'rtl_tcp=on', 'tune=1e9', 'tune=5',
+    'rate=600000', 'gain=9999', 'agc=1', 'gain_mode=m', 'tune=100000000\nbias=on', ' tune=100000000', '']) {
+    assert.equal(radioCommand(bad), null, JSON.stringify(bad));
+  }
 });
 
 test('backend config from the environment', () => {

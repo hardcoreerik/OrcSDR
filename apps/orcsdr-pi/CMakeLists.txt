@@ -92,3 +92,20 @@ foreach(test driver web_routes)
   target_link_libraries(${test}_host_test PRIVATE PkgConfig::RTLSDR Threads::Threads)
   add_test(NAME ${test} COMMAND ${test}_host_test)
 endforeach()
+
+# The bridge over its real socket, against a dongle made of code: the fake supplies
+# the rtlsdr_* symbols, so librtlsdr itself is not linked.
+add_executable(bridge_host_test
+  tests/bridge_host_test.cpp
+  tests/fake_rtlsdr.cpp
+  src/bridge.cpp
+  src/app.cpp
+  src/server_backend.cpp
+  src/driver.cpp
+  src/status.cpp
+  "${ORCSDR_TAB5_UI}/rtl_tcp_protocol.cpp"
+  "${ORCSDR_TAB5_UI}/rtl_tcp_server_session.cpp")
+target_include_directories(bridge_host_test PRIVATE src tests "${ORCSDR_TAB5_UI}" ${RTLSDR_INCLUDE_DIRS})
+target_link_libraries(bridge_host_test PRIVATE Threads::Threads)
+add_test(NAME bridge COMMAND bridge_host_test)
+set_tests_properties(bridge PROPERTIES TIMEOUT 60)

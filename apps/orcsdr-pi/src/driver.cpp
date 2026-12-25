@@ -80,11 +80,11 @@ DeviceInfo Receiver::info() const {
 }
 
 bool Receiver::set_frequency(uint32_t hz) {
-  if (device_ == nullptr) return false;
   if (hz > kMaxFrequencyHz) {
     error_ = "frequency above 3.8 GHz";
     return false;
   }
+  if (device_ == nullptr) return false;
   if (rtlsdr_set_center_freq(device_, hz) != 0) {
     error_ = "set_center_freq refused";
     return false;
@@ -104,11 +104,11 @@ bool Receiver::set_sample_rate(uint32_t sps) {
 }
 
 bool Receiver::set_ppm(int ppm) {
-  if (device_ == nullptr) return false;
   if (ppm < kMinPpm || ppm > kMaxPpm) {
     error_ = "ppm outside +-200";
     return false;
   }
+  if (device_ == nullptr) return false;
   if (rtlsdr_set_freq_correction(device_, ppm) != 0) {
     error_ = "set_freq_correction refused";
     return false;

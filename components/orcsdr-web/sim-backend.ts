@@ -5,6 +5,7 @@
 import {
   IqRing,
   blankStatus,
+  isSupportedRate,
   parseCommand,
   type ReceiverBackend,
   type ReceiverStatus,
@@ -103,7 +104,7 @@ export class SimBackend implements ReceiverBackend {
     if (!c) return;
     const n = Number(c.value);
     if (c.key === 'tune' && n > 0) this.st.frequency_hz = Math.round(n);
-    if (c.key === 'rate' && n >= 225_000 && n <= 3_200_000) this.st.sample_rate_sps = Math.round(n);
+    if (c.key === 'rate' && isSupportedRate(n)) this.st.sample_rate_sps = n;
     if (c.key === 'gain' && n >= 0) this.st.gain_tenths_db = Math.round(n);
     if (c.key === 'gain_mode') this.st.gain_manual = c.value === 'manual';
     if (c.key === 'ppm' && Number.isInteger(n)) this.st.ppm = n;

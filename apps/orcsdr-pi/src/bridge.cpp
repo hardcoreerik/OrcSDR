@@ -7,6 +7,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -31,7 +32,8 @@ constexpr size_t kIqPerLine = 3072;
 void write_all(int fd, const char* data, size_t size) {
   size_t sent = 0;
   while (sent < size) {
-    const ssize_t wrote = ::write(fd, data + sent, size - sent);
+    // MSG_NOSIGNAL: the web server closing first must not kill the receiver.
+    const ssize_t wrote = ::send(fd, data + sent, size - sent, MSG_NOSIGNAL);
     if (wrote <= 0) return;
     sent += static_cast<size_t>(wrote);
   }
@@ -78,6 +80,28 @@ std::string base64_line(const uint8_t* data, size_t size) {
 
 }  // namespace
 
+bool parse_switch(const std::string& text, bool* on) {
+  if (text == "on" || text == "1") {
+    *on = true;
+    return true;
+  }
+  if (text == "off" || text == "0") {
+    *on = false;
+    return true;
+  }
+  return false;
+}
+
+bool parse_number(const std::string& text, long long low, long long high, long long* value) {
+  if (text.empty() || std::isspace(static_cast<unsigned char>(text[0]))) return false;
+  char* end = nullptr;
+  errno = 0;
+  const long long parsed = std::strtoll(text.c_str(), &end, 10);
+  if (errno != 0 || *end != '\0' || parsed < low || parsed > high) return false;
+  *value = parsed;
+  return true;
+}
+
 bool Bridge::start(uint16_t port) {
   port_ = port;
   client_iq_.resize(kIqCapacity);
@@ -106,16 +130,13 @@ bool Bridge::start(uint16_t port) {
 
 void Bridge::stop() {
   if (!running_.exchange(false, std::memory_order_relaxed)) return;
-  if (listen_fd_ >= 0) {
-    ::shutdown(listen_fd_, SHUT_RDWR);
-    ::close(listen_fd_);
-    listen_fd_ = -1;
+  {
+    std::lock_guard<std::mutex> guard(client_fd_mutex_);
+    if (client_fd_ >= 0) ::shutdown(client_fd_, SHUT_RDWR);
   }
   if (accept_thread_.joinable()) accept_thread_.join();
-}
-
-void Bridge::serve_until_stopped() {
-  while (running_.load(std::memory_order_relaxed)) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  if (listen_fd_ >= 0) ::close(listen_fd_);
+  listen_fd_ = -1;
 }
 
 void Bridge::accept_loop() {
@@ -127,7 +148,13 @@ void Bridge::accept_loop() {
     if (fd < 0) continue;
     int one = 1;
     ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    serve_client(fd);
+    {
+      std::lock_guard<std::mutex> guard(client_fd_mutex_);
+      client_fd_ = fd;
+    }
+    serve_client(fd);  // returns at once if stop() ran before client_fd_ was set
+    std::lock_guard<std::mutex> guard(client_fd_mutex_);
+    client_fd_ = -1;
     ::close(fd);
   }
 }
@@ -147,13 +174,21 @@ void Bridge::serve_client(int fd) {
 
     size_t newline = buffer.find('\n');
     while (newline != std::string::npos) {
-      const std::string line = buffer.substr(0, newline);
+      std::string line = buffer.substr(0, newline);
+      if (!line.empty() && line.back() == '\r') line.pop_back();
       buffer.erase(0, newline + 1);
       newline = buffer.find('\n');
       if (line.empty()) continue;
       if (line == "IQ?" || line.rfind("IQ? ", 0) == 0) {
         size_t max_bytes = kIqPerLine;
-        if (line.size() > 3) max_bytes = static_cast<size_t>(::strtoul(line.c_str() + 3, nullptr, 10));
+        if (line.size() > 4) {
+          // No more than the ring can hold: the buffer below is allocated at this size.
+          long long wanted = 0;
+          if (!parse_number(line.substr(4), 1, static_cast<long long>(kIqRingBytes), &wanted)) {
+            wanted = line[4] == '-' ? 0 : static_cast<long long>(kIqRingBytes);
+          }
+          max_bytes = static_cast<size_t>(wanted);
+        }
         send_iq(fd, max_bytes);
         continue;
       }
@@ -168,26 +203,32 @@ void Bridge::serve_client(int fd) {
 }
 
 void Bridge::apply_command(const std::string& line) {
-  const std::string text = line;
-  if (text.rfind("tune=", 0) == 0) {
-    app_.set_frequency(static_cast<uint32_t>(::strtoul(text.c_str() + 5, nullptr, 10)));
-  } else if (text.rfind("rate=", 0) == 0) {
-    app_.set_sample_rate(static_cast<uint32_t>(::strtoul(text.c_str() + 5, nullptr, 10)));
-  } else if (text.rfind("gain=", 0) == 0) {
-    app_.set_gain(static_cast<int16_t>(::strtol(text.c_str() + 5, nullptr, 10)));
-  } else if (text.rfind("ppm=", 0) == 0) {
-    app_.set_ppm(static_cast<int>(::strtol(text.c_str() + 4, nullptr, 10)));
-  } else if (text.rfind("agc=", 0) == 0) {
-    app_.set_agc(text[4] == '1' || text[4] == 'o');
-  } else if (text.rfind("bias=", 0) == 0) {
-    app_.set_bias_tee(text[5] == '1' || text[5] == 'o');
-  } else if (text.rfind("gain_mode=", 0) == 0) {
-    app_.set_gain_mode(text[10] == '1' || text[10] == 'm');
-  } else if (text.rfind("rtl_tcp=", 0) == 0) {
-    app_.set_rtl_tcp_enabled(text[8] == '1' || text[8] == 'o');
+  const size_t equals = line.find('=');
+  if (equals == std::string::npos) return;
+  const std::string key = line.substr(0, equals);
+  const std::string value = line.substr(equals + 1);
+  long long number = 0;
+  bool on = false;
+  if (key == "tune") {
+    if (parse_number(value, 0, UINT32_MAX, &number)) app_.set_frequency(static_cast<uint32_t>(number));
+  } else if (key == "rate") {
+    if (parse_number(value, 0, UINT32_MAX, &number)) app_.set_sample_rate(static_cast<uint32_t>(number));
+  } else if (key == "gain") {
+    if (parse_number(value, INT16_MIN, INT16_MAX, &number)) app_.set_gain(static_cast<int16_t>(number));
+  } else if (key == "ppm") {
+    if (parse_number(value, INT16_MIN, INT16_MAX, &number)) app_.set_ppm(static_cast<int>(number));
+  } else if (key == "agc") {
+    if (parse_switch(value, &on)) app_.set_agc(on);
+  } else if (key == "bias") {
+    if (parse_switch(value, &on)) app_.set_bias_tee(on);
+  } else if (key == "gain_mode") {
+    if (value == "manual" || value == "1") app_.set_gain_mode(true);
+    if (value == "auto" || value == "0") app_.set_gain_mode(false);
+  } else if (key == "rtl_tcp") {
+    if (parse_switch(value, &on)) app_.set_rtl_tcp_enabled(on);
   }
-  // An unrecognised line is ignored: the Tab5's own action contract rejects the
-  // whole command, but here one bad line must not drop the connection.
+  // An unrecognised key or value is ignored: the Tab5's own action contract rejects
+  // the whole command, but here one bad line must not drop the connection.
 }
 
 void Bridge::send_status(int fd) {

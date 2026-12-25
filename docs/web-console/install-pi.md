@@ -26,12 +26,11 @@ sudo ./install.sh --bind 192.168.1.218 --user pi --data-dir /home/pi/orcsdr
 ## One program per dongle
 
 Only one program can hold the dongle. If `rtl-tcp.service` or an older
-`orcsdr-pi.service` is running, the console can't open it and falls back to the
-simulated signal. Stop the other one first, for example:
+`orcsdr-pi.service` is running, the console can't open it and shows the simulated
+signal, trying again every 10 seconds. Stop the other one, for example:
 
 ```bash
 sudo systemctl stop rtl-tcp
-sudo systemctl restart orcsdr-web
 ```
 
 `install.sh` refuses to start next to a running `orcsdr-pi.service`; disable that

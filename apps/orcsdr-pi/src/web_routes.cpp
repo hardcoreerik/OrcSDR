@@ -1,6 +1,6 @@
 #include "web_server.hpp"
 
-#include <unistd.h>
+#include <sys/socket.h>
 
 #include <cstdlib>
 #include <string>
@@ -53,7 +53,6 @@ WebServer::Response WebServer::route(const std::string& method, const std::strin
   response.status = "404 Not Found";
   response.content_type = "text/plain; charset=utf-8";
   response.body = "not found\n";
-  response.keep_alive = false;
   return response;
 }
 
@@ -71,6 +70,10 @@ WebServer::Response WebServer::page() {
 }
 
 void WebServer::stream_iq(int fd, size_t chunk_bytes, uint64_t budget_ms) {
+  static const char kHead[] =
+      "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+      "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
+  if (::send(fd, kHead, sizeof(kHead) - 1, MSG_NOSIGNAL) != static_cast<ssize_t>(sizeof(kHead) - 1)) return;
   std::vector<uint8_t> buffer(chunk_bytes);
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget_ms);
   while (running_.load(std::memory_order_relaxed) && std::chrono::steady_clock::now() < deadline) {
@@ -81,7 +84,7 @@ void WebServer::stream_iq(int fd, size_t chunk_bytes, uint64_t budget_ms) {
     }
     size_t sent = 0;
     while (sent < got) {
-      const ssize_t wrote = ::write(fd, buffer.data() + sent, got - sent);
+      const ssize_t wrote = ::send(fd, buffer.data() + sent, got - sent, MSG_NOSIGNAL);
       if (wrote <= 0) return;  // the client went away
       sent += static_cast<size_t>(wrote);
     }

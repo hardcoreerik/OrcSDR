@@ -2,18 +2,19 @@
 // hat, served to a browser.
 //
 //   cmake -S apps/orcsdr-pi -B build && cmake --build build
-//   ./build/orcsdr-pi --bind 0.0.0.0 --web-port 8080 --rtl-tcp-port 1234 --rtl-tcp on
+//   ./build/orcsdr-pi --bind 0.0.0.0 --web-port 8080 --rtl-tcp on --rtl-tcp-bind 192.168.1.20
 //
 // The dongle is opened by this process and owned by it: the local thread drains
 // IQ, and an rtl_tcp client takes the receiver over for as long as it is
-// connected. rtl_tcp is off by default and binds only the address given on the
-// command line, as on the Tab5.
+// connected. rtl_tcp is off by default and binds only the one address given with
+// --rtl-tcp-bind (loopback unless changed), as on the Tab5.
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 
+#include <arpa/inet.h>
 #include <signal.h>
 #include <unistd.h>
 
@@ -25,16 +26,20 @@ namespace {
 orcsdr::pi::App* g_app = nullptr;
 
 void on_signal(int) {
-  if (g_app != nullptr) g_app->request_stop();
+  if (g_app == nullptr) return;
+  g_app->request_stop();
+  g_app->cancel_receiver();  // wakes main out of rtlsdr_read_async()
 }
 
 void usage(const char* argv0) {
   std::fprintf(stderr,
                "usage: %s [options]\n"
-               "  --bind ADDR         address to listen on (default 0.0.0.0)\n"
+               "  --bind ADDR         address the web page listens on (default 0.0.0.0)\n"
                "  --web-port N        web port (default 8080)\n"
                "  --rtl-tcp-port N    rtl_tcp port (default 1234)\n"
                "  --rtl-tcp on|off    serve the dongle over rtl_tcp (default off)\n"
+               "  --rtl-tcp-bind A    rtl_tcp listen address (default 127.0.0.1; one address,\n"
+               "                      0.0.0.0 is refused)\n"
                "  --device N          dongle index (default the first)\n"
                "  --frequency HZ      starting centre frequency\n"
                "  --rate SPS          starting sample rate\n",
@@ -45,6 +50,7 @@ void usage(const char* argv0) {
 
 int main(int argc, char** argv) {
   std::string bind = "0.0.0.0";
+  std::string rtl_tcp_bind = "127.0.0.1";
   uint16_t web_port = orcsdr::pi::kWebDefaultPort;
   uint16_t rtl_tcp_port = orcsdr::pi::kServerDefaultPort;
   bool rtl_tcp_enabled = false;
@@ -69,6 +75,13 @@ int main(int argc, char** argv) {
       rtl_tcp_port = static_cast<uint16_t>(std::atoi(next("--rtl-tcp-port")));
     } else if (std::strcmp(arg, "--rtl-tcp") == 0) {
       rtl_tcp_enabled = std::strcmp(next("--rtl-tcp"), "on") == 0;
+    } else if (std::strcmp(arg, "--rtl-tcp-bind") == 0) {
+      rtl_tcp_bind = next("--rtl-tcp-bind");
+      in_addr probe{};
+      if (::inet_pton(AF_INET, rtl_tcp_bind.c_str(), &probe) != 1 || probe.s_addr == 0) {
+        std::fprintf(stderr, "--rtl-tcp-bind needs one IPv4 address, not 0.0.0.0\n");
+        return 2;
+      }
     } else if (std::strcmp(arg, "--device") == 0) {
       dongle_index = std::atoi(next("--device"));
     } else if (std::strcmp(arg, "--frequency") == 0) {
@@ -90,7 +103,8 @@ int main(int argc, char** argv) {
   ::signal(SIGINT, on_signal);
   ::signal(SIGTERM, on_signal);
 
-  if (!app.start(bind, rtl_tcp_port, rtl_tcp_enabled, dongle_index)) {
+  app.prepare(rtl_tcp_port, rtl_tcp_enabled, dongle_index, rtl_tcp_bind);
+  if (!app.open_receiver()) {
     std::fprintf(stderr, "orcsdr-pi: %s\n", app.last_error().c_str());
     return 1;
   }
@@ -103,12 +117,19 @@ int main(int argc, char** argv) {
     app.shutdown();
     return 1;
   }
-  std::fprintf(stderr, "orcsdr-pi: http://%s:%u  rtl_tcp=%s port %u\n", bind.c_str(), web_port,
-               rtl_tcp_enabled ? "on" : "off", rtl_tcp_port);
+  std::fprintf(stderr, "orcsdr-pi: http://%s:%u  rtl_tcp=%s %s:%u\n", bind.c_str(), web_port,
+               rtl_tcp_enabled ? "on" : "off", rtl_tcp_bind.c_str(), rtl_tcp_port);
 
-  web.serve_until_stopped();
+  // Last, because it blocks for as long as the dongle streams: the page above is
+  // served from its own thread. It comes back on a signal or when the dongle goes.
+  app.start_receiver();
+
+  const bool asked = app.stop_requested();
+  if (!asked) std::fprintf(stderr, "orcsdr-pi: the receiver stopped streaming\n");
   web.stop();
-  app.shutdown();
+  ::signal(SIGINT, SIG_DFL);
+  ::signal(SIGTERM, SIG_DFL);
   g_app = nullptr;
-  return 0;
+  app.shutdown();
+  return asked ? 0 : 1;
 }

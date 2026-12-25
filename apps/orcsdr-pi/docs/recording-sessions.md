@@ -79,8 +79,10 @@ retune the receiver mid-file.
 }
 ```
 
-- `gain_tenths_db`: 0..600 or `"auto"`. Rates 225001..2560000 S/s, frequencies
-  24..1766 MHz, up to 3600 s a step, 64 steps.
+- `gain_tenths_db`: 0..600 or `"auto"`. Rates 225001..300000 and
+  900001..2560000 S/s (the RTL2832U has none in between), frequencies up to
+  1766 MHz, up to 3600 s a step, 64 steps. What the dongle can't tune fails the
+  step.
 - Back to back: steps run in order, `repeat` times (1..1000). `start_utc` delays
   the first step.
 - Repeating schedule: `period_s` with `start_utc` (the epoch of period 0) and
@@ -105,19 +107,27 @@ Compare `X-Content-SHA256` with `Get-FileHash -Algorithm SHA256 <file>.cu8`.
 
 ## How it gets the IQ
 
-No change to the bridge was needed for recording. The server asks the bridge for
+The server asks the bridge for
 IQ (`IQ? <bytes>`) every 10 ms, sized at 5x real time, and taps every IQ line as
 it arrives, before the spectrum reader drains it. Before and after each file it
 asks `STATUS?` for the tuned frequency, rate, gain, device and the ring overrun
-counter. The IQ line protocol is base64, so 2.4 MS/s is about 6.4 MB/s of text on
+counter.
+
+A step fails, and its data is thrown away, when the receiver is not on the asked
+frequency and rate before, during or after it, when an rtl_tcp client takes the
+receiver, or when the disk refuses the data. A session ends early when less than
+256 MB is free. On a tune the bridge throws away the IQ it already had, so nothing
+from before the tune reaches the file.
+
+The IQ line protocol is base64, so 2.4 MS/s is about 6.4 MB/s of text on
 loopback; it is comfortable at 1 MS/s on a Pi 4 and has not yet been measured at
 2.4 MS/s on hardware. Check `drops` in the sidecar.
 
 ## rtl_tcp on the LAN
 
 Off by default, bound to 127.0.0.1. The page (or `POST /api/settings/rtl-tcp`)
-can turn it on and choose where it listens: `127.0.0.1`, `0.0.0.0`, or one of the
-device's own LAN addresses. Saving writes `~/orcsdr/settings.json` and restarts
+can turn it on and choose where it listens: `127.0.0.1` or one of the
+device's own LAN addresses, never every network at once (`0.0.0.0`). Saving writes `~/orcsdr/settings.json` and restarts
 the bridge with `--rtl-tcp on --rtl-tcp-bind <addr>`. The default passes no flags
 at all, so an older bridge binary keeps working. rtl_tcp has no authentication:
 never forward the port. A remote client still cannot switch the bias tee.

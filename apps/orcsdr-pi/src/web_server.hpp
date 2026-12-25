@@ -27,26 +27,22 @@ class WebServer {
   // taken or the address is unusable.
   bool start(const std::string& bind, uint16_t port);
   void stop();
-  // Blocks until stop() (or a signal handler that calls it).
-  void serve_until_stopped();
 
   uint16_t port() const { return port_; }
 
+  // Reads one request from `fd` and answers it. Public so a host test can drive it
+  // through a socketpair without binding a port. The caller closes `fd`.
+  void handle_connection(int fd);
+
  private:
   void accept_loop();
-  void handle_connection(int fd);
-  // Answers one request. Public so a host test can drive it through a socketpair
-  // without binding a port.
   struct Response {
     std::string status = "200 OK";
     std::string content_type = "text/html; charset=utf-8";
     std::string body;
-    bool keep_alive = true;
   };
   Response route(const std::string& method, const std::string& path, const std::string& query,
                  const std::string& body);
-  // Applies a urlencoded form (query string and body together) to the receiver.
-  void apply_form(const std::string& query, const std::string& body);
   // Streams IQ to a client until it goes away or `budget_ms` runs out, so a page
   // left open costs a bounded amount of thread time.
   void stream_iq(int fd, size_t chunk_bytes, uint64_t budget_ms);

@@ -34,15 +34,19 @@ ctest --test-dir apps/orcsdr-pi/build --output-on-failure
 ```
 
 The host tests compile the Tab5's three rtl_tcp tests from the same sources, plus
-the driver port and the web routes. They are simulations: they say nothing about
+the driver port, the web routes and the bridge's commands. They are simulations: they say nothing about
 Pi throughput or how the console looks.
 
 ## Run
 
 ```bash
 ./apps/orcsdr-pi/build/orcsdr-pi-bridge --bridge-port 47800 --rtl-tcp-port 1234 --rtl-tcp on
-./apps/orcsdr-pi/build/orcsdr-pi --bind 0.0.0.0 --web-port 8080 --rtl-tcp on
+./apps/orcsdr-pi/build/orcsdr-pi --bind 0.0.0.0 --web-port 8080 --rtl-tcp on --rtl-tcp-bind <LAN address>
 ```
+
+The rtl_tcp server listens on 127.0.0.1 unless `--rtl-tcp-bind` names one LAN
+address; `0.0.0.0` is refused. The bridge exits when the dongle goes away, and the
+console starts it again every 10 seconds until it is back.
 
 [`components/orcsdr-web/README.md`](../../components/orcsdr-web/README.md) covers the console, which spawns the bridge itself. Release packages: [docs/web-console/install-pi.md](../../docs/web-console/install-pi.md).
 
@@ -50,5 +54,5 @@ Pi throughput or how the console looks.
 
 Runs on the Pi 4B with the PI AIO V1 HAT: live spectrum, tuning, and IQ recording
 sessions through the web console (10 s at 162.475 MHz, sha256 of the download
-matching the sidecar, 2026-12-18). Host tests: see the build section; `driver`
-and `web_routes` were already failing before the recorder work.
+matching the sidecar, 2026-12-18). Host tests: see the build section; all six pass.
+The fixes from the review of the web console have not been run on the Pi yet.

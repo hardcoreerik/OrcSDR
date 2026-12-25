@@ -15,7 +15,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ComplexFft, peakDecimateDbToUint8 } from './web/src/dsp/sdrEngine.ts';
 import type { ReceiverBackend, ReceiverStatus } from './receiver-backend.ts';
 
 export const WEB_ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -52,7 +51,7 @@ export type BridgeStatus = ReceiverStatus;
 // POST /api/action contract; the key=value forms are the Pi's own, for the
 // controls the Tab5 reaches through its serial CLI.
 export function encodeBridgeCommand(text: string): string {
-  return text.replace(/[\r\n]/g, '') + '\n';
+  return text.replace(/[\r\n\x00]/g, '') + '\n';
 }
 
 export class ReceiverBridge implements ReceiverBackend {
@@ -66,12 +65,16 @@ export class ReceiverBridge implements ReceiverBackend {
   private iqBytes = 0;
   private readonly iqLimit: number;
   private readonly bridgePort: number;
-  private started = false;
+  private starting: Promise<BridgeStatus | null> | null = null;
+  private lastStderr = '';
+  private readonly leadingArgs: string[];
   private iqListeners = new Set<(chunk: Buffer) => void>();
   private statusWaiters: Array<(status: BridgeStatus | null) => void> = [];
   private extraArgs: string[] = [];
 
-  constructor(options: { port?: number; binary?: string; iqLimitBytes?: number } = {}) {
+  // `leadingArgs` go before every flag; the tests run a script as the bridge with it.
+  constructor(options: { port?: number; binary?: string; iqLimitBytes?: number; leadingArgs?: string[] } = {}) {
+    this.leadingArgs = options.leadingArgs ?? [];
     this.bridgePort = options.port ?? BRIDGE_PORT_MIN + Math.floor(Math.random() * BRIDGE_PORT_SPAN);
     this.iqLimit = options.iqLimitBytes ?? 4 * 1024 * 1024;
     if (options.binary) process.env.ORCSDR_PI_BRIDGE = options.binary;
@@ -90,82 +93,125 @@ export class ReceiverBridge implements ReceiverBackend {
   }
 
   // Starts the bridge and connects to it. Resolves with the first status line, or
-  // rejects when the process exits or says nothing in time.
-  async start(timeoutMs = 5000): Promise<BridgeStatus | null> {
-    if (this.started) return this.lastStatus;
-    this.started = true;
+  // rejects when the process exits or says nothing in time. Safe to call again
+  // after that, or after the bridge went away: it starts a new one.
+  start(timeoutMs = 8000): Promise<BridgeStatus | null> {
+    if (this.starting) return this.starting;
+    if (this.running() && this.lastStatus !== null) return Promise.resolve(this.lastStatus);
+    this.starting = this.startOnce(timeoutMs).finally(() => {
+      this.starting = null;
+    });
+    return this.starting;
+  }
+
+  private async startOnce(timeoutMs: number): Promise<BridgeStatus> {
+    await this.stopChild();
+    this.lastStatus = null;
+    this.pending = '';
+    this.lastStderr = '';
     const binary = process.env.ORCSDR_PI_BRIDGE ?? BRIDGE_BINARY;
     // Extra flags (bridge port, rtl_tcp, device) ride in ORCSDR_PI_BRIDGE_ARGS.
     // Settings the server owns (the rtl_tcp bind) come after, so they win.
     const extraArgs = (process.env.ORCSDR_PI_BRIDGE_ARGS ?? '')
       .split(/\s+/)
       .filter((part) => part.length > 0);
-    this.child = spawn(binary, ['--bridge-port', String(this.bridgePort), ...extraArgs, ...this.extraArgs], {
+    const child = spawn(binary, [...this.leadingArgs, '--bridge-port', String(this.bridgePort), ...extraArgs, ...this.extraArgs], {
       detached: false,
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: ['pipe', 'ignore', 'pipe'],
     });
-    this.child.on('error', (err) => {
-      console.error('OrcSDR receiver bridge:', err.message);
+    this.child = child;
+    // Read stderr always: it says why the bridge gave up, and a full pipe would
+    // block the bridge.
+    let line = '';
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (text: string) => {
+      const lines = (line + text).split('\n');
+      line = (lines.pop() ?? '').slice(-1000);
+      for (const l of lines.map((s) => s.trim()).filter((s) => s.length > 0)) {
+        this.lastStderr = l;
+        console.error(`[bridge] ${l}`);
+      }
     });
-    this.child.on('exit', () => {
-      this.socket?.destroy();
-      this.socket = null;
+    let gone: Error | null = null;
+    const exited = new Promise<Error>((resolve) => {
+      child.on('error', (err) => resolve((gone = new Error(`the bridge did not start: ${err.message}`))));
+      child.on('exit', (code, signal) => {
+        if (this.child === child) {
+          this.child = null;
+          this.dropSocket();
+        }
+        // A moment for the last stderr line to arrive.
+        setTimeout(() => {
+          const why = this.lastStderr ? `: ${this.lastStderr}` : '';
+          resolve((gone ??= new Error(`the bridge exited (${signal ?? `code ${code}`})${why}`)));
+        }, 50);
+      });
     });
-    await delay(150);  // let the bridge fork before connecting
-    return await this.connect(timeoutMs);
+    try {
+      // The bridge opens the dongle before it listens, so the first tries are
+      // refused. Try until it answers, exits, or the time is up.
+      const deadline = Date.now() + timeoutMs;
+      while (gone === null && Date.now() < deadline) {
+        const status = await Promise.race([this.connectOnce(deadline - Date.now()), exited.then(() => null)]);
+        if (status !== null && gone === null) return status;
+        await Promise.race([delay(250), exited]);
+      }
+      throw gone ?? new Error(`the bridge did not answer on port ${this.bridgePort}`);
+    } catch (err) {
+      await this.stopChild();
+      throw err;
+    }
   }
 
-  private connect(timeoutMs: number): Promise<BridgeStatus | null> {
-    return new Promise((resolve, reject) => {
+  // One connection try. Resolves with the bridge's first status line, or null when
+  // the connection was refused, closed, or silent.
+  private connectOnce(timeoutMs: number): Promise<BridgeStatus | null> {
+    return new Promise((resolve) => {
       const socket = net.createConnection({ host: '127.0.0.1', port: this.bridgePort });
       socket.setNoDelay(true);
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        socket.destroy();
-        reject(new Error(`bridge did not answer on port ${this.bridgePort}`));
-      }, timeoutMs);
-
-      // The bridge takes a few seconds to open the dongle and bind its socket
-      // (rtlsdr_read_async blocks the bridge's main thread until it is
-      // cancelled), so the first connect is usually refused. Keep retrying
-      // until the deadline instead of failing on the first one.
-      const attempt = () => {
-        if (settled) return;
-        socket.connect({ host: '127.0.0.1', port: this.bridgePort });
-      };
-      socket.on('error', (err: NodeJS.ErrnoException) => {
-        if (settled) return;
-        if (err.code === 'ECONNREFUSED' || err.code === 'ECONNRESET' || err.code === 'ENETUNREACH') {
-          setTimeout(attempt, 500);
-          return;
-        }
-        settled = true;
-        clearTimeout(timer);
-        socket.destroy();
-        reject(err);
-      });
-
+      const timer = setTimeout(() => socket.destroy(), Math.max(1, timeoutMs));
       socket.on('connect', () => {
         this.socket = socket;
       });
       socket.on('data', (chunk: Buffer) => {
         this.onData(chunk);
-        if (!settled && this.lastStatus !== null) {
-          settled = true;
-          clearTimeout(timer);
-          resolve(this.lastStatus);
-        }
+        if (this.lastStatus === null) return;
+        clearTimeout(timer);
+        resolve(this.lastStatus);
       });
+      socket.on('error', () => {});  // 'close' follows
       socket.on('close', () => {
-        if (this.socket === socket) this.socket = null;
+        clearTimeout(timer);
+        if (this.socket === socket) this.dropSocket();
+        resolve(null);
       });
     });
   }
 
+  private dropSocket(): void {
+    this.socket?.destroy();
+    this.socket = null;
+    // Whoever waits for a status learns now that none will come.
+    const waiters = this.statusWaiters;
+    this.statusWaiters = [];
+    for (const waiter of waiters) waiter(null);
+  }
+
+  // Ends the bridge and waits for it, so the dongle and the port are free again.
+  private async stopChild(): Promise<void> {
+    const child = this.child;
+    this.stop();
+    if (!child || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+    const ended = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    if (await Promise.race([ended.then(() => true), delay(3000).then(() => false)])) return;
+    child.kill('SIGKILL');
+    await Promise.race([ended, delay(1000)]);
+  }
+
   private onData(chunk: Buffer): void {
-    this.pending += chunk.toString('utf8');
+    const text = chunk.toString('utf8');
+    this.pending += text;
+    if (!/[\n\x00]/.test(text) && this.pending.length <= 8 * 1024 * 1024) return;  // the middle of a long line
     // The bridge's write_line ends a line with the string's NUL, not a newline
     // (status::json adds its own newline; an IQ line has only the NUL). Treat
     // either as the end of a line, or an IQ line swallows the status after it.
@@ -250,21 +296,9 @@ export class ReceiverBridge implements ReceiverBackend {
   // Stops the bridge (releasing the dongle) and starts it again with new
   // server-owned flags.
   async restart(extraArgs: string[], timeoutMs = 8000): Promise<BridgeStatus | null> {
-    const child = this.child;
-    this.stop();
-    if (child && child.exitCode === null) {
-      await new Promise<void>((resolve) => {
-        const t = setTimeout(resolve, 3000);
-        child.once('exit', () => {
-          clearTimeout(t);
-          resolve();
-        });
-      });
-    }
     this.extraArgs = [...extraArgs];
-    this.started = false;
-    this.lastStatus = null;
-    this.pending = '';
+    while (this.starting) await this.starting.catch(() => null);
+    this.stop();
     return await this.start(timeoutMs);
   }
 
@@ -274,9 +308,11 @@ export class ReceiverBridge implements ReceiverBackend {
 
   command(text: string): void {
     if (this.socket === null || this.socket.destroyed) return;
-    // Receive-only: the console never turns the bias tee on.
-    if (/^\s*bias\s*=\s*on\b/i.test(text)) return;
-    this.socket.write(encodeBridgeCommand(text));
+    const line = encodeBridgeCommand(text);
+    // Receive-only: the console never turns the bias tee on. The one bias command
+    // that passes is the exact word for off; anything else could be read as on.
+    if (/^\s*bias/i.test(line) && line !== 'bias=off\n') return;
+    this.socket.write(line);
   }
 
   // IQ the bridge has delivered since the last call, capped at `maxBytes`.
@@ -288,36 +324,10 @@ export class ReceiverBridge implements ReceiverBackend {
   }
 
   stop(): void {
-    this.socket?.destroy();
-    this.socket = null;
+    this.dropSocket();
     this.child?.kill();
     this.child = null;
   }
-}
-
-// Spectrum bins from live IQ: one FFT over the newest blocks the bridge has
-// delivered, peak-decimated onto the bin count. The same framing the preview
-// stream uses, so the client cannot tell real from simulated until it looks at
-// /api/preview/state.
-export function spectrumFromIq(
-  iq: Buffer,
-  bins: number,
-  sampleRateSps: number,
-  spanHz: number,
-  fftSize = 2048,
-): Uint8Array {
-  const fft = new ComplexFft(fftSize);
-  const windowBytes = fftSize * 2 * 2;  // two Welch windows
-  const block = new Uint8Array(windowBytes);
-  if (iq.length < windowBytes) {
-    block.set(iq);
-  } else {
-    block.set(iq.subarray(iq.length - windowBytes));
-  }
-  const spec = fft.computeCu8Spectrum(block, 2);
-  const out = new Uint8Array(bins);
-  peakDecimateDbToUint8(spec.smoothDb, sampleRateSps, spanHz, bins, -105, 95, out);
-  return out;
 }
 
 function delay(ms: number): Promise<void> {

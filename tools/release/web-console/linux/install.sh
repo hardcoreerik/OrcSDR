@@ -9,13 +9,14 @@
 #   sudo ./install.sh --uninstall             remove the service and /opt/orcsdr-web
 #                                             (recordings and /etc/orcsdr-web.env stay)
 #
-# An existing /etc/orcsdr-web.env is kept; only the options you pass change it.
+# Run again to update: the service user, the data folder and /etc/orcsdr-web.env stay
+# as they are; only the options you pass change them.
 set -eu
 
-PREFIX=/opt/orcsdr-web
+PREFIX=
 ENV_FILE=/etc/orcsdr-web.env
 UNIT=/etc/systemd/system/orcsdr-web.service
-RUN_USER=orcsdr
+RUN_USER=
 DATA_DIR=
 BIND=
 RECEIVER=
@@ -38,12 +39,20 @@ while [ $# -gt 0 ]; do
     --prefix) PREFIX=${2:?}; shift 2 ;;
     --no-start) START=0; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
 done
 [ "$(id -u)" -eq 0 ] || die "run with sudo"
 command -v systemctl >/dev/null || die "systemd is needed"
+
+# What an earlier install chose stands, unless an option says otherwise.
+installed() { [ ! -f "$2" ] || sed -n "s|^$1=||p" "$2" | tail -n 1 | tr -d '"\r'; }
+[ -n "$PREFIX" ] || PREFIX=$(installed WorkingDirectory "$UNIT")
+[ -n "$PREFIX" ] || PREFIX=/opt/orcsdr-web
+[ -n "$RUN_USER" ] || RUN_USER=$(installed User "$UNIT")
+[ -n "$RUN_USER" ] || RUN_USER=orcsdr
+[ -n "$DATA_DIR" ] || DATA_DIR=$(installed ORCSDR_DATA_DIR "$ENV_FILE")
 
 if [ "$UNINSTALL" -eq 1 ]; then
   systemctl disable --now orcsdr-web 2>/dev/null || true

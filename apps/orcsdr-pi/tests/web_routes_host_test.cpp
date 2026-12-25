@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "status.hpp"
@@ -74,47 +75,53 @@ static void test_html_escape() {
 static void test_routes() {
   App app;
   WebServer web(&app);
-  int fds[2];
-  CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+  // One connection per request, as a browser sees it: the server answers and closes.
+  const auto ask = [&web](const std::string& text) {
+    int fds[2];
+    CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    std::thread server([&web, fd = fds[1]] {
+      web.handle_connection(fd);
+      ::close(fd);
+    });
+    const std::string reply = request(fds[0], text);
+    server.join();
+    ::close(fds[0]);
+    return reply;
+  };
 
-  // GET / is the page.
-  std::string reply = request(fds[0], "GET / HTTP/1.1\r\nHost: pi\r\n\r\n");
-  CHECK(contains(reply, "200 OK"));
+  // GET / is the page, and the reply starts with a status line a browser accepts.
+  std::string reply = ask("GET / HTTP/1.1\r\nHost: pi\r\n\r\n");
+  CHECK(reply.rfind("HTTP/1.1 200 OK\r\n", 0) == 0);
   CHECK(contains(reply, "Content-Type: text/html"));
   CHECK(contains(reply, "OrcSDR Pi"));
 
   // GET /api/status is JSON.
-  reply = request(fds[0], "GET /api/status HTTP/1.1\r\nHost: pi\r\n\r\n");
+  reply = ask("GET /api/status HTTP/1.1\r\nHost: pi\r\n\r\n");
   CHECK(contains(reply, "application/json"));
   CHECK(contains(reply, "\"rtl_tcp\""));
 
-  // A POST form reaches the receiver.
-  reply = request(fds[0],
-                  "POST /tune HTTP/1.1\r\nHost: pi\r\nContent-Type: "
-                  "application/x-www-form-urlencoded\r\nContent-Length: 40\r\n\r\n"
-                  "frequency=145000000&rate=960000&gain=290");
+  // A POST form reaches the receiver. No dongle is open, so what can be seen is the
+  // receiver's own refusal of a value outside its limits.
+  reply = ask("POST /tune HTTP/1.1\r\nHost: pi\r\nContent-Type: "
+              "application/x-www-form-urlencoded\r\nContent-Length: 20\r\n\r\n"
+              "frequency=4000000000");
   CHECK(contains(reply, "200 OK"));
-  CHECK(app.receiver().frequency_hz() == 145000000u);
-  CHECK(app.receiver().sample_rate_sps() == 960000u);
+  CHECK(contains(app.last_error(), "3.8 GHz"));
 
   // The query string carries a form too.
-  reply = request(fds[0], "POST /tune?ppm=7&agc=on HTTP/1.1\r\nHost: pi\r\nContent-Length: 0\r\n\r\n");
+  reply = ask("POST /tune?ppm=900 HTTP/1.1\r\nHost: pi\r\nContent-Length: 0\r\n\r\n");
   CHECK(contains(reply, "200 OK"));
-  CHECK(app.receiver().ppm() == 7);
-  CHECK(app.receiver().agc());
+  CHECK(contains(app.last_error(), "ppm"));
 
   // rtl_tcp on, then off again.
-  request(fds[0], "POST /rtltcp?rtl_tcp=on HTTP/1.1\r\nHost: pi\r\nContent-Length: 0\r\n\r\n");
+  ask("POST /rtltcp?rtl_tcp=on HTTP/1.1\r\nHost: pi\r\nContent-Length: 0\r\n\r\n");
   CHECK(app.rtl_tcp_enabled());
-  request(fds[0], "POST /rtltcp?rtl_tcp=off HTTP/1.1\r\nHost: pi\r\nContent-Length: 0\r\n\r\n");
+  ask("POST /rtltcp?rtl_tcp=off HTTP/1.1\r\nHost: pi\r\nContent-Length: 0\r\n\r\n");
   CHECK(!app.rtl_tcp_enabled());
 
   // An unknown path is a 404.
-  reply = request(fds[0], "GET /nope HTTP/1.1\r\nHost: pi\r\n\r\n");
-  CHECK(contains(reply, "404 Not Found"));
-
-  ::close(fds[0]);
-  ::close(fds[1]);
+  reply = ask("GET /nope HTTP/1.1\r\nHost: pi\r\n\r\n");
+  CHECK(reply.rfind("HTTP/1.1 404 Not Found\r\n", 0) == 0);
 }
 
 static void test_read_request() {

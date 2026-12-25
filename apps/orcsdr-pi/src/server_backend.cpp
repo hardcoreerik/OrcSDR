@@ -59,7 +59,11 @@ bool ServerBackend::client_connected() {
   saved.ppm = receiver_.ppm();
   saved_tuner_ = saved;
 
-  runtime_.ring.reset();
+  {
+    // The always-on stream is still writing the ring.
+    std::lock_guard<std::mutex> guard(iq_mutex_);
+    runtime_.ring.reset();
+  }
   if (!receiver_.start_streaming(&ServerBackend::iq_callback, this)) {
     if (owner_.release != nullptr) owner_.release(owner_.user);
     return false;

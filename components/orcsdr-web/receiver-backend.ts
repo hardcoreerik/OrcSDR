@@ -89,6 +89,29 @@ export function parseCommand(text: string): ParsedCommand | null {
   return { key: m[1] as ParsedCommand['key'], value: m[2] };
 }
 
+// The sample rates librtlsdr takes: 225,001 to 300,000 and 900,001 to 3,200,000.
+// It refuses the gap between them, and a server that stays silent about the refusal
+// would leave this side believing the wrong rate.
+export function isSupportedRate(sps: number): boolean {
+  return Number.isInteger(sps) && ((sps > 225_000 && sps <= 300_000) || (sps > 900_000 && sps <= 3_200_000));
+}
+
+// The radio commands a page may send, in the bridge's own spelling; null for
+// anything else, so nothing from the network reaches the bridge's line protocol
+// unchecked. The rtl_tcp server has its own route, and the bias tee is not here.
+export function radioCommand(text: string): string | null {
+  const c = /^(tune|rate|gain|ppm)=(-?\d{1,10})$/.exec(text);
+  if (c) {
+    const n = Number(c[2]);
+    const ok = c[1] === 'tune' ? n >= 24_000 && n <= 1_766_000_000
+      : c[1] === 'rate' ? isSupportedRate(n)
+        : c[1] === 'gain' ? n >= -100 && n <= 600
+          : Math.abs(n) <= 200;
+    return ok ? `${c[1]}=${n}` : null;
+  }
+  return /^(gain_mode=(manual|auto)|agc=(on|off))$/.test(text) ? text : null;
+}
+
 // Keeps I/Q pairs whole across chunks that arrive with an odd length (TCP and
 // serial do that; the recorder drops an odd tail byte, which would swap I and Q
 // for the rest of the file).

@@ -43,7 +43,7 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci --no-audit --no-fund
-      - name: Node tests (recorder and receiver back ends)
+      - name: Node tests (recorder, receiver back ends, bridge, server)
         run: npm test
       - name: Vite build and tsc
         run: npm run build

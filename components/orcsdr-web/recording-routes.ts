@@ -9,7 +9,7 @@
 //   GET  /api/settings/rtl-tcp                                 -> { enabled, bind, choices }
 //   POST /api/settings/rtl-tcp   body: { enabled, bind }       -> restarts the bridge
 //
-// Every POST is same-origin only, as /api/action is.
+// Every POST is same-origin only (web-guard.ts, applied to every route in server.ts).
 
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -31,7 +31,8 @@ import type { ReceiverBackend } from './receiver-backend.ts';
 
 export interface RtlTcpSetting {
   enabled: boolean;
-  // 127.0.0.1 (this Pi only), 0.0.0.0 (every interface) or one LAN address.
+  // 127.0.0.1 (this Pi only) or one of its LAN addresses. Not 0.0.0.0: the rtl_tcp
+  // server takes one address on purpose and refuses to listen on every network.
   bind: string;
 }
 
@@ -53,8 +54,8 @@ export function validateRtlTcpSetting(input: unknown, lan: string[]): RtlTcpSett
   if (typeof raw.enabled !== 'boolean') throw new SpecError('enabled must be true or false');
   const bind = raw.bind ?? '127.0.0.1';
   if (typeof bind !== 'string') throw new SpecError('bind must be a string');
-  if (bind !== '127.0.0.1' && bind !== '0.0.0.0' && !lan.includes(bind)) {
-    throw new SpecError(`bind must be 127.0.0.1, 0.0.0.0 or one of: ${lan.join(', ') || '(no LAN address)'}`);
+  if (bind !== '127.0.0.1' && !lan.includes(bind)) {
+    throw new SpecError(`bind must be 127.0.0.1 or one of: ${lan.join(', ') || '(no LAN address)'}`);
   }
   return { enabled: raw.enabled, bind };
 }
@@ -101,24 +102,14 @@ export function backendSource(receiver: ReceiverBackend): IqSource {
     requestIq: (n) => receiver.requestIq(n),
     onIq: (listener) => receiver.onIq(listener),
     describe: () => (receiver.kind === 'bridge' ? 'orcsdr-pi-bridge' : receiver.describe()),
+    // The bridge empties its buffer when it is tuned. An rtl_tcp server sends on what
+    // it already had: up to one 256 KiB USB block, plus the time on the network.
+    minSettleMs: (sps) => (receiver.kind === 'rtltcp' ? Math.ceil((262_144 / (sps * 2)) * 1000) + 200 : 0),
   };
 }
 
 // Kept for callers of the Pi-only name.
 export const bridgeSource = backendSource;
-
-function sameOrigin(req: Request, res: Response): boolean {
-  const origin = req.headers.origin;
-  const host = req.headers.host;
-  if (!origin || !host) return true;
-  try {
-    if (new URL(origin).host === host) return true;
-  } catch {
-    // fall through
-  }
-  res.status(403).json({ error: 'origin rejected' });
-  return false;
-}
 
 export interface RecordingRoutesOptions {
   receiver: ReceiverBackend;
@@ -133,7 +124,6 @@ export function registerRecordingRoutes(app: Express, opts: RecordingRoutesOptio
 
   app.post('/api/record/start', express.json({ limit: '32kb' }), async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!sameOrigin(req, res)) return;
     try {
       const state = await recorder.start(req.body);
       res.status(202).json(state);
@@ -145,7 +135,6 @@ export function registerRecordingRoutes(app: Express, opts: RecordingRoutesOptio
 
   app.post('/api/record/stop', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!sameOrigin(req, res)) return;
     res.json(await recorder.stop());
   });
 
@@ -200,15 +189,16 @@ export function registerRecordingRoutes(app: Express, opts: RecordingRoutesOptio
     }
     fs.createReadStream(full).on('error', () => res.destroy()).pipe(res);
   };
-  app.head('/api/recordings/:file', (req, res) => void sendFile(req, res, true));
-  app.get('/api/recordings/:file', (req, res) => void sendFile(req, res, false));
+  // Returned, not dropped: Express answers 500 when one fails (a file deleted midway).
+  app.head('/api/recordings/:file', (req, res) => sendFile(req, res, true));
+  app.get('/api/recordings/:file', (req, res) => sendFile(req, res, false));
 
   app.get('/api/settings/rtl-tcp', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const setting = await loadRtlTcpSetting(opts.settingsFile);
     res.json({
       ...setting,
-      choices: ['127.0.0.1', '0.0.0.0', ...lanAddresses()],
+      choices: ['127.0.0.1', ...lanAddresses()],
       live: receiver.kind === 'bridge' ? (receiver.status()?.rtl_tcp ?? null) : null,
       applies: receiver.kind === 'bridge',
     });
@@ -216,7 +206,6 @@ export function registerRecordingRoutes(app: Express, opts: RecordingRoutesOptio
 
   app.post('/api/settings/rtl-tcp', express.json({ limit: '1kb' }), async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!sameOrigin(req, res)) return;
     if (!(receiver instanceof ReceiverBridge)) {
       res.status(409).json({ error: `the rtl_tcp server setting needs the Pi bridge; this console uses ${receiver.describe()}` });
       return;

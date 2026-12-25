@@ -20,13 +20,17 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { isSupportedRate } from './receiver-backend.ts';
+
 export const SIDECAR_FORMAT = 'orcsdr-iq-recording/1';
 
 // Limits. A Pi 4 bridge comfortably moves 2.4 MS/s over the loopback line socket;
 // above that the RTL2832U itself drops samples.
 export const MIN_RATE_SPS = 225_001;
 export const MAX_RATE_SPS = 2_560_000;
-export const MIN_FREQ_HZ = 24_000_000;
+// The same range the console tunes. What a given dongle can do is the receiver's
+// call: a step it did not tune to fails instead of being recorded under a wrong name.
+export const MIN_FREQ_HZ = 24_000;
 export const MAX_FREQ_HZ = 1_766_000_000;
 export const MAX_STEP_SECONDS = 3600;
 export const MAX_STEPS = 64;
@@ -101,6 +105,9 @@ export function validateSpec(input: unknown): SessionSpec {
     }
     if (!isFiniteNumber(st.sample_rate_sps) || st.sample_rate_sps < MIN_RATE_SPS || st.sample_rate_sps > MAX_RATE_SPS) {
       throw new SpecError(`${where}: sample_rate_sps must be ${MIN_RATE_SPS}..${MAX_RATE_SPS}`);
+    }
+    if (!isSupportedRate(Math.round(st.sample_rate_sps))) {
+      throw new SpecError(`${where}: the receiver has no sample rate between 300000 and 900001`);
     }
     let gain: number | 'auto';
     if (st.gain_tenths_db === 'auto' || st.gain_tenths_db === undefined) {
@@ -365,7 +372,7 @@ export interface SourceStatus {
   gain_tenths_db: number;
   gain_manual: boolean;
   bias_tee: boolean;
-  rtl_tcp: { client_active: boolean; iq_overrun_bytes: number };
+  rtl_tcp: { client_active: boolean; clients_accepted?: number; iq_overrun_bytes: number };
 }
 
 export interface IqSource {
@@ -377,6 +384,8 @@ export interface IqSource {
   onIq(listener: (chunk: Buffer) => void): () => void;
   // Names the receiver in each sidecar; "orcsdr-pi-bridge" when absent.
   describe?(): string;
+  // The shortest settle time after which no sample from before a tune can arrive.
+  minSettleMs?(sampleRateSps: number): number;
 }
 
 export interface RecorderState {
@@ -409,6 +418,33 @@ export interface RecorderOptions {
   pumpIntervalMs?: number;
   freeBytes?: (dir: string) => Promise<number>;
   host?: string;
+  // Called when a session has ended, however it ended.
+  onFinished?: () => void;
+  // Opens each data file; the tests replace it to make a write fail.
+  openFile?: (file: string) => Promise<RecordingFile>;
+  // How often a running step checks the receiver and the disk.
+  checkIntervalMs?: number;
+}
+
+export type RecordingFile = Pick<fsp.FileHandle, 'write' | 'close'>;
+
+// Bytes waiting for the disk before a step gives up: a card that is slower than the
+// receiver would otherwise fill the memory instead.
+const MAX_UNWRITTEN_BYTES = 64 * 1024 * 1024;
+
+// Why a step cannot count as what it says it is, or null: the receiver is on another
+// frequency or rate, or an rtl_tcp client holds it or held it since `since`.
+function sourceFault(st: SourceStatus | null, step: SessionStep, since?: SourceStatus): string | null {
+  if (st === null || !st.present) return 'the receiver stopped answering';
+  if (st.bias_tee) return 'bias tee is on; refusing to record (receive-only)';
+  if (st.rtl_tcp.client_active || (since && since.rtl_tcp.clients_accepted !== st.rtl_tcp.clients_accepted)) {
+    return 'an rtl_tcp client took the receiver';
+  }
+  if (st.frequency_hz !== step.frequency_hz) return `the receiver is on ${st.frequency_hz} Hz, not ${step.frequency_hz} Hz`;
+  if (st.sample_rate_sps !== step.sample_rate_sps) {
+    return `the receiver runs at ${st.sample_rate_sps} S/s, not ${step.sample_rate_sps} S/s`;
+  }
+  return null;
 }
 
 async function defaultFreeBytes(dir: string): Promise<number> {
@@ -431,6 +467,10 @@ export class Recorder {
   private stopRequested = false;
   private wake: (() => void) | null = null;
   private running: Promise<void> | null = null;
+  private starting = false;
+  private readonly onFinished: () => void;
+  private readonly openFile: (file: string) => Promise<RecordingFile>;
+  private readonly checkIntervalMs: number;
   private st: RecorderState = Recorder.idleState();
 
   constructor(options: RecorderOptions) {
@@ -441,6 +481,9 @@ export class Recorder {
     this.pumpIntervalMs = options.pumpIntervalMs ?? 10;
     this.freeBytes = options.freeBytes ?? defaultFreeBytes;
     this.host = options.host;
+    this.onFinished = options.onFinished ?? (() => {});
+    this.openFile = options.openFile ?? ((file) => fsp.open(file, 'w'));
+    this.checkIntervalMs = options.checkIntervalMs ?? 1000;
   }
 
   private static idleState(): RecorderState {
@@ -451,7 +494,7 @@ export class Recorder {
   }
 
   busy(): boolean {
-    return this.running !== null;
+    return this.starting || this.running !== null;
   }
 
   status(): RecorderState {
@@ -465,7 +508,19 @@ export class Recorder {
   // Validates, plans and starts a session in the background. Resolves once it
   // has started (or throws why it cannot).
   async start(input: unknown): Promise<RecorderState> {
-    if (this.running) throw new SpecError('a session is already running');
+    // Taken before the first await, so a second request (a double click, another page)
+    // finds the recorder busy while this one is still checking the receiver.
+    if (this.busy()) throw new SpecError('a session is already running');
+    this.starting = true;
+    this.stopRequested = false;
+    try {
+      return await this.begin(input);
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  private async begin(input: unknown): Promise<RecorderState> {
     const spec = validateSpec(input);
     if (!this.source.available()) throw new SpecError('no receiver with IQ: the radio is not connected, or this back end gives status only');
     const status = await this.source.refreshStatus();
@@ -477,7 +532,6 @@ export class Recorder {
     if (plan.length === 0) throw new SpecError('nothing to record: every slot is in the past or after end_utc');
 
     const sessionId = compactUtc(this.now());
-    this.stopRequested = false;
     this.st = {
       ...Recorder.idleState(),
       state: 'waiting', session_id: sessionId, name: spec.name ?? null, planned: plan.length,
@@ -489,6 +543,7 @@ export class Recorder {
     );
     this.running = this.run(sessionId, spec, plan).finally(() => {
       this.running = null;
+      this.onFinished();
     });
     return this.status();
   }
@@ -524,10 +579,11 @@ export class Recorder {
 
   private async run(sessionId: string, spec: SessionSpec, plan: PlannedRecording[]): Promise<void> {
     const endMs = spec.end_utc ? Date.parse(spec.end_utc) : Infinity;
-    const settleMs = spec.settle_ms ?? DEFAULT_SETTLE_MS;
+    const wantedSettleMs = spec.settle_ms ?? DEFAULT_SETTLE_MS;
     try {
       for (const item of plan) {
         if (this.stopRequested || this.now() >= endMs) break;
+        const settleMs = Math.max(wantedSettleMs, this.source.minSettleMs?.(item.spec.sample_rate_sps) ?? 0);
         if (item.at_ms !== null && item.at_ms > this.now()) {
           this.st.state = 'waiting';
           // Tune early so the settle time comes out of the wait, not the slot.
@@ -535,6 +591,7 @@ export class Recorder {
           await this.sleepUntil(item.at_ms - settleMs);
         }
         if (this.stopRequested) break;
+        if ((await this.freeBytes(this.dir)) < MIN_FREE_BYTES) throw new Error('stopped: not enough free disk space');
         const result = await this.recordOne(sessionId, spec, item, settleMs, endMs);
         this.st.results.push(result);
         this.st.done += 1;
@@ -590,17 +647,19 @@ export class Recorder {
     // Keep pulling while it settles so the ring holds only fresh IQ when the
     // recording begins.
     let recording = false;
-    let fd: fs.promises.FileHandle | null = null;
+    let fd: RecordingFile | null = null;
     const hash = crypto.createHash('sha256');
     let bytes = 0;
     let firstChunkMs = 0;
-    let writeChain: Promise<unknown> = Promise.resolve();
+    let writeChain: Promise<void> = Promise.resolve();
+    let unwritten = 0;
+    let fault: string | null = null;  // why this step has to end now, as failed
     let target = 0;
     let filled: () => void = () => {};
     const filledPromise = new Promise<void>((r) => { filled = r; });
 
     const unsubscribe = this.source.onIq((chunk) => {
-      if (!recording || bytes >= target) return;
+      if (!recording || bytes >= target || fault !== null) return;
       let part = chunk;
       if (part.length % 2 === 1) part = part.subarray(0, part.length - 1);  // keep I/Q pairs whole
       if (bytes + part.length > target) part = part.subarray(0, target - bytes);
@@ -613,7 +672,23 @@ export class Recorder {
       bytes += part.length;
       hash.update(part);
       const copy = Buffer.from(part);
-      writeChain = writeChain.then(() => fd?.write(copy));
+      unwritten += copy.length;
+      if (unwritten > MAX_UNWRITTEN_BYTES) {
+        fault = 'the disk is too slow for this sample rate';
+        filled();
+      }
+      // Every write handles its own error: a rejection left on the chain would end
+      // the whole server.
+      writeChain = writeChain.then(async () => {
+        if (fault !== null || !fd) return;
+        try {
+          for (let done = 0; done < copy.length;) done += (await fd.write(copy, done)).bytesWritten;
+          unwritten -= copy.length;
+        } catch (err) {
+          fault = `writing the recording failed: ${err instanceof Error ? err.message : String(err)}`;
+          filled();
+        }
+      });
       if (this.st.current) this.st.current.bytes = bytes;
       if (bytes >= target) filled();
     });
@@ -630,9 +705,11 @@ export class Recorder {
       if (this.stopRequested) {
         return { file: '', sidecar: '', bytes: 0, sha256: '', status: 'stopped' };
       }
+      // The answer comes after the commands above, in order, so it says what the
+      // receiver really took of them.
       const before = await this.source.refreshStatus();
-      if (before === null || !before.present) throw new Error('the receiver stopped answering');
-      if (before.bias_tee) throw new Error('bias tee is on; refusing to record (receive-only)');
+      const wrong = sourceFault(before, step);
+      if (before === null || wrong !== null) throw new Error(wrong ?? 'the receiver stopped answering');
       target = Math.round(step.seconds * before.sample_rate_sps) * 2;
       if (this.st.current) {
         this.st.current.sample_rate_sps = before.sample_rate_sps;
@@ -640,7 +717,7 @@ export class Recorder {
       }
       startMs = this.now();
       base = recordingBaseName(sessionId, item.index, step, startMs);
-      fd = await fsp.open(path.join(this.dir, `${base}.cu8.part`), 'w');
+      fd = await this.openFile(path.join(this.dir, `${base}.cu8.part`));
       if (this.st.current) this.st.current.file = `${base}.cu8`;
       this.st.state = 'recording';
       recording = true;
@@ -650,25 +727,41 @@ export class Recorder {
       const deadline = startMs + step.seconds * 1000 + 5000;
       let stopTimer: () => void = () => {};
       const stopped = new Promise<void>((r) => { stopTimer = r; });
+      let lowDisk = false;
       const watcher = (async () => {
-        while (!this.stopRequested && bytes < target && this.now() < deadline && this.now() < endMs) {
+        let checkAt = this.now() + this.checkIntervalMs;
+        while (!this.stopRequested && fault === null && bytes < target && this.now() < deadline && this.now() < endMs) {
           await this.sleepFn(50);
+          if (this.now() < checkAt) continue;
+          checkAt = this.now() + this.checkIntervalMs;
+          const st = await this.source.refreshStatus();
+          // One missed answer is not a fault; the check after the step decides that.
+          if (st !== null) fault ??= sourceFault(st, step, before);
+          if ((await this.freeBytes(this.dir)) < MIN_FREE_BYTES) {
+            lowDisk = true;
+            break;
+          }
         }
         stopTimer();
       })();
       await Promise.race([filledPromise, stopped]);
       recording = false;
       await watcher.catch(() => {});
-      if (bytes < target) status = this.stopRequested || this.now() >= endMs ? 'stopped' : 'short';
+      if (bytes < target) status = this.stopRequested || lowDisk || this.now() >= endMs ? 'stopped' : 'short';
+      if (lowDisk) {
+        this.st.last_error = 'stopped: not enough free disk space';
+        this.stopRequested = true;
+      }
 
-      const after = await this.source.refreshStatus();
+      const after = (await this.source.refreshStatus()) ?? (await this.source.refreshStatus());
       await writeChain;
+      fault ??= sourceFault(after, step, before);
+      if (after === null || fault !== null) throw new Error(fault ?? 'the receiver stopped answering');
       await fd.close();
       fd = null;
       const sha256 = hash.digest('hex');
       const file = `${base}.cu8`;
       await fsp.rename(path.join(this.dir, `${file}.part`), path.join(this.dir, file));
-      const actual = after ?? before;
       const sidecar = buildSidecar({
         file,
         step,
@@ -683,7 +776,7 @@ export class Recorder {
         endMs: this.now(),
         bytes,
         sha256,
-        overrunBytes: actual.rtl_tcp.iq_overrun_bytes - before.rtl_tcp.iq_overrun_bytes,
+        overrunBytes: after.rtl_tcp.iq_overrun_bytes - before.rtl_tcp.iq_overrun_bytes,
         device: { manufacturer: before.manufacturer, product: before.product, serial: before.serial, tuner: before.tuner },
         session: { id: sessionId, name: spec.name, index: item.index, cycle: item.cycle, step: item.step, label: step.label },
         status,

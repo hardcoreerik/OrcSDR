@@ -34,8 +34,12 @@ This copies the console to `/opt/orcsdr-web`, makes a system user `orcsdr`
 | `--no-start` | Install but don't start. |
 | `--uninstall` | Remove the service and `/opt/orcsdr-web` (recordings and settings stay). |
 
-Running `install.sh` again (for an update) keeps `/etc/orcsdr-web.env` and
-changes only the options you pass.
+Running `install.sh` again (for an update) keeps the service user, the data
+folder and `/etc/orcsdr-web.env`, and changes only the options you pass.
+
+The console answers to its addresses, `localhost` and this machine's own name. To
+reach it by another DNS name or through a reverse proxy, list that name in
+`ORCSDR_WEB_HOSTS` in `/etc/orcsdr-web.env`.
 
 ```bash
 systemctl status orcsdr-web

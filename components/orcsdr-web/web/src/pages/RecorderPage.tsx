@@ -417,9 +417,9 @@ export const RecorderPage: React.FC<{ connectionMode: ConnectionMode }> = ({ con
           </label>
           <span>Listen on</span>
           <select className={inputCls} value={rtlDraft.bind} onChange={(e) => setRtlDraft((d) => ({ ...d, bind: e.target.value }))} disabled={busy || rtlBusy}>
-            {(rtl?.choices ?? ['127.0.0.1', '0.0.0.0']).map((c) => (
+            {(rtl?.choices ?? ['127.0.0.1']).map((c) => (
               <option key={c} value={c}>
-                {c === '127.0.0.1' ? '127.0.0.1 (this device only)' : c === '0.0.0.0' ? '0.0.0.0 (every network)' : `${c} (LAN)`}
+                {c === '127.0.0.1' ? '127.0.0.1 (this device only)' : `${c} (LAN)`}
               </option>
             ))}
           </select>

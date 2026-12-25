@@ -15,6 +15,7 @@ import {
   PairAligner,
   blankStatus,
   emptyRtlTcp,
+  isSupportedRate,
   parseCommand,
   type ReceiverBackend,
   type ReceiverStatus,
@@ -186,9 +187,11 @@ export class RtlTcpBackend implements ReceiverBackend {
         }
         break;
       case 'rate':
-        if (Number.isFinite(n) && n >= 225_000 && n <= 3_200_000) {
-          this.st.sample_rate_sps = Math.round(n);
-          this.send(RTLTCP_CMD.sampleRate, this.st.sample_rate_sps);
+        if (isSupportedRate(n)) {
+          this.st.sample_rate_sps = n;
+          this.send(RTLTCP_CMD.sampleRate, n);
+        } else {
+          this.st.last_error = `sample rate ${c.value} is not one the RTL2832U takes`;
         }
         break;
       case 'gain_mode':

@@ -195,10 +195,12 @@ export const FmDashboardPage: React.FC<FmDashboardPageProps> = ({
   useEffect(() => {
     if (!status || isDisconnected) return;
     if (typeof document !== 'undefined' && document.hidden) return;
+    const signalDbfs = status.signal_dbfs;
+    if (signalDbfs === null) return;  // nothing measured yet
     setTelemetryHistory((prev) => {
       const point: TelemetryPoint = {
         timeLabel: status.clock || new Date().toTimeString().slice(0, 8),
-        signalDbfs: status.signal_dbfs,
+        signalDbfs,
         dspPercent: fm ? fm.dsp_percent : null,
       };
       const last = prev[prev.length - 1];

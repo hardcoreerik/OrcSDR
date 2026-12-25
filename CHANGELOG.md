@@ -30,6 +30,18 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Web console: review fixes
+
+- Security: `bias=off` switched the Pi's bias tee **on**, because the bridge read only the first letter (`agc=off` and `rtl_tcp=off` had the same fault). The bridge now takes only `on`, `1`, `off` or `0`, and the console sends no bias command but the exact `bias=off`.
+- Security: the console answers only to its addresses, `localhost`, the machine's own name and the names in the new `ORCSDR_WEB_HOSTS` setting, on every page, API and WebSocket (DNS rebinding). `/api/action` takes a fixed list of radio commands instead of passing any text to the bridge. A malformed WebSocket request no longer ends the server, and an oversized `IQ?` no longer ends the bridge.
+- Fixed: with a radio attached the console showed simulated spectrum, signal, stereo, RDS, audio and an SSTV sample picture. The spectrum and level now come from the radio's IQ, shared by all open pages; audio is silent and the station fields are empty until there is a decoder.
+- Fixed: stepping, opening a dashboard, presets and seeks now tune the radio, not only the screen.
+- Fixed: a Pi receiver that was unplugged or failed to start is started again every 10 seconds, and the log says why it stopped.
+- IQ Recorder: a step fails instead of saving a wrong file when the receiver is on another frequency or rate, when an rtl_tcp client takes it, or when the disk fills up (which ended the server before). Rates the RTL2832U does not have are refused, frequencies below 24 MHz are allowed, samples from before a tune are thrown away, and two starts at once make one session.
+- rtl_tcp on the Pi: `0.0.0.0` is no longer offered (the server never started on it); choose one LAN address. Turning it off now stops the running server. The standalone `orcsdr-pi` has `--rtl-tcp-bind`.
+- Fixed: the standalone `orcsdr-pi` never started its web page and sent a malformed status line.
+- Fixed: running `install.sh` again to update keeps the service user, data folder and install folder.
+
 ### Web console on every device
 
 - The web console moved from `apps/orcsdr-pi/web` to the shared component `components/orcsdr-web`, and every release and nightly now ships it: `orcsdr-web-<version>-windows-x64.zip`, `-linux-x64.tar.gz` and `-linux-arm64.tar.gz` (Raspberry Pi, with `orcsdr-pi-bridge` built for Debian bookworm). Each package carries a pinned Node 24 LTS runtime (`tools/release/web-console-release.json`); checksums are in `SHA256SUMS-web-console.txt` (releases) or `SHA256SUMS.txt` (nightly), and `build-info.json` gains a `web_console` section. Install pages: `docs/web-console/`.
@@ -42,7 +54,7 @@ This is the **project-level release and current-source index**. It links the aut
 ### Pi: IQ recording sessions in the web console
 
 - New **IQ Recorder** page (`/#/recorder`) and API on the Pi web server: set up a list of steps (centre frequency, sample rate, gain, seconds), or a repeating wall-clock timetable with a step at a fixed offset in each period, run it, watch it, and download the files. Each recording is raw CU8 plus a JSON sidecar (centre and rate as tuned, gain, UTC start, device serial and tuner, sha256, ring overruns and short samples, session and step). Downloads carry `X-Content-SHA256`, `Digest` and `Repr-Digest`. Files go to `~/orcsdr/captures` (or `ORCSDR_RECORDINGS_DIR`). Receive-only: a session never sends a bias tee command and refuses to record with the bias tee on. While a session runs, `/api/action` answers 409 so another page cannot retune mid-file. A preset loads the c4 cohort slot timetable (90 s slots from 22:00, 60 s each). Details: `apps/orcsdr-pi/docs/recording-sessions.md`.
-- rtl_tcp on the LAN is now a user setting on the same page: off by default and bound to 127.0.0.1; it can listen on 0.0.0.0 or one of the device's LAN addresses. The bridge takes `--rtl-tcp-bind <addr>`; with the default setting no new flag is passed, so an older bridge still starts.
+- rtl_tcp on the LAN is now a user setting on the same page: off by default and bound to 127.0.0.1; it can listen on one of the device's LAN addresses. The bridge takes `--rtl-tcp-bind <addr>`; with the default setting no new flag is passed, so an older bridge still starts.
 - Fixed: the bridge client cut any line over 64 KiB, which corrupted a large `IQ?` reply.
 - Proposed, not implemented: matching `RTL_IQREC_*` serial commands for the Tab5 (in the doc above).
 

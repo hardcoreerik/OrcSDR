@@ -13,8 +13,11 @@ import { SstvPreviewSimulator } from './server-sstv-sim.ts';
 import { AcarsPreviewSimulator } from './server-acars-sim.ts';
 import { AisPreviewSimulator } from './server-ais-sim.ts';
 import { ExtraSimManager, type ExtraSimKind } from './server-extra-sims.ts';
-import { ReceiverBridge, spectrumFromIq } from './receiver.ts';
-import type { ReceiverStatus } from './receiver-backend.ts';
+import { ReceiverBridge } from './receiver.ts';
+import { radioCommand, type ReceiverStatus } from './receiver-backend.ts';
+import { LiveSpectrum } from './live-spectrum.ts';
+import { extraHostsFromEnv, refuseRequest, requestUrl } from './web-guard.ts';
+import { Tab5SerialBackend } from './tab5-serial-backend.ts';
 import { createBackend } from './backends.ts';
 import { Recorder } from './recorder.ts';
 import { backendSource, bridgeArgsFor, loadRtlTcpSetting, registerRecordingRoutes } from './recording-routes.ts';
@@ -882,11 +885,19 @@ interface ReceiverState {
 // above and the UI shows what the Tab5 preview shows.
 const receiver = createBackend();
 let receiverStatus: ReceiverStatus | null = null;
+const liveSpectrum = new LiveSpectrum(receiver);
 
 // A real radio is attached and answering (the simulator never counts).
 function liveReceiver(): ReceiverStatus | null {
   if (receiver.kind === 'sim' || receiverStatus === null || !receiver.running()) return null;
-  return receiverStatus;
+  return receiver.status() ?? receiverStatus;
+}
+
+// Sends a radio command, then asks what the radio made of it, so the pages show that
+// at once and not at the next refresh.
+function commandRadio(text: string): void {
+  receiver.command(text);
+  void receiver.refreshStatus();
 }
 
 // Recording sessions write to a folder of their own on this device. The data
@@ -894,7 +905,38 @@ function liveReceiver(): ReceiverStatus | null {
 const DATA_DIR = process.env.ORCSDR_DATA_DIR ?? defaultDataDir();
 const RECORDINGS_DIR = process.env.ORCSDR_RECORDINGS_DIR ?? path.join(DATA_DIR, 'captures');
 const SETTINGS_FILE = process.env.ORCSDR_SETTINGS_FILE ?? path.join(DATA_DIR, 'settings.json');
-const recorder = new Recorder({ dir: RECORDINGS_DIR, source: backendSource(receiver) });
+const recorder = new Recorder({
+  dir: RECORDINGS_DIR,
+  source: backendSource(receiver),
+  // The session moved the radio itself; the screen follows it from here.
+  onFinished: () => {
+    void receiver.refreshStatus().then((st) => {
+      if (st === null || recorder.busy()) return;
+      receiverStatus = st;
+      followRadio(st);
+    });
+  },
+});
+
+// The frequency the screen and the radio last agreed on; null when the radio has to
+// be told again.
+let tunedHz: number | null = null;
+
+// Sends the screen's frequency to the radio when it moved. Every action can move it
+// (a step, a dashboard opening, a preset, a seek), so this runs after all of them
+// rather than in each. A recording owns the tuner until it ends.
+function followScreen(): void {
+  if (liveReceiver() === null || recorder.busy() || state.frequency_hz === tunedHz) return;
+  tunedHz = state.frequency_hz;
+  commandRadio(`tune=${tunedHz}`);
+}
+
+// The other way round: the screen takes the radio's frequency.
+function followRadio(status: ReceiverStatus): void {
+  state.frequency_hz = status.frequency_hz;
+  state.requested_frequency_hz = status.frequency_hz;
+  tunedHz = status.frequency_hz;
+}
 
 const initialProfile = MODE_PROFILES.fm;
 
@@ -1045,19 +1087,19 @@ function computeClippingPercent(): number {
   return Number((((state.fm.gain_tenth_db - 420) / 76) * 2.4).toFixed(2));
 }
 
+// No wider than what the radio receives.
+function liveSpanHz(live: ReceiverStatus): number {
+  return Math.min(state.span_hz, live.sample_rate_sps);
+}
+
 function computeSpectrumBins(nowMs: number): Uint8Array {
+  // A live receiver answers with real bins, or empty ones while it has none (a Tab5
+  // over serial never does). The simulated path below runs only with no radio.
+  const live = liveReceiver();
+  if (live !== null) return liveSpectrum.bins(SPECTRUM_BINS, live.sample_rate_sps, liveSpanHz(live));
+
   const t = nowMs / 1000;
   const profile = currentProfile();
-
-  // A live receiver answers with real bins; the simulated path below is what runs
-  // when no bridge is connected.
-  if (liveReceiver() !== null && receiver.hasIq) {
-    const status = liveReceiver()!;
-    const iq = receiver.readIq(512 * 1024);
-    if (iq.length >= 4096) {
-      return spectrumFromIq(iq, SPECTRUM_BINS, status.sample_rate_sps, state.span_hz);
-    }
-  }
   const center = (SPECTRUM_BINS - 1) / 2;
   const out = new Uint8Array(SPECTRUM_BINS);
 
@@ -1288,8 +1330,65 @@ function resolveFmStationMeta() {
   };
 }
 
+// The status with a radio attached. Only what this server measures or the radio
+// reports: nothing is demodulated or decoded here, so audio levels are silent and
+// the station fields are empty.
+function buildLiveStatusPayload(live: ReceiverStatus, now: number): Record<string, unknown> {
+  const { clock, dateStr } = formatClock(new Date(now));
+  return {
+    wifi_ip: state.wifi_ip,
+    wifi_connected: state.wifi_connected,
+    usb_connected: live.present,
+    rtl_ready: live.present,
+    receiving: live.present,
+    sound_enabled: state.sound_enabled,
+    stereo: false,
+    rds_carrier: false,
+    rds_locked: false,
+    program_service: '',
+    radio_text: '',
+    pi_code: '',
+    recording: recorder.busy(),
+    mode: currentProfile().firmwareMode,
+    frequency_hz: live.frequency_hz,
+    requested_frequency_hz: live.frequency_hz,
+    span_hz: liveSpanHz(live),
+    step_hz: state.step_hz,
+    filter_bandwidth_hz: state.filter_bandwidth_hz,
+    effective_sps: live.sample_rate_sps,
+    battery_percent: -1,  // the console's own "no battery reading"
+    signal_dbfs: receiver instanceof Tab5SerialBackend ? receiver.signalDbfs : liveSpectrum.levelDbfs(),
+    left_dbfs: -90,
+    right_dbfs: -90,
+    volume: state.volume,
+    clock,
+    date: dateStr,
+    recent: state.recent,
+    spectrum: Array.from(computeSpectrumBins(now)),
+    web: { enabled: true },
+    receiver: {
+      product: live.product,
+      manufacturer: live.manufacturer,
+      serial: live.serial,
+      tuner: live.tuner,
+      tuner_type: live.tuner_type,
+      gain_count: live.gain_count,
+      gain_tenths_db: live.gain_tenths_db,
+      gain_manual: live.gain_manual,
+      agc: live.agc,
+      bias_tee: live.bias_tee,
+      ppm: live.ppm,
+      samples_delivered: live.samples_delivered,
+      last_error: live.last_error,
+      rtl_tcp: live.rtl_tcp,
+    },
+  };
+}
+
 function buildStatusPayload(): Record<string, unknown> {
   const now = Date.now();
+  const live = liveReceiver();
+  if (live !== null) return buildLiveStatusPayload(live, now);
   const t = now / 1000;
   const bins = computeSpectrumBins(now);
   const fmMeta = resolveFmStationMeta();
@@ -1352,58 +1451,6 @@ function buildStatusPayload(): Record<string, unknown> {
 
   const { clock, dateStr } = formatClock(new Date(now));
 
-  const live = liveReceiver();
-  if (live !== null) {
-    return {
-      wifi_ip: state.wifi_ip,
-      wifi_connected: state.wifi_connected,
-      usb_connected: live.present,
-      rtl_ready: live.present,
-      receiving: live !== null,
-      sound_enabled: state.sound_enabled,
-      stereo: fmMeta.stereo,
-      rds_carrier: fmMeta.rds_carrier,
-      rds_locked: fmMeta.rds_locked,
-      program_service: fmMeta.program_service,
-      radio_text: fmMeta.radio_text,
-      pi_code: fmMeta.pi_code,
-      recording: state.recording,
-      mode: currentProfile().firmwareMode,
-      frequency_hz: live.frequency_hz,
-      requested_frequency_hz: live.frequency_hz,
-      span_hz: state.span_hz,
-      step_hz: state.step_hz,
-      filter_bandwidth_hz: state.filter_bandwidth_hz,
-      effective_sps: live.sample_rate_sps,
-      battery_percent: state.battery_percent,
-      signal_dbfs: signalDbfs,
-      left_dbfs: leftDbfs,
-      right_dbfs: rightDbfs,
-      volume: state.volume,
-      clock,
-      date: dateStr,
-      recent: state.recent,
-      spectrum: Array.from(computeSpectrumBins(now)),
-      web: { enabled: true },
-      receiver: {
-        product: live.product,
-        manufacturer: live.manufacturer,
-        serial: live.serial,
-        tuner: live.tuner,
-        tuner_type: live.tuner_type,
-        gain_count: live.gain_count,
-        gain_tenths_db: live.gain_tenths_db,
-        gain_manual: live.gain_manual,
-        agc: live.agc,
-        bias_tee: live.bias_tee,
-        ppm: live.ppm,
-        samples_delivered: live.samples_delivered,
-        last_error: live.last_error,
-        rtl_tcp: live.rtl_tcp,
-      },
-    };
-  }
-
   return {
     wifi_ip: state.wifi_ip,
     wifi_connected: state.wifi_connected,
@@ -1465,7 +1512,7 @@ function buildPreviewStatePayload(): Record<string, unknown> {
     receiver_backend: receiver.kind,
     receiver_description: receiver.describe(),
     notice: live
-      ? `Live receiver: ${receiver.describe()} (${liveStatus.manufacturer} ${liveStatus.product} at ${liveStatus.frequency_hz} Hz)${receiver.hasIq ? '' : ', status only'}; decode panels stay simulated until native decoders land.`
+      ? `Live receiver: ${receiver.describe()} (${liveStatus.manufacturer} ${liveStatus.product} at ${liveStatus.frequency_hz} Hz)${receiver.hasIq ? '' : ', status only'}; nothing is demodulated here yet, so there is no audio and no decoded text.`
       : `Simulated preview (${receiver.describe()}; no radio answering).`,
     fm: {
       broadcast_standard: state.fm.broadcast_standard,
@@ -1593,6 +1640,13 @@ function synthesizeAudioBlock(
   sampleRate: number,
   phaseRef: { sampleIndex: number },
 ): void {
+  // With a radio attached there is no demodulator yet: silence, never a made-up tone.
+  if (liveReceiver() !== null) {
+    out.fill(0);
+    phaseRef.sampleIndex += out.length;
+    return;
+  }
+
   // Firmware main.cpp:8428 skips demodulate_home() -> web_audio::publish() on LoRa, P25, ADS-B (unless ATC listen active).
   const audioBandActive =
     state.mode !== 'lora' &&
@@ -2095,6 +2149,18 @@ async function start(): Promise<void> {
   const app = express();
   app.disable('x-powered-by');
 
+  const extraHosts = extraHostsFromEnv();
+  app.use((req, res, next) => {
+    const why = refuseRequest(req, extraHosts);
+    if (why !== null) {
+      res.status(403).type('text/plain').send(why);
+      return;
+    }
+    // Any of these can move the dial, whichever page they come from.
+    if (req.method === 'POST' && /^\/api\/(action$|preview\/)/.test(req.path)) res.on('finish', followScreen);
+    next();
+  });
+
   // Legacy unmodified Mission Control TV console preserved verbatim at /legacy
   app.get('/legacy', async (_req, res) => {
     try {
@@ -2155,12 +2221,14 @@ async function start(): Promise<void> {
 
   app.get('/api/sstv', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json(sstvSim.getExportJson());
+    // With a radio attached there is no picture until something decodes one; the
+    // firmware says it the same way.
+    res.json(liveReceiver() !== null ? { none: true } : sstvSim.getExportJson());
   });
 
   app.get('/api/sstv/preview', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const bmp = sstvSim.getExportPreviewBmp();
+    const bmp = liveReceiver() !== null ? null : sstvSim.getExportPreviewBmp();
     if (!bmp) {
       res.status(404).type('text/plain').send('none');
       return;
@@ -2180,49 +2248,33 @@ async function start(): Promise<void> {
       return;
     }
 
-    const origin = req.headers.origin;
-    const host = req.headers.host;
-    if (origin && host) {
-      try {
-        const originHost = new URL(origin).host;
-        if (originHost !== host) {
-          res.status(403).send('origin rejected');
-          return;
-        }
-      } catch {
-        res.status(403).send('origin rejected');
-        return;
-      }
-    }
-
     if (typeof req.body !== 'string' || req.body.length === 0 || req.body.length >= 48) {
       res.status(400).send('invalid length');
       return;
     }
 
-    if (!applyFirmwareAction(req.body)) {
-      // The Tab5 literals first; a key=value command goes to the bridge, which
-      // owns the dongle.
-      if (!receiver.running() || receiver.kind === 'sim') {
-        res.status(400).send('unknown');
-        return;
-      }
-      receiver.command(req.body);
+    if (applyFirmwareAction(req.body)) {
+      // An explicit tune is sent even to the frequency already shown: something else
+      // (an rtl_tcp client) may have moved the radio since.
+      if (/^(tune=|open=|step_)/.test(req.body)) tunedHz = null;
       res.status(202).send('ok');
       return;
     }
 
-    // A literal the UI also drives on the dongle (tune, span, step, volume) goes
-    // to the bridge as well, so the receiver follows the screen.
-    if (receiver.running() && receiver.kind !== 'sim') receiver.command(req.body);
-
+    // Not a Tab5 action: a radio setting from the fixed list, or nothing.
+    const command = radioCommand(req.body);
+    if (command === null || liveReceiver() === null) {
+      res.status(400).send('unknown');
+      return;
+    }
+    commandRadio(command);
     res.status(202).send('ok');
   });
 
   // ---- Live receiver (whichever back end is configured) ----
   app.get('/api/receiver', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const live = liveReceiver() !== null ? (receiver.status() ?? receiverStatus) : null;
+    const live = liveReceiver();
     if (live === null) {
       res.status(404).json({ available: false, backend: receiver.kind, description: receiver.describe() });
       return;
@@ -2237,6 +2289,8 @@ async function start(): Promise<void> {
     settingsFile: SETTINGS_FILE,
     onBridgeRestarted: (status) => {
       receiverStatus = status as ReceiverStatus | null;
+      tunedHz = null;  // the new bridge starts on its own default
+      followScreen();
     },
   });
 
@@ -2523,62 +2577,34 @@ async function start(): Promise<void> {
   const MAX_PREVIEW_BINS_CLIENTS = 6;
 
   server.on('upgrade', (req, socket, head) => {
-    const pathname = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`).pathname;
-    if (pathname === '/api/audio/stream') {
-      audioWss.handleUpgrade(req, socket, head, (ws) => {
-        audioWss.emit('connection', ws, req);
-      });
-    } else if (pathname === '/api/preview/bins') {
-      const origin = req.headers.origin;
-      const host = req.headers.host;
-      if (origin && host) {
-        try {
-          if (new URL(origin).host !== host) {
-            socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
-            socket.destroy();
-            return;
-          }
-        } catch {
-          socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
-          socket.destroy();
-          return;
-        }
-      }
-      if (previewBinsWss.clients.size >= MAX_PREVIEW_BINS_CLIENTS) {
-        socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
-        socket.destroy();
-        return;
-      }
-      previewBinsWss.handleUpgrade(req, socket, head, (ws) => {
-        previewBinsWss.emit('connection', ws, req);
-      });
-    } else if (pathname === '/api/preview/spectrum/stream') {
-      // Enforce same-origin + 2-client ceiling mirroring ESP32-P4 socket constraints
-      const origin = req.headers.origin;
-      const host = req.headers.host;
-      if (origin && host) {
-        try {
-          if (new URL(origin).host !== host) {
-            socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
-            socket.destroy();
-            return;
-          }
-        } catch {
-          socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
-          socket.destroy();
-          return;
-        }
-      }
-      if (previewSpectrumWss.clients.size >= MAX_PREVIEW_SPECTRUM_CLIENTS) {
-        socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
-        socket.destroy();
-        return;
-      }
-      previewSpectrumWss.handleUpgrade(req, socket, head, (ws) => {
-        previewSpectrumWss.emit('connection', ws, req);
-      });
+    // A socket reset while it is being refused must not end the server.
+    socket.on('error', () => socket.destroy());
+    const refuse = (status: string) => {
+      socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+    };
+    const url = requestUrl(req);
+    if (url === null) {
+      refuse('400 Bad Request');
+      return;
+    }
+    if (refuseRequest(req, extraHosts, { upgrade: true }) !== null) {
+      refuse('403 Forbidden');
+      return;
+    }
+    const accept = (wss: WebSocketServer) => {
+      wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+    };
+    if (url.pathname === '/api/audio/stream') {
+      accept(audioWss);
+    } else if (url.pathname === '/api/preview/bins') {
+      if (previewBinsWss.clients.size >= MAX_PREVIEW_BINS_CLIENTS) refuse('503 Service Unavailable');
+      else accept(previewBinsWss);
+    } else if (url.pathname === '/api/preview/spectrum/stream') {
+      // 2-client ceiling mirroring ESP32-P4 socket constraints
+      if (previewSpectrumWss.clients.size >= MAX_PREVIEW_SPECTRUM_CLIENTS) refuse('503 Service Unavailable');
+      else accept(previewSpectrumWss);
     } else {
-      socket.destroy();
+      refuse('404 Not Found');
     }
   });
 
@@ -2607,7 +2633,7 @@ async function start(): Promise<void> {
     const { ComplexFft, DEFAULT_SYNTH_CARRIERS, SyntheticCu8Generator, peakDecimateDbToUint8 } =
       await import('./web/src/dsp/sdrEngine.ts');
 
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+    const url = requestUrl(req) ?? new URL('http://localhost/');
     const allowedBins = [64, 128, 256, 512, 1024];
     const allowedFfts = [512, 1024, 2048];
     const rawBins = Number(url.searchParams.get('bins') ?? 512);
@@ -2620,7 +2646,8 @@ async function start(): Promise<void> {
     const fftSize = allowedFfts.includes(rawFft) ? rawFft : 2048;
     const fps = clamp(Math.round(Number.isFinite(rawFps) ? rawFps : 20), 1, 30);
     const sampleRateSps = clamp(Math.round(Number.isFinite(rawRate) ? rawRate : 960000), 240000, 2048000);
-    const spanHz = clamp(Math.round(Number.isFinite(rawSpan) ? rawSpan : sampleRateSps), 120000, sampleRateSps);
+    const wantedSpanHz = Math.round(Number.isFinite(rawSpan) ? rawSpan : sampleRateSps);
+    const spanHz = clamp(wantedSpanHz, 120000, sampleRateSps);
 
     const gen = new SyntheticCu8Generator({
       sampleRateSps,
@@ -2648,20 +2675,30 @@ async function start(): Promise<void> {
         droppedPrior = true;
         return;
       }
-      gen.generate(iqBlock, fftSize * 2);
+      // With a radio attached the frames come from its IQ, or wait for it.
+      const live = liveReceiver();
+      if (live !== null) {
+        const iq = liveSpectrum.window();
+        if (iq === null) return;
+        iqBlock.set(iq.subarray(iq.length - iqBlock.length));
+      } else {
+        gen.generate(iqBlock, fftSize * 2);
+      }
+      const frameRate = live?.sample_rate_sps ?? sampleRateSps;
+      const frameSpan = live !== null ? clamp(wantedSpanHz, 1, frameRate) : spanHz;
       const spec = fft.computeCu8Spectrum(iqBlock, 2);
-      peakDecimateDbToUint8(spec.smoothDb, sampleRateSps, spanHz, binCount, dbFloor, dbSpan, binScratch);
+      peakDecimateDbToUint8(spec.smoothDb, frameRate, frameSpan, binCount, dbFloor, dbSpan, binScratch);
       const flags =
         ORCS_FLAG_PEAK_DECIMATED |
-        ORCS_FLAG_SIMULATED |
+        (live === null ? ORCS_FLAG_SIMULATED : 0) |
         (droppedPrior ? ORCS_FLAG_DROPPED_PRIOR : 0);
       droppedPrior = false;
       const frame = encodeOrcsFrame(
         {
           sequence: ++seq,
-          centerHz: state.frequency_hz,
-          sampleRateSps,
-          spanHz,
+          centerHz: live?.frequency_hz ?? state.frequency_hz,
+          sampleRateSps: frameRate,
+          spanHz: frameSpan,
           fftSize,
           binCount,
           dbFloor,
@@ -2724,32 +2761,44 @@ async function start(): Promise<void> {
   if (receiver instanceof ReceiverBridge) {
     receiver.setExtraArgs(bridgeArgsFor(await loadRtlTcpSetting(SETTINGS_FILE)));
   }
+  let everConnected = false;
+  let lastFailure = '';
   const startReceiver = () =>
     receiver
       .start()
       .then((status) => {
         receiverStatus = status;
-        console.log(
-          status === null
-            ? `OrcSDR receiver: ${receiver.describe()} did not answer`
-            : `OrcSDR receiver: ${receiver.describe()}: ${status.manufacturer} ${status.product} at ${status.frequency_hz} Hz`,
-        );
+        if (status === null) throw new Error('did not answer');
+        console.log(`OrcSDR receiver: ${receiver.describe()}: ${status.manufacturer} ${status.product} at ${status.frequency_hz} Hz`);
+        lastFailure = '';
+        // The first time the screen takes the radio's frequency. When the radio comes
+        // back after a break it is put where the screen still is.
+        if (everConnected) {
+          tunedHz = null;
+          followScreen();
+        } else {
+          followRadio(status);
+        }
+        everConnected = true;
       })
       .catch((err) => {
-        console.error(`OrcSDR receiver (${receiver.describe()}):`, err instanceof Error ? err.message : err);
+        const why = err instanceof Error ? err.message : String(err);
+        if (why !== lastFailure) console.error(`OrcSDR receiver (${receiver.describe()}): ${why}; trying again every 10 s`);
+        lastFailure = why;
       });
   void startReceiver();
-  // Keep the status fresh, and reconnect a network or serial receiver that went
-  // away (the bridge is a child process and keeps its own start-once behaviour).
+  // Keep the status fresh, and start or reconnect a receiver that went away: an
+  // unplugged dongle, a bridge that exited, a server that restarted.
   let retryAt = Date.now() + 10_000;
   setInterval(() => {
     if (receiver.running()) {
+      retryAt = Date.now();
       void receiver.refreshStatus(1500).then((st) => {
         if (st !== null) receiverStatus = st;
       });
-    } else if (receiver.kind !== 'bridge' && Date.now() >= retryAt) {
+    } else if (Date.now() >= retryAt) {
       retryAt = Date.now() + 10_000;
-      receiver.stop();
+      if (!(receiver instanceof ReceiverBridge)) receiver.stop();  // the bridge cleans up after itself
       void startReceiver();
     }
   }, 2000).unref();

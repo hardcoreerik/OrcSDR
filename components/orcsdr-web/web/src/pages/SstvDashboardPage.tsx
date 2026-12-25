@@ -1131,7 +1131,7 @@ export const SstvDashboardPage: React.FC<SstvDashboardPageProps> = ({
                   Real-time audio tone, peak, and overrun counters are not yet published by{' '}
                   <code>GET /api/sstv</code>. General RF level from <code>/api/status</code>:{' '}
                   <span className="font-bold text-white">
-                    {status ? `${status.signal_dbfs.toFixed(1)} dBFS` : '--'}
+                    {typeof status?.signal_dbfs === 'number' ? `${status.signal_dbfs.toFixed(1)} dBFS` : '--'}
                   </span>
                   .
                 </div>

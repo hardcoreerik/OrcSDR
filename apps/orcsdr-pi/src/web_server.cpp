@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -18,12 +19,15 @@
 
 namespace orcsdr::pi {
 
+namespace {
+constexpr int kClientTimeoutMs = 10000;
+}  // namespace
+
 namespace web {
 
 namespace {
 constexpr size_t kMaxRequestBytes = 8192;
 constexpr size_t kMaxBodyBytes = 4096;
-constexpr int kClientTimeoutMs = 10000;
 }  // namespace
 
 void url_decode(std::string& text) {
@@ -191,10 +195,6 @@ void WebServer::stop() {
   if (accept_thread_.joinable()) accept_thread_.join();
 }
 
-void WebServer::serve_until_stopped() {
-  while (running_.load(std::memory_order_relaxed)) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-}
-
 void WebServer::accept_loop() {
   while (running_.load(std::memory_order_relaxed)) {
     pollfd watch{listen_fd_, POLLIN, 0};
@@ -204,6 +204,10 @@ void WebServer::accept_loop() {
     if (fd < 0) continue;
     int one = 1;
     ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    // One connection is served at a time, so a silent one must not hold the rest.
+    timeval limit{kClientTimeoutMs / 1000, 0};
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
     handle_connection(fd);
     ::close(fd);
   }
@@ -234,8 +238,7 @@ void WebServer::handle_connection(int fd) {
 
   const Response response = route(method, path, query, body);
   std::string head;
-  head += method;
-  head += " HTTP/1.1 ";
+  head += "HTTP/1.1 ";
   head += response.status;
   head += "\r\n";
   head += "Content-Type: ";
@@ -244,44 +247,15 @@ void WebServer::handle_connection(int fd) {
   head += "Content-Length: ";
   head += std::to_string(response.body.size());
   head += "\r\n";
-  head += "Connection: ";
-  head += response.keep_alive ? "keep-alive" : "close";
-  head += "\r\n";
+  head += "Connection: close\r\n";  // one request per connection: accept_loop() closes it
   head += "\r\n";
   head += response.body;
 
   size_t sent = 0;
   while (sent < head.size()) {
-    const ssize_t wrote = ::write(fd, head.data() + sent, head.size() - sent);
+    const ssize_t wrote = ::send(fd, head.data() + sent, head.size() - sent, MSG_NOSIGNAL);
     if (wrote <= 0) break;
     sent += static_cast<size_t>(wrote);
-  }
-}
-
-void WebServer::apply_form(const std::string& query, const std::string& body) {
-  std::string form = query;
-  if (!form.empty() && !body.empty()) form += "&";
-  form += body;
-  for (const auto& pair : web::parse_query(form)) {
-    const std::string& key = pair.first;
-    const std::string& value = pair.second;
-    if (key == "frequency") {
-      app_->set_frequency(static_cast<uint32_t>(::strtoul(value.c_str(), nullptr, 10)));
-    } else if (key == "rate") {
-      app_->set_sample_rate(static_cast<uint32_t>(::strtoul(value.c_str(), nullptr, 10)));
-    } else if (key == "gain_mode") {
-      app_->set_gain_mode(value == "manual");
-    } else if (key == "gain") {
-      app_->set_gain(static_cast<int16_t>(::strtol(value.c_str(), nullptr, 10)));
-    } else if (key == "ppm") {
-      app_->set_ppm(static_cast<int>(::strtol(value.c_str(), nullptr, 10)));
-    } else if (key == "agc") {
-      app_->set_agc(value == "on");
-    } else if (key == "bias") {
-      app_->set_bias_tee(value == "on");
-    } else if (key == "rtl_tcp") {
-      app_->set_rtl_tcp_enabled(value == "on");
-    }
   }
 }
 
