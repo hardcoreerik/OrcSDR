@@ -21133,11 +21133,11 @@ void process_js8_command(const char* args) {
   if (strcmp(verb, "STATUS") == 0) {
     const auto js = rt();
     const auto status = orcsdr::ft8_runtime::status();
-    Serial.printf("ORC_JS8_STATUS mode=%s active=%d attached=%d submode=NORMAL supported=NORMAL slot_ms=15000 band=%s dial_hz=%lu slots=%u decodes=%u state=%d clock=%d\n",
+    Serial.printf("ORC_JS8_STATUS mode=%s active=%d attached=%d submode=NORMAL supported=NORMAL slot_ms=15000 band=%s dial_hz=%lu slots=%u decodes=%u last_decodes=%u state=%d clock=%d\n",
                   orcsdr::ft8::mode_name(g_ft8_mode), js.active ? 1 : 0, js.attached ? 1 : 0,
                   orcsdr::ft8::band(ft8_selected_band()) ? orcsdr::ft8::band(ft8_selected_band())->label : "?",
                   static_cast<unsigned long>(orcsdr::ft8::mode_dial_hz(ft8_selected_band(), DigitalMode::js8_normal)),
-                  static_cast<unsigned>(js.slots), static_cast<unsigned>(js.decodes), static_cast<int>(status.state), ft8_native_clock_valid() ? 1 : 0);
+                  static_cast<unsigned>(js.slots), static_cast<unsigned>(js.decodes_total), static_cast<unsigned>(js.decodes), static_cast<int>(status.state), ft8_native_clock_valid() ? 1 : 0);
     return;
   }
   if (strcmp(verb, "STATS") == 0) {
