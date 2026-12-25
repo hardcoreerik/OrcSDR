@@ -57,9 +57,6 @@ M5Canvas g_canvas(&M5.Display);
 M5Canvas g_display_canvas;
 void* g_display_buffer = nullptr;
 size_t g_display_buffer_bytes = 0;
-esp_lcd_panel_handle_t g_dsi_panel = nullptr;
-uint16_t g_dsi_width = 0;  // a whole framebuffer row
-uint16_t g_dsi_height = 0;
 void* g_frame_buffers[2] = {};
 void* g_canvas_frame = nullptr;  // the framebuffer g_canvas draws in, from its first byte
 uint8_t g_front_frame_buffer = 0;
@@ -388,16 +385,15 @@ bool is_full_repaint_view(View current) {
 
 void set_canvas_buffer(uint8_t index) {
   if (!g_frame_buffers[index]) return;
-  const auto* panel = static_cast<lgfx::Panel_DSI*>(M5.Display.getPanel());
   g_canvas_frame = g_frame_buffers[index];
-  panel_memory::attach(g_canvas, g_canvas_frame, *panel);
-  panel_memory::attach(g_display_canvas, g_canvas_frame, *panel);
-  g_canvas.setRotation(M5.Display.getRotation());
-  g_display_canvas.setRotation(M5.Display.getRotation());
+  panel_memory::attach_frame(g_canvas, g_canvas_frame);
+  panel_memory::attach_frame(g_display_canvas, g_canvas_frame);
 }
 
 void enable_page_flip() {
-  if (g_page_flip_active || !g_dsi_panel || !g_frame_buffers[0] || !g_frame_buffers[1]) return;
+  if (g_page_flip_active) return;
+  if (!g_frame_buffers[1]) g_frame_buffers[1] = panel_memory::frame(1);
+  if (!g_frame_buffers[0] || !g_frame_buffers[1]) return;
   memcpy(g_frame_buffers[1], g_frame_buffers[0], g_display_buffer_bytes);
   g_front_frame_buffer = 0;
   g_back_frame_buffer = 1;
@@ -410,9 +406,7 @@ void disable_page_flip() {
   if (!g_page_flip_active) return;
   const uint8_t visible = g_page_flip_pending ? g_back_frame_buffer : g_front_frame_buffer;
   if (visible != 0) memcpy(g_frame_buffers[0], g_frame_buffers[visible], g_display_buffer_bytes);
-  if (g_dsi_panel)
-    esp_lcd_panel_draw_bitmap(g_dsi_panel, 0, 0, g_dsi_width, g_dsi_height,
-                              g_frame_buffers[0]);
+  (void)panel_memory::show_frame(g_frame_buffers[0]);
   g_front_frame_buffer = 0;
   g_back_frame_buffer = 1;
   g_page_flip_active = false;
@@ -432,9 +426,8 @@ bool service_page_flip(uint32_t now) {
 
 void present_canvas(uint32_t now) {
   if (g_page_flip_active) {
-    if (g_page_flip_pending || !g_dsi_panel) return;
-    if (esp_lcd_panel_draw_bitmap(g_dsi_panel, 0, 0, g_dsi_width, g_dsi_height,
-                                  g_canvas_frame) == ESP_OK) {
+    if (g_page_flip_pending) return;
+    if (panel_memory::show_frame(g_canvas_frame)) {
       g_page_flip_pending = true;
       g_page_flip_queued_ms = now;
     }
@@ -442,6 +435,7 @@ void present_canvas(uint32_t now) {
   }
   if (g_canvas_frame && g_display_buffer && g_canvas_frame != g_display_buffer)
     memcpy(g_display_buffer, g_canvas_frame, g_display_buffer_bytes);
+  panel_memory::show_direct_drawing();
 }
 
 void text(const char* s, int x, int y, uint16_t color = TFT_WHITE, int size = 2,
@@ -1926,25 +1920,17 @@ bool initialize(NvsStore* store, AudioSink audio_sink) {
     return true;
   }
   g_canvas.setColorDepth(lgfx::rgb565_nonswapped);
-  auto* panel = static_cast<lgfx::Panel_DSI*>(M5.Display.getPanel());
-  const auto& panel_config = panel->config();
-  g_dsi_panel = panel->getPanelHandle();
-  g_dsi_width = panel_memory::layout(*panel).row_pixels;
-  g_dsi_height = panel_config.panel_height;
-  g_frame_buffers[0] = panel->getFrameBuffer(0);
-  g_frame_buffers[1] = panel->getFrameBuffer(1);
+  g_frame_buffers[0] = panel_memory::frame(0);
+  if (!panel_memory::kSecondFrameOnDemand) g_frame_buffers[1] = panel_memory::frame(1);
   g_display_buffer = g_frame_buffers[0];
-  g_display_buffer_bytes = static_cast<size_t>(g_dsi_width) *
-                           panel_config.panel_height * sizeof(uint16_t);
-  if (!g_display_buffer || !g_frame_buffers[1] || !g_dsi_panel) return false;
+  g_display_buffer_bytes = panel_memory::frame_bytes();
+  if (!g_display_buffer || (!panel_memory::kSecondFrameOnDemand && !g_frame_buffers[1])) return false;
   g_canvas_frame = g_display_buffer;
-  panel_memory::attach(g_canvas, g_canvas_frame, *panel);
+  panel_memory::attach_frame(g_canvas, g_canvas_frame);
   g_canvas.setSwapBytes(true);
   g_display_canvas.setColorDepth(lgfx::rgb565_nonswapped);
-  panel_memory::attach(g_display_canvas, g_canvas_frame, *panel);
+  panel_memory::attach_frame(g_display_canvas, g_canvas_frame);
   g_display_canvas.setSwapBytes(true);
-  g_canvas.setRotation(M5.Display.getRotation());
-  g_display_canvas.setRotation(M5.Display.getRotation());
   g_persist = {};
   g_persist.magic = kPersistMagic;
   g_persist.version = kPersistVersion;
@@ -2030,6 +2016,10 @@ bool enter(uint8_t origin_screen_value, uint8_t origin_tab_value) {
 
 void leave() {
   disable_page_flip();
+  if (panel_memory::kSecondFrameOnDemand) {
+    g_frame_buffers[1] = nullptr;
+    panel_memory::release_second_frame();
+  }
   g_active.store(false, std::memory_order_release);
   rf_analysis::set_enabled(false);
   g_channel_solo = false;
@@ -2138,6 +2128,7 @@ void service_ui(uint32_t now) {
     present_canvas(now);
   } else if (frame_drawn) {
     g_last_canvas_push_ms = now;
+    panel_memory::show_direct_drawing();
   }
 }
 

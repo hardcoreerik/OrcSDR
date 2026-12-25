@@ -220,7 +220,7 @@ void draw_brand(const char* title) {
 }
 
 void draw_battery(int32_t battery_percent) {
-#if ORCSDR_PLAIN_BOARD && !ORCSDR_BOARD_GUITION10
+#if ORCSDR_BOARD_WS4B
   battery_percent = -1;  // no battery gauge on this board; M5.Power reads 0
 #endif
   M5.Display.fillRect(kRegionX, kRegionY, kRegionW, kRegionH, kBg);
@@ -261,7 +261,7 @@ void draw_brand(const char* subtitle) {
 }
 
 void draw_battery(int32_t battery_percent) {
-#if ORCSDR_PLAIN_BOARD && !ORCSDR_BOARD_GUITION10
+#if ORCSDR_BOARD_WS4B
   battery_percent = -1;  // no battery gauge on this board; M5.Power reads 0
 #endif
   M5.Display.fillRect(kRegionX, kRegionY, kRegionW, kRegionH, kBg);

@@ -1,0 +1,30 @@
+# OrcSDR Guition JC1060F570C (7" 1024x600 RGB panel, ESP32-S31 rev v0.0, 16 MB flash, 16 MB octal PSRAM)
+# Overlay on sdkconfig.defaults; applied second, later keys win. ESP32-P4 keys in the base file do not exist on this chip.
+CONFIG_IDF_TARGET="esp32s31"
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_200M=y
+
+# The "Full Speed USB" connector is the chip's own USB Serial/JTAG, as on the Tab5; the dongle uses the other one.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+CONFIG_ESP_BROWNOUT_DET=y
+
+# 512 KB of internal RAM against the ESP32-P4's 768 KB, and Wi-Fi runs on this chip. The program already runs from PSRAM,
+# which stays readable during flash writes, so drivers need no copy of their code in internal RAM.
+CONFIG_SPI_FLASH_PLACE_FUNCTIONS_IN_IRAM=n
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_EXTRA_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+CONFIG_ESP_WIFI_SLP_IRAM_OPT=n
+CONFIG_ESP_PHY_IRAM_OPT=n
+CONFIG_PM_SLP_IRAM_OPT=n
+CONFIG_PM_SLEEP_FUNC_IN_IRAM=n
+CONFIG_LIBC_MISC_IN_IRAM=n
+CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH=y
+
+# Wi-Fi's own receive and send buffers must be internal, about 1.7 KB each. OrcSDR needs far less than its full speed.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=6
+CONFIG_ESP_WIFI_RX_BA_WIN=6

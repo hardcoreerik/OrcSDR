@@ -1,6 +1,11 @@
 #pragma once
 
 #include <M5Unified.h>
+
+#if ORCSDR_BOARD_GUITION7
+#include "panel_memory_guition7.hpp"
+#else
+#include <esp_lcd_panel_ops.h>
 #include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>
 
 // For code that writes to the panel's framebuffer without going through M5GFX.
@@ -36,4 +41,27 @@ inline void attach(m5gfx::M5Canvas& canvas, void* frame_buffer, const lgfx::Pane
   if (l.row_pixels != config.panel_width) Row::set(Sprite::panel(canvas), l.row_pixels);
 }
 
+// Two whole frames that code can draw in and show in turn (rf_visualizer). M5GFX draws in frame 0.
+inline constexpr bool kSecondFrameOnDemand = false;  // it is one of the panel's own framebuffers
+inline void release_second_frame() {}
+inline lgfx::Panel_DSI& dsi_panel() { return *static_cast<lgfx::Panel_DSI*>(M5.Display.getPanel()); }
+inline void* frame(int index) { return dsi_panel().getFrameBuffer(index); }
+inline size_t frame_bytes() {
+  const auto& panel = dsi_panel();
+  return static_cast<size_t>(layout(panel).row_pixels) * panel.config().panel_height * sizeof(uint16_t);
+}
+inline bool show_frame(void* frame_buffer) {
+  auto& panel = dsi_panel();
+  return panel.getPanelHandle() != nullptr &&
+         esp_lcd_panel_draw_bitmap(panel.getPanelHandle(), 0, 0, layout(panel).row_pixels, panel.config().panel_height,
+                                   frame_buffer) == ESP_OK;
+}
+inline void show_direct_drawing() {}  // the panel scans frame 0 out itself
+inline void attach_frame(m5gfx::M5Canvas& canvas, void* frame_buffer) {
+  attach(canvas, frame_buffer, dsi_panel());
+  canvas.setRotation(M5.Display.getRotation());
+}
+
 }  // namespace orcsdr::panel_memory
+
+#endif

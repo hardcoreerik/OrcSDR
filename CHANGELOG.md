@@ -2,6 +2,13 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: Guition JC1060F570C 7" board (ESP32-S31)
+
+- Added: a build target for the Guition JC1060F570C (`tools/build-guition7-idf.ps1`), OrcSDR's first board with an ESP32-S31
+  instead of an ESP32-P4. It shows the Tab5's 1280x720 screens at 0.8x on the 1024x600 panel and uses the chip's own Wi-Fi.
+  What works, what does not and the ESP-IDF faults it works around are in `docs/GUITION_JC1060F570C.md`. Sound needs a
+  speaker on connector CN1.
+
 ## Unreleased: Guition JC8012P4A1 10.1" board
 
 - Added: a build target for the Guition JC8012P4A1 (`tools/build-guition10-idf.ps1`), an ESP32-P4 rev 3 board with a

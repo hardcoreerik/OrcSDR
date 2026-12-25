@@ -6,7 +6,6 @@
 #include <esp_err.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
-#include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>
 
 #include "panel_memory.hpp"
 
@@ -70,9 +69,10 @@ bool inside(const Target& t, int x, int y, int w, int h) {
 }  // namespace
 
 bool live_target(Target* out) {
-#if ORCSDR_BOARD_WS4B
-  return false;  // M5GFX must see every write so the panel can scale it (board_ws4b)
-#endif
+#if ORCSDR_BOARD_WS4B || ORCSDR_BOARD_GUITION7
+  (void)out;
+  return false;  // M5GFX must see every write so the panel can scale it (board_ws4b, board_guition7)
+#else
   auto* panel = static_cast<lgfx::Panel_DSI*>(M5.Display.getPanel());
   if (panel == nullptr || panel->config_detail().buffer == nullptr) return false;
   out->fb = static_cast<uint16_t*>(panel->config_detail().buffer);  // where M5GFX draws
@@ -85,6 +85,7 @@ bool live_target(Target* out) {
   out->row_pixels = layout.row_pixels;
   out->offset_x = layout.offset_x;
   return true;
+#endif
 }
 
 int ppa_push(const Target& t, const void* pixels, int w, int h, int x, int y) {
@@ -190,6 +191,11 @@ static bool inside_active_clip(int x, int y, int w, int h) {
 
 void push(m5gfx::M5Canvas* sprite, int x, int y) {
   if (sprite == nullptr) return;
+#if ORCSDR_BOARD_GUITION7
+  if (sprite->getColorDepth() == lgfx::rgb565_2Byte && inside_active_clip(x, y, sprite->width(), sprite->height()) &&
+      board_guition7::push_sprite(sprite->getBuffer(), sprite->width(), sprite->height(), x, y))
+    return;
+#endif
   Target t;
   int err = ESP_ERR_INVALID_ARG;
   if (live_target(&t) && sprite->getColorDepth() == lgfx::rgb565_2Byte &&

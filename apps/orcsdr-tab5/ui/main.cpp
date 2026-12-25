@@ -191,6 +191,8 @@
 #include "board_ws4b.hpp"
 #elif ORCSDR_BOARD_GUITION10
 #include "board_guition10.hpp"
+#elif ORCSDR_BOARD_GUITION7
+#include "board_guition7.hpp"
 #endif
 #include "focus_nav.hpp"
 #include "waterfall_style.hpp"
@@ -261,10 +263,10 @@
 #include "rf24_dashboard.hpp"
 #include "wifi_service.hpp"
 #include "esp_rtl_sdr.h"
-#if ORCSDR_ORCDIAL
 #include "../../../orcdial/src/control/protocol.hpp"
-#include "../../../orcdial/src/control/secure_runtime.hpp"
 #include "../../../orcdial/src/controller.hpp"
+#if ORCSDR_ORCDIAL
+#include "../../../orcdial/src/control/secure_runtime.hpp"
 #endif
 #include "audio_rate_conv.hpp"
 #include "rtl_rate_plan.hpp"
@@ -5244,8 +5246,8 @@ bool restart_rtl_speaker_i2s(uint8_t volume) {
   speaker_config.task_priority = 6;
   speaker_config.task_pinned_core = 1;
   speaker_config.dma_buf_len = 256;
-  speaker_config.dma_buf_count = 2;
-  Serial.printf("RTL_SPEAKER_DMA len=256 count=2 largest=%lu\n",
+  speaker_config.dma_buf_count = orcsdr::board_defaults::kSpeakerBuffers;
+  Serial.printf("RTL_SPEAKER_DMA len=256 count=%u largest=%lu\n", orcsdr::board_defaults::kSpeakerBuffers,
                 static_cast<unsigned long>(dma_largest));
   M5.Speaker.config(speaker_config);
   if (M5.Speaker.isRunning()) M5.Speaker.end();
@@ -11302,7 +11304,7 @@ void initialize_wifi() {
   Serial.printf("RTL_WIFI_DMA free=%lu largest=%lu txq=%d rxq=%d\n",
                 static_cast<unsigned long>(dma_free),
                 static_cast<unsigned long>(dma_largest),
-                CONFIG_ESP_HOSTED_HOST_SDIO_TX_Q_SIZE, CONFIG_ESP_HOSTED_HOST_SDIO_RX_Q_SIZE);
+                orcsdr::wifi::kHostedTxQueue, orcsdr::wifi::kHostedRxQueue);
   apply_wifi_antenna();
   wifi_station_ready = orcsdr::wifi::start();
   strlcpy(wifi_hosted_failure_stage, orcsdr::wifi::hosted_failure_stage(),
@@ -22915,6 +22917,8 @@ static constexpr orcsdr::serial_status::Hooks kSerialStatusHooks{
     [](uint8_t reg) -> uint8_t {
 #if ORCSDR_BOARD_GUITION10
       return orcsdr::board_guition10::codec_register(reg);
+#elif ORCSDR_BOARD_GUITION7
+      return orcsdr::board_guition7::codec_register(reg);
 #elif !ORCSDR_TAB5_HW
       (void)reg;
       return 0;  // ES8311 codec, not ES8388; register dump is a later diagnostic
@@ -22928,6 +22932,9 @@ static constexpr orcsdr::serial_status::Hooks kSerialStatusHooks{
 #if ORCSDR_BOARD_GUITION10
       a.hp_detect = 0;
       a.amp_pin = orcsdr::board_guition10::amplifier_enabled() ? 1 : 0;
+#elif ORCSDR_BOARD_GUITION7
+      a.hp_detect = 0;
+      a.amp_pin = orcsdr::board_guition7::amplifier_enabled() ? 1 : 0;
 #elif !ORCSDR_TAB5_HW
       a.hp_detect = 0;
       a.amp_pin = 0;
@@ -24163,6 +24170,8 @@ void setup() {
   orcsdr::board_ws4b::begin(config);  // this board is unknown to M5Unified; it wraps M5.begin()
 #elif ORCSDR_BOARD_GUITION10
   orcsdr::board_guition10::begin(config);  // likewise
+#elif ORCSDR_BOARD_GUITION7
+  orcsdr::board_guition7::begin(config);  // likewise
 #else
   M5.begin(config);
 #endif

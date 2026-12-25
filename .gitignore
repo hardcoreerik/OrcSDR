@@ -4,6 +4,7 @@ build-native-hosted3/
 build-corep4x/
 build-ws4b/
 build-guition10/
+build-guition7/
 .pio/
 sdkconfig
 sdkconfig.old

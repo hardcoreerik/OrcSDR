@@ -1,0 +1,16 @@
+# ESP-IDF 6.1 on the ESP32-S31 leaves the Wi-Fi library's unused log text out of the image but not out of the address
+# range, right where it then puts the PSRAM variables, and the link fails. Keep that text (18 KB) with the other constants.
+[scheme:orcsdr_wifi_logs]
+entries:
+    wifi_log_debug -> flash_rodata
+    wifi_log_verbose -> flash_rodata
+
+[mapping:orcsdr_net80211_logs]
+archive: libnet80211.a
+entries:
+    * (orcsdr_wifi_logs)
+
+[mapping:orcsdr_pp_logs]
+archive: libpp.a
+entries:
+    * (orcsdr_wifi_logs)

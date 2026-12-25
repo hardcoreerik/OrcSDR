@@ -7,10 +7,12 @@
 
 extern "C" {
 #include <esp_event.h>
+#if !ORCSDR_NATIVE_WIFI
 #include <esp_hosted.h>
 #include <esp_hosted_ota.h>
 #include <eh_host_event.h>
 #include <esp_hosted_transport_config.h>
+#endif
 #include <esp_log.h>
 #include <esp_netif.h>
 #include <esp_system.h>
@@ -192,6 +194,7 @@ void mark_link_failed(const char* why) {
 std::atomic<uint32_t> g_cp_init_count{0};
 std::atomic<int32_t> g_cp_reset_reason{-1};
 
+#if !ORCSDR_NATIVE_WIFI
 void on_hosted_event(void*, esp_event_base_t, int32_t id, void* data) {
   if (id == EH_HOST_EVENT_CP_INIT && data != nullptr) {
     const int32_t reason = static_cast<int32_t>(static_cast<const eh_host_event_init_t*>(data)->reason);
@@ -204,6 +207,7 @@ void on_hosted_event(void*, esp_event_base_t, int32_t id, void* data) {
   // TRANSPORT_DOWN is posted only by esp_hosted_deinit() (our own recovery),
   // asynchronously; treating it as a failure could hit the new link.
 }
+#endif
 
 void on_ip_event(void*, esp_event_base_t, int32_t, void* data) {
   const auto* event = static_cast<ip_event_got_ip_t*>(data);
@@ -214,7 +218,10 @@ void on_ip_event(void*, esp_event_base_t, int32_t, void* data) {
 }
 
 namespace {
-#if !ORCSDR_TAB5_HW
+#if ORCSDR_NATIVE_WIFI
+bool connect_pending() { return false; }
+void forget_connect() {}
+#elif !ORCSDR_TAB5_HW
 // When the C6 does not answer (an add-on that is missing, or old C6 firmware), the connect call retries for a long time, and it is made from the
 // loop that draws the screen. So it runs in a helper task with a bounded wait, like esp_hosted_deinit() below.
 constexpr uint32_t kConnectTimeoutMs = 4000;
@@ -273,6 +280,13 @@ bool start() {
     g_sta_netif = esp_netif_create_default_wifi_sta();
     if (g_sta_netif == nullptr) { g_failure_stage = "sta_netif"; g_failure_code = ESP_FAIL; return false; }
   }
+#if ORCSDR_NATIVE_WIFI
+  // The ESP32-S31 has its own radio: no C6 to start, check or update. The callers read "current" as nothing to do.
+  g_hosted_transport_ready = true;
+  g_versions_match = true;
+  strlcpy(g_c6_version, "built-in", sizeof(g_c6_version));
+  set_update_status(C6UpdateState::current, 100, "current");
+#else
   const esp_err_t hosted_init = esp_hosted_init();
   if (hosted_init != ESP_OK) {
     g_failure_stage = "hosted_init"; g_failure_code = hosted_init;
@@ -308,6 +322,7 @@ bool start() {
     set_update_status(C6UpdateState::current, 100, "current");
   else
     set_update_status(C6UpdateState::optional, 100, "optional");
+#endif
   wifi_init_config_t wifi_cfg = WIFI_INIT_CONFIG_DEFAULT();
   const esp_err_t wifi_init = esp_wifi_init(&wifi_cfg);
   if (wifi_init != ESP_OK && wifi_init != ESP_ERR_WIFI_INIT_STATE) {
@@ -316,7 +331,9 @@ bool start() {
   const esp_err_t wifi_event = esp_event_handler_register(
       WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi_event, nullptr);
   if (wifi_event != ESP_OK) { g_failure_stage = "wifi_event"; g_failure_code = wifi_event; return false; }
+#if !ORCSDR_NATIVE_WIFI
   (void)esp_event_handler_register(EH_HOST_EVENT, ESP_EVENT_ANY_ID, on_hosted_event, nullptr);
+#endif
   const esp_err_t ip_event = esp_event_handler_register(
       IP_EVENT, IP_EVENT_STA_GOT_IP, on_ip_event, nullptr);
   if (ip_event != ESP_OK) { g_failure_stage = "ip_event"; g_failure_code = ip_event; return false; }
@@ -493,7 +510,12 @@ enum : int { kDeinitIdle = 0, kDeinitRunning = 1, kDeinitDone = 2 };
 std::atomic<int> g_deinit_state{kDeinitIdle};
 std::atomic<int> g_deinit_result{0};
 void deinit_worker(void*) {
+#if ORCSDR_NATIVE_WIFI
+  (void)esp_wifi_stop();
+  g_deinit_result.store(esp_wifi_deinit(), std::memory_order_release);
+#else
   g_deinit_result.store(esp_hosted_deinit(), std::memory_order_release);
+#endif
   g_deinit_state.store(kDeinitDone, std::memory_order_release);
   vTaskDeleteWithCaps(nullptr);
 }

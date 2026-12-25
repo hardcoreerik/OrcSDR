@@ -30,6 +30,8 @@
 #include <driver/sdspi_host.h>
 #include <driver/spi_master.h>
 #include "board_corep4x.hpp"
+#elif ORCSDR_BOARD_GUITION7
+#include "board_guition7.hpp"
 #endif
 
 namespace {
@@ -247,6 +249,9 @@ bool mount_tab5_sd() {
   g_mounted = mount_result == ESP_OK;
   if (g_mounted) sdmmc_card_print_info(stdout, g_card);
   else ESP_LOGE("orcsdr_storage", "SDSPI mount failed: %s", esp_err_to_name(mount_result));
+  return g_mounted;
+#elif ORCSDR_BOARD_GUITION7
+  g_mounted = orcsdr::board_guition7::mount_card("/sd", mount, &sdmmc_dma_buffer_aligned, &g_card);
   return g_mounted;
 #else
   // M5Stack's Tab5 reference uses native SDMMC Slot 0 for the card. ESP-Hosted

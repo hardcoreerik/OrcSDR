@@ -3,19 +3,20 @@ include("${CMAKE_CURRENT_LIST_DIR}/map_catalog_config.cmake")
 # Board selection (tools/build-tab5-idf.ps1 -Board, always passed so a cached
 # value cannot leak between boards). Compile-time only: Tab5 geometry and its
 # hardware hazards must not exist in the CoreP4X image, and vice versa.
-set(ORCSDR_BOARD "tab5" CACHE STRING "Target board: tab5, corep4x, ws4b or guition10")
-if(NOT ORCSDR_BOARD MATCHES "^(tab5|corep4x|ws4b|guition10)$")
-    message(FATAL_ERROR "ORCSDR_BOARD must be tab5, corep4x, ws4b or guition10, got: ${ORCSDR_BOARD}")
+set(ORCSDR_BOARD "tab5" CACHE STRING "Target board: tab5, corep4x, ws4b, guition10 or guition7")
+if(NOT ORCSDR_BOARD MATCHES "^(tab5|corep4x|ws4b|guition10|guition7)$")
+    message(FATAL_ERROR "ORCSDR_BOARD must be tab5, corep4x, ws4b, guition10 or guition7, got: ${ORCSDR_BOARD}")
 endif()
 # corep4x (480x480) and ws4b (720x720, the same screens drawn at 1.5x) share the square UI.
-# guition10 (1280x800) shows the Tab5's 1280x720 screens.
+# guition10 (1280x800) shows the Tab5's 1280x720 screens, and guition7 (1024x600) shows them at 0.8x.
 set(ORCSDR_COMPACT_UI 0)
 if(ORCSDR_BOARD MATCHES "^(corep4x|ws4b)$")
     set(ORCSDR_COMPACT_UI 1)
 endif()
-# No I/O expander or clock chip OrcSDR can use; the serial port is UART0. (The Guition has a battery divider: battery_gauge.cpp.)
+# No I/O expander or clock chip OrcSDR can use. The serial port is UART0, except on guition7 (console_port.hpp). The Guitions
+# have a battery divider: battery_gauge.cpp, battery_guition7.cpp.
 set(ORCSDR_PLAIN_BOARD 0)
-if(ORCSDR_BOARD MATCHES "^(ws4b|guition10)$")
+if(ORCSDR_BOARD MATCHES "^(ws4b|guition10|guition7)$")
     set(ORCSDR_PLAIN_BOARD 1)
 endif()
 if(ORCSDR_COMPACT_UI)
@@ -47,6 +48,8 @@ else()
     set(ORCSDR_SSTV_DASH_SRC "../ui/sstv_dashboard.cpp")
     if(ORCSDR_BOARD STREQUAL "guition10")
         set(ORCSDR_BOARD_SRCS "../ui/board_guition10.cpp" "../ui/touch_gsl3680.cpp")
+    elseif(ORCSDR_BOARD STREQUAL "guition7")
+        set(ORCSDR_BOARD_SRCS "../ui/board_guition7.cpp" "../ui/battery_guition7.cpp")
     else()
         set(ORCSDR_BOARD_SRCS "../ui/tab5_keyboard.cpp")
     endif()
@@ -73,7 +76,11 @@ if(ORCSDR_BOARD STREQUAL "guition10")
         message(WARNING "local/gsl3680_fw.bin is missing: this build has no touch (docs/GUITION_JC8012P4A1.md)")
     endif()
 endif()
+idf_build_get_property(_orcsdr_chip IDF_TARGET)
 set(ORCSDR_LDFRAGMENTS)
+if(NOT _orcsdr_chip STREQUAL "esp32p4")
+    list(APPEND ORCSDR_LDFRAGMENTS "linker_native_wifi.lf")
+endif()
 if(C6_FIRMWARE_BIN)
     get_filename_component(C6_FIRMWARE_BIN "${C6_FIRMWARE_BIN}" ABSOLUTE)
     if(NOT EXISTS "${C6_FIRMWARE_BIN}")
@@ -110,6 +117,15 @@ set(ORCSDR_DSP_LAB 0 CACHE STRING "1 = Stage-2 multirate frontend benchmark lab 
 set(ORCSDR_LAB_SRCS)
 if(ORCSDR_DSP_LAB)
     list(APPEND ORCSDR_LAB_SRCS "../dsp/multirate.cpp" "../dsp/frontend_lab.cpp")
+endif()
+
+# The ESP32-P4 has no radio: Wi-Fi is an ESP32-C6 behind ESP-Hosted. The ESP32-S31 (guition7) has its own. This tests the
+# chip, not the board: ORCSDR_BOARD is not known when ESP-IDF first collects REQUIRES.
+set(ORCSDR_CHIP_REQUIRES)
+if(_orcsdr_chip STREQUAL "esp32p4")
+    set(ORCSDR_CHIP_REQUIRES esp_hosted)
+else()
+    set(ORCSDR_CHIP_REQUIRES esp_lcd)
 endif()
 
 idf_component_register(
@@ -482,7 +498,7 @@ idf_component_register(
         esp_driver_jpeg
         esp_driver_ppa
         fatfs
-        esp_hosted
+        ${ORCSDR_CHIP_REQUIRES}
         esp_event
         esp_netif
         lwip
@@ -514,7 +530,8 @@ idf_component_register(
     EMBED_TXTFILES
         "catalog_public_key.pem"
 )
-target_compile_definitions(${COMPONENT_LIB} PRIVATE ORCSDR_ORCDIAL=1)
+# OrcDial's radio link runs in the ESP32-C6, so only the ESP32-P4 boards have it.
+target_compile_definitions(${COMPONENT_LIB} PRIVATE ORCSDR_ORCDIAL=$<STREQUAL:${_orcsdr_chip},esp32p4>)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE "ORCSDR_BUILD_ID=\"${ORCSDR_BUILD_ID}\"")
 
 option(ORCSDR_P25P2_LIVE_AUDIO "Follow P25 Phase II grants and play confirmed-clear voice" ON)
@@ -529,6 +546,10 @@ if(ORCSDR_NXDN_BENCH_VOICE)
 endif()
 
 target_compile_features(${COMPONENT_LIB} PRIVATE cxx_std_17)
+if(ORCSDR_BOARD STREQUAL "guition7")
+    # The codec needs the audio PLL, which M5Unified has no setting for (board_guition7.cpp).
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=i2s_channel_init_std_mode" "-Wl,--wrap=vSemaphoreDeleteWithCaps")
+endif()
 option(ORCSDR_MAP_STARTUP_DIAG "Measure pre-app DMA reservation; test builds only" OFF)
 if(ORCSDR_MAP_STARTUP_DIAG)
     target_sources(${COMPONENT_LIB} PRIVATE "../ui/map_startup_diagnostics.cpp")
@@ -552,6 +573,8 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     ORCSDR_BOARD_WS4B=$<STREQUAL:${ORCSDR_BOARD},ws4b>
     ORCSDR_TAB5_HW=$<STREQUAL:${ORCSDR_BOARD},tab5>
     ORCSDR_BOARD_GUITION10=$<STREQUAL:${ORCSDR_BOARD},guition10>
+    ORCSDR_BOARD_GUITION7=$<STREQUAL:${ORCSDR_BOARD},guition7>
+    ORCSDR_NATIVE_WIFI=$<NOT:$<STREQUAL:${_orcsdr_chip},esp32p4>>
     ORCSDR_PLAIN_BOARD=${ORCSDR_PLAIN_BOARD}
     ORCSDR_GSL3680_FIRMWARE=${ORCSDR_GSL3680_FIRMWARE}
     ORCSDR_COMPACT_UI=${ORCSDR_COMPACT_UI}
@@ -582,7 +605,7 @@ set(ORCSDR_KEEP_EXCEPTIONS
     compact_home compact_ui fm_dashboard_compact board_corep4x lora_channel_control lora_dashboard memory_reclaim navigation_service nvs_store orcsdr_restart
     orcsdr_storage p25_config p25_decoder_core pager_app_layer pocsag_dashboard receiver_location
     receiver_tuning_controls rf24_dashboard rf_database rtl_tcp_header_tag screen_blit screen_controller
-    settings_app setup_ui board_ws4b board_guition10 touch_gsl3680 sstv_archive sstv_audio_scope sstv_auto_detect sstv_dashboard sstv_modes
+    settings_app setup_ui board_ws4b board_guition10 board_guition7 touch_gsl3680 sstv_archive sstv_audio_scope sstv_auto_detect sstv_dashboard sstv_modes
     sstv_receiver sstv_status sstv_tune text_editor time_service waterfall_style wifi_service)
 get_target_property(_orcsdr_sources ${COMPONENT_LIB} SOURCES)
 foreach(_source IN LISTS _orcsdr_sources)
