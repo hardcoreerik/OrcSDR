@@ -34,6 +34,13 @@ int main() {
   static_assert(kTrayX >= 0, "on screen");
   static_assert(kTrayX + kTrayW <= 1280 && kTrayY + kTrayH <= 720, "on screen");
 
+  // A screen change under the open tray (serial or remote navigation) drops it without restoring the old pixels.
+  Control moved{};
+  assert(!discard_if_screen_changed(moved, 7));
+  assert(handle_touch(moved, 1165, 30, 100, 128) == Action::opened);
+  assert(!discard_if_screen_changed(moved, 7) && moved.expanded);
+  assert(discard_if_screen_changed(moved, 8) && !moved.expanded);
+
   Control c{};
   // Open on the speaker, then a double tap: the second tap is swallowed, not a mute.
   assert(handle_touch(c, 1165, 30, 1000, 128) == Action::opened && c.expanded);

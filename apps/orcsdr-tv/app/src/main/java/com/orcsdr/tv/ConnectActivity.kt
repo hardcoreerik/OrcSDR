@@ -43,7 +43,8 @@ class ConnectActivity : AppCompatActivity() {
             arrayOf("1", "2", "3"),
             arrayOf("4", "5", "6"),
             arrayOf("7", "8", "9"),
-            arrayOf(".", "0", "DEL"),
+            arrayOf(".", "0", ":"),
+            arrayOf("DEL"),
         )
         for (row in rows) {
             val line = LinearLayout(this)
@@ -63,6 +64,7 @@ class ConnectActivity : AppCompatActivity() {
                         host.setSelection(host.text.length)
                     } else {
                         host.append(label)
+                        host.setSelection(host.text.length)
                     }
                 }
                 line.addView(button)
@@ -73,7 +75,11 @@ class ConnectActivity : AppCompatActivity() {
 
     private fun openHost(raw: String) {
         val cleaned = raw.trim().removePrefix("http://").removePrefix("https://").trimEnd('/')
-        if (cleaned.isEmpty()) return
+        // An IPv4 address, optionally with :port (the Pi and PC consoles use :3000).
+        if (!Regex("^\\d{1,3}(\\.\\d{1,3}){3}(:\\d{1,5})?$").matches(cleaned)) {
+            scanStatus.text = getString(R.string.bad_address)
+            return
+        }
         getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_HOST, cleaned)
@@ -110,7 +116,7 @@ class ConnectActivity : AppCompatActivity() {
             override fun onServiceLost(service: NsdServiceInfo) {}
             override fun onDiscoveryStopped(serviceType: String) {}
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                runOnUiThread { scanStatus.text = "Discovery unavailable; type the Tab5 IP." }
+                runOnUiThread { scanStatus.text = getString(R.string.discovery_unavailable) }
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
@@ -119,7 +125,7 @@ class ConnectActivity : AppCompatActivity() {
         try {
             manager.discoverServices("_http._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
         } catch (_: RuntimeException) {
-            scanStatus.text = "Discovery unavailable; type the Tab5 IP."
+            scanStatus.text = getString(R.string.discovery_unavailable)
         }
     }
 

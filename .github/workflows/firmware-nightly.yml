@@ -1,7 +1,8 @@
 name: Firmware nightly
 
 # Builds main for the M5Stack Tab5 when it changed since the last nightly and the host tests pass,
-# publishes it to the rolling `nightly` prerelease (merged .bin, ELF, SHA256SUMS, build-info.json),
+# publishes it to the rolling `nightly` prerelease (merged .bin, ELF, SHA256SUMS, build-info.json,
+# and the web console packages for Windows, Linux and the Pi: tools/ci/build-web-console.sh),
 # then tells theorc.dev (repository_dispatch; theorc-site also polls hourly). Never touches
 # release tags. Linux port of the Windows build: tools/ci/build-hosted-c6.sh, tools/ci/build-tab5.sh.
 # A failed schedule or workflow_dispatch run opens or updates one nightly-failure issue for
@@ -184,8 +185,35 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  web:
+    # The OrcSDR web console packages (components/orcsdr-web): Windows zip, Linux x64 and
+    # arm64 tarballs with a pinned Node, and the Pi bridge built for Debian bookworm on arm64.
+    needs: [gate, tests]
+    if: needs.gate.outputs.build == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Test and package the web console
+        run: |
+          set -euo pipefail
+          short=$(git rev-parse --short=7 HEAD)
+          bash tools/ci/build-web-console.sh --version "nightly-$short" --out dist/web-console --bridge
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: web-console
+          path: dist/web-console/*.*
+          retention-days: 7
+          if-no-files-found: error
+
   publish:
-    needs: [gate, build]
+    needs: [gate, build, web]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -199,6 +227,23 @@ jobs:
         with:
           name: nightly
           path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: web-console
+          path: dist/web-console
+      - name: Add the web console packages to SHA256SUMS and build-info
+        run: |
+          set -euo pipefail
+          cd dist
+          for f in web-console/orcsdr-web-nightly-*; do mv "$f" .; done
+          cat web-console/SHA256SUMS-web-console.txt >> SHA256SUMS.txt
+          python3 - <<'PY'
+          import json, pathlib
+          bi = pathlib.Path("build-info.json"); info = json.loads(bi.read_text())
+          info["web_console"] = json.loads(pathlib.Path("web-console/build-info-web-console.json").read_text())
+          bi.write_text(json.dumps(info, indent=2) + "\n")
+          PY
+          cat SHA256SUMS.txt
       - name: Point the rolling tag at this commit
         run: |
           set -euo pipefail
@@ -216,10 +261,12 @@ jobs:
           set -euo pipefail
           cd dist
           bin="OrcSDR-Tab5-nightly-$SHORT.bin"; elfzip="OrcSDR-Tab5-nightly-$SHORT.elf.zip"
-          gh release upload "$NIGHTLY_TAG" -R "$GITHUB_REPOSITORY" --clobber "$bin" "$elfzip" SHA256SUMS.txt
+          web=$(ls orcsdr-web-nightly-* | tr '\n' ' ')
+          # shellcheck disable=SC2086
+          gh release upload "$NIGHTLY_TAG" -R "$GITHUB_REPOSITORY" --clobber "$bin" "$elfzip" $web SHA256SUMS.txt
           gh release edit "$NIGHTLY_TAG" -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
             --title "OrcSDR nightly $SHORT ($(TZ=America/Los_Angeles date +%F))" --notes-file notes.md
-          keep=" $bin $elfzip SHA256SUMS.txt build-info.json "
+          keep=" $bin $elfzip $web SHA256SUMS.txt build-info.json "
           gh release view "$NIGHTLY_TAG" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' | while read -r a; do
             case "$keep" in *" $a "*) ;; *) gh release delete-asset "$NIGHTLY_TAG" "$a" -R "$GITHUB_REPOSITORY" -y ;; esac
           done
@@ -240,18 +287,18 @@ jobs:
             echo "::warning::theorc-site dispatch failed (HTTP $code); its hourly sync will pick the build up. Token expired?"
           fi
 
-  # Runs only after gate, tests, c6, build, and publish have finished or been skipped.
+  # Runs only after gate, tests, c6, build, web, and publish have finished or been skipped.
   # always() is required: a failed or skipped needed job would otherwise skip this one,
   # including the deliberate "nothing changed" skip (tests/build/publish skipped).
   # !cancelled() is quoted so YAML does not treat it as a tag, and so a cancelled run
   # never opens an issue. The script then tells the three outcomes apart:
   #   failure  — any needed result other than success/skipped (timeout counts)
-  #   resolve  — all four succeeded, or gate succeeded with build=false and the rest skipped
+  #   resolve  — all five succeeded, or gate succeeded with build=false and the rest skipped
   #   leave    — a cancelled result, or any other shape, does not open or close the issue
   # This job cannot publish firmware. Its token can edit issues and cannot write contents.
   alert:
     name: Update nightly-failure issue
-    needs: [gate, tests, c6, build, publish]
+    needs: [gate, tests, c6, build, web, publish]
     if: "${{ always() && !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -273,6 +320,7 @@ jobs:
           TESTS_RESULT: ${{ needs.tests.result }}
           # A failed C6 image skips the build job; report it as a build failure so the alert still fires.
           BUILD_RESULT: ${{ (needs.c6.result == 'failure' || needs.c6.result == 'cancelled') && needs.c6.result || needs.build.result }}
+          WEB_RESULT: ${{ needs.web.result }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
           GATE_BUILD: ${{ needs.gate.outputs.build }}
           NIGHTLY_SHA: ${{ needs.gate.outputs.sha || github.sha }}

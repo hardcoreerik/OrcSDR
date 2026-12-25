@@ -1,0 +1,26 @@
+[Unit]
+Description=OrcSDR web console
+Documentation=https://github.com/hardcoreerik/OrcSDR/blob/main/docs/web-console/install-linux.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+Group=@GROUP@
+SupplementaryGroups=plugdev dialout
+EnvironmentFile=/etc/orcsdr-web.env
+Environment=NODE_ENV=production
+WorkingDirectory=@PREFIX@
+ExecStart=@PREFIX@/runtime/node @PREFIX@/app/server.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+
+[Install]
+WantedBy=multi-user.target

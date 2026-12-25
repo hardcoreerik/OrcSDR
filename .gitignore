@@ -56,3 +56,15 @@ docs/user-guide/assets/screenshots/raw/
 # Real over-the-air call audio stays local (see artifacts/digital-voice-integration/AUDIO_LOCAL_ONLY.md)
 artifacts/digital-voice-integration/**/*.wav
 artifacts/digital-voice-integration/*.zip
+
+# The shared web console: dependencies, the Vite build output and the server
+# bundle. The Pi's C++ build directory.
+components/orcsdr-web/node_modules/
+components/orcsdr-web/dist/
+components/orcsdr-web/build/
+apps/orcsdr-pi/web/node_modules/
+apps/orcsdr-pi/web/dist/
+apps/orcsdr-pi/build/
+
+# Bridge binary built by tools/ci/build-web-console.sh --bridge
+out-bridge/
