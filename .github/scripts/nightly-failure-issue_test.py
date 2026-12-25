@@ -276,6 +276,7 @@ class NightlyFailureIssueTest(unittest.TestCase):
                 "TESTS_RESULT": results["tests"],
                 "BUILD_RESULT": results["build"],
                 "PUBLISH_RESULT": results["publish"],
+                **({"WEB_RESULT": results["web"]} if "web" in results else {}),
                 "GATE_BUILD": results.get("gate_build", ""),
             }
             if extra_env:
@@ -487,6 +488,26 @@ class NightlyFailureIssueTest(unittest.TestCase):
         self.assertEqual(saved["issues"][0]["state"], "open")
         self.assertIn("mode=failure", completed.stdout)
         self.assertNotIn("Closing this issue", saved["issues"][0]["comments"][0])
+
+    def test_failed_web_console_job_is_a_failure(self):
+        """Verify a failed web console packages job opens a failure issue though firmware built."""
+        completed, saved, _calls = self.run_alert(
+            {"gate": "success", "tests": "success", "build": "success", "web": "failure", "publish": "skipped", "gate_build": "true"},
+            blank_state(log=""),
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("mode=failure", completed.stdout)
+        self.assertIn("web=failure", completed.stdout)
+        self.assertEqual(saved["issues"][0]["state"], "open")
+
+    def test_skipped_web_and_firmware_on_purpose_resolves(self):
+        """Verify the deliberate no-change skip still resolves with the web job skipped too."""
+        completed, _saved, _calls = self.run_alert(
+            {"gate": "success", "tests": "skipped", "build": "skipped", "web": "skipped", "publish": "skipped", "gate_build": "false"},
+            blank_state(),
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("mode=resolve", completed.stdout)
 
     def test_timeout_counts_as_failure(self):
         """Verify a timed_out job result opens a failure issue with fallback job details."""
@@ -836,11 +857,13 @@ class NightlyFailureIssueTest(unittest.TestCase):
         self.assertEqual(text.count("bash tools/ci/build-tab5.sh"), 1)
         self.assertEqual(text.count("bash tools/ci/build-hosted-c6.sh"), 1)
         self.assertEqual(text.count("gh release upload"), 2)
+        self.assertIn("bash tools/ci/build-web-console.sh", text)
+        self.assertIn("name: web-console\n          path: dist/web-console", text)
         self.assertIn("espressif/idf:v5.5.4@", text)
         self.assertEqual(text.count("\n      contents: write\n"), 1)
         self.assertEqual(text.count("\n      issues: write\n"), 1)
         self.assertIn('if: "${{ always() && !cancelled() && (github.event_name == \'schedule\' || github.event_name == \'workflow_dispatch\') }}"', text)
-        self.assertEqual(text.count("needs: [gate, tests, build, publish]"), 1)
+        self.assertEqual(text.count("needs: [gate, tests, build, web, publish]"), 1)
         self.assertIn("ASSIGNEE: hardcoreerik", text)
         self.assertIn("LABEL: nightly-failure", text)
         self.assertIn("bash .github/scripts/nightly-failure-issue.sh", text)

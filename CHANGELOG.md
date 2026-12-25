@@ -30,6 +30,50 @@ This is the **project-level release and current-source index**. It links the aut
 
 ## Unreleased
 
+### Web console: review fixes
+
+- Security: `bias=off` switched the Pi's bias tee **on**, because the bridge read only the first letter (`agc=off` and `rtl_tcp=off` had the same fault). The bridge now takes only `on`, `1`, `off` or `0`, and the console sends no bias command but the exact `bias=off`.
+- Security: the console answers only to its addresses, `localhost`, the machine's own name and the names in the new `ORCSDR_WEB_HOSTS` setting, on every page, API and WebSocket (DNS rebinding). `/api/action` takes a fixed list of radio commands instead of passing any text to the bridge. A malformed WebSocket request no longer ends the server, and an oversized `IQ?` no longer ends the bridge.
+- Fixed: with a radio attached the console showed simulated spectrum, signal, stereo, RDS, audio and an SSTV sample picture. The spectrum and level now come from the radio's IQ, shared by all open pages; audio is silent and the station fields are empty until there is a decoder.
+- Fixed: stepping, opening a dashboard, presets and seeks now tune the radio, not only the screen.
+- Fixed: a Pi receiver that was unplugged or failed to start is started again every 10 seconds, and the log says why it stopped.
+- IQ Recorder: a step fails instead of saving a wrong file when the receiver is on another frequency or rate, when an rtl_tcp client takes it, or when the disk fills up (which ended the server before). Rates the RTL2832U does not have are refused, frequencies below 24 MHz are allowed, samples from before a tune are thrown away, and two starts at once make one session.
+- rtl_tcp on the Pi: `0.0.0.0` is no longer offered (the server never started on it); choose one LAN address. Turning it off now stops the running server. The standalone `orcsdr-pi` has `--rtl-tcp-bind`.
+- Fixed: the standalone `orcsdr-pi` never started its web page and sent a malformed status line.
+- Fixed: running `install.sh` again to update keeps the service user, data folder and install folder.
+
+### Web console on every device
+
+- The web console moved from `apps/orcsdr-pi/web` to the shared component `components/orcsdr-web`, and every release and nightly now ships it: `orcsdr-web-<version>-windows-x64.zip`, `-linux-x64.tar.gz` and `-linux-arm64.tar.gz` (Raspberry Pi, with `orcsdr-pi-bridge` built for Debian bookworm). Each package carries a pinned Node 24 LTS runtime (`tools/release/web-console-release.json`); checksums are in `SHA256SUMS-web-console.txt` (releases) or `SHA256SUMS.txt` (nightly), and `build-info.json` gains a `web_console` section. Install pages: `docs/web-console/`.
+- One receiver interface with four back ends, chosen by `ORCSDR_RECEIVER`: the Pi bridge (unchanged), an rtl_tcp client (a dongle on the PC, the Pi or a Tab5), a Tab5 over USB serial (status only: it never pairs, tunes or flashes, so it cannot record), and a simulator. The dashboards and the IQ recorder use only this interface. Receive-only: every back end refuses `bias=on`, and the rtl_tcp client never sends command 0x0e.
+- Changed default: the console now listens on 127.0.0.1 unless `ORCSDR_WEB_BIND` (or `HOST`) or `install.sh --bind` names a LAN address. The data folder defaults per OS (`%LOCALAPPDATA%\OrcSDR`, `~/.local/share/orcsdr`); set `ORCSDR_DATA_DIR=~/orcsdr` to keep an older Pi setup's files.
+- Windows: start script, `settings.env`, and an optional logon task without admin (`install-autostart.ps1`). Linux and Pi: `install.sh` with a hardened `orcsdr-web.service` systemd unit.
+- Android TV: the app opens any console address saved on its connect screen (a Tab5, or a Pi or PC with its port); MENU or a long press on BACK opens that screen.
+- CI: `web-console-tests.yml` (node tests, vite build, tsc and bundle on Linux and Windows; every package with the bridge on arm64, plus a recording whose download must match its sha256 header). `firmware-nightly.yml` adds the packages to the `nightly` prerelease, and its failure alert covers that job. `web-console-release.yml` attaches the packages to a `v*` release (a draft if the release doesn't exist yet).
+
+### Pi: IQ recording sessions in the web console
+
+- New **IQ Recorder** page (`/#/recorder`) and API on the Pi web server: set up a list of steps (centre frequency, sample rate, gain, seconds), or a repeating wall-clock timetable with a step at a fixed offset in each period, run it, watch it, and download the files. Each recording is raw CU8 plus a JSON sidecar (centre and rate as tuned, gain, UTC start, device serial and tuner, sha256, ring overruns and short samples, session and step). Downloads carry `X-Content-SHA256`, `Digest` and `Repr-Digest`. Files go to `~/orcsdr/captures` (or `ORCSDR_RECORDINGS_DIR`). Receive-only: a session never sends a bias tee command and refuses to record with the bias tee on. While a session runs, `/api/action` answers 409 so another page cannot retune mid-file. A preset loads the c4 cohort slot timetable (90 s slots from 22:00, 60 s each). Details: `apps/orcsdr-pi/docs/recording-sessions.md`.
+- rtl_tcp on the LAN is now a user setting on the same page: off by default and bound to 127.0.0.1; it can listen on one of the device's LAN addresses. The bridge takes `--rtl-tcp-bind <addr>`; with the default setting no new flag is passed, so an older bridge still starts.
+- Fixed: the bridge client cut any line over 64 KiB, which corrupted a large `IQ?` reply.
+- Proposed, not implemented: matching `RTL_IQREC_*` serial commands for the Tab5 (in the doc above).
+
+### Pi: native receiver and web console on the Raspberry Pi (HackerGadgets PI AIO V1 HAT)
+
+- New app `apps/orcsdr-pi`: the Studio web console and a native receiver for a Raspberry Pi 4B with the HackerGadgets PI AIO V1 HAT (RTL2832U + R820T2). A C++ bridge (`orcsdr-pi-bridge`) owns the dongle through the system librtlsdr, streams IQ into a ring, and serves the web console, a local control protocol on port 47899, and (when enabled) an rtl_tcp server on port 1234 built from the shared rtl_tcp server code. The web server (`apps/orcsdr-pi/web`) serves the generated console and the spectrum/receiver/status APIs. Verified on the Pi at 192.168.1.218:3000 with live spectrum from the HAT.
+- Fixed: no IQ at all on this HAT. Every submitted bulk transfer completed with a pipe error and zero bytes, and librtlsdr 2.0.2 resubmitted the empty completion forever. rtl_test calls `rtlsdr_reset_buffer()` before `rtlsdr_read_async()` ("mandatory") to restart the RTL2832U's endpoint DMA; the bridge now does the same in `Receiver::start_streaming()`.
+- Async read buffers dropped from 32 to 15 (rtl_test's count): librtlsdr 2.0.2 does not clamp `buf_num` the way the older 0.6 git library does, and 32 zero-copy buffers never completed on this HAT.
+- Fixed shutdown: the SIGTERM handler now calls `rtlsdr_cancel_async()` (signal-safe) while the main thread is blocked in `rtlsdr_read_async`, so the bridge releases the dongle instead of wedging it (the next open failed with libusb claim error -6 until a USB reset).
+- Fixed: the rtl_tcp server thread now starts before the blocking stream start (it never ran otherwise and port 1234 never bound), each `run_server()` clears a latched stop first (a set stop made it bind-then-exit in a tight spin), and a rtl_tcp client disconnecting no longer stops the always-on main-thread stream.
+- Fixed IQ routing: the bridge sink feeds the app's IQ ring unconditionally and mirrors to the rtl_tcp client copy only while a server session owns the receiver, so the local `IQ?` control command returns data again.
+- Fixed: `ServerBackend::now_ms()` called an unqualified `now_ms()` that resolved to the member itself (class scope hides the anonymous-namespace helper), compiling to an infinite self-branch; the rtl_tcp session's first `now_ms()` call spun a core at 100% and hung shutdown on the server-thread join. The helper is now named `monotonic_ms()`.
+- The console reports the hardware it has: `/api/preview/state` no longer hardcodes
+  `simulated`/`hardware_attached`, it follows the bridge, so with the dongle attached
+  the UI comes up in device mode (Device LAN badge, no simulated-preview banner) and
+  the spectrum, VFO and tuning run on the real receiver while the decode panels stay
+  simulated until native decoders land on the Pi.
+- Pi-side setup documented in `apps/orcsdr-pi/README.md`: kernel-module blacklist for `dvb_usb_rtl28xxu` (the HAT instruction page prescribes the same; the DVB driver otherwise claims the dongle's interface at boot), a udev rule that restarts the service after the dongle re-enumerates, and `rtl-usb-reset.sh` for a manual USBDEVFS_RESET. The HAT's instruction page is kept in `artifacts/pi-aio-doc/`.
+
 ### Local maps: a download that cannot start now says why
 
 - Fixed: **DOWNLOAD/RESUME and CHECK CATALOG were simply missing** when they could not act (offline, no SD card, catalog not fetched). Both are now shown, and a tap explains what is needed.

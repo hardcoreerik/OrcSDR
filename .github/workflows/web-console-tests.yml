@@ -1,0 +1,97 @@
+name: Web console tests
+
+# The shared OrcSDR web console (components/orcsdr-web): node tests, vite build,
+# tsc, and the release packages built the same way the nightly builds them.
+on:
+  push:
+    branches: [main]
+    paths: &web_console_paths
+      - "components/orcsdr-web/**"
+      - "apps/orcsdr-pi/src/**"
+      - "apps/orcsdr-pi/CMakeLists.txt"
+      - "apps/orcsdr-tab5/ui/web_console.html"
+      - "apps/orcsdr-tab5/ui/web_audio.js"
+      - "apps/orcsdr-tab5/ui/ft8_world_data.cpp"
+      - "tools/release/build_web_console.py"
+      - "tools/release/web-console-release.json"
+      - "tools/release/web-console/**"
+      - "tools/ci/build-web-console.sh"
+      - ".github/workflows/web-console-tests.yml"
+  pull_request:
+    paths: *web_console_paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: components/orcsdr-web
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - run: npm ci --no-audit --no-fund
+      - name: Node tests (recorder, receiver back ends, bridge, server)
+        run: npm test
+      - name: Vite build and tsc
+        run: npm run build
+      - name: Server bundle
+        run: npm run bundle
+
+  packages:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Shell checks for the Linux package scripts
+        run: |
+          sudo apt-get install -y -qq shellcheck >/dev/null
+          shellcheck -s sh tools/release/web-console/linux/install.sh tools/release/web-console/linux/start.sh
+          shellcheck tools/ci/build-web-console.sh
+      - name: Asset names (dry run)
+        run: python3 tools/release/build_web_console.py --version v0.0.0-dev --dry-run
+      - name: Build every package, with the Pi bridge
+        run: bash tools/ci/build-web-console.sh --version v0.0.0-dev --out dist/web-console --bridge
+      - name: The arm64 package runs and records
+        run: |
+          set -euo pipefail
+          t=$(mktemp -d)
+          tar xzf dist/web-console/orcsdr-web-v0.0.0-dev-linux-arm64.tar.gz -C "$t"
+          d="$t/orcsdr-web-v0.0.0-dev-linux-arm64"
+          test -x "$d/app/bin/orcsdr-pi-bridge"
+          PORT=3999 ORCSDR_RECEIVER=sim ORCSDR_DATA_DIR="$t/data" "$d/start.sh" > "$t/log" 2>&1 &
+          pid=$!
+          for _ in $(seq 20); do curl -sf http://127.0.0.1:3999/api/record/status >/dev/null && break; sleep 0.5; done
+          curl -sf -X POST -H 'Content-Type: application/json' \
+            -d '{"steps":[{"frequency_hz":162475000,"sample_rate_sps":240000,"seconds":1}],"settle_ms":100}' \
+            http://127.0.0.1:3999/api/record/start >/dev/null
+          sleep 3
+          file=$(curl -sf http://127.0.0.1:3999/api/record/status | jq -r '.results[0].file')
+          want=$(curl -sfI "http://127.0.0.1:3999/api/recordings/$file" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-content-sha256"{print $2}')
+          got=$(curl -sf "http://127.0.0.1:3999/api/recordings/$file" | sha256sum | cut -d' ' -f1)
+          echo "header $want, download $got"
+          test -n "$want" && test "$want" = "$got"
+          kill "$pid"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: web-console-packages
+          path: dist/web-console/*.*
+          retention-days: 7
+          if-no-files-found: error
