@@ -26,6 +26,8 @@ This is the **project-level release and current-source index**. It links the aut
   average level), so signals are no longer drowned in the dim end of the palette.
 - Fixed, CoreP4X and 4B: a volume tray left open while the screen changed (by a serial or remote command) no longer
   paints the previous screen's controls over the new one when it times out.
+- Fixed: `JS8 STATUS` showed the last slot's decode count as `decodes=` beside the running `slots=` count. `decodes=` is now
+  the total since start, and the last slot's count is `last_decodes=`.
 
 ## Unreleased: JS8 frame text and weak-signal HF reception
 

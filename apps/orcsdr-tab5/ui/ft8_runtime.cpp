@@ -426,6 +426,7 @@ void decode_slot(uint64_t slot_start_ms, uint32_t slot_ms, uint64_t now_ms, uint
     out.best_sync_score = js.best_sync_score;
     out.deadline_hit = js.deadline_hit;
     out.decodes = js.decodes;
+    out.decodes_total += js.decodes;
     const size_t keep = std::min<size_t>(g.js8->raw_count(), sizeof(g.js8_raw) / sizeof(g.js8_raw[0]));
     g.js8_raw_count.store(0, std::memory_order_release);
     for (size_t i = 0; i < keep; ++i) {

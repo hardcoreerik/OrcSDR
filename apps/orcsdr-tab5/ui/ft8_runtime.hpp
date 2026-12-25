@@ -74,6 +74,7 @@ struct Js8Stats {
   float best_sync_score = 0.0f;
   bool deadline_hit = false;
   uint32_t decodes = 0;            // verified messages (parity + CRC-12) in the last slot
+  uint32_t decodes_total = 0;      // verified messages since start, over the same span as `slots`
 };
 
 struct Js8Raw {
