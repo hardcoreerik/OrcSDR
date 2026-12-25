@@ -8,6 +8,7 @@
 #include <esp_heap_caps.h>
 #include <esp_lcd_panel_ops.h>
 #include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>
+#include "panel_memory.hpp"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -57,9 +58,10 @@ M5Canvas g_display_canvas;
 void* g_display_buffer = nullptr;
 size_t g_display_buffer_bytes = 0;
 esp_lcd_panel_handle_t g_dsi_panel = nullptr;
-uint16_t g_dsi_width = 0;
+uint16_t g_dsi_width = 0;  // a whole framebuffer row
 uint16_t g_dsi_height = 0;
 void* g_frame_buffers[2] = {};
+void* g_canvas_frame = nullptr;  // the framebuffer g_canvas draws in, from its first byte
 uint8_t g_front_frame_buffer = 0;
 uint8_t g_back_frame_buffer = 1;
 bool g_page_flip_active = false;
@@ -387,9 +389,9 @@ bool is_full_repaint_view(View current) {
 void set_canvas_buffer(uint8_t index) {
   if (!g_frame_buffers[index]) return;
   const auto* panel = static_cast<lgfx::Panel_DSI*>(M5.Display.getPanel());
-  const auto& config = panel->config();
-  g_canvas.setBuffer(g_frame_buffers[index], config.panel_width, config.panel_height);
-  g_display_canvas.setBuffer(g_frame_buffers[index], config.panel_width, config.panel_height);
+  g_canvas_frame = g_frame_buffers[index];
+  panel_memory::attach(g_canvas, g_canvas_frame, *panel);
+  panel_memory::attach(g_display_canvas, g_canvas_frame, *panel);
   g_canvas.setRotation(M5.Display.getRotation());
   g_display_canvas.setRotation(M5.Display.getRotation());
 }
@@ -432,14 +434,14 @@ void present_canvas(uint32_t now) {
   if (g_page_flip_active) {
     if (g_page_flip_pending || !g_dsi_panel) return;
     if (esp_lcd_panel_draw_bitmap(g_dsi_panel, 0, 0, g_dsi_width, g_dsi_height,
-                                  g_canvas.getBuffer()) == ESP_OK) {
+                                  g_canvas_frame) == ESP_OK) {
       g_page_flip_pending = true;
       g_page_flip_queued_ms = now;
     }
     return;
   }
-  if (g_canvas.getBuffer() && g_display_buffer && g_canvas.getBuffer() != g_display_buffer)
-    memcpy(g_display_buffer, g_canvas.getBuffer(), g_display_buffer_bytes);
+  if (g_canvas_frame && g_display_buffer && g_canvas_frame != g_display_buffer)
+    memcpy(g_display_buffer, g_canvas_frame, g_display_buffer_bytes);
 }
 
 void text(const char* s, int x, int y, uint16_t color = TFT_WHITE, int size = 2,
@@ -1927,19 +1929,19 @@ bool initialize(NvsStore* store, AudioSink audio_sink) {
   auto* panel = static_cast<lgfx::Panel_DSI*>(M5.Display.getPanel());
   const auto& panel_config = panel->config();
   g_dsi_panel = panel->getPanelHandle();
-  g_dsi_width = panel_config.panel_width;
+  g_dsi_width = panel_memory::layout(*panel).row_pixels;
   g_dsi_height = panel_config.panel_height;
   g_frame_buffers[0] = panel->getFrameBuffer(0);
   g_frame_buffers[1] = panel->getFrameBuffer(1);
   g_display_buffer = g_frame_buffers[0];
-  g_display_buffer_bytes = static_cast<size_t>(panel_config.panel_width) *
+  g_display_buffer_bytes = static_cast<size_t>(g_dsi_width) *
                            panel_config.panel_height * sizeof(uint16_t);
   if (!g_display_buffer || !g_frame_buffers[1] || !g_dsi_panel) return false;
-  g_canvas.setBuffer(g_display_buffer, panel_config.panel_width, panel_config.panel_height);
+  g_canvas_frame = g_display_buffer;
+  panel_memory::attach(g_canvas, g_canvas_frame, *panel);
   g_canvas.setSwapBytes(true);
   g_display_canvas.setColorDepth(lgfx::rgb565_nonswapped);
-  g_display_canvas.setBuffer(g_display_buffer, panel_config.panel_width,
-                             panel_config.panel_height);
+  panel_memory::attach(g_display_canvas, g_canvas_frame, *panel);
   g_display_canvas.setSwapBytes(true);
   g_canvas.setRotation(M5.Display.getRotation());
   g_display_canvas.setRotation(M5.Display.getRotation());
@@ -2075,8 +2077,8 @@ void service_ui(uint32_t now) {
       g_source_available.load(std::memory_order_acquire);
   if ((view() == View::waterfall || view() == View::audio_spectrogram) &&
       !direct_history && !g_waterfall_canvas_synced &&
-      g_canvas.getBuffer() && g_display_buffer && g_canvas.getBuffer() != g_display_buffer) {
-    memcpy(g_canvas.getBuffer(), g_display_buffer, g_display_buffer_bytes);
+      g_canvas_frame && g_display_buffer && g_canvas_frame != g_display_buffer) {
+    memcpy(g_canvas_frame, g_display_buffer, g_display_buffer_bytes);
     g_waterfall_canvas_synced = true;
   }
   const View current = view();

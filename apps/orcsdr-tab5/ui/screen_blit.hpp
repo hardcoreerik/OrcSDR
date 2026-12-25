@@ -49,6 +49,9 @@ class DmaSprite {
 struct Target {
   uint16_t* fb = nullptr;
   display_rotate::Geometry g;
+  int row_pixels = 0;  // framebuffer row length; 0 = g.panel_w
+  int offset_x = 0;    // where the picture starts in each row (panel_memory.hpp)
+  int row() const { return row_pixels ? row_pixels : g.panel_w; }
 };
 bool live_target(Target* out);
 int ppa_push(const Target& t, const void* pixels, int w, int h, int x, int y);   // esp_err_t

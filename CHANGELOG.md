@@ -7,6 +7,9 @@ This is the **project-level release and current-source index**. It links the aut
 - Added: a build target for the Guition JC8012P4A1 (`tools/build-guition10-idf.ps1`), an ESP32-P4 rev 3 board with a
   10.1" 1280x800 panel. It shows the Tab5's 1280x720 screens at full size. Touch needs a file read from the owner's own
   board, which OrcSDR cannot distribute (`docs/GUITION_JC8012P4A1.md`). Serial commands use UART0 at 115200.
+- Guition 10.1": the picture is centred, with a 40-pixel black strip above and below.
+- Added, Guition 10.1": the battery level, estimated from the battery's voltage. It reads high while USB power is
+  connected, and shows `--` with no battery.
 - Fixed: `RTL_AUDIO_TEST TONE` now plays with no receiver connected; the speaker was put to sleep after about 20 ms.
 
 ## Unreleased: Waveshare ESP32-P4 4B (720x720) board

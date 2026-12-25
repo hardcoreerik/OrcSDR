@@ -13,7 +13,7 @@ set(ORCSDR_COMPACT_UI 0)
 if(ORCSDR_BOARD MATCHES "^(corep4x|ws4b)$")
     set(ORCSDR_COMPACT_UI 1)
 endif()
-# No I/O expander, clock chip or battery gauge OrcSDR can use; the serial port is UART0.
+# No I/O expander or clock chip OrcSDR can use; the serial port is UART0. (The Guition has a battery divider: battery_gauge.cpp.)
 set(ORCSDR_PLAIN_BOARD 0)
 if(ORCSDR_BOARD MATCHES "^(ws4b|guition10)$")
     set(ORCSDR_PLAIN_BOARD 1)
@@ -289,6 +289,7 @@ idf_component_register(
         "../ui/cb_dashboard.cpp"
         "../ui/cb_scanner.cpp"
         "../ui/bias_confirm.cpp"
+        "../ui/battery_gauge.cpp"
         "../ui/dashboard_audio_control.cpp"
         "../ui/digital_voice_app.cpp"
         "../ui/dv_channelizer.cpp"
@@ -476,6 +477,7 @@ idf_component_register(
         esp_driver_uart
         esp_hal_wdt
         esp_driver_i2c
+        esp_adc
         esp_driver_gpio
         esp_driver_jpeg
         esp_driver_ppa

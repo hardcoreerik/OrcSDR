@@ -1,7 +1,7 @@
 # Guition JC8012P4A1 (10.1")
 
-Build target `guition10`. It shows the Tab5's 1280x720 screens at full size; the panel is 1280x800 on its side, so an
-80-pixel strip stays unused.
+Build target `guition10`. It shows the Tab5's 1280x720 screens at full size; the panel is 1280x800 on its side, so
+the picture sits in the middle with a 40-pixel black strip above and below.
 
 ```powershell
 apps\orcsdr-tab5\tools\build-guition10-idf.ps1
@@ -33,6 +33,7 @@ unit.
 | Audio | ES8311 codec (MCLK 13, BCLK 12, LRCK 10, DOUT 9, DIN 11), amplifier enable GPIO20, high = on |
 | SD card | SDMMC slot 0 (D0-D3 39-42, CLK 43, CMD 44), on-chip LDO 4 |
 | Wi-Fi | ESP32-C6 over SDIO (CLK 18, CMD 19, D0-D3 14-17, reset GPIO54) |
+| Battery | IP5306 charger; battery + reaches GPIO52 (ADC2 channel 3) through 68K over 100K |
 | Serial | UART0 through a CH340 bridge, 115200 |
 
 ### Panel versions
@@ -55,6 +56,12 @@ The factory firmware leaves the ES8311 codec muted (register 0x31 = 0x60), and t
 restart, so OrcSDR clears it whenever the speaker starts. `AUDIO_CODEC` on the serial port prints codec registers in
 decimal (r49 is 0x31, 0 means not muted) and the amplifier pin.
 
+## Battery level
+
+OrcSDR estimates the level from the battery's voltage, and shows `--` when none is connected. The charger has no data line
+to the ESP32-P4, so OrcSDR cannot tell whether it is charging. With USB power connected the charger holds the voltage up,
+so the level reads high.
+
 ## Not supported yet
 
 - Keeping time across a restart. A device answers at I2C address 0x32, a common clock chip address, but it is not
@@ -62,4 +69,4 @@ decimal (r49 is 0x31, 0 means not muted) and the amplifier pin.
 - The camera (address 0x36) and the microphone.
 - The factory ESP32-C6 firmware (esp-hosted 2.3.0) is older than the 3.0.6 OrcSDR uses. Wi-Fi connected with it on one
   unit; long use is not tested. Do not flash the Tab5 C6 image to this board.
-- The panel's unused 80-pixel strip.
+- Screens drawn for the full 1280x800; the 40-pixel strips above and below the picture stay black.

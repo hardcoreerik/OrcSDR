@@ -177,6 +177,7 @@
 #include "scan_engine.hpp"
 #include "cb_dashboard.hpp"
 #include "fm_dashboard.hpp"
+#include "battery_gauge.hpp"
 #include "board_defaults.hpp"
 #include "dsp_stats.hpp"
 #include "freq_keypad.hpp"
@@ -2551,9 +2552,9 @@ int battery_percent_cached() {
   uint32_t last = last_ms.load(std::memory_order_acquire);
   if ((value.load(std::memory_order_relaxed) < 0 || now - last >= 1000u) &&
       last_ms.compare_exchange_strong(last, now, std::memory_order_acq_rel))
-    value.store(static_cast<int>(M5.Power.getBatteryLevel()), std::memory_order_release);
+    value.store(static_cast<int>(orcsdr::battery_gauge::percent()), std::memory_order_release);
   const int v = value.load(std::memory_order_acquire);
-  return v < 0 ? 0 : v;
+  return v;  // negative: no reading, or no battery connected. Screens show "--".
 }
 
 void dv_background_yield() {
@@ -4407,7 +4408,7 @@ void draw_power_state() {
   }
   char message[96];
   const int32_t level = battery_percent_cached();
-  const int16_t battery_mv = M5.Power.getBatteryVoltage();
+  const int16_t battery_mv = orcsdr::battery_gauge::millivolts();
   const int16_t vbus_mv = M5.Power.getVBUSVoltage();
   snprintf(message, sizeof(message), "Power: %ld%%  battery %dmV  USB %dmV",
            static_cast<long>(level), battery_mv, vbus_mv);
@@ -19735,7 +19736,7 @@ void emit_identity() {
   (void)esp_flash_get_size(nullptr, &flash_size);
   const char* wifi_ip = wifi_connected ? orcsdr::wifi::ip() : "0.0.0.0";
   const int32_t battery_level = battery_percent_cached();
-  const int16_t battery_mv = M5.Power.getBatteryVoltage();
+  const int16_t battery_mv = orcsdr::battery_gauge::millivolts();
   const int32_t battery_ma = M5.Power.getBatteryCurrent();
   const int16_t vbus_mv = M5.Power.getVBUSVoltage();
   const auto& journal = orcsdr::session_journal::journal();
@@ -23615,7 +23616,7 @@ void emit_power_sample(const char* tag) {
       "POWER_SAMPLE tag=%s uptime_ms=%lu battery_mv=%d battery_ma=%ld battery_pct=%ld "
       "charging=%s\n",
       tag ? tag : "sample", static_cast<unsigned long>(millis()),
-      M5.Power.getBatteryVoltage(), static_cast<long>(M5.Power.getBatteryCurrent()),
+      orcsdr::battery_gauge::millivolts(), static_cast<long>(M5.Power.getBatteryCurrent()),
       static_cast<long>(battery_percent_cached()), charging_state());
 }
 

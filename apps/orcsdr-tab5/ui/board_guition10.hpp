@@ -7,8 +7,8 @@
 // Compiled only for ORCSDR_BOARD=guition10.
 namespace orcsdr::board_guition10 {
 
-// Replaces M5.begin(). Turned on its side the panel is 1280x800: the 1280x720 screens fill it from the top and leave
-// an 80-pixel strip below.
+// Replaces M5.begin(). Turned on its side the panel is 1280x800: the 1280x720 screens sit in the middle, with 40 black
+// rows above and below.
 void begin(const m5::M5Unified::config_t& config);
 
 // For the AUDIO_CODEC serial command: one ES8311 register, and the level on the amplifier's enable pin.

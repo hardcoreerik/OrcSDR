@@ -34,6 +34,9 @@ constexpr uint8_t kCodecAddr = 0x18;  // ES8311
 
 constexpr int kPanelWidth = 800;
 constexpr int kPanelHeight = 1280;
+// The screens are 1280x720. Turned on its side the panel has 800 rows, so 40 stay black above and below the picture.
+constexpr int kPictureWidth = 720;
+constexpr int kPictureOffset = (kPanelWidth - kPictureWidth) / 2;
 // Any value M5GFX does not assign: it makes M5.begin() skip pin probing, which
 // would drive other boards' pins (several are wired to other things here).
 constexpr auto kBoardId = static_cast<m5gfx::board_t>(126);
@@ -41,6 +44,18 @@ constexpr auto kBoardId = static_cast<m5gfx::board_t>(126);
 #include "jd9365_guition10_init.inc"
 
 class Guition10Panel : public lgfx::Panel_DSI {
+ public:
+  bool init(bool use_reset) override {
+    if (!Panel_DSI::init(use_reset)) return false;
+    // The hardware keeps scanning out all 800 pixels per row. From here on M5GFX draws in the middle 720 only.
+    // panel_memory.hpp tells code that writes to the framebuffer directly.
+    for (int y = 0; y < kPanelHeight; ++y) _lines_buffer[y] += kPictureOffset * sizeof(uint16_t);
+    _cfg.memory_width = kPanelWidth;
+    _cfg.panel_width = kPictureWidth;
+    _cfg.offset_x = kPictureOffset;
+    return true;
+  }
+
  protected:
   const uint8_t* getInitParams(size_t list) const override {
     return list == 0 ? kJd9365Setup : list == 1 ? kJd9365SleepOut : list == 2 ? kJd9365DisplayOn : nullptr;
@@ -130,15 +145,18 @@ bool start_display() {
   touch.pin_rst = kTouchReset;
   touch.pin_int = -1;  // GPIO21; polled instead
   touch.freq = 400000;
-  // The controller's own units at the panel edges. X runs right to left.
-  touch.x_min = 893;
-  touch.x_max = 2;
+  // The controller's own units: X at the picture's edges, running right to left, and Y at the panel's.
+  constexpr int kTouchLeft = 893, kTouchRight = 2;  // X at the panel's edges
+  touch.x_min = kTouchLeft - (kTouchLeft - kTouchRight) * kPictureOffset / (kPanelWidth - 1);
+  touch.x_max = kTouchRight + (kTouchLeft - kTouchRight) * kPictureOffset / (kPanelWidth - 1);
   touch.y_min = 0;
   touch.y_max = 1657;
   g_touch.config(touch);
   g_panel.setTouch(&g_touch);
 
-  return M5.Display.init(&g_panel);
+  const bool ok = M5.Display.init(&g_panel);
+  g_panel.touchCalibrate();  // for the picture width set in init()
+  return ok;
 }
 
 void configure_speaker() {
