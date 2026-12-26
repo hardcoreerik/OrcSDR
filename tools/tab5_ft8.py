@@ -255,7 +255,11 @@ def main():
         dev.read_until(("zzzz",), 5)
     elif verb in ("open", "clear", "status", "bands", "help", "decodes", "band", "mode", "run", "config", "save", "adif", "tab", "shot", "hunt", "huntstatus", "ntp"):
         line = "FT8 " + verb.upper() + ((" " + " ".join(a.args)) if a.args else "")
-        dev.command(line)
+        end = time.time() + 180
+        # A board with little memory copies a slot only once asked: SAVE is asked again until the next slot has been decoded.
+        while any("ERROR SAVE no_slot_yet" in reply for reply in dev.command(line)) and time.time() < end:
+            time.sleep(5)
+            dev.authenticate(find_key(a.key))   # the signed-in session ends after 5 quiet seconds
     else:
         raise SystemExit("unknown verb: " + verb)
 

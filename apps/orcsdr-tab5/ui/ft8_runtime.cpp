@@ -878,6 +878,8 @@ void return_idle_memory() {
   g.have_slot = false;
   g.snapshot_count = 0;
   g.snapshot_wanted.store(orcsdr::memory_budget::kCopyEverySlot, std::memory_order_release);
+  if (g.inject_pending.exchange(false, std::memory_order_acq_rel))   // accepted but not started: it must not run on an empty buffer
+    std::printf("ORC_FT8_INJECT_ERROR dropped\n");
   g.inject_count = g.inject_capacity = g.inject_written = 0;
   drop(g.snapshot);
   drop(g.inject);

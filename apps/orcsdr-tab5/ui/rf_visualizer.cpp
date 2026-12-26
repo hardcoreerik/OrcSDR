@@ -149,6 +149,8 @@ uint32_t g_last_present_report_ms = 0;
 float g_analysis_fps = 0;
 float g_presentation_fps = 0;
 uint32_t g_last_canvas_push_ms = 0;
+uint32_t g_ui_edits = 0;       // counts changes to what the controls show
+uint32_t g_shown_ui = 0;       // ui_signature() of the controls last sent to the panel
 uint32_t g_last_waterfall_row_ms = 0;
 bool g_waterfall_initialized = false;
 bool g_waterfall_canvas_synced = true;
@@ -266,6 +268,7 @@ int choice_count(const char* choices) {
 }
 
 void set_value(size_t index, float next, bool persist = true) {
+  ++g_ui_edits;
   size_t count = 0;
   const auto* list = controls(&count);
   if (index >= count || index >= kMaxControls) return;
@@ -422,6 +425,13 @@ bool service_page_flip(uint32_t now) {
   g_page_flip_pending = false;
   set_canvas_buffer(g_back_frame_buffer);
   return true;
+}
+
+// Changes exactly when the controls on the screen do, not with time.
+uint32_t ui_signature(uint32_t now) {
+  const bool message_shown = g_message_until_ms && static_cast<int32_t>(g_message_until_ms - now) > 0;
+  return g_ui_edits << 5 | (g_inspect ? 1u : 0u) | (g_drawer ? 2u : 0u) | (g_chooser ? 4u : 0u) | (message_shown ? 8u : 0u) |
+         (g_source_lost_drawn ? 16u : 0u);
 }
 
 void present_canvas(uint32_t now) {
@@ -904,6 +914,7 @@ void process_channel_audio(const uint8_t* iq, size_t bytes) {
 
 
 void draw_frame_chrome() {
+  ++g_ui_edits;
   g_canvas.setFont(nullptr);
   g_canvas.clearScrollRect();
   g_waterfall_initialized = false;
@@ -2129,11 +2140,12 @@ void service_ui(uint32_t now) {
   } else if (frame_drawn) {
     g_last_canvas_push_ms = now;
     panel_memory::show_direct_drawing();
-  } else if (!g_page_flip_active && now - g_last_canvas_push_ms >= 200) {
-    // Controls drawn while the picture stands still (frozen, or source lost) still have to reach a panel that shows a copy.
+  } else if (!g_page_flip_active && ui_signature(now) != g_shown_ui) {
+    // Controls changed while the picture stands still (frozen, or source lost): send them to a panel that shows a copy.
     g_last_canvas_push_ms = now;
     panel_memory::show_direct_drawing();
   }
+  g_shown_ui = ui_signature(now);
 }
 
 void handle_touch(int32_t x, int32_t y, bool pressed, uint8_t touch_count,
@@ -2190,6 +2202,7 @@ void handle_touch(int32_t x, int32_t y, bool pressed, uint8_t touch_count,
   const bool double_tap = tap && now - g_last_tap_ms <= kDoubleTapMs &&
                           std::abs(x - g_last_tap_x) < 40 && std::abs(y - g_last_tap_y) < 40;
   g_gesture.down = false;
+  ++g_ui_edits;
   if (g_drawer) {
     if (dy > 80 || (tap && y < kDrawerY)) g_drawer = false;
     else if (tap) handle_drawer_tap(x, y);

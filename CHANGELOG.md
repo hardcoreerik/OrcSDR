@@ -10,7 +10,8 @@ This is the **project-level release and current-source index**. It links the aut
   decoder or says why it cannot. A reused waterfall starts empty, and FT8's buffers are freed only when the receiver is out of them.
 - Fixed: `FT8 SAVE` without an SD card, or on a failed write, kept its copy of the slot locked.
 - Fixed: Settings shows `--` for the battery percentage when there is no cell, not `-1%`.
-- Changed: `tools/tab5_ft8.py dump` asks again when the board has no copy of a slot yet. The build refuses a C6 image for any board but the Tab5.
+- Changed: `tools/tab5_ft8.py dump` and `save` ask again when the board has no copy of a slot
+  yet. A recording dropped with the decoder's memory is reported instead of decoding nothing. The build refuses a C6 image for any board but the Tab5.
 
 ## Unreleased: Guition JC1060F570C 7" board (ESP32-S31)
 
