@@ -2,6 +2,17 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: ERMES pagers
+
+- Added: the pager receiver now also decodes ERMES (ETSI ETS 300 133), the European paging system on 169.4125-169.8125
+  MHz (4-level FM, 6250 bit/s, 25 kHz channels). It runs beside POCSAG and FLEX in AUTO and labels its pages ERMES.
+  Numeric, alphanumeric (with the ERMES national character set), tone-only and transparent-data pages are read; long
+  messages are shown piece by piece and marked incomplete. Tested on synthetic signals and on one public recording of
+  a Swiss ERMES network (one page decoded); nothing has been received over the air yet. See docs/pocsag/ERMES.md.
+- Fixed before release: resetting the ERMES decoder no longer takes 3.3 KB of the radio task's stack; a page whose end
+  marker arrived is not labelled INCOMPLETE; a faded signal no longer adds noise characters to the end of a page;
+  transparent-data pages read BINARY, not FORMAT UNKNOWN.
+
 ## Unreleased: review fixes
 
 - Fixed: a short numeric page on function 0 is no longer shown as letters; changing the pager charset no longer

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "ermes_decoder_core.hpp"
 #include "flex_decoder_core.hpp"
 #include "pager_app_layer.hpp"
 
@@ -31,6 +32,10 @@ constexpr uint32_t kInternalSampleRateHz = 38400;
 constexpr uint32_t kSyncWord = 0x7CD215D8u;
 constexpr uint32_t kIdleWord = 0x7A89C197u;
 constexpr uint16_t kBatchCodewords = 16;  // 8 frames x 2 codewords/frame
+
+// Protocol names for the message lists and logs.
+inline const char* protocol_name(bool is_flex, bool is_ermes) { return is_ermes ? "ERMES" : is_flex ? "FLEX" : "POCSAG"; }
+inline const char* protocol_prefix(bool is_flex, bool is_ermes) { return is_ermes ? "ERMES " : is_flex ? "FLEX " : ""; }
 
 enum class Baud : uint8_t { auto_detect, b512, b1200, b2400 };
 enum class Polarity : uint8_t { auto_detect, normal, inverted };
@@ -70,6 +75,7 @@ struct Message {
   uint16_t baud = 0;
   bool inverted = false;
   bool is_flex = false;
+  bool is_ermes = false;   // ETSI ERMES, see ermes_decoder_core.hpp
   bool flex_has_ssid = false;
   uint16_t flex_lid = 0;
   uint8_t flex_cov = 0;
@@ -140,6 +146,7 @@ struct Stats {
   uint16_t detected_baud = 0;
   bool inverted = false;
   bool is_flex = false;
+  bool is_ermes = false;   // ETSI ERMES, see ermes_decoder_core.hpp
   bool flex_has_ssid = false;
   uint16_t flex_lid = 0;
   uint8_t flex_cov = 0;
@@ -399,6 +406,7 @@ class Decoder {
   uint32_t ddc_cic_phase_ = 0;
 
   orcsdr::flex::FlexDecoder flex_{};
+  orcsdr::ermes::Decoder ermes_{};
 };
 
 }  // namespace orcsdr::pocsag

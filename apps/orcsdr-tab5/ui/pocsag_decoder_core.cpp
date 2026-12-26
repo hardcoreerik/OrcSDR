@@ -218,6 +218,7 @@ void Decoder::design_channel_filter() {
 void Decoder::reset() {
   stats_ = Stats{};
   flex_.reset();
+  ermes_.reset();
   active_channel_ = -1;
   held_channel_ = -1;
   held_samples_left_ = 0;
@@ -853,6 +854,10 @@ void Decoder::process_dual_discriminator_impl(float wide, float narrow_pocsag, f
                                               MessageCallback callback, void* context) {
   if (active_channel_ < 0) {
     if (configured_baud_ == Baud::auto_detect) {
+      if (!flex_.locked()) {
+        ermes_.process_sample(narrow_flex, &stats_, callback, context);
+        if (ermes_.locked()) return;
+      }
       flex_.process_sample(narrow_flex, &stats_, callback, context);
       if (flex_.locked()) return;
     }
@@ -860,7 +865,9 @@ void Decoder::process_dual_discriminator_impl(float wide, float narrow_pocsag, f
     size_t winner = 0;
     if (search_channels(wide, narrow_pocsag, &winner)) {
       flex_.reset();
+      ermes_.reset();
       stats_.is_flex = false;
+      stats_.is_ermes = false;
       active_channel_ = static_cast<int>(winner);
       Channel& ch = channels_[winner];
       ch.bit_shift = 0;

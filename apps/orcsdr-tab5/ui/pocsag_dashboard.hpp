@@ -40,6 +40,7 @@ struct DisplayMessage {
   uint16_t baud = 0;
   bool inverted = false;
   bool is_flex = false;
+  bool is_ermes = false;
   bool truncated = false;
   bool incomplete = false;       // transmission ended before the message did
   bool format_inferred = false;  // numeric/alpha chosen by looking at the payload
