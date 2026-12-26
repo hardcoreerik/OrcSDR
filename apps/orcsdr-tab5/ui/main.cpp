@@ -5250,8 +5250,14 @@ bool restart_rtl_speaker_i2s(uint8_t volume) {
   speaker_config.task_priority = 6;
   speaker_config.task_pinned_core = 1;
   speaker_config.dma_buf_len = 256;
-  speaker_config.dma_buf_count = 2;
-  Serial.printf("RTL_SPEAKER_DMA len=256 count=2 largest=%lu\n",
+#if ORCSDR_MONO_SPEAKER
+  speaker_config.dma_buf_count = 2;   // a mono write fills a whole buffer
+#else
+  // M5Unified writes half a stereo buffer at a time. With only two buffers the ESP-IDF 6.1 driver takes a new one for
+  // every write, so half of each stayed silent, playback ran at half speed and the receiver dropped half its samples.
+  speaker_config.dma_buf_count = 4;
+#endif
+  Serial.printf("RTL_SPEAKER_DMA len=256 count=%u largest=%lu\n", static_cast<unsigned>(speaker_config.dma_buf_count),
                 static_cast<unsigned long>(dma_largest));
   M5.Speaker.config(speaker_config);
   if (M5.Speaker.isRunning()) M5.Speaker.end();

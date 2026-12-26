@@ -6,6 +6,8 @@ This is the **project-level release and current-source index**. It links the aut
 
 - Changed: the move to ESP-IDF 6.1 means the Tab5 build no longer applies the USB root-port recovery patch from PR #239.
   ESP-IDF 6.1 ships the USB host as a separate component with a different hub driver; the patch has not been ported.
+- Fixed, Tab5: with sound on, the first ESP-IDF 6.1 builds played audio at half speed and dropped half the receiver's
+  samples. The speaker now uses four buffers instead of two. Checked on one Tab5 against the ESP-IDF 5.5.4 firmware.
 - Fixed, CoreP4X: Maps and setup redraw after auto-rotate instead of staying black.
 - Fixed, CoreP4X: the web console accepts controls and audio from its Ethernet address; rtl_tcp and network time also
   work over Ethernet.
