@@ -68,6 +68,7 @@ class Decoder {
   void begin_batch(float offset, float gain);
   void accept_batch(pocsag::Stats* stats);
   void drop_lock(pocsag::Stats* stats, pocsag::MessageCallback cb, void* ctx);
+  void trim_faded_tail();
   void record_fec(pocsag::Stats* stats, uint8_t outcome);
 
   // Front end
@@ -115,6 +116,7 @@ class Decoder {
   uint16_t message_corrected_ = 0;
   uint16_t message_uncorrectable_ = 0;
   bool message_truncated_ = false;
+  bool tail_cut_ = false;  // the signal faded and the page's last words were dropped
 
   SystemInfo si_{};
 };

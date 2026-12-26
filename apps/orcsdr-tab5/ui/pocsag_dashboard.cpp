@@ -327,7 +327,7 @@ bool weather_row_summary(const DisplayMessage& m, char* label, size_t label_cap,
 }
 
 const char* message_type_label(const DisplayMessage& m) {
-  if (is_flex_binary_msg(m)) return "BINARY";
+  if (is_flex_binary_msg(m) || is_ermes_binary_msg(m)) return "BINARY";
   if (is_weather_page(m)) return "WEATHER";
   return message_type_label(m.type);
 }
@@ -374,10 +374,10 @@ const char* message_quality(const DisplayMessage& m, uint16_t* color) {
   }
   if (m.app.security == pager_app::SecurityClass::encoded_app_data) {
     *color = kCyan;
-    return (m.is_flex && m.type == MessageType::raw) ? "HEX / BINARY" : "APP DATA";
+    return ((m.is_flex && m.type == MessageType::raw) || is_ermes_binary_msg(m)) ? "HEX / BINARY" : "APP DATA";
   }
   if (m.encrypted) { *color = kPurple; return "SECURE VEC"; }
-  if (m.is_flex && m.type == MessageType::raw) { *color = kCyan; return "HEX / BINARY"; }
+  if ((m.is_flex && m.type == MessageType::raw) || is_ermes_binary_msg(m)) { *color = kCyan; return "HEX / BINARY"; }
   if (m.type == MessageType::raw) { *color = kYellow; return "FORMAT UNKNOWN"; }
   if (m.format_inferred) { *color = kYellow; return "FORMAT GUESSED"; }
   if (m.corrected_bits) { *color = kYellow; return "FEC CORRECTED"; }
