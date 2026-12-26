@@ -145,6 +145,14 @@ run_suite js8_decoder_tests \
   apps/orcsdr-tab5/ui/js8_osd.cpp \
   apps/orcsdr-tab5/ui/js8_fec.cpp
 
+run_suite ft8_hf_agc_tests \
+  tests/ft8_hf_agc_tests.cpp
+
+run_suite js8_message_tests \
+  tests/js8_message_tests.cpp \
+  apps/orcsdr-tab5/ui/js8_codec.cpp \
+  apps/orcsdr-tab5/ui/js8_message.cpp
+
 run_suite js8_frontend_tests \
   tests/js8_frontend_tests.cpp \
   apps/orcsdr-tab5/ui/js8_mode.cpp \

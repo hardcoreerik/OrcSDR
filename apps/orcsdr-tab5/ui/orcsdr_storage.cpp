@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <driver/gpio.h>
 #include <esp_vfs_fat.h>
 #include <esp_cache.h>
 #include <esp_private/esp_cache_private.h>
@@ -26,6 +27,11 @@
 #include <sd_pwr_ctrl_by_on_chip_ldo.h>
 #include <driver/sdmmc_default_configs.h>
 #include <driver/sdmmc_host.h>
+#if ORCSDR_BOARD_COREP4X
+#include <driver/sdspi_host.h>
+#include <driver/spi_master.h>
+#include "board_corep4x.hpp"
+#endif
 
 namespace {
 constexpr size_t kWriteBufferBytes = 32 * 1024;
@@ -203,7 +209,47 @@ namespace orcsdr::storage {
 
 bool mount_tab5_sd() {
   if (g_mounted) return true;
-  esp_vfs_fat_sdmmc_mount_config_t mount = {.format_if_mount_failed = false, .max_files = 8, .allocation_unit_size = 16 * 1024};
+  esp_vfs_fat_sdmmc_mount_config_t mount = {.format_if_mount_failed = false, .max_files = 8, .allocation_unit_size = 16 * 1024, .disk_status_check_enable = false, .use_one_fat = false};
+#if ORCSDR_BOARD_COREP4X
+  // CoreP4X microSD is SPI mode by design (SDMMC slot 1 belongs to the C6
+  // add-on): SPI3, CS50 MOSI7 MISO8 SCK10, 20 MHz cap, mount point /sd.
+  // Card power is the L3B rail, already on from board bring-up. An absent
+  // card is a normal state, not an error path.
+  if (!orcsdr::board_corep4x::sd_card_detected()) {
+    ESP_LOGI("orcsdr_storage", "SDSPI no card (IO13 high)");
+    return false;
+  }
+  sdmmc_host_t host = SDSPI_HOST_DEFAULT();
+  host.slot = SPI3_HOST;
+  host.max_freq_khz = 20000;
+  spi_bus_config_t bus{};
+  bus.mosi_io_num = GPIO_NUM_7;
+  bus.miso_io_num = GPIO_NUM_8;
+  bus.sclk_io_num = GPIO_NUM_10;
+  bus.quadwp_io_num = -1;
+  bus.quadhd_io_num = -1;
+  bus.max_transfer_sz = 2048;
+  static bool spi_bus_ready = false;
+  if (!spi_bus_ready) {
+    const esp_err_t bus_result =
+        spi_bus_initialize(SPI3_HOST, &bus, SPI_DMA_CH_AUTO);
+    if (bus_result != ESP_OK && bus_result != ESP_ERR_INVALID_STATE) {
+      ESP_LOGE("orcsdr_storage", "SDSPI bus init failed: %s",
+               esp_err_to_name(bus_result));
+      return false;
+    }
+    spi_bus_ready = true;
+  }
+  sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
+  slot.gpio_cs = GPIO_NUM_50;
+  slot.host_id = SPI3_HOST;
+  const esp_err_t mount_result =
+      esp_vfs_fat_sdspi_mount("/sd", &host, &slot, &mount, &g_card);
+  g_mounted = mount_result == ESP_OK;
+  if (g_mounted) sdmmc_card_print_info(stdout, g_card);
+  else ESP_LOGE("orcsdr_storage", "SDSPI mount failed: %s", esp_err_to_name(mount_result));
+  return g_mounted;
+#else
   // M5Stack's Tab5 reference uses native SDMMC Slot 0 for the card. ESP-Hosted
   // owns Slot 1 for the C6, so both devices use their intended slots.
   sdmmc_host_t host = SDMMC_HOST_DEFAULT();
@@ -223,6 +269,13 @@ bool mount_tab5_sd() {
     }
   }
   host.pwr_ctrl_handle = g_sd_power;
+#if ORCSDR_BOARD_WS4B
+  // The card slot's power switch is GPIO45, low = on. Nothing else on this board drives it.
+  (void)gpio_reset_pin(GPIO_NUM_45);
+  (void)gpio_set_direction(GPIO_NUM_45, GPIO_MODE_OUTPUT);
+  (void)gpio_set_level(GPIO_NUM_45, 0);
+  vTaskDelay(pdMS_TO_TICKS(20));
+#endif
   sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
   slot.width = 4;
   slot.clk = GPIO_NUM_43;
@@ -236,6 +289,7 @@ bool mount_tab5_sd() {
   if (g_mounted) sdmmc_card_print_info(stdout, g_card);
   else ESP_LOGE("orcsdr_storage", "SDMMC Slot0 mount failed: %s", esp_err_to_name(mount_result));
   return g_mounted;
+#endif
 }
 
 bool mounted() { return g_mounted; }

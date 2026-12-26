@@ -1,3 +1,4 @@
+#include "ext_ram_object.hpp"
 #include "am_finder.hpp"
 
 #include "rf_analysis.hpp"
@@ -29,7 +30,7 @@ std::atomic<uint32_t> g_capture_started_ms{0};
 uint32_t g_start_frame = 0;
 uint32_t g_start_drops = 0;
 uint32_t g_last_poll_ms = 0;
-EXT_RAM_BSS_ATTR rf_analysis::Snapshot g_latest{};
+ORCSDR_EXT_RAM_OBJECT(rf_analysis::Snapshot, g_latest);
 
 uint32_t now_ms() {
   return static_cast<uint32_t>(esp_timer_get_time() / 1000);

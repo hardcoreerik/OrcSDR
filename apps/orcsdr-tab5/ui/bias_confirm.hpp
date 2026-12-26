@@ -10,6 +10,13 @@ namespace orcsdr::bias_confirm {
 enum class Result : uint8_t { none, closed, turn_off };
 
 // The red BIAS ON rectangle in the shared header.
+#if ORCSDR_COMPACT_UI
+constexpr int kBadgeX = 240, kBadgeY = 4, kBadgeW = 54, kBadgeH = 40;
+constexpr const char* kBadgeText = "BIAS";
+#else
+constexpr int kBadgeX = 1016, kBadgeY = 72, kBadgeW = 240, kBadgeH = 32;
+constexpr const char* kBadgeText = "BIAS ON";
+#endif
 bool rect_hit(int32_t x, int32_t y);
 // Draws the popup over whatever is on screen (the pixels under it are kept and restored on close).
 void open();

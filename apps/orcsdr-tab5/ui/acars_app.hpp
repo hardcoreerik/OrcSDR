@@ -17,6 +17,7 @@ struct Hooks {
   bool (*overlay_open)() = nullptr;                  // the shared volume tray is open over the content
   // Optional extra observer of a channel choice. The receiver (acars_receiver) is retuned by the app itself.
   void (*request_tune)(uint32_t frequency_hz) = nullptr;
+  void (*go_home)() = nullptr;                       // CoreP4X: the compact page has its own Home button
   acars_ui::Store store;                             // persistent UI preferences
   const acars_archive::FileOps* archive_ops = nullptr;   // SD file operations; null = no saving (the archive then holds this session only)
 };

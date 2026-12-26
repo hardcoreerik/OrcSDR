@@ -1,0 +1,121 @@
+@import "tailwindcss";
+
+@theme {
+  --font-pixel: "Silkscreen", "JetBrains Mono", ui-monospace, monospace;
+  --font-display: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-orc-bg: #000000;
+  --color-orc-surface: #000000;
+  --color-orc-surface-alt: #04070a;
+  --color-orc-border: rgba(0, 184, 255, 0.56);
+  --color-orc-border-strong: #00bfff;
+  --color-orc-green: #6bff00;
+  --color-orc-green-fill: #0b4416;
+  --color-orc-cyan: #00bfff;
+  --color-orc-amber: #ffbe2e;
+  --color-orc-red: #ff3b3b;
+  --color-orc-muted: #8ea4b5;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    background-color: #000000;
+    color: #f0f6fc;
+    font-family: var(--font-sans);
+  }
+
+  button,
+  a,
+  input,
+  select {
+    outline-color: var(--color-orc-cyan);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-orc-cyan);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* Traditional OrcSDR Tab5 OLED Panel: pure black interior + crisp 1px rounded cyan wireframe */
+.orc-panel {
+  background-color: #000000;
+  border: 1px solid rgba(0, 184, 255, 0.56);
+  border-radius: 10px;
+}
+
+/* Traditional OrcSDR Active Hardware Panel: deep phosphor-green fill + bright green outline */
+.orc-panel-active {
+  background-color: #07240d;
+  border: 1px solid #5eff1a;
+  border-radius: 10px;
+}
+
+/* Signature Tab5 Firmware Active Tab / Key */
+.orc-fw-tab-active {
+  background-color: #0b4416;
+  border: 1px solid #5eff1a;
+  color: #6bff00;
+}
+
+/* Signature Tab5 Firmware Outlined Key */
+.orc-fw-btn {
+  background-color: #000000;
+  border: 1px solid rgba(0, 184, 255, 0.62);
+  color: #f0f6fc;
+}
+
+.orc-fw-btn:hover:not(:disabled) {
+  background-color: #04131c;
+  border-color: #00bfff;
+}
+
+.orc-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.orc-display {
+  font-family: var(--font-display);
+  letter-spacing: 0.03em;
+}
+
+.orc-pixel {
+  font-family: var(--font-pixel);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+/* Subtle OLED scrollbar matching Tab5 vertical cyan thumb */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #000000;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 184, 255, 0.45);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 191, 255, 0.78);
+}

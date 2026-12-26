@@ -20,6 +20,9 @@ export GH_PAGER=cat
 : "${TESTS_RESULT:?}"
 : "${BUILD_RESULT:?}"
 : "${PUBLISH_RESULT:?}"
+# The web console packages job; older callers without it count as the build job.
+WEB_RESULT=${WEB_RESULT:-$BUILD_RESULT}
+export WEB_RESULT
 : "${NIGHTLY_RUN_URL:?}"
 
 LABEL=${LABEL:-nightly-failure}
@@ -35,7 +38,7 @@ mode=leave
 outcome=""
 saw_cancelled=0
 saw_failure=0
-for result in "$GATE_RESULT" "$TESTS_RESULT" "$BUILD_RESULT" "$PUBLISH_RESULT"; do
+for result in "$GATE_RESULT" "$TESTS_RESULT" "$BUILD_RESULT" "$WEB_RESULT" "$PUBLISH_RESULT"; do
   case "$result" in
     success|skipped) ;;
     cancelled|canceled) saw_cancelled=1 ;;
@@ -48,17 +51,17 @@ if [ "$saw_cancelled" -eq 1 ]; then
 elif [ "$saw_failure" -eq 1 ]; then
   mode=failure
 elif [ "$GATE_RESULT" = success ] && [ "$TESTS_RESULT" = success ] \
-  && [ "$BUILD_RESULT" = success ] && [ "$PUBLISH_RESULT" = success ]; then
+  && [ "$BUILD_RESULT" = success ] && [ "$WEB_RESULT" = success ] && [ "$PUBLISH_RESULT" = success ]; then
   mode=resolve
   outcome="The nightly published successfully."
 elif [ "$GATE_RESULT" = success ] && [ "$GATE_BUILD" = false ] \
   && [ "$TESTS_RESULT" = skipped ] && [ "$BUILD_RESULT" = skipped ] \
-  && [ "$PUBLISH_RESULT" = skipped ]; then
+  && [ "$WEB_RESULT" = skipped ] && [ "$PUBLISH_RESULT" = skipped ]; then
   mode=resolve
   outcome="The nightly skipped on purpose because main did not need a new firmware build."
 fi
 
-note="nightly-failure-issue: mode=${mode} gate=${GATE_RESULT} tests=${TESTS_RESULT} build=${BUILD_RESULT} publish=${PUBLISH_RESULT} gate_build=${GATE_BUILD:-unset}"
+note="nightly-failure-issue: mode=${mode} gate=${GATE_RESULT} tests=${TESTS_RESULT} build=${BUILD_RESULT} web=${WEB_RESULT} publish=${PUBLISH_RESULT} gate_build=${GATE_BUILD:-unset}"
 echo "$note"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   printf '%s\n' "$note" >>"$GITHUB_STEP_SUMMARY"
@@ -131,7 +134,7 @@ repo = os.environ["GITHUB_REPOSITORY"]
 workflow = os.environ.get("GITHUB_WORKFLOW") or "Firmware nightly"
 results = (
     f"gate={os.environ['GATE_RESULT']}, tests={os.environ['TESTS_RESULT']}, "
-    f"build={os.environ['BUILD_RESULT']}, publish={os.environ['PUBLISH_RESULT']}"
+    f"build={os.environ['BUILD_RESULT']}, web={os.environ['WEB_RESULT']}, publish={os.environ['PUBLISH_RESULT']}"
 )
 
 def redact(text: str) -> str:
@@ -192,6 +195,7 @@ else:
             ("gate", os.environ["GATE_RESULT"]),
             ("tests", os.environ["TESTS_RESULT"]),
             ("build", os.environ["BUILD_RESULT"]),
+            ("web", os.environ["WEB_RESULT"]),
             ("publish", os.environ["PUBLISH_RESULT"]),
         ):
             if result not in ("success", "skipped", "cancelled", "canceled"):

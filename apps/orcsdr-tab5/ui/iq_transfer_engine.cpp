@@ -5,7 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include <mbedtls/sha256.h>
+#include "orcsdr_sha256_compat.hpp"
 
 #include "sd_transfer.hpp"   // the chunk sizes the IQ transfers share with the SD transfers
 
@@ -16,7 +16,7 @@ struct IqGetState {
   bool active = false;
   size_t size = 0;
   size_t sent = 0;
-  mbedtls_sha256_context sha;
+  orcsdr_sha256_context sha;
 };
 IqGetState g_iq_get;
 struct LoraReplayPutState {
@@ -28,7 +28,7 @@ struct LoraReplayPutState {
   uint32_t bandwidth_hz = 0;
   uint8_t sf = 0;
   uint8_t expected_sha[32]{};
-  mbedtls_sha256_context sha;
+  orcsdr_sha256_context sha;
 };
 LoraReplayPutState g_lora_replay_put;
 
@@ -43,7 +43,7 @@ __attribute__((format(printf, 2, 3))) void say(const Hooks& hooks, const char* f
 }
 
 void lora_replay_put_reset() {
-  if (g_lora_replay_put.active) mbedtls_sha256_free(&g_lora_replay_put.sha);
+  if (g_lora_replay_put.active) orcsdr_sha256_free(&g_lora_replay_put.sha);
   g_lora_replay_put = {};
 }
 
@@ -53,7 +53,7 @@ bool get_active() { return g_iq_get.active; }
 bool replay_active() { return g_lora_replay_put.active; }
 
 void get_reset() {
-  if (g_iq_get.active) mbedtls_sha256_free(&g_iq_get.sha);
+  if (g_iq_get.active) orcsdr_sha256_free(&g_iq_get.sha);
   g_iq_get = {};
 }
 
@@ -72,8 +72,8 @@ void get_begin(const Hooks& hooks) {
     hooks.write_line("RTL_IQ_GET_ERROR capture_not_ready");
     return;
   }
-  mbedtls_sha256_init(&g_iq_get.sha);
-  if (mbedtls_sha256_starts(&g_iq_get.sha, 0) != 0) {
+  orcsdr_sha256_init(&g_iq_get.sha);
+  if (orcsdr_sha256_starts(&g_iq_get.sha, 0) != 0) {
     g_iq_get.active = true;
     get_abort(hooks, "sha_start");
     return;
@@ -100,7 +100,7 @@ void get_chunk(const Hooks& hooks) {
   const size_t remaining = total - g_iq_get.sent;
   const size_t count = std::min(remaining, orcsdr::sd_transfer::kGetChunkBytes);
   const uint8_t* data = base + g_iq_get.sent;
-  if (mbedtls_sha256_update(&g_iq_get.sha, data, count) != 0) {
+  if (orcsdr_sha256_update(&g_iq_get.sha, data, count) != 0) {
     get_abort(hooks, "sha_update");
     return;
   }
@@ -113,11 +113,11 @@ void get_chunk(const Hooks& hooks) {
   if (g_iq_get.sent != total) return;
 
   uint8_t digest[32];
-  if (mbedtls_sha256_finish(&g_iq_get.sha, digest) != 0) {
+  if (orcsdr_sha256_finish(&g_iq_get.sha, digest) != 0) {
     get_abort(hooks, "sha_finish");
     return;
   }
-  mbedtls_sha256_free(&g_iq_get.sha);
+  orcsdr_sha256_free(&g_iq_get.sha);
   g_iq_get.active = false;
   say(hooks, "RTL_IQ_GET_DONE bytes=%u sha256=", static_cast<unsigned>(total));
   hooks.write_hex(digest, sizeof(digest));
@@ -157,8 +157,8 @@ void replay_begin(const Hooks& hooks, const char* arguments) {
   g_lora_replay_put.frequency_hz = frequency_hz;
   g_lora_replay_put.sf = static_cast<uint8_t>(sf);
   g_lora_replay_put.bandwidth_hz = bandwidth_hz;
-  mbedtls_sha256_init(&g_lora_replay_put.sha);
-  if (mbedtls_sha256_starts(&g_lora_replay_put.sha, 0) != 0) {
+  orcsdr_sha256_init(&g_lora_replay_put.sha);
+  if (orcsdr_sha256_starts(&g_lora_replay_put.sha, 0) != 0) {
     g_lora_replay_put.active = true;
     replay_abort(hooks, "sha_start");
     return;
@@ -183,7 +183,7 @@ void replay_chunk(const Hooks& hooks, const char* length_text) {
   uint8_t* destination = hooks.replay_buffer() + g_lora_replay_put.received;
   const size_t got = hooks.read_bytes(destination, length, 5000);
   if (got != length ||
-      mbedtls_sha256_update(&g_lora_replay_put.sha, destination, length) != 0) {
+      orcsdr_sha256_update(&g_lora_replay_put.sha, destination, length) != 0) {
     replay_abort(hooks, got != length ? "chunk_timeout" : "sha_update");
     return;
   }
@@ -194,7 +194,7 @@ void replay_chunk(const Hooks& hooks, const char* length_text) {
   }
 
   uint8_t digest[32];
-  if (mbedtls_sha256_finish(&g_lora_replay_put.sha, digest) != 0) {
+  if (orcsdr_sha256_finish(&g_lora_replay_put.sha, digest) != 0) {
     replay_abort(hooks, "sha_finish");
     return;
   }

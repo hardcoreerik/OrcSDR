@@ -83,15 +83,16 @@ int main() {
   assert(backend.stats().decodes == 0);
 
   // A synthetic Normal frame: the FFT grid agrees with the exact-correlation oracle, the sync search finds the frame, and the
-  // demodulator recovers the raw tones at the right frequency and time. Still zero Decode records.
+  // demodulator recovers the raw tones at the right frequency and time. One Decode record.
   const float base_hz = 1012.5f;
   const auto slot = make_slot(base_hz, 6000.0f, 2500.0f, true);
   assert(backend.begin_slot(1791440205000ull));
   for (size_t offset = 0; offset < slot.size(); offset += 4096)   // offered in chunks, as the runtime does
     assert(backend.offer_audio(slot.data() + offset, std::min<size_t>(4096, slot.size() - offset)));
-  assert(backend.finish_slot(out, 4) == 0);
+  // kFrame is the TX.FRAME example of JS8Call's public API documentation: a real first frame of a free-text message from KJ4CTD to K0OG.
+  assert(backend.finish_slot(out, 4) == 1 && std::strcmp(out[0].message, "KJ4CTD: K0OG") == 0 && std::strcmp(out[0].callsign, "KJ4CTD") == 0);
   const auto& stats = backend.stats();
-  assert(stats.decodes == 0);
+  assert(stats.decodes == 1);
   assert(stats.grid_rows > 150 && stats.candidates >= 1 && stats.best_sync_score > 0.3f);
   assert(backend.raw_count() >= 1);
   const native::RawResult* best = backend.raw(0);
@@ -117,7 +118,7 @@ int main() {
     assert(backend.begin_slot(1791440220000ull));
     for (size_t offset = 0; offset < offset_slot.size(); offset += 4096)
       assert(backend.offer_audio(offset_slot.data() + offset, std::min<size_t>(4096, offset_slot.size() - offset)));
-    assert(backend.finish_slot(out, 4) == 0);
+    assert(backend.finish_slot(out, 4) == 1);   // the same KJ4CTD frame, off the search grid
     assert(backend.raw_count() >= 1);
     const native::RawResult* r = backend.raw(0);
     assert(std::fabs(r->audio_hz - off_grid) <= 1.7f);
@@ -154,7 +155,7 @@ int main() {
     assert(backend.begin_slot(1791440220000ull));
     for (size_t offset = 0; offset < late.size(); offset += 4096)
       assert(backend.offer_audio(late.data() + offset, std::min<size_t>(4096, late.size() - offset)));
-    assert(backend.finish_slot(out, 4) == 0);
+    assert(backend.finish_slot(out, 4) == 1);   // the same KJ4CTD frame, off the search grid
     assert(backend.raw_count() >= 1);
     const native::RawResult* last = backend.raw(0);
     assert(last != nullptr && std::fabs(last->audio_hz - base_hz) <= 3.2f && std::abs(last->dt_ms - 1820) <= 45);

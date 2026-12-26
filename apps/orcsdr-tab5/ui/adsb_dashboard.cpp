@@ -1,3 +1,4 @@
+#include "ext_ram_object.hpp"
 #include "focus_nav.hpp"
 #include "adsb_dashboard.hpp"
 
@@ -6,6 +7,12 @@
 #include "map_preferences.hpp"
 #include "receiver_location.hpp"
 #include "orc_badge.hpp"
+#if ORCSDR_COMPACT_UI
+#include "adsb_compact_layout.hpp"
+#include "adsb_trails.hpp"
+#include "compact_ui.hpp"
+#include "redraw_guard.hpp"
+#endif
 
 #include <M5Unified.h>
 #include <esp_attr.h>
@@ -18,12 +25,22 @@
 namespace orcsdr::adsb {
 namespace {
 
+#if ORCSDR_COMPACT_UI
+constexpr uint16_t kPanel = cui::kPanel;
+#else
 constexpr uint16_t kBg = TFT_BLACK;
 constexpr uint16_t kPanel = 0x0861;
+#endif
 constexpr uint16_t kBorder = 0x2945;
 constexpr uint16_t kBlue = 0x04ff;
 constexpr uint16_t kGreen = 0x6fe8;
 constexpr uint16_t kMuted = 0x9cf3;
+#if ORCSDR_COMPACT_UI
+// The whole panel is the map; the texts above it have their own rows.
+constexpr int kRadarPanelX = layout::kMap.x, kRadarPanelY = layout::kMap.y;
+constexpr int kRadarPanelW = layout::kMap.w, kRadarPanelH = layout::kMap.h;
+constexpr int kMapX = 0, kMapY = 0, kMapW = kRadarPanelW, kMapH = kRadarPanelH;
+#else
 constexpr int kHeaderH = 100;
 constexpr int kTabsY = 646;
 constexpr int kTabW = 256;
@@ -39,6 +56,7 @@ constexpr int kZoomY = kRadarPanelY + kMapY + 12;
 constexpr int kZoomSize = 48, kZoomStep = 56;
 static_assert(kMapW == 622 && kMapH == 302);
 static_assert(kZoomY + kZoomStep + kZoomSize < kRadarPanelY + kMapY + kMapH);
+#endif
 constexpr auto& kRanges = kMapRangesNm;
 constexpr uint16_t zoomed_range(uint16_t current, bool zoom_in) {
   size_t index = 0;
@@ -51,9 +69,14 @@ static_assert(zoomed_range(25,true)==10 && zoomed_range(25,false)==50);
 constexpr size_t kAltitudeBins = 12;
 constexpr int kGainMinTenthDb = 0;
 constexpr int kGainMaxTenthDb = 496;
+#if ORCSDR_COMPACT_UI
+constexpr int kGainSliderX = layout::kGain.slider.x;
+constexpr int kGainSliderW = layout::kGain.slider.w;
+#else
 constexpr int kGainSliderX = 170;
 constexpr int kGainSliderY = 452;
 constexpr int kGainSliderW = 280;
+#endif
 
 enum class View : uint8_t { radar, list, target, stats, settings, count };
 enum class EditField : uint8_t { none, latitude, longitude };
@@ -110,7 +133,7 @@ int32_t g_radar_cache_longitude_e7 = INT32_MIN;
 uint16_t g_radar_cache_range_nm = 0;
 uint32_t g_radar_map_revision = 0, g_radar_location_revision = 0;
 bool g_radar_map_labels = true,g_map_label_error = false;
-EXT_RAM_BSS_ATTR maps::RegionalView g_radar_map;
+ORCSDR_EXT_RAM_OBJECT(maps::RegionalView, g_radar_map);
 
 uint8_t displayed_aircraft_count() {
   return g_live_snapshot.aircraft_count;
@@ -167,9 +190,11 @@ bool radar_position(const DisplayAircraft& aircraft,int* x,int* y) {
   *x+=kRadarPanelX;*y+=kRadarPanelY;return true;
 }
 
+#if !ORCSDR_COMPACT_UI
 bool hit(int32_t x, int32_t y, int bx, int by, int bw, int bh) {
   return x >= bx && x < bx + bw && y >= by && y < by + bh;
 }
+#endif
 
 bool valid_coordinate(EditField field, double value) {
   return field == EditField::latitude ? value >= -90.0 && value <= 90.0
@@ -260,6 +285,99 @@ void toggle_lock() {
     apply_live_snapshot();
 }
 
+void start_edit(EditField field) {
+  g_edit = field;
+  const int32_t e7 = field == EditField::latitude ? g_settings.latitude_e7
+                                                  : g_settings.longitude_e7;
+  snprintf(g_entry, sizeof(g_entry), "%.7f", e7 / 10000000.0);
+}
+
+void edit_key(char key) {
+  const size_t len = strlen(g_entry);
+  if (key == '\b') {
+    if (len) g_entry[len - 1] = '\0';
+  } else if (key == '-') {
+    if (g_entry[0] == '-') memmove(g_entry, g_entry + 1, len);
+    else if (len + 1 < sizeof(g_entry)) {
+      memmove(g_entry + 1, g_entry, len + 1);
+      g_entry[0] = '-';
+    }
+  } else if (len + 1 < sizeof(g_entry) &&
+             (key != '.' || strchr(g_entry, '.') == nullptr)) {
+    g_entry[len] = key;
+    g_entry[len + 1] = '\0';
+  }
+}
+
+// Applies the typed coordinate and closes the editor; false (still editing) when it is not a valid one.
+bool save_edit() {
+  char* end = nullptr;
+  const double value = strtod(g_entry, &end);
+  if (end == g_entry || *end != '\0' || !valid_coordinate(g_edit, value)) return false;
+  const int32_t e7 = static_cast<int32_t>(llround(value * 10000000.0));
+  if (g_edit == EditField::latitude) {
+    g_settings.latitude_e7 = e7;
+    g_latitude_set = true;
+  } else {
+    g_settings.longitude_e7 = e7;
+    g_longitude_set = true;
+  }
+  g_settings.location_configured = g_latitude_set && g_longitude_set;
+  g_edit = EditField::none;
+  if (g_live) apply_live_snapshot();
+  return true;
+}
+
+// Counts live aircraft per altitude bin; returns the fullest bin's count (0 = nothing to show).
+uint8_t count_altitudes(uint8_t (&altitude_bins)[kAltitudeBins]) {
+  uint8_t max_altitude_bin = 0;
+  for (size_t i = 0; i < g_aircraft_count; ++i) {
+    if (!g_live || !g_aircraft[i].has_altitude || g_aircraft[i].stale) continue;
+    auto& count = altitude_bins[altitude_bin(g_aircraft[i].altitude_ft)];
+    max_altitude_bin = std::max(max_altitude_bin, ++count);
+  }
+  return max_altitude_bin;
+}
+
+// The nine readings of the TARGET page, in display order.
+constexpr int kMetricCount = 9;
+void format_metrics(const DisplayAircraft& a, char (&values)[kMetricCount][32],
+                    char (&secondary)[kMetricCount][28]) {
+  memset(secondary, 0, sizeof(secondary));
+  if (a.has_altitude) {
+    snprintf(values[0], sizeof(values[0]), "%d ft", a.altitude_ft);
+    snprintf(secondary[0], sizeof(secondary[0]), "FL%d", a.altitude_ft / 100);
+  } else strlcpy(values[0], "--", sizeof(values[0]));
+  if (a.has_speed) {
+    snprintf(values[1], sizeof(values[1]), "%d kts", a.speed_kts);
+    snprintf(secondary[1], sizeof(secondary[1]), "%d km/h", static_cast<int>(a.speed_kts * 1.852f));
+  } else strlcpy(values[1], "--", sizeof(values[1]));
+  if (a.has_heading) snprintf(values[2], sizeof(values[2]), "%03d deg", a.heading_deg);
+  else strlcpy(values[2], "--", sizeof(values[2]));
+  if (a.has_vertical_rate) {
+    snprintf(values[3], sizeof(values[3]), "%+d ft/min", a.vertical_rate_fpm);
+    strlcpy(secondary[3], a.vertical_rate_fpm > 0 ? "CLIMBING" : a.vertical_rate_fpm < 0 ? "DESCENDING" : "LEVEL", sizeof(secondary[3]));
+  } else strlcpy(values[3], "--", sizeof(values[3]));
+  if (a.has_position && g_settings.location_configured) {
+    snprintf(values[4], sizeof(values[4]), "%.0f NM", a.range_nm);
+    snprintf(secondary[4], sizeof(secondary[4]), "%.1f km", a.range_nm * 1.852f);
+    snprintf(values[5], sizeof(values[5]), "%03d deg", a.bearing_deg);
+  } else {
+    strlcpy(values[4], "--", sizeof(values[4]));
+    strlcpy(values[5], "--", sizeof(values[5]));
+  }
+  if (a.has_position) {
+    snprintf(values[6], sizeof(values[6]), "%.4f", a.latitude);
+    snprintf(values[7], sizeof(values[7]), "%.4f", a.longitude);
+  } else {
+    strlcpy(values[6], "--", sizeof(values[6]));
+    strlcpy(values[7], "--", sizeof(values[7]));
+  }
+  strlcpy(values[8], a.stale ? "STALE" : "LIVE", sizeof(values[8]));
+  strlcpy(secondary[8], a.stale ? "LOCKED TARGET" : "JUST NOW", sizeof(secondary[8]));
+}
+
+#if !ORCSDR_COMPACT_UI
 void text(const char* value, int x, int y, uint16_t color = TFT_WHITE,
           int size = 2, textdatum_t datum = middle_center) {
   switch (size) {
@@ -510,12 +628,7 @@ void draw_radar() {
   text(rate, 487, 551, TFT_WHITE, 3, middle_left);
   text("ALTITUDE DISTRIBUTION", 655, 512, TFT_WHITE, 1, middle_left);
   uint8_t altitude_bins[kAltitudeBins]{};
-  uint8_t max_altitude_bin = 0;
-  for (size_t i = 0; i < g_aircraft_count; ++i) {
-    if (!g_live || !g_aircraft[i].has_altitude || g_aircraft[i].stale) continue;
-    auto& count = altitude_bins[altitude_bin(g_aircraft[i].altitude_ft)];
-    max_altitude_bin = std::max(max_altitude_bin, ++count);
-  }
+  const uint8_t max_altitude_bin = count_altitudes(altitude_bins);
   if (!max_altitude_bin) {
     text("--", 755, 561, kMuted, 2);
   } else {
@@ -644,39 +757,8 @@ void draw_target() {
   button(atc, 230, 462, 250, 54,
          g_atc_listening ? TFT_DARKGREEN : g_settings.atc_frequency_hz ? TFT_NAVY : TFT_DARKGREY);
 
-  char values[9][32], secondary[9][28];
-  memset(secondary, 0, sizeof(secondary));
-  if (a.has_altitude) {
-    snprintf(values[0], sizeof(values[0]), "%d ft", a.altitude_ft);
-    snprintf(secondary[0], sizeof(secondary[0]), "FL%d", a.altitude_ft / 100);
-  } else strlcpy(values[0], "--", sizeof(values[0]));
-  if (a.has_speed) {
-    snprintf(values[1], sizeof(values[1]), "%d kts", a.speed_kts);
-    snprintf(secondary[1], sizeof(secondary[1]), "%d km/h", static_cast<int>(a.speed_kts * 1.852f));
-  } else strlcpy(values[1], "--", sizeof(values[1]));
-  if (a.has_heading) snprintf(values[2], sizeof(values[2]), "%03d deg", a.heading_deg);
-  else strlcpy(values[2], "--", sizeof(values[2]));
-  if (a.has_vertical_rate) {
-    snprintf(values[3], sizeof(values[3]), "%+d ft/min", a.vertical_rate_fpm);
-    strlcpy(secondary[3], a.vertical_rate_fpm > 0 ? "CLIMBING" : a.vertical_rate_fpm < 0 ? "DESCENDING" : "LEVEL", sizeof(secondary[3]));
-  } else strlcpy(values[3], "--", sizeof(values[3]));
-  if (a.has_position && g_settings.location_configured) {
-    snprintf(values[4], sizeof(values[4]), "%.0f NM", a.range_nm);
-    snprintf(secondary[4], sizeof(secondary[4]), "%.1f km", a.range_nm * 1.852f);
-    snprintf(values[5], sizeof(values[5]), "%03d deg", a.bearing_deg);
-  } else {
-    strlcpy(values[4], "--", sizeof(values[4]));
-    strlcpy(values[5], "--", sizeof(values[5]));
-  }
-  if (a.has_position) {
-    snprintf(values[6], sizeof(values[6]), "%.4f", a.latitude);
-    snprintf(values[7], sizeof(values[7]), "%.4f", a.longitude);
-  } else {
-    strlcpy(values[6], "--", sizeof(values[6]));
-    strlcpy(values[7], "--", sizeof(values[7]));
-  }
-  strlcpy(values[8], a.stale ? "STALE" : "LIVE", sizeof(values[8]));
-  strlcpy(secondary[8], a.stale ? "LOCKED TARGET" : "JUST NOW", sizeof(secondary[8]));
+  char values[kMetricCount][32], secondary[kMetricCount][28];
+  format_metrics(a, values, secondary);
   const char* labels[] = {"ALTITUDE", "SPEED", "HEADING", "VERTICAL RATE", "RANGE",
                           "BEARING", "LATITUDE", "LONGITUDE", "LAST SEEN"};
   for (int i = 0; i < 9; ++i) {
@@ -777,13 +859,6 @@ void draw_stats() {
     text(data[i].ready ? "READY" : "UNAVAILABLE", x + 20, 602,
          data[i].ready ? kGreen : TFT_ORANGE, 1, middle_left);
   }
-}
-
-void start_edit(EditField field) {
-  g_edit = field;
-  const int32_t e7 = field == EditField::latitude ? g_settings.latitude_e7
-                                                  : g_settings.longitude_e7;
-  snprintf(g_entry, sizeof(g_entry), "%.7f", e7 / 10000000.0);
 }
 
 void draw_keypad() {
@@ -907,20 +982,7 @@ Action handle_keypad(int32_t x, int32_t y) {
     return Action::none;
   }
   if (hit(x, y, 990, 508, 230, 58)) {
-    char* end = nullptr;
-    const double value = strtod(g_entry, &end);
-    if (end != g_entry && *end == '\0' && valid_coordinate(g_edit, value)) {
-      const int32_t e7 = static_cast<int32_t>(llround(value * 10000000.0));
-      if (g_edit == EditField::latitude) {
-        g_settings.latitude_e7 = e7;
-        g_latitude_set = true;
-      } else {
-        g_settings.longitude_e7 = e7;
-        g_longitude_set = true;
-      }
-      g_settings.location_configured = g_latitude_set && g_longitude_set;
-      g_edit = EditField::none;
-      if (g_live) apply_live_snapshot();
+    if (save_edit()) {
       redraw();
       return g_settings.location_configured ? Action::settings_changed : Action::none;
     }
@@ -931,25 +993,15 @@ Action handle_keypad(int32_t x, int32_t y) {
   for (int i = 0; i < 13; ++i) {
     const int col = i % 4, row = i / 4;
     if (!hit(x, y, 730 + col * 122, 245 + row * 64, 112, 54)) continue;
-    const size_t len = strlen(g_entry);
-    if (keys[i] == '\b') {
-      if (len) g_entry[len - 1] = '\0';
-    } else if (keys[i] == '-') {
-      if (g_entry[0] == '-') memmove(g_entry, g_entry + 1, len);
-      else if (len + 1 < sizeof(g_entry)) {
-        memmove(g_entry + 1, g_entry, len + 1);
-        g_entry[0] = '-';
-      }
-    } else if (len + 1 < sizeof(g_entry) &&
-               (keys[i] != '.' || strchr(g_entry, '.') == nullptr)) {
-      g_entry[len] = keys[i];
-      g_entry[len + 1] = '\0';
-    }
+    edit_key(keys[i]);
     draw_keypad();
     return Action::none;
   }
   return Action::none;
 }
+#else
+#include "adsb_dashboard_compact.inc"   // the 480x480 view: drawing and touch only
+#endif
 
 }  // namespace
 
@@ -963,12 +1015,18 @@ void enter(const Settings& settings_value) {
   g_latitude_set = settings_value.location_configured;
   g_longitude_set = settings_value.location_configured;
   apply_live_snapshot();
+#if ORCSDR_COMPACT_UI
+  restart_trails();
+#endif
   g_drawn_revision = g_live_snapshot.revision;
   redraw();
 }
 
 void leave() {
   g_active = false;
+#if ORCSDR_COMPACT_UI
+  release_map();
+#endif
   M5.Display.setFont(nullptr);
 }
 
@@ -982,6 +1040,9 @@ void update() {
   last_draw_ms = millis();
   apply_live_snapshot();
   g_drawn_revision = g_live_snapshot.revision;
+#if ORCSDR_COMPACT_UI
+  draw_live();
+#else
   // Live repaint deliberately skips redraw_content()'s full black clear.
   switch (g_view) {
     case View::radar: draw_radar(); break;
@@ -991,7 +1052,10 @@ void update() {
     case View::settings: draw_settings(); break;
     default: break;
   }
+#endif
 }
+
+const Snapshot& current_snapshot() { return g_live_snapshot; }
 
 void set_live_snapshot(const Snapshot& snapshot) {
   if (snapshot.revision != g_live_snapshot.revision) {
@@ -1030,6 +1094,9 @@ bool set_map_range(uint16_t range_nm) {
 
 Action handle_touch(int32_t x, int32_t y) {
   if (!g_active) return Action::none;
+#if ORCSDR_COMPACT_UI
+  return handle_compact_touch(x, y);
+#else
   if (g_edit != EditField::none) return handle_keypad(x, y);
   if (y >= kTabsY) {
     const View requested = static_cast<View>(constrain(x / kTabW, 0, 4));
@@ -1125,6 +1192,7 @@ Action handle_touch(int32_t x, int32_t y) {
     }
   }
   return Action::none;
+#endif
 }
 
 const Settings& settings() { return g_settings; }

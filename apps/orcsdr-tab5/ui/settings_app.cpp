@@ -1,3 +1,4 @@
+#include "ext_ram_object.hpp"
 #include "focus_nav.hpp"
 #include "settings_app.hpp"
 #include "map_catalog_paging.hpp"
@@ -41,7 +42,7 @@ static_assert(static_cast<uint8_t>(Section::count) == std::size(kLabels));
 enum class EditField : uint8_t { none, latitude, longitude };
 enum class WifiEdit : uint8_t { none, ssid, password };
 
-EXT_RAM_BSS_ATTR State g_state;
+ORCSDR_EXT_RAM_OBJECT(State, g_state);
 Section g_section = Section::connectivity;
 int g_rail_top = 0;                                   // first page-selector row shown
 EditField g_edit = EditField::none;
@@ -735,7 +736,12 @@ void draw_system() {
     text("Forget the paired computer's key? Any computer can then pair again.", 330, 660, TFT_ORANGE, 2);
     return;
   }
-  text(g_state.rtc_valid ? "The hardware clock holds UTC; the time zone is only an offset."
+  text(g_state.rtc_valid ?
+#if ORCSDR_BOARD_WS4B
+         "No clock chip: the time is fetched over Wi-Fi after each restart."
+#else
+         "The hardware clock holds UTC; the time zone is only an offset."
+#endif
                          : "Tap SET CLOCK, or USB: python tools/sync_tab5_rtc.py COMx",
        330, 654, g_state.rtc_valid ? TFT_LIGHTGREY : TFT_ORANGE, 2);
   text("RF DB: FCC ULS/LMS (Public Domain, 17 USC 105) | US Census 2020",
@@ -1653,7 +1659,7 @@ bool self_check() {
   strlcpy(g_location_query, saved_location_query, sizeof(g_location_query));
   // Catalog now exposes all 16 slots. Keep the self-check's full-state
   // backup in PSRAM, not on the main task's constrained stack.
-  static EXT_RAM_BSS_ATTR State saved_state;
+  ORCSDR_EXT_RAM_OBJECT(State, saved_state);
   saved_state = g_state;
   const Section saved_section = g_section;
   const bool saved_active = g_active;

@@ -11,28 +11,27 @@ diff --git a/managed_components/m5stack__m5gfx/src/lgfx/v1/platforms/esp32p4/Pan
  
      void setInvert(bool invert) override;
      void setSleep(bool flg_sleep) override;
-@@ -94,5 +96,6 @@
+@@ -98,5 +100,6 @@
  
      config_detail_t _config_detail;
  
      esp_lcd_panel_handle_t _disp_panel_handle = nullptr;
 +    void* _frame_buffers[2] = {};
    };
-diff --git a/managed_components/m5stack__m5gfx/src/lgfx/v1/platforms/esp32p4/Panel_DSI.cpp b/managed_components/m5stack__m5gfx/src/lgfx/v1/platforms/esp32p4/Panel_DSI.cpp
---- a/managed_components/m5stack__m5gfx/src/lgfx/v1/platforms/esp32p4/Panel_DSI.cpp
-+++ b/managed_components/m5stack__m5gfx/src/lgfx/v1/platforms/esp32p4/Panel_DSI.cpp
-@@ -79,7 +79,7 @@
+diff --git a/managed_components/m5stack__m5gfx/src/lgfx/v1/platforms/esp32p4/Panel_DSI.inl b/managed_components/m5stack__m5gfx/src/lgfx/v1/platforms/esp32p4/Panel_DSI.inl
+--- a/managed_components/m5stack__m5gfx/src/lgfx/v1/platforms/esp32p4/Panel_DSI.inl
++++ b/managed_components/m5stack__m5gfx/src/lgfx/v1/platforms/esp32p4/Panel_DSI.inl
+@@ -93,7 +93,7 @@
    #else
      dpi_config.pixel_format = LCD_COLOR_PIXEL_FORMAT_RGB565;
    #endif
--    dpi_config.num_fbs = 1;
+-    dpi_config.num_fbs = 1; // drawing goes straight into this buffer; there is no page flip
 +    dpi_config.num_fbs = 2;
      dpi_config.video_timing.h_size = _cfg.panel_width;
      dpi_config.video_timing.v_size = _cfg.panel_height;
      dpi_config.video_timing.hsync_back_porch  = _config_detail.hsync_back_porch;
-@@ -124,7 +124,8 @@
-     auto bus = getBusDSI();
-     if (bus == nullptr) { return false; }
+@@ -143,7 +143,8 @@
+     }
      if (init_dpi(bus) && init_panel())
      {
 -        esp_lcd_dpi_panel_get_frame_buffer(_disp_panel_handle, 1, &(_config_detail.buffer));

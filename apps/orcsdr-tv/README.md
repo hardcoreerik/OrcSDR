@@ -1,7 +1,9 @@
 # OrcSDR Android TV
 
-Living-room Mission Control client for the Tab5 LAN web console.
-The TV is a 10-foot RF visualization surface. The Tab5 remains the radio.
+Living-room Mission Control client. It shows an OrcSDR web console full screen:
+the Tab5's own LAN page, or the shared OrcSDR web console on a Pi or PC
+(`components/orcsdr-web`, for example `192.168.1.218:3000`). The TV never runs
+the server; see `docs/web-console/install-android-tv.md`.
 
 Validated target from the bench TV:
 
@@ -10,9 +12,12 @@ Validated target from the bench TV:
 - USB debugging enabled
 - TV LAN address `192.168.1.184` (this is the TV, not the Tab5)
 
-This bench APK opens `http://192.168.1.75/` directly (the Tab5 STA address).
-The connect/IP pad is unused on this TV because Android 9 D-pad text entry
-would not save. Change `ConsoleActivity.TAB5_HOST` if the Tab5 IP moves.
+The app opens the console address chosen last on its connect screen, or
+`http://192.168.1.75/` (the bench Tab5) before one is chosen. Press MENU, or hold
+BACK, to open the connect screen; it also opens by itself when the console
+cannot be reached. Type the address with the on-screen pad (digits, `.` and `:`):
+a Pi or PC console needs its port, for example `192.168.1.218:3000`, and must be
+installed with a LAN bind address (`install.sh --bind ...`).
 
 ## Build and sideload
 

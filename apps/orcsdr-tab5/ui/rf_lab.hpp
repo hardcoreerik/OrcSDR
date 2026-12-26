@@ -65,6 +65,7 @@ void set_runtime(const Runtime& runtime);
 bool enter(uint8_t origin_screen, uint8_t origin_tab = 0);
 void leave();
 bool active();
+void repaint();   // 480x480 only: after the display rotates
 uint8_t origin_screen();
 uint8_t origin_tab();
 Page page();

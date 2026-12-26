@@ -47,6 +47,8 @@ int main(){
   using namespace orcsdr::location_estimate;
   assert(self_check());
   assert(!request("Berlin",false)&&!state().ready);
+  assert(request("10.5, -20",false)&&state().ready&&state().latitude_e7==105000000&&state().longitude_e7==-200000000&&!pending); // typed coordinates need no network
+  assert(!request("91,0",false)&&!state().ready);
   assert(request("Berlin",true)&&state().busy);
   assert(!request("Other",true));run();ready(525000000,134000000);
   assert(request("Berlin",true)&&!state().busy&&!pending&&requests==1);

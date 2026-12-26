@@ -1,6 +1,6 @@
 name: Firmware Tab5 build
 
-# Same compile the nightly runs (tools/ci/build-tab5.sh in the ESP-IDF 5.5.4
+# Same compile the nightly runs (tools/ci/build-tab5.sh in the ESP-IDF 6.1
 # container), on the pull request head. Does not publish a release.
 on:
   pull_request:
@@ -35,10 +35,10 @@ jobs:
       - name: RF database & autopop tests
         run: bash tools/test-rf-database.sh
 
-  build:
-    needs: tests
+  # The embedded C6 image stays on ESP-IDF 5.5.4 (tools/release/hosted-c6-release.json), so it builds in its own container.
+  c6:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
     container:
       image: espressif/idf:v5.5.4@sha256:b9f2d6ea1c19e0c9f7959bdb74a9e3c775642f9d0f3b841937c5fa3363db892b
     defaults:
@@ -52,8 +52,6 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           command -v jq >/dev/null || (apt-get update -qq && apt-get install -y -qq jq >/dev/null)
-      - id: meta
-        run: echo "build_id=pr $(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
       - name: Restore ESP-Hosted C6 image
         id: c6cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -63,6 +61,37 @@ jobs:
       - name: Build ESP-Hosted C6 image
         if: steps.c6cache.outputs.cache-hit != 'true'
         run: . "$IDF_PATH/export.sh" >/dev/null && bash tools/ci/build-hosted-c6.sh --patch-idf .ci-cache/hosted-c6 "$RUNNER_TEMP/esp-hosted"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hosted-c6
+          path: .ci-cache/hosted-c6/
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
+  build:
+    needs: [tests, c6]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      image: espressif/idf:v6.1@sha256:81893c71bb5e570088901f21def8684c25cd2a9020281bd01b843a7655edb18c
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Prepare container
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          command -v jq >/dev/null || (apt-get update -qq && apt-get install -y -qq jq >/dev/null)
+      - id: meta
+        run: echo "build_id=pr $(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: hosted-c6
+          path: .ci-cache/hosted-c6
       - name: Fetch world map
         run: bash tools/ci/fetch-world-map.sh .ci-cache/world-map
       - name: Build Tab5 firmware

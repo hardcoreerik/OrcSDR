@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">OrcSDR</string>
-    <string name="connect_hint">Type the Tab5 IP from Settings → Companion. This TV is on 192.168.1.184; the Tab5 has a different address on the same LAN.</string>
-    <string name="ip_label">Tab5 address</string>
+    <string name="connect_hint">Type the address of an OrcSDR console: a Tab5 (Settings → Companion, for example 192.168.1.75) or a Pi or PC running the OrcSDR web console (for example 192.168.1.218:3000). Later, MENU or a long press on BACK brings you back here.</string>
+    <string name="ip_label">Console address</string>
     <string name="connect">Open console</string>
     <string name="scanning">Looking for orcsdr on the LAN…</string>
+    <string name="bad_address">Use an address like 192.168.1.75 or 192.168.1.218:3000.</string>
+    <string name="discovery_unavailable">Discovery unavailable; type the console address.</string>
 </resources>

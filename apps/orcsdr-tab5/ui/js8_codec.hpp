@@ -29,6 +29,8 @@ inline constexpr size_t data_tone_position(size_t index) { return index < 29 ? 7
 // `gain` scales the amplitude-domain log-sum-exp; amplitudes are normalised by the symbol's mean amplitude, so the result does not depend on the
 // absolute level. Out of range or non-finite energies give a zero LLR for that symbol's bits.
 void tone_llrs(const float energy[kChannelTones][8], float gain, float llr[kCodewordBits]);
+// Noncoherent-FSK likelihood soft bits from the same energies (no gain to tune).
+void tone_likelihood_llrs(const float energy[kChannelTones][8], float llr[kCodewordBits]);
 
 // Hard-decision bits from the tones' strongest-energy decisions (natural binary, codeword order).
 void hard_bits_from_tones(const uint8_t tones[kChannelTones], uint8_t bits[kCodewordBits]);

@@ -1,0 +1,80 @@
+name: Web console release packages
+
+# On a v* tag, builds the OrcSDR web console packages (Windows zip, Linux x64 and
+# arm64 tarballs with the Pi bridge) and attaches them to that tag's release with
+# SHA256SUMS-web-console.txt and build-info-web-console.json. If the release does
+# not exist yet it is created as a draft, so the hand-made firmware release flow
+# (tools/release/build-installer.ps1) still decides when it is published.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing v* tag to (re)build the packages for'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-console-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.t.outputs.tag }}
+    steps:
+      - id: t
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$'; then
+            echo "::error::$TAG is not a release tag"; exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ steps.t.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Test and package the web console
+        run: bash tools/ci/build-web-console.sh --version "${{ steps.t.outputs.tag }}" --out dist/web-console --bridge
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: web-console-release
+          path: dist/web-console/*.*
+          retention-days: 30
+          if-no-files-found: error
+
+  attach:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: web-console-release
+          path: dist
+      - name: Attach to the release (draft if it does not exist yet)
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS-web-console.txt
+          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --title "OrcSDR $TAG" --notes "Web console packages attached by CI. Firmware assets follow."
+          fi
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber \
+            orcsdr-web-"$TAG"-* SHA256SUMS-web-console.txt build-info-web-console.json
+          echo "Attached web console packages to $TAG" >> "$GITHUB_STEP_SUMMARY"

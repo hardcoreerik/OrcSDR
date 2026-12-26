@@ -1,7 +1,9 @@
 // Native, snapshot-only AIS dashboard for the M5Stack Tab5.
 // Receiver integration is intentionally separate: a valid app snapshot is the only source of displayed AIS facts.
 // This renderer is UI-task-owned and requires screen_controller to grant screens::Id::ais.
+#include "ext_ram_object.hpp"
 #include "ais_dashboard.hpp"
+#include "ais_dashboard_text.hpp"
 #include "ais_map_policy.hpp"
 #include "dashboard_audio_control.hpp"
 #include "screen_controller.hpp"
@@ -24,24 +26,13 @@ namespace orcsdr::ais_ui {
 namespace {
 using namespace layout;
 constexpr uint16_t kBg=TFT_BLACK,kPanel=0x0841,kEdge=0x2945,kCyan=0x2e7f,kGreen=0x6fe8,
-                   kMuted=0x8c71,kAmber=0xfd20,kRed=0xf800,kBlue=0x04ff,kWhite=TFT_WHITE;
+                   kMuted=0x8c71,kAmber=0xfd20,kWhite=TFT_WHITE;
 constexpr int kBodyHeight=522; // y114..635, does not touch header or bottom tab strip
 constexpr int kFullThreshold=55;
 constexpr size_t kPushRectCapacity=64;
 constexpr size_t kMessageRows=8;   // rows that fit above the UP / DOWN buttons
 constexpr int kProtocolRows=9;
 static constexpr const char* kTabs[]={"LIVE MAP","TARGETS","MESSAGES","PROTOCOL","SIGNAL","EVENTS","SETUP"};
-static constexpr const char* kTypes[]={
-  "Class A position (scheduled)","Class A position (assigned)","Class A position (response)",
-  "Base station report","Static and voyage","Addressed binary","Binary acknowledge",
-  "Broadcast binary","SAR aircraft position","UTC/date inquiry","UTC/date response",
-  "Addressed safety text","Safety acknowledgement","Broadcast safety text",
-  "Interrogation","Assignment mode command","GNSS correction","Class B position",
-  "Extended Class B position","Data link management","Aid to Navigation",
-  "Channel management","Group assignment","Class B static parts A/B",
-  "Single-slot binary","Multi-slot binary","Long-range AIS","Single-slot AtoN (2026)"
-};
-static_assert(sizeof(kTypes)/sizeof(kTypes[0])==28);
 struct Renderer {
   lgfx::LovyanGFX* screen=&M5.Display;
   int offset=0;
@@ -74,7 +65,7 @@ uint16_t g_range_nm=25;
 uint8_t g_target_offset=0,g_message_offset=0,g_event_offset=0,g_protocol_offset=0;
 uint32_t g_last_revision=0;
 #if defined(ESP_PLATFORM)
-EXT_RAM_BSS_ATTR maps::RegionalView g_last_map;   // ~0.5 KB: PSRAM, the internal boot pool is nearly full
+ORCSDR_EXT_RAM_OBJECT(maps::RegionalView, g_last_map);   // ~0.5 KB: PSRAM, the internal boot pool is nearly full
 int g_last_map_screen_offset=0;
 #endif
 
@@ -88,43 +79,9 @@ void button(const char* s,Rect r,bool selected=false,bool enabled=true) {
   d.text(s,r.x+12,r.y+r.h/2,selected?kGreen:enabled?kWhite:kMuted,2);
   focus_nav::note(r.x,r.y,r.w,r.h);
 }
-const char* station_name(Station s) {
-  switch(s){
-    case Station::vessel_a: return "CLASS A";
-    case Station::vessel_b: return "CLASS B";
-    case Station::base_station: return "BASE STATION";
-    case Station::aid_physical: return "PHYSICAL AtoN";
-    case Station::aid_virtual: return "VIRTUAL AtoN";
-    case Station::sar_aircraft: return "SAR AIRCRAFT";
-    case Station::aid_2026: return "2026 AtoN";
-    default: return "OTHER STATION";
-  }
-}
-uint16_t station_color(Station s) {
-  return s==Station::aid_virtual?kAmber:s==Station::aid_physical?kCyan:
-         s==Station::sar_aircraft?kRed:s==Station::base_station?kBlue:
-         s==Station::aid_2026?kAmber:kGreen;
-}
-const char* receiver_label() {
-  if(!g_data) return "NO RECEIVER";
-  if(g_data->receiver==ReceiveState::disconnected)return "RECEIVER DISCONNECTED";
-  if(g_data->receiver==ReceiveState::unavailable)return "RECEIVER UNAVAILABLE";
-  return g_data->receiver_settled?"RECEIVING":"TUNING / SETTLING";
-}
+const char* receiver_label() { return ais_ui::receiver_label(g_data); }
 uint32_t target_id(const Target& t) {
   return t.identity_kind==IdentityKind::source_id28?t.source_id28:t.mmsi;
-}
-uint32_t message_id(const Message& m) {
-  return m.identity_kind==IdentityKind::source_id28?m.source_id28:m.mmsi;
-}
-const char* id_label(IdentityKind kind) {
-  return kind==IdentityKind::source_id28?"SOURCE ID":"MMSI";
-}
-void format_identity(char* dst,size_t cap,IdentityKind kind,uint32_t id) {
-  if(kind==IdentityKind::source_id28)
-    std::snprintf(dst,cap,"SOURCE ID %lu",static_cast<unsigned long>(id));
-  else
-    std::snprintf(dst,cap,"MMSI %09lu",static_cast<unsigned long>(id));
 }
 bool selected(const Target& t) {
   return g_selected_valid&&g_selected_kind==t.identity_kind&&g_selected_id==target_id(t);
@@ -316,11 +273,7 @@ void protocol_page() {
   label("SPECIFICATION",542,284);
   label("ITU-R M.1371-6 ANNEX 7",760,284,kCyan);
   label("CLASSIFICATION",542,321);
-  const char* cls=g_protocol==21||g_protocol==28?"AIDS TO NAVIGATION":
-        g_protocol==9?"SEARCH AND RESCUE":g_protocol==27?"LONG RANGE":
-        (g_protocol==6||g_protocol==8||g_protocol==25||g_protocol==26)?"APPLICATION / BINARY":
-        (g_protocol==12||g_protocol==14)?"SAFETY MESSAGE":"MARITIME RADIO";
-  d.text(cls,760,321,kWhite,2);
+  d.text(type_class(g_protocol),760,321,kWhite,2);
   label("VALID PACKETS IN JOURNAL",542,366);
   unsigned hits=0;
   for(size_t i=0;i<bounded_messages();++i)if(g_data->messages[i].type==g_protocol&&g_data->messages[i].crc_ok)++hits;

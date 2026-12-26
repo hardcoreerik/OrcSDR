@@ -34,6 +34,8 @@ Read the [RTL-SDR Blog feature](https://www.rtl-sdr.com/orcsdr-running-rtl-sdr-d
 2. Restart the Tab5, then connect a supported RTL-SDR receiver to its USB host port.
 3. Connect an antenna suitable for the signals you want to receive and choose a dashboard.
 
+**Web console on a PC or Pi:** every release and nightly also has the OrcSDR web console for Windows, Linux and the Raspberry Pi: live spectrum, dashboards and timed IQ recordings in a browser, with the radio from a Pi, any rtl_tcp server or a Tab5. See [docs/web-console](docs/web-console/README.md).
+
 Current release images include the matching ESP-Hosted C6 firmware used by the Tab5. Installation, updating, and recovery instructions are in the [Getting Started guide](docs/user-guide/getting-started.md) and [troubleshooting guide](docs/user-guide/troubleshooting.md).
 
 ## Dashboards
@@ -127,7 +129,7 @@ Maintainer-confirmed live reception and sensor operation are detailed in the [fi
 | Audio | 48 kHz stereo processing and playback through the Tab5 speaker path. |
 | Wireless | The onboard ESP32-C6 provides Wi-Fi over SDIO through ESP-Hosted. The C6 may run 3.0.6 or the M5 factory 2.12.6 (which keeps M5 Launcher's Wi-Fi/OTA working); a 3.0.6 image is embedded for an optional update. |
 | Storage | Internal flash and NVS for firmware and settings, plus optional microSD storage for maps, data packs, logs, and IQ captures. |
-| Build system | Native ESP-IDF 5.5.4 with locked component versions and repository build/install scripts. |
+| Build system | Native ESP-IDF 6.1 with locked component versions and repository build/install scripts. |
 
 ```text
 Antenna → RTL-SDR tuner → High-Speed USB → esp-rtl-sdr → IQ buffers
@@ -145,6 +147,7 @@ The standalone [`esp-rtl-sdr`](https://github.com/hardcoreerik/esp-rtl-sdr) comp
 - [Project changelog](CHANGELOG.md)
 - [User Guide](docs/user-guide/index.md)
 - [Downloads and installation](docs/user-guide/downloads.md)
+- [Web console for Windows, Linux, Raspberry Pi and Android TV](docs/web-console/README.md)
 - [Offline maps: download or copy to SD (development pilot)](docs/user-guide/offline-maps.md)
 - [Common controls and workflows](docs/user-guide/shared-controls.md)
 - [Settings and Wi-Fi](docs/user-guide/settings.md)

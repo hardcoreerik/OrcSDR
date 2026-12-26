@@ -13,10 +13,10 @@ Native ESP-IDF build; PlatformIO is not a supported build or flash path.
 
 | Requirement | Version / path | Notes |
 |---|---|---|
-| ESP-IDF | 5.5.4 | Installed via Espressif's standard installer to `C:\Espressif\frameworks\esp-idf-v5.5.4` (Windows path shown; adjust for other OSes). Do not substitute a different ESP-IDF version — component pins in `apps/orcsdr-tab5/dependencies.lock` target 5.5.4. |
-| IDF Python env | `C:\Espressif\python_env\idf5.5_py3.14_env` | Created by the ESP-IDF installer alongside the framework; not a project-level virtualenv. |
+| ESP-IDF | 6.1.0 | Installed via Espressif's standard installer to `C:\Espressif\v6.1\esp-idf` (Windows path shown; adjust for other OSes). Do not substitute a different ESP-IDF version — component pins in `apps/orcsdr-tab5/dependencies.lock` target 6.1. |
+| IDF Python env | `C:\Espressif\python_env\idf6.1_py3.14_env` | Created by the ESP-IDF installer alongside the framework; not a project-level virtualenv. |
 | Target toolchain | ESP32-P4 (riscv32-esp-elf), installed by the ESP-IDF installer | Do not override the platform toolchain. |
-| M5Unified / M5GFX | 0.2.20 / 0.2.27 | Pulled as ESP-IDF managed components (`managed_components/`), pinned by `apps/orcsdr-tab5/main/idf_component.yml` and `dependencies.lock`. |
+| M5Unified / M5GFX | 0.3.1 / 0.3.1 | Pulled as ESP-IDF managed components (`managed_components/`), pinned by `apps/orcsdr-tab5/main/idf_component.yml` and `dependencies.lock`. |
 
 ### Build
 
@@ -25,7 +25,7 @@ cd apps/orcsdr-tab5
 .\tools\build-tab5-idf.ps1
 ```
 
-This script activates ESP-IDF 5.5.4, regenerates the per-build sdkconfig from
+This script activates ESP-IDF 6.1, regenerates the per-build sdkconfig from
 `sdkconfig.defaults`, and runs `idf.py reconfigure` so managed components are
 present. It then applies the local M5GFX Tab5 page-flip patch, validates the
 required sdkconfig values, and runs `idf.py build`. This order supports a fresh

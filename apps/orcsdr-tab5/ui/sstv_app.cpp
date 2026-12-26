@@ -347,6 +347,9 @@ void handle(const orcsdr::sstv::Action& action) {
       orcsdr::sstv::clear_gallery();
       notice("RAM GALLERY CLEARED");
       break;
+    case Kind::go_home:
+      if (g_hooks.go_home) g_hooks.go_home();
+      break;
     case Kind::abort_rx:
       orcsdr::sstv::abort_image();
       notice("IMAGE ABORTED / SEARCHING");

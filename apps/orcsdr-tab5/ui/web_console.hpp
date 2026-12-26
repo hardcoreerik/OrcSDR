@@ -10,6 +10,7 @@ constexpr size_t kRecentSlots = 8;
 
 struct Snapshot {
   char wifi_ip[16]{};
+  char eth_ip[16]{};  // wired address, on boards that have one
   char mode[12]{};
   char clock[12]{};
   char date[20]{};

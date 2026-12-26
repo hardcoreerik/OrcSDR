@@ -1,3 +1,4 @@
+#include "ext_ram_object.hpp"
 #include "receiver_location.hpp"
 
 #include <freertos/FreeRTOS.h>
@@ -9,7 +10,7 @@ namespace orcsdr::receiver_location {
 namespace {
 
 // Map metadata is task-only; keep the critical-section lock in internal RAM.
-EXT_RAM_BSS_ATTR Snapshot g_location{};
+ORCSDR_EXT_RAM_OBJECT(Snapshot, g_location);
 portMUX_TYPE g_lock = portMUX_INITIALIZER_UNLOCKED;
 
 void copy_text(char* destination, size_t size, const char* value) {

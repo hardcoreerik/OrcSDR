@@ -9,7 +9,7 @@ package with the pinned C6 image embedded for an explicit in-app update.
 #>
 param(
   [string]$Version,
-  [string]$IdfPath = 'C:\Espressif\frameworks\esp-idf-v5.5.4',
+  [string]$IdfPath = 'C:\Espressif\v6.1\esp-idf',
   [switch]$SkipBuild
 )
 
@@ -89,7 +89,7 @@ $manifest = [ordered]@{
   version = $Version.TrimStart('v')
   device_type = 'M5Stack Tab5'
   target = 'ESP32-P4'
-  framework = 'ESP-IDF 5.5.4'
+  framework = 'ESP-IDF 6.1'
   github = 'https://github.com/hardcoreerik/OrcSDR'
   firmware = (Split-Path $image -Leaf)
   sha256 = $hash

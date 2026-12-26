@@ -197,7 +197,7 @@ uint32_t g_occupancy_bin_busy[32]{};
 uint32_t g_occupancy_bin_started_ms = 0;
 size_t g_occupancy_heatmap_head = 0;
 size_t g_occupancy_heatmap_count = 0;
-ChannelState g_channels[8]{};
+ChannelState g_channels[16]{};   // the channelizer shows up to 16 tiles, each selectable
 uint8_t g_selected_channel = 0;
 bool g_channel_solo = false;
 bool g_source_lost_drawn = false;

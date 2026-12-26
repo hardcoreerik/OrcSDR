@@ -29,7 +29,8 @@ enum class ActionKind : uint8_t {
   rtl_agc,             // value = 1 or 0: the RTL2832's own digital AGC (separate from the tuner's), for dongles that have it (V3/V4)
   free_memory,         // the NOT ENOUGH MEMORY state's FREE MEMORY button: release what other features hold, then retry
   sync_clock,
-  open_clock           // displayed time/CLOCK chip: open the existing time editor
+  open_clock,          // displayed time/CLOCK chip: open the existing time editor
+  go_home              // CoreP4X compact page: its own Home button (the wide header has the shared one)
 };
 
 struct Action {
