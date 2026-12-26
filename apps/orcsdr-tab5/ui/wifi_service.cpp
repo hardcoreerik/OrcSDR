@@ -214,7 +214,7 @@ void on_ip_event(void*, esp_event_base_t, int32_t, void* data) {
 }
 
 namespace {
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
 // The C6 is an add-on: when it does not answer, the connect call retries for a long time, and it is made from the
 // loop that draws the screen. So it runs in a helper task with a bounded wait, like esp_hosted_deinit() below.
 constexpr uint32_t kConnectTimeoutMs = 4000;

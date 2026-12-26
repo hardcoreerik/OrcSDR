@@ -13,7 +13,7 @@
 #include <new>
 
 #include "digital_voice_dashboard_surface.hpp"
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
 #include "digital_voice_compact.hpp"
 #endif
 #include "freq_match_service.hpp"
@@ -50,7 +50,7 @@
 namespace orcsdr::digital_voice_app {
 namespace {
 using namespace digital_voice_ui;
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
 using Surface = SurfaceCompact;   // 480x480: the same calls, drawn as the 480x480 dashboard
 #endif
 
@@ -519,7 +519,7 @@ void refresh_plot(State& st, const dv_radio::Status& rs, const dv_radio::SignalD
 
 // The shared direct-tune number pad (the one FM, AM and Home use), offered to the dashboard through two small wrappers.
 void keypad_draw(const char* title, const char* hint, const char* unit, const char* entry) {
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
   freq_keypad::draw(cui::kHeaderH, 0x0000, title, hint, unit, entry);
 #else
   freq_keypad::draw(104, 0x0000, title, hint, unit, entry);
@@ -2087,7 +2087,7 @@ void run_match(State& st) {
   if (verified && (s.protocol == Protocol::p25_phase1 || s.protocol == Protocol::p25_phase2)) emission = freq_match::kEmissionP25;
   else if (verified && s.protocol == Protocol::dmr) emission = freq_match::kEmissionDmr;
   else if (verified && (s.protocol == Protocol::nxdn48 || s.protocol == Protocol::nxdn96)) emission = freq_match::kEmissionNxdn;
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
   freq_match_view::draw_searching(M5.Display, cui::kLeft, compact::kStrip.y, cui::kWidth, cui::kTabsY - 6 - compact::kStrip.y);
 #else
   freq_match_view::draw_searching(M5.Display, layout::kContent.x, layout::kContent.y, layout::kContent.w, layout::kContent.h);

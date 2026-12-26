@@ -736,7 +736,12 @@ void draw_system() {
     text("Forget the paired computer's key? Any computer can then pair again.", 330, 660, TFT_ORANGE, 2);
     return;
   }
-  text(g_state.rtc_valid ? "The hardware clock holds UTC; the time zone is only an offset."
+  text(g_state.rtc_valid ?
+#if ORCSDR_BOARD_WS4B
+         "No clock chip: the time is fetched over Wi-Fi after each restart."
+#else
+         "The hardware clock holds UTC; the time zone is only an offset."
+#endif
                          : "Tap SET CLOCK, or USB: python tools/sync_tab5_rtc.py COMx",
        330, 654, g_state.rtc_valid ? TFT_LIGHTGREY : TFT_ORANGE, 2);
   text("RF DB: FCC ULS/LMS (Public Domain, 17 USC 105) | US Census 2020",

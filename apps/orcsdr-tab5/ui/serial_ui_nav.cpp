@@ -7,7 +7,7 @@
 namespace orcsdr::serial_ui_nav {
 
 namespace {
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
 constexpr int kPanelW = 480, kPanelH = 480;
 #else
 constexpr int kPanelW = 1280, kPanelH = 720;
@@ -68,7 +68,7 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
   if (strncmp(command, "RTL_UI TAP ", 11) == 0) {
     int x = 0, y = 0;
     if (sscanf(command + 11, "%d %d", &x, &y) != 2 || x < 0 || y < 0 || x >= kPanelW || y >= kPanelH) {
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
       hooks.write_line("RTL_UI_TAP_INVALID use RTL_UI TAP <x 0-479> <y 0-479>");
 #else
       hooks.write_line("RTL_UI_TAP_INVALID use RTL_UI TAP <x 0-1279> <y 0-719>");

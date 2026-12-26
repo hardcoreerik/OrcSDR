@@ -1,5 +1,5 @@
 param(
-  [ValidateSet('Tab5','CoreP4X')]
+  [ValidateSet('Tab5','CoreP4X','WS4B')]
   [string]$Board = 'Tab5',
   [string]$IdfPath = 'C:\Espressif\v6.1\esp-idf',
   # The embedded C6 slave image stays on its pinned IDF (see
@@ -37,12 +37,16 @@ $env:IDF_PYTHON_ENV_PATH = 'C:\Espressif\python_env\idf6.1_py3.14_env'
 $env:PATH = "$env:IDF_PYTHON_ENV_PATH\Scripts;$env:PATH"
 $resolvedC6Firmware = $null
 $isCoreP4X = $Board -eq 'CoreP4X'
+$isWs4b = $Board -eq 'WS4B'   # Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (720x720)
 if ($WithoutC6 -and $C6Firmware) { throw 'Use either -C6Firmware or -WithoutC6, not both.' }
 # CoreP4X: the Stamp-AddOn C6 ships its own slave firmware and there is no
 # pinned update image for it yet, so C6 embedding is forced off (the existing
 # -WithoutC6 path: ORCSDR_HAS_EMBEDDED_C6_FIRMWARE=0, no embed, no linker.lf).
 if ($isCoreP4X -and $C6Firmware) { throw 'CoreP4X builds do not embed a C6 image; -C6Firmware is Tab5-only.' }
 if ($isCoreP4X) { $WithoutC6 = $true }
+# WS4B: its C6 has its own wiring and firmware; the Tab5 C6 image must never be written to it.
+if ($isWs4b -and $C6Firmware) { throw 'WS4B builds do not embed a C6 image; -C6Firmware is Tab5-only.' }
+if ($isWs4b) { $WithoutC6 = $true }
 if (-not $WithoutC6 -and -not $C6Firmware) {
   $C6Firmware = & (Join-Path $PSScriptRoot 'resolve-hosted-c6.ps1') -IdfPath $C6IdfPath
 }
@@ -54,8 +58,9 @@ if ($C6Firmware) {
 }
 . (Join-Path $IdfPath 'export.ps1')
 Set-Location (Join-Path $PSScriptRoot '..')
-$buildDir = if ($isCoreP4X) { 'build-corep4x' } else { 'build-native-hosted3' }
-$sdkconfigDefaults = if ($isCoreP4X) { 'sdkconfig.defaults;sdkconfig.defaults.corep4x' } else { 'sdkconfig.defaults' }
+$buildDir = if ($isCoreP4X) { 'build-corep4x' } elseif ($isWs4b) { 'build-ws4b' } else { 'build-native-hosted3' }
+$overlay = if ($isCoreP4X) { 'sdkconfig.defaults.corep4x' } elseif ($isWs4b) { 'sdkconfig.defaults.ws4b' } else { $null }
+$sdkconfigDefaults = if ($overlay) { "sdkconfig.defaults;$overlay" } else { 'sdkconfig.defaults' }
 
 # sdkconfig.defaults is the source; regenerate the per-build Kconfig cache so
 # a prior transport choice cannot silently survive a configuration change.
@@ -63,8 +68,8 @@ $sdkconfigDefaults = if ($isCoreP4X) { 'sdkconfig.defaults;sdkconfig.defaults.co
 # LAST, so the seed must be defaults+overlay concatenated (overlay last) or
 # Tab5 rev/hosted/brownout values silently win over the overlay.
 New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
-if ($isCoreP4X) {
-  Get-Content -LiteralPath 'sdkconfig.defaults', 'sdkconfig.defaults.corep4x' |
+if ($overlay) {
+  Get-Content -LiteralPath 'sdkconfig.defaults', $overlay |
     Set-Content -LiteralPath (Join-Path $buildDir 'sdkconfig')
 } else {
   Copy-Item -LiteralPath 'sdkconfig.defaults' -Destination (Join-Path $buildDir 'sdkconfig') -Force
@@ -74,7 +79,7 @@ $configureArgs = @('-B', $buildDir, '-D', "SDKCONFIG=$buildDir/sdkconfig",
                    '-D', "ORCSDR_MAP_CATALOG_BASE_URL=$MapCatalogBaseUrl",
                    '-D', "ORCSDR_MAP_CATALOG_PUBLIC_KEY_FILE=$MapCatalogPublicKeyFile",
                    '-D', "SDKCONFIG_DEFAULTS=$sdkconfigDefaults",
-                   '-D', "ORCSDR_BOARD=$(if ($isCoreP4X) { 'corep4x' } else { 'tab5' })",
+                   '-D', "ORCSDR_BOARD=$($Board.ToLowerInvariant())",
                    '-D', "ORCSDR_NXDN_BENCH_VOICE=$(if ($NxdnBenchVoice) { 1 } else { 0 })",
                    '-D', "ORCSDR_DSP_AB=$(if ($DspAb) { 1 } else { 0 })",
                    '-D', "ORCSDR_DSP_STAGE_TIMING=$(if ($NoDspStageTiming) { 0 } else { 1 })",
@@ -98,7 +103,19 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & (Join-Path $PSScriptRoot 'apply-m5gfx-tab5-pageflip.ps1')
 & (Join-Path $PSScriptRoot 'apply-esp-hosted-trampoline-fix.ps1')
 
-$required = if ($isCoreP4X) { @(
+$required = if ($isWs4b) { @(
+  'CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y',
+  'CONFIG_ESP_CONSOLE_UART_DEFAULT=y',
+  'CONFIG_ESP_HOSTED_P4_DEV_BOARD_FUNC_BOARD=y',
+  '# CONFIG_ESP32P4_TAB5_C6_BOARD is not set',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=18',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD=19',
+  'CONFIG_ESP_HOSTED_HOST_RESET_GPIO=54',
+  'CONFIG_ESP_BROWNOUT_DET=y',
+  'CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384',
+  'CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y',
+  'CONFIG_ESP_TASK_WDT_PANIC=y'
+) } elseif ($isCoreP4X) { @(
   '# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set',
   'CONFIG_ESP32P4_REV_MIN_300=y',
   'CONFIG_ESP32P4_REV_MIN_FULL=300',

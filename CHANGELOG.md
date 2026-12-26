@@ -2,22 +2,34 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
-## Unreleased: CoreP4X Home header
+## Unreleased: Waveshare ESP32-P4 4B (720x720) board
 
-- Added, CoreP4X: Home has the Tab5's waterfall palette and speed buttons, in the bottom row beside Dashboards and Gain.
-- Added, CoreP4X: Home has the dashboards' Home, speaker (volume tray with mute) and Settings buttons in the upper right.
-- Removed, CoreP4X: Home's bottom Vol-, Vol+ and Mute buttons; the speaker button replaces them.
-- Changed: typed text in the on-screen keyboard's entry field (Wi-Fi password and others) and its SHOW button are green
-  instead of dark blue.
-- Changed, CoreP4X: the Home and FM waterfalls use the Tab5's colour scaling (24 dB above a floor near the average
-  level), so signals are no longer drowned in the dim end of the palette.
-- Fixed, CoreP4X: tapping the Home spectrum or waterfall tunes there, as on the Tab5.
-- Fixed: a volume tray left open while the screen changed (by a serial or remote command) no longer paints the previous
-  screen's controls over the new one when it times out.
+- Added: a proposed plan for releasing and flashing more than one board (`docs/MULTI_BOARD_RELEASE_PLAN.md`).
+
+- Fixed, 4B: the time can be set. The board has no clock chip, so network time now goes to the system clock and is
+  fetched by itself once Wi-Fi connects.
+- Fixed, 4B: the ESP32-C6 is reset with the correct polarity. Wi-Fi also needs new C6 firmware
+  (`docs/WAVESHARE_4B.md`).
+- Added: a build target for the Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (`apps/orcsdr-tab5/tools/build-ws4b-idf.ps1`). It uses the
+  CoreP4X 480x480 screens, scaled to exactly 1.5x with smoothed edges to fill the 720x720 panel; they are not redrawn at
+  native 720x720. Serial commands use UART0 (the board's USB-UART port) at 115200.
+
+## Unreleased: CoreP4X and 4B Home header
+
+- Added, CoreP4X and 4B: tapping the spectrum or waterfall on Home tunes to that frequency, as on the Tab5.
+- Added, CoreP4X and 4B: Home has the Tab5's waterfall palette and speed buttons, in the bottom row beside Dashboards and Gain.
+- Added, CoreP4X and 4B: Home has the dashboards' Home, speaker (volume tray with mute) and Settings buttons in the upper right.
+- Removed, CoreP4X and 4B: Home's bottom Vol-, Vol+ and Mute buttons; the speaker button replaces them.
+- Changed, CoreP4X and 4B: typed text in the on-screen keyboard's entry field (Wi-Fi password and others) and its SHOW
+  button are green instead of dark blue.
+- Changed, CoreP4X and 4B: the Home and FM waterfalls use the Tab5's colour scaling (24 dB above a floor near the
+  average level), so signals are no longer drowned in the dim end of the palette.
+- Fixed, CoreP4X and 4B: a volume tray left open while the screen changed (by a serial or remote command) no longer
+  paints the previous screen's controls over the new one when it times out.
 - Fixed: `JS8 STATUS` showed the last slot's decode count as `decodes=` beside the running `slots=` count. `decodes=` is now
   the total since start, and the last slot's count is `last_decodes=`.
-- Fixed, CoreP4X: web console audio read the mono audio block as stereo, skipping samples and playing stale ones.
-- Fixed, CoreP4X: LoRa RF Health shows the waiting message, not an empty packet row, before the first packet.
+- Fixed, CoreP4X and Waveshare 4B: web console audio read the mono audio block as stereo, skipping samples and playing stale ones.
+- Fixed, CoreP4X and Waveshare 4B: LoRa RF Health shows the waiting message, not an empty packet row, before the first packet.
 - Fixed, CoreP4X: the web console address shows when only Ethernet is connected.
 
 ## Unreleased: JS8 frame text and weak-signal HF reception

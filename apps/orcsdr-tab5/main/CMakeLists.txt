@@ -3,11 +3,12 @@ include("${CMAKE_CURRENT_LIST_DIR}/map_catalog_config.cmake")
 # Board selection (tools/build-tab5-idf.ps1 -Board, always passed so a cached
 # value cannot leak between boards). Compile-time only: Tab5 geometry and its
 # hardware hazards must not exist in the CoreP4X image, and vice versa.
-set(ORCSDR_BOARD "tab5" CACHE STRING "Target board: tab5 or corep4x")
-if(NOT ORCSDR_BOARD STREQUAL "tab5" AND NOT ORCSDR_BOARD STREQUAL "corep4x")
-    message(FATAL_ERROR "ORCSDR_BOARD must be tab5 or corep4x, got: ${ORCSDR_BOARD}")
+set(ORCSDR_BOARD "tab5" CACHE STRING "Target board: tab5, corep4x or ws4b")
+if(NOT ORCSDR_BOARD MATCHES "^(tab5|corep4x|ws4b)$")
+    message(FATAL_ERROR "ORCSDR_BOARD must be tab5, corep4x or ws4b, got: ${ORCSDR_BOARD}")
 endif()
-if(ORCSDR_BOARD STREQUAL "corep4x")
+# corep4x (480x480) and ws4b (720x720, the same screens drawn at 1.5x) share the square UI.
+if(NOT ORCSDR_BOARD STREQUAL "tab5")
     set(ORCSDR_HOME_SRC "../ui/compact_home.cpp")
     set(ORCSDR_FM_DASH_SRC "../ui/fm_dashboard_compact.cpp" "../ui/compact_ui.cpp")
     set(ORCSDR_FT8_DASH_SRC "../ui/ft8_dashboard_compact.cpp")
@@ -17,8 +18,12 @@ if(ORCSDR_BOARD STREQUAL "corep4x")
     set(ORCSDR_RF24_SRC "../ui/rf24_dashboard_compact.cpp")
     set(ORCSDR_DEAD_AIR_DASH_SRC "../ui/dead_air_dashboard_compact.cpp")
     set(ORCSDR_SSTV_DASH_SRC "../ui/sstv_dashboard_compact.cpp")
-    set(ORCSDR_BOARD_SRCS "../ui/board_corep4x.cpp" "../ui/esp_eth_phy_ip101_compat.c"
-        "../ui/ais_compact.cpp" "../ui/acars_compact.cpp" "../ui/digital_voice_compact.cpp" "../ui/auto_rotate_device.cpp")
+    if(ORCSDR_BOARD STREQUAL "corep4x")
+        set(ORCSDR_BOARD_SRCS "../ui/board_corep4x.cpp" "../ui/esp_eth_phy_ip101_compat.c")
+    else()
+        set(ORCSDR_BOARD_SRCS "../ui/board_ws4b.cpp")
+    endif()
+    list(APPEND ORCSDR_BOARD_SRCS "../ui/ais_compact.cpp" "../ui/acars_compact.cpp" "../ui/digital_voice_compact.cpp" "../ui/auto_rotate_device.cpp")
     set(ORCSDR_SPLASH_EMBED "orc_badge_384.rgb565")
 else()
     set(ORCSDR_HOME_SRC "../ui/home_dashboard.cpp")
@@ -441,6 +446,7 @@ idf_component_register(
         esp_rtl_sdr
         orcmaps
         esp_driver_usb_serial_jtag
+        esp_driver_uart
         esp_hal_wdt
         esp_driver_i2c
         esp_driver_gpio
@@ -514,7 +520,11 @@ set(ORCSDR_DSP_STAGE_TIMING 1 CACHE STRING "1 = per-stage DSP timing in RTL_DSP 
 option(ORCSDR_C6_FAULT_TEST "Enable authenticated C6 power interruption diagnostics; never ship" OFF)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     ORCSDR_BOARD_COREP4X=$<STREQUAL:${ORCSDR_BOARD},corep4x>
-    ORCSDR_COMPACT_UI=$<STREQUAL:${ORCSDR_BOARD},corep4x>
+    ORCSDR_BOARD_WS4B=$<STREQUAL:${ORCSDR_BOARD},ws4b>
+    ORCSDR_TAB5_HW=$<STREQUAL:${ORCSDR_BOARD},tab5>
+    ORCSDR_COMPACT_UI=$<NOT:$<STREQUAL:${ORCSDR_BOARD},tab5>>
+    ORCSDR_MONO_SPEAKER=$<NOT:$<STREQUAL:${ORCSDR_BOARD},tab5>>
+    "ORCSDR_ID_PREFIX=\"$<IF:$<STREQUAL:${ORCSDR_BOARD},tab5>,m5tab5,${ORCSDR_BOARD}>\""
     ORCSDR_HAS_EMBEDDED_C6_FIRMWARE=$<BOOL:${C6_FIRMWARE_BIN}>
     ORCSDR_DSP_AB=$<BOOL:${ORCSDR_DSP_AB}>
     ORCSDR_C6_FAULT_TEST=$<BOOL:${ORCSDR_C6_FAULT_TEST}>
@@ -540,7 +550,7 @@ set(ORCSDR_KEEP_EXCEPTIONS
     compact_home compact_ui fm_dashboard_compact board_corep4x lora_channel_control lora_dashboard memory_reclaim navigation_service nvs_store orcsdr_restart
     orcsdr_storage p25_config p25_decoder_core pager_app_layer pocsag_dashboard receiver_location
     receiver_tuning_controls rf24_dashboard rf_database rtl_tcp_header_tag screen_blit screen_controller
-    settings_app setup_ui sstv_archive sstv_audio_scope sstv_auto_detect sstv_dashboard sstv_modes
+    settings_app setup_ui board_ws4b sstv_archive sstv_audio_scope sstv_auto_detect sstv_dashboard sstv_modes
     sstv_receiver sstv_status sstv_tune text_editor time_service waterfall_style wifi_service)
 get_target_property(_orcsdr_sources ${COMPONENT_LIB} SOURCES)
 foreach(_source IN LISTS _orcsdr_sources)
@@ -552,6 +562,6 @@ foreach(_source IN LISTS _orcsdr_sources)
 endforeach()
 
 # The 480x480 screens cut long labels to fit their fixed boxes on purpose.
-if(ORCSDR_BOARD STREQUAL "corep4x")
+if(NOT ORCSDR_BOARD STREQUAL "tab5")
     target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error=format-truncation)
 endif()

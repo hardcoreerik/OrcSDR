@@ -1,0 +1,22 @@
+# OrcSDR Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (720x720 ST7703, ESP32-P4NRW32 rev v1.3, 32 MB flash)
+# Overlay on sdkconfig.defaults; applied second, later keys win. Silicon rev, PSRAM and partition
+# table are the Tab5's (the 16 MB table also fits the 32 MB part).
+
+# The only USB connector wired to a serial port is the CH343 bridge on UART0 (GPIO37/38).
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=n
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# The Tab5 turns brownout detection off for PC VBUS sag; this board has its own 3 A buck.
+CONFIG_ESP_BROWNOUT_DET=y
+
+# On-board ESP32-C6-MINI-1: the same SDIO wiring as Espressif's P4 function EV board
+# (CLK18 CMD19 D0-D3 14-17, C6 enable GPIO54).
+CONFIG_ESP_HOSTED_P4_DEV_BOARD_FUNC_BOARD=y
+# This board cannot power-cycle the C6, so always reset it: otherwise the host finds the bus already up and waits for
+# a start-up event that never comes.
+# CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ONLY_IF_NECESSARY is not set
+CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ALWAYS=y
+# The C6 EN pin is wired straight to GPIO54, so reset is a low pulse (the Tab5's default parks the line low).
+# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH is not set
+CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y

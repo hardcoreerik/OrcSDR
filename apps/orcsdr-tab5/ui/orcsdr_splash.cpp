@@ -8,7 +8,7 @@
 
 #include <M5Unified.h>
 
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
 #include "auto_rotate_device.hpp"
 #include "nvs_store.hpp"
 #include "orc_badge.hpp"
@@ -17,7 +17,7 @@
 #endif
 
 #include <driver/gpio.h>
-#include <driver/usb_serial_jtag.h>
+#include "console_port.hpp"
 
 #include <atomic>
 #include <cstdarg>
@@ -29,14 +29,14 @@
 /* Main app services COM17 while the loading screen owns setup(). */
 void orcsdr_splash_poll_serial(void);
 
-#if !ORCSDR_BOARD_COREP4X
+#if !ORCSDR_COMPACT_UI
 extern const uint8_t orcsdr_splash_jpg_start[] asm("_binary_orcsdr_splash_1280x720_jpg_start");
 extern const uint8_t orcsdr_splash_jpg_end[] asm("_binary_orcsdr_splash_1280x720_jpg_end");
 #endif
 
 namespace {
 
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
 // Drawn compact splash: no 1280 JPEG, no SD mount, no GPIO45 (that is C6
 // SDIO D0 here; SD mounts later over SPI from ensure_tab5_sd()).
 constexpr int kStatusY = 368;
@@ -68,17 +68,11 @@ void splash_log(const char* fmt, ...) {
   const int n = vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
   if (n <= 0) return;
-  if (!usb_serial_jtag_is_driver_installed()) {
-    usb_serial_jtag_driver_config_t cfg = {
-        .tx_buffer_size = 2048,
-        .rx_buffer_size = 256,
-    };
-    usb_serial_jtag_driver_install(&cfg);
-  }
-  usb_serial_jtag_write_bytes(buf, static_cast<size_t>(n), pdMS_TO_TICKS(50));
+  if (!orcsdr::console_port::installed()) orcsdr::console_port::install(2048, 256);
+  orcsdr::console_port::write(buf, static_cast<size_t>(n), pdMS_TO_TICKS(50));
   if (buf[n - 1] != '\n') {
     const char nl = '\n';
-    usb_serial_jtag_write_bytes(&nl, 1, pdMS_TO_TICKS(20));
+    orcsdr::console_port::write(&nl, 1, pdMS_TO_TICKS(20));
   }
 }
 
@@ -87,7 +81,7 @@ void splash_log(const char* fmt, ...) {
  * main application adopts this mount afterwards. The artwork no longer comes
  * from SD, but keep this side effect so the startup sequence is unchanged.
  */
-#if !ORCSDR_BOARD_COREP4X
+#if !ORCSDR_COMPACT_UI
 void splash_sd_begin() {
   gpio_config_t power{};
   power.pin_bit_mask = 1ULL << kTab5SdPowerPin;
@@ -102,7 +96,7 @@ void splash_sd_begin() {
 
 void draw_status_strip(const char* msg) {
   const char* text = msg && msg[0] ? msg : "Loading…";
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
   // Boot log ring: last lines under the badge, partial repaint only.
   if (g_log_count < 6) {
     strlcpy(g_log_lines[g_log_count++], text, sizeof(g_log_lines[0]));
@@ -128,7 +122,7 @@ void draw_status_strip(const char* msg) {
 }
 
 void draw_ready_button() {
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
   // Badge neon green #70F020 accent (rgb565 0x7784 / dark 0x0941).
   constexpr uint16_t kFill = 0x0941;
   constexpr uint16_t kEdge = 0x7784;
@@ -141,7 +135,7 @@ void draw_ready_button() {
   M5.Display.drawRoundRect(kReadyButtonX, kReadyButtonY, kReadyButtonW, kReadyButtonH, 18,
                            kEdge);
   M5.Display.setTextDatum(middle_center);
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
   M5.Display.setTextSize(3);
 #else
   M5.Display.setTextSize(4);
@@ -152,7 +146,7 @@ void draw_ready_button() {
 }
 
 void draw_splash_image() {
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
   M5.Display.fillScreen(TFT_BLACK);
   // Erik: splash Orc icon at least 75% of screen (360px of 480).
   orcsdr::badge::draw_large(240 - 180, 0, 360);
@@ -184,7 +178,7 @@ void draw_splash_image() {
 
 bool orcsdr_splash_begin(void) {
   splash_log("SPLASH_BOOT begin (loading screen)");
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
   // Settings are not loaded yet, so read the one saved value this needs.
   orcsdr::NvsStore saved;
   uint8_t mode = orcsdr::auto_rotate::kAutoMode;

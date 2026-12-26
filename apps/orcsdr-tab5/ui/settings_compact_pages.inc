@@ -63,7 +63,7 @@ void build_connectivity() {
     button(cell(kNetButtons, 2, 3), on ? "POWER OFF" : "POWER ON", Cmd::wifi_power, 0, on ? TFT_RED : kGreen);
     setting(kNetBoot, kRtlControls, "CONNECT ON BOOT", s.wifi_start_at_boot ? "ON" : "OFF",
             s.wifi_start_at_boot ? kGreen : TFT_WHITE, s.wifi_start_at_boot ? "TURN OFF" : "TURN ON", Cmd::wifi_boot);
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
     // The add-on module has one fixed antenna: there is no switch to drive.
     setting(kNetAntenna, kRtlControls, "WI-FI ANTENNA", "FIXED (NO SWITCH)", kMuted, "NOT AVAILABLE", Cmd::none, kMuted, false);
 #else

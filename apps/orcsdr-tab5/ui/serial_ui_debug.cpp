@@ -6,7 +6,7 @@
 
 namespace orcsdr::serial_ui_debug {
 namespace {
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
 constexpr int kPanelW = 480, kPanelH = 480;
 #else
 constexpr int kPanelW = 1280, kPanelH = 720;
@@ -35,7 +35,7 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
     int x = -1, y = -1;
     char trailing = 0;
     if (sscanf(command + 7, "%d %d %c", &x, &y, &trailing) != 2 || x < 0 || x >= kPanelW || y < 0 || y >= kPanelH) {
-#if ORCSDR_BOARD_COREP4X
+#if ORCSDR_COMPACT_UI
       hooks.write_line("UI_TAP_ERROR usage: UI_TAP <x 0-479> <y 0-479>");
 #else
       hooks.write_line("UI_TAP_ERROR usage: UI_TAP <x 0-1279> <y 0-719>");
