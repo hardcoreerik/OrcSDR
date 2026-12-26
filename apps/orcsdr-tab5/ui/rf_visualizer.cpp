@@ -2129,6 +2129,10 @@ void service_ui(uint32_t now) {
   } else if (frame_drawn) {
     g_last_canvas_push_ms = now;
     panel_memory::show_direct_drawing();
+  } else if (!g_page_flip_active && now - g_last_canvas_push_ms >= 200) {
+    // Controls drawn while the picture stands still (frozen, or source lost) still have to reach a panel that shows a copy.
+    g_last_canvas_push_ms = now;
+    panel_memory::show_direct_drawing();
   }
 }
 

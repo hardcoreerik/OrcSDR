@@ -162,6 +162,8 @@ class Guition7Panel : public lgfx::Panel_FrameBufferBase {
     _cfg.offset_rotation = 3;
     _cfg.readable = true;
     _write_depth = _read_depth = lgfx::color_depth_t::rgb565_nonswapped;
+    reading_ = xSemaphoreCreateMutex();
+    if (reading_ == nullptr) return false;
     return Panel_FrameBufferBase::init(use_reset);
   }
 
@@ -235,14 +237,20 @@ class Guition7Panel : public lgfx::Panel_FrameBufferBase {
     return frames_[index];
   }
 
-  // Show frame 0 before this. A pass over the spare that is still running then only reads stale pixels once more.
+  // Show frame 0 before this. Waits for a screen pass that is still reading the spare, then frees it.
   void release_spare() {
+    (void)xSemaphoreTake(reading_, portMAX_DELAY);
+    portENTER_CRITICAL(&lock_);
+    if (source_ == frames_[1]) source_ = frames_[0];
+    portEXIT_CRITICAL(&lock_);
     heap_caps_free(frames_[1]);
     frames_[1] = nullptr;
+    xSemaphoreGive(reading_);
   }
 
  private:
   FrameCopier copier_{frame_changed};
+  SemaphoreHandle_t reading_ = nullptr;  // held while the screen task reads a frame
   struct Span {  // the changed columns of five rows; empty when left > right
     int16_t left = INT16_MAX, right = -1;
   };
@@ -254,7 +262,9 @@ class Guition7Panel : public lgfx::Panel_FrameBufferBase {
       (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
       const TickType_t started = xTaskGetTickCount();
       copier_.finish_if_done();
+      (void)xSemaphoreTake(reading_, portMAX_DELAY);
       show_changes();
+      xSemaphoreGive(reading_);
       // Several drawing steps between two refreshes of the panel are shown once. The decoders on this core always get time.
       const TickType_t took = xTaskGetTickCount() - started;
       vTaskDelay(took < kPanelRefresh ? std::max<TickType_t>(kPanelRefresh - took, 5) : 5);

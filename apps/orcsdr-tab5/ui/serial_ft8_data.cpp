@@ -187,6 +187,7 @@ bool handle(const char* verb, const char* rest, bool authenticated, const Hooks&
     return true;
   }
   if (!hooks.sd_ready()) {
+    hooks.release_slot_audio();
     hooks.io.write_line("ORC_FT8_ERROR SAVE no_sd_card");
     return true;
   }
@@ -196,6 +197,7 @@ bool handle(const char* verb, const char* rest, bool authenticated, const Hooks&
   char path[96];
   snprintf(path, sizeof(path), "/orcsdr/ft8/%s.wav", name);
   if (!hooks.wav_write(path, samples, count)) {
+    hooks.release_slot_audio();
     say(hooks.io, "ORC_FT8_ERROR SAVE open_failed path=%s\n", path);
     return true;
   }

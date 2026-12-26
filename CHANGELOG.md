@@ -2,6 +2,16 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: fixes from review of the Guition boards
+
+- Fixed, Guition 7": leaving the RF visualizer could free a picture that the screen task was still reading, and controls opened
+  over a frozen waterfall did not reach the screen.
+- Fixed, Guition 7": if FT8 or JS8 could not be set up after a mode change, decoding stayed off; the screen now restarts the
+  decoder or says why it cannot. A reused waterfall starts empty, and FT8's buffers are freed only when the receiver is out of them.
+- Fixed: `FT8 SAVE` without an SD card, or on a failed write, kept its copy of the slot locked.
+- Fixed: Settings shows `--` for the battery percentage when there is no cell, not `-1%`.
+- Changed: `tools/tab5_ft8.py dump` asks again when the board has no copy of a slot yet. The build refuses a C6 image for any board but the Tab5.
+
 ## Unreleased: Guition JC1060F570C 7" board (ESP32-S31)
 
 - Added: a build target for the Guition JC1060F570C (`tools/build-guition7-idf.ps1`), OrcSDR's first board with an ESP32-S31

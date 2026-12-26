@@ -300,10 +300,10 @@ int main() {
   g_slot = false;
   CHECK(run("SAVE", true) == "ORC_FT8_ERROR SAVE no_slot_yet\n" && g_calls.empty());
   g_slot = true; g_sd = false;
-  CHECK(run("SAVE", true) == "ORC_FT8_ERROR SAVE no_sd_card\n" && g_calls.empty());   // the slot is NOT released here (as before)
+  CHECK(run("SAVE", true) == "ORC_FT8_ERROR SAVE no_sd_card\n" && g_calls == std::vector<std::string>{"release"});
   g_sd = true; g_wav_ok = false;
   CHECK(run("SAVE", true) == "ORC_FT8_ERROR SAVE open_failed path=/orcsdr/ft8/slot_1700000015.wav\n" &&
-        g_calls == std::vector<std::string>{"wav /orcsdr/ft8/slot_1700000015.wav 7"});   // nor here
+        g_calls == (std::vector<std::string>{"wav /orcsdr/ft8/slot_1700000015.wav 7", "release"}));
   g_wav_ok = true;
 
   CHECK(run("SHOT", true) == "ORC_FT8_SHOT_OK path=/orcsdr/screenshots/ft8_screen.bmp bytes=921654\n" && g_calls == std::vector<std::string>{"shot ft8_screen"});

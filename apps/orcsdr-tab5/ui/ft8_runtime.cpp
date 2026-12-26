@@ -41,6 +41,7 @@ struct Runtime {
   std::atomic<bool> active{false};
   std::atomic<bool> task_alive{false};
   std::atomic<bool> wf_alive{false};
+  std::atomic<uint32_t> feeding{0};   // receiver tasks inside offer_iq(): the ring may not be freed meanwhile
   uint8_t* wf = nullptr;
   std::atomic<uint32_t> wf_sequence{0};
   TaskHandle_t wf_task = nullptr;
@@ -237,6 +238,16 @@ bool use_decoder(orcsdr::ft8::DigitalMode mode) {
   }
   if (orcsdr::memory_budget::kOneDecoderAtATime) js8_detach();
   return g.ftx_ready || ftx_attach(ftx_mode(mode));
+}
+
+// Where the memory holds only one decoder, a failed switch leaves none. Stop, so that the screen's next start() makes one again or
+// reports why it cannot.
+void stop_if_no_decoder() {
+  if (!orcsdr::memory_budget::kOneDecoderAtATime) return;
+  g.tap_ready = false;
+  g.active.store(false, std::memory_order_release);
+  set_state(State::stopped);
+  std::printf("ORC_FT8_RT stopped (no decoder)\n");
 }
 
 void mark_discontinuity() {
@@ -626,7 +637,9 @@ void run_js8_injection() {
 void run_injection() {
   // Another decoder for this recording, and back to the screen's own afterwards.
   struct Restore {
-    ~Restore() { (void)use_decoder(g.mode); }
+    ~Restore() {
+      if (!use_decoder(g.mode)) stop_if_no_decoder();
+    }
   } restore;
   if (!use_decoder(g.inject_mode)) {
     std::printf("ORC_FT8_INJECT_ERROR no_memory\n");
@@ -691,10 +704,15 @@ void decoder_task(void*) {
     }
     if (g.mode_changed.exchange(false, std::memory_order_acq_rel)) {
       if (is_js8(g.mode)) {
-        if (!use_decoder(g.mode)) std::printf("ORC_JS8_RT attach_failed\n");
-        else g.js8_stats.attached = true;
+        if (!use_decoder(g.mode)) {
+          std::printf("ORC_JS8_RT attach_failed\n");
+          stop_if_no_decoder();
+        } else {
+          g.js8_stats.attached = true;
+        }
       } else if (!use_decoder(g.mode)) {
         std::printf("ORC_FT8_RT attach_failed\n");
+        stop_if_no_decoder();
       } else {
         g.backend->set_mode(ftx_mode(g.mode));
       }
@@ -840,6 +858,7 @@ void return_idle_memory() {
   }
   if (g.backend == nullptr && g.ring == nullptr && g.wf == nullptr) return;
   // The receiver's task may still be inside offer_iq() with a block it began before the decoder stopped.
+  if (g.feeding.load() != 0) return;
   const int64_t now = esp_timer_get_time();
   if (g.idle_since_us == 0) g.idle_since_us = now;
   if (now - g.idle_since_us < 1000000) return;
@@ -863,6 +882,7 @@ void return_idle_memory() {
   drop(g.snapshot);
   drop(g.inject);
   drop(g.wf);
+  g.wf_sequence.store(0, std::memory_order_release);   // the next buffer starts with no rows in it
   drop(g.ring);
   std::printf("ORC_FT8_RT buffers returned psram_free=%u\n", static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
 }
@@ -1061,7 +1081,11 @@ void set_radio_context(uint8_t band_index, uint32_t dial_hz) {
 uint32_t requested_dial_hz() { return static_cast<uint32_t>(g.radio_context.load(std::memory_order_acquire)); }
 
 void offer_iq(const uint8_t* iq, size_t bytes, uint32_t sample_rate_hz) {
-  if (!g.active.load(std::memory_order_acquire) || g.ring == nullptr) return;
+  struct Feeding {
+    Feeding() { g.feeding.fetch_add(1); }   // counted before active is read: see return_idle_memory()
+    ~Feeding() { g.feeding.fetch_sub(1); }
+  } feeding;
+  if (!g.active.load() || g.ring == nullptr) return;
   if (!g.headless.load(std::memory_order_acquire) &&
       esp_timer_get_time() - g.last_touch_us.load(std::memory_order_acquire) > 6000000)
     return;   // screen is gone
@@ -1174,12 +1198,13 @@ bool set_config(uint16_t k, uint16_t gate, uint8_t fine_rows, uint32_t deadline_
 
 bool last_slot_audio(const int16_t** samples, size_t* count, uint64_t* slot_epoch_ms) {
   g.snapshot_wanted.store(true, std::memory_order_release);   // without a copy yet, the next slot makes one
-  if (g.snapshot == nullptr || !g.have_slot || samples == nullptr || count == nullptr || slot_epoch_ms == nullptr) return false;
+  if (g.snapshot == nullptr || !g.have_slot || g.snapshot_count == 0 || samples == nullptr || count == nullptr || slot_epoch_ms == nullptr)
+    return false;
   g.snapshot_hold.store(true, std::memory_order_release);   // keeps the copy still until release_slot_audio()
   *samples = g.snapshot;
   *count = g.snapshot_count;
   *slot_epoch_ms = g.snapshot_slot_ms;
-  return g.snapshot_count > 0;
+  return true;
 }
 
 void release_slot_audio() { g.snapshot_hold.store(false, std::memory_order_release); }
