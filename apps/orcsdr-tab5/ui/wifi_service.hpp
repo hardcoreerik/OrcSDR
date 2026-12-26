@@ -3,7 +3,18 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <sdkconfig.h>
+
 namespace orcsdr::wifi {
+
+// Queue lengths of the link to the C6, for the start-up log; 0 where the chip has its own radio.
+#ifdef CONFIG_ESP_HOSTED_HOST_SDIO_TX_Q_SIZE
+inline constexpr int kHostedTxQueue = CONFIG_ESP_HOSTED_HOST_SDIO_TX_Q_SIZE;
+inline constexpr int kHostedRxQueue = CONFIG_ESP_HOSTED_HOST_SDIO_RX_Q_SIZE;
+#else
+inline constexpr int kHostedTxQueue = 0;
+inline constexpr int kHostedRxQueue = 0;
+#endif
 
 struct ScanResult {
   char ssid[33]{};

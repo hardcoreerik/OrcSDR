@@ -129,6 +129,10 @@ void run(unsigned seconds, bool visualizer_active, Emit emit) {
     emit("RTL_DISPLAY_BENCH_ERROR no_back_buffer");
     return;
   }
+  if (panel->config().offset_x != 0) {  // it assumes the picture fills the framebuffer
+    emit("RTL_DISPLAY_BENCH_ERROR centred_picture");
+    return;
+  }
   display_rotate::Geometry g;
   g.panel_w = panel->config().panel_width;
   g.panel_h = panel->config().panel_height;

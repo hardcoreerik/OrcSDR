@@ -1,5 +1,5 @@
 param(
-  [ValidateSet('Tab5','CoreP4X','WS4B')]
+  [ValidateSet('Tab5','CoreP4X','WS4B','Guition10','Guition7')]
   [string]$Board = 'Tab5',
   [string]$IdfPath = 'C:\Espressif\v6.1\esp-idf',
   # The embedded C6 slave image stays on its pinned IDF (see
@@ -38,6 +38,9 @@ $env:PATH = "$env:IDF_PYTHON_ENV_PATH\Scripts;$env:PATH"
 $resolvedC6Firmware = $null
 $isCoreP4X = $Board -eq 'CoreP4X'
 $isWs4b = $Board -eq 'WS4B'   # Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (720x720)
+$isGuition10 = $Board -eq 'Guition10'   # Guition JC8012P4A1 10.1" (1280x800)
+$isGuition7 = $Board -eq 'Guition7'   # Guition JC1060F570C 7" (1024x600), an ESP32-S31
+$chip = if ($isGuition7) { 'esp32s31' } else { 'esp32p4' }
 if ($WithoutC6 -and $C6Firmware) { throw 'Use either -C6Firmware or -WithoutC6, not both.' }
 # CoreP4X: the Stamp-AddOn C6 ships its own slave firmware and there is no
 # pinned update image for it yet, so C6 embedding is forced off (the existing
@@ -47,6 +50,10 @@ if ($isCoreP4X) { $WithoutC6 = $true }
 # WS4B: its C6 has its own wiring and firmware; the Tab5 C6 image must never be written to it.
 if ($isWs4b -and $C6Firmware) { throw 'WS4B builds do not embed a C6 image; -C6Firmware is Tab5-only.' }
 if ($isWs4b) { $WithoutC6 = $true }
+if ($isGuition10 -and $C6Firmware) { throw 'Guition10 builds do not embed a C6 image; -C6Firmware is Tab5-only.' }
+if ($isGuition10) { $WithoutC6 = $true }
+if ($isGuition7 -and $C6Firmware) { throw 'Guition7 has no C6; -C6Firmware is Tab5-only.' }
+if ($isGuition7) { $WithoutC6 = $true }
 if (-not $WithoutC6 -and -not $C6Firmware) {
   $C6Firmware = & (Join-Path $PSScriptRoot 'resolve-hosted-c6.ps1') -IdfPath $C6IdfPath
 }
@@ -58,8 +65,8 @@ if ($C6Firmware) {
 }
 . (Join-Path $IdfPath 'export.ps1')
 Set-Location (Join-Path $PSScriptRoot '..')
-$buildDir = if ($isCoreP4X) { 'build-corep4x' } elseif ($isWs4b) { 'build-ws4b' } else { 'build-native-hosted3' }
-$overlay = if ($isCoreP4X) { 'sdkconfig.defaults.corep4x' } elseif ($isWs4b) { 'sdkconfig.defaults.ws4b' } else { $null }
+$buildDir = if ($isCoreP4X) { 'build-corep4x' } elseif ($isWs4b) { 'build-ws4b' } elseif ($isGuition10) { 'build-guition10' } elseif ($isGuition7) { 'build-guition7' } else { 'build-native-hosted3' }
+$overlay = if ($isCoreP4X) { 'sdkconfig.defaults.corep4x' } elseif ($isWs4b) { 'sdkconfig.defaults.ws4b' } elseif ($isGuition10) { 'sdkconfig.defaults.guition10' } elseif ($isGuition7) { 'sdkconfig.defaults.guition7' } else { $null }
 $sdkconfigDefaults = if ($overlay) { "sdkconfig.defaults;$overlay" } else { 'sdkconfig.defaults' }
 
 # sdkconfig.defaults is the source; regenerate the per-build Kconfig cache so
@@ -70,11 +77,13 @@ $sdkconfigDefaults = if ($overlay) { "sdkconfig.defaults;$overlay" } else { 'sdk
 New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
 if ($overlay) {
   Get-Content -LiteralPath 'sdkconfig.defaults', $overlay |
+    Where-Object { $_ -notlike 'CONFIG_IDF_TARGET=*' -or $_ -eq "CONFIG_IDF_TARGET=`"$chip`"" } |
     Set-Content -LiteralPath (Join-Path $buildDir 'sdkconfig')
 } else {
   Copy-Item -LiteralPath 'sdkconfig.defaults' -Destination (Join-Path $buildDir 'sdkconfig') -Force
 }
 $configureArgs = @('-B', $buildDir, '-D', "SDKCONFIG=$buildDir/sdkconfig",
+                   '-D', "IDF_TARGET=$chip",
                    '-D', "ORCSDR_WORLD_MAP=$WorldMap",
                    '-D', "ORCSDR_MAP_CATALOG_BASE_URL=$MapCatalogBaseUrl",
                    '-D', "ORCSDR_MAP_CATALOG_PUBLIC_KEY_FILE=$MapCatalogPublicKeyFile",
@@ -93,7 +102,9 @@ if ($resolvedC6Firmware) {
   # Always pass it (empty = no embed) so a cached Tab5 C6 path cannot leak in.
   $configureArgs += @('-D', 'C6_FIRMWARE_BIN=')
 }
-idf.py @configureArgs reconfigure
+# The ESP32-S31 is still a preview chip in ESP-IDF 6.1.
+$preview = @(if ($isGuition7) { '--preview' })
+idf.py @preview @configureArgs reconfigure
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # The component-manager step above fetches (or re-resolves) managed_components/,
@@ -101,9 +112,33 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # reconfigure, not before, so a fresh checkout/worktree has something to patch
 # and a stale patch can't be silently dropped by re-resolution.
 & (Join-Path $PSScriptRoot 'apply-m5gfx-tab5-pageflip.ps1')
-& (Join-Path $PSScriptRoot 'apply-esp-hosted-trampoline-fix.ps1')
+if (-not $isGuition7) { & (Join-Path $PSScriptRoot 'apply-esp-hosted-trampoline-fix.ps1') }
 
-$required = if ($isWs4b) { @(
+$required = if ($isGuition7) { @(
+  'CONFIG_IDF_TARGET="esp32s31"',
+  'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=320',
+  'CONFIG_SPIRAM_MODE_OCT=y',
+  'CONFIG_SPIRAM_SPEED=200',
+  'CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y',
+  'CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384',
+  'CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y',
+  'CONFIG_ESP_TASK_WDT_PANIC=y'
+) } elseif ($isGuition10) { @(
+  '# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set',
+  'CONFIG_ESP32P4_REV_MIN_300=y',
+  'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=400',
+  'CONFIG_SPIRAM_SPEED=200',
+  'CONFIG_ESP_CONSOLE_UART_DEFAULT=y',
+  'CONFIG_ESP_HOSTED_P4_DEV_BOARD_FUNC_BOARD=y',
+  '# CONFIG_ESP32P4_TAB5_C6_BOARD is not set',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=18',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD=19',
+  'CONFIG_ESP_HOSTED_HOST_RESET_GPIO=54',
+  'CONFIG_ESP_BROWNOUT_DET=y',
+  'CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384',
+  'CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y',
+  'CONFIG_ESP_TASK_WDT_PANIC=y'
+) } elseif ($isWs4b) { @(
   'CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y',
   'CONFIG_ESP_CONSOLE_UART_DEFAULT=y',
   'CONFIG_ESP_HOSTED_P4_DEV_BOARD_FUNC_BOARD=y',
@@ -164,7 +199,7 @@ foreach ($line in $required) {
   if ($config -notcontains $line) { throw "Generated sdkconfig disagrees with defaults: $line" }
 }
 
-idf.py -B $buildDir build
+idf.py @preview -B $buildDir build
 if ($LASTEXITCODE -ne 0) { throw "ESP-IDF build failed with exit code $LASTEXITCODE." }
 
 # The CMake ALL target verifies OrcMaps' linked miniz symbols before success.

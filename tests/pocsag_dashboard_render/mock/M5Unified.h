@@ -79,6 +79,6 @@ class M5Canvas : public lgfx::LovyanGFX {
 
 struct M5Stub {
   struct Display : lgfx::LovyanGFX { Display() { on_display = true; } } Display;
-  struct { int getBatteryLevel() { return 90; } } Power;
+  struct { int getBatteryLevel() { return 90; } int getBatteryVoltage() { return 0; } } Power;
 };
 inline M5Stub M5;

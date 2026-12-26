@@ -1,4 +1,5 @@
 #include "pocsag_dashboard.hpp"
+#include "battery_gauge.hpp"
 #include "pager_forecast.hpp"
 #include "pocsag_canvas.hpp"
 #include "pocsag_latin1_fonts.hpp"
@@ -553,7 +554,7 @@ void draw_header() {
   draw_header_live_values();
   info_button::draw(M5.Display, g_info_open);
   audio_header::draw_home_button();
-  audio_header::draw_battery(M5.Power.getBatteryLevel());
+  audio_header::draw_battery(orcsdr::battery_gauge::percent());
   audio_header::draw_mute_button(true);
   audio_header::draw_visualizer_button(g_live);
   audio_header::draw_settings_button();

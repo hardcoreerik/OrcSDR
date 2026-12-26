@@ -187,6 +187,6 @@ direct_dependencies:
 - m5stack/m5gfx
 - m5stack/m5unified
 - orcmaps
-manifest_hash: f0722ac3c3f3c1aa26a14ae7d1e0b69d1702a283c57145c6d52dce7f34fce81a
+manifest_hash: 57510a6659f89a62403f82d5ef3ec6311d91b8da7472dadb7da2a34317727b2b
 target: esp32p4
 version: 3.0.0

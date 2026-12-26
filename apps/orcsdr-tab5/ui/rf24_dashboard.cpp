@@ -1,5 +1,6 @@
 #include "rf24_dashboard.hpp"
 
+#include "battery_gauge.hpp"
 #include "dashboard_audio_control.hpp"
 #include "orc_badge.hpp"
 
@@ -86,7 +87,7 @@ void draw_header(const Snapshot& snapshot) {
   text(snapshot.scanning ? "SCANNING" : "RESCAN", 925, 39,
        snapshot.scanning ? kMuted : kGreen, 1, middle_center);
   audio_header::draw_home_button();
-  audio_header::draw_battery(M5.Power.getBatteryLevel());
+  audio_header::draw_battery(orcsdr::battery_gauge::percent());
   audio_header::draw_mute_button(snapshot.sound_enabled);
   audio_header::draw_visualizer_button(snapshot.visualizer_available);
   audio_header::draw_settings_button();

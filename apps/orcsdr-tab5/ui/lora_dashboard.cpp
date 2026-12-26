@@ -1,3 +1,4 @@
+#include "battery_gauge.hpp"
 #include "ext_ram_object.hpp"
 #include "focus_nav.hpp"
 #include "lora_dashboard.hpp"
@@ -65,7 +66,7 @@ constexpr const char* kNone = "--";   // the 480x480 fonts are ASCII only
 constexpr uint32_t kSpectrumRefreshIntervalMs = 33;
 constexpr size_t kTrafficRows = 5;
 
-Snapshot g_snapshot{};
+ORCSDR_SMALL_RAM_OBJECT(Snapshot, g_snapshot);
 View g_view = View::overview;
 bool g_active = false;
 bool g_channels_open = false;
@@ -287,7 +288,7 @@ void draw_header() {
   text(g_snapshot.key_loaded ? "KEY LOADED" : "PUBLIC ONLY", 1050, 73,
        g_snapshot.key_loaded ? kGreen : kMuted, 1, middle_left);
   audio_header::draw_home_button();
-  audio_header::draw_battery(M5.Power.getBatteryLevel());
+  audio_header::draw_battery(orcsdr::battery_gauge::percent());
   audio_header::draw_mute_button(g_snapshot.sound_enabled);
   audio_header::draw_visualizer_button(g_snapshot.running);
   audio_header::draw_settings_button();

@@ -81,6 +81,8 @@
 #include "ft8_model.hpp"
 #include "ft8_dial_delivery.hpp"
 #include "ft8_hf_agc.hpp"
+#include "ft8_rate_keeper.hpp"
+#include "memory_budget.hpp"
 #include "ft8_runtime.hpp"
 #include "memory_reclaim.hpp"
 #include "buffer_claim.hpp"
@@ -177,6 +179,8 @@
 #include "scan_engine.hpp"
 #include "cb_dashboard.hpp"
 #include "fm_dashboard.hpp"
+#include "battery_gauge.hpp"
+#include "board_defaults.hpp"
 #include "dsp_stats.hpp"
 #include "freq_keypad.hpp"
 #include "text_editor.hpp"
@@ -187,6 +191,10 @@
 #endif
 #if ORCSDR_BOARD_WS4B
 #include "board_ws4b.hpp"
+#elif ORCSDR_BOARD_GUITION10
+#include "board_guition10.hpp"
+#elif ORCSDR_BOARD_GUITION7
+#include "board_guition7.hpp"
 #endif
 #include "focus_nav.hpp"
 #include "waterfall_style.hpp"
@@ -257,10 +265,10 @@
 #include "rf24_dashboard.hpp"
 #include "wifi_service.hpp"
 #include "esp_rtl_sdr.h"
-#if ORCSDR_ORCDIAL
 #include "../../../orcdial/src/control/protocol.hpp"
-#include "../../../orcdial/src/control/secure_runtime.hpp"
 #include "../../../orcdial/src/controller.hpp"
+#if ORCSDR_ORCDIAL
+#include "../../../orcdial/src/control/secure_runtime.hpp"
 #endif
 #include "audio_rate_conv.hpp"
 #include "rtl_rate_plan.hpp"
@@ -2471,8 +2479,8 @@ uint32_t wifi_scan_started_ms = 0;
 uint32_t wifi_last_scan_completed_ms = 0;
 uint16_t wifi_last_scan_duration_ms = 0;
 uint32_t wifi_scan_revision = 0;
-uint8_t settings_brightness = 180;
-uint8_t settings_rotation = 3;
+uint8_t settings_brightness = orcsdr::board_defaults::kBrightness;
+uint8_t settings_rotation = orcsdr::board_defaults::kRotation;
 #if ORCSDR_COMPACT_UI
 uint8_t settings_rotation_mode = orcsdr::auto_rotate::kAutoMode;
 #endif
@@ -2555,9 +2563,9 @@ int battery_percent_cached() {
   uint32_t last = last_ms.load(std::memory_order_acquire);
   if ((value.load(std::memory_order_relaxed) < 0 || now - last >= 1000u) &&
       last_ms.compare_exchange_strong(last, now, std::memory_order_acq_rel))
-    value.store(static_cast<int>(M5.Power.getBatteryLevel()), std::memory_order_release);
+    value.store(static_cast<int>(orcsdr::battery_gauge::percent()), std::memory_order_release);
   const int v = value.load(std::memory_order_acquire);
-  return v < 0 ? 0 : v;
+  return v;  // negative: no reading, or no battery connected. Screens show "--".
 }
 
 void dv_background_yield() {
@@ -2675,7 +2683,7 @@ uint8_t rtl_capture_max = 0;
 double rtl_capture_mean = 0;
 char rtl_capture_sha256[65]{};
 char rtl_capture_error[64] = "not run";
-orcsdr::adsb_rx::Decoder adsb_decoder;
+ORCSDR_SMALL_RAM_OBJECT(orcsdr::adsb_rx::Decoder, adsb_decoder);
 constexpr size_t kAdsbIqBlockBytes = 32768;
 constexpr uint8_t kAdsbIqBlockCount = 4;
 uint8_t* adsb_iq_blocks[kAdsbIqBlockCount]{};
@@ -4414,7 +4422,7 @@ void draw_power_state() {
   }
   char message[96];
   const int32_t level = battery_percent_cached();
-  const int16_t battery_mv = M5.Power.getBatteryVoltage();
+  const int16_t battery_mv = orcsdr::battery_gauge::millivolts();
   const int16_t vbus_mv = M5.Power.getVBUSVoltage();
   snprintf(message, sizeof(message), "Power: %ld%%  battery %dmV  USB %dmV",
            static_cast<long>(level), battery_mv, vbus_mv);
@@ -5250,14 +5258,8 @@ bool restart_rtl_speaker_i2s(uint8_t volume) {
   speaker_config.task_priority = 6;
   speaker_config.task_pinned_core = 1;
   speaker_config.dma_buf_len = 256;
-#if ORCSDR_MONO_SPEAKER
-  speaker_config.dma_buf_count = 2;   // a mono write fills a whole buffer
-#else
-  // M5Unified writes half a stereo buffer at a time. With only two buffers the ESP-IDF 6.1 driver takes a new one for
-  // every write, so half of each stayed silent, playback ran at half speed and the receiver dropped half its samples.
-  speaker_config.dma_buf_count = 4;
-#endif
-  Serial.printf("RTL_SPEAKER_DMA len=256 count=%u largest=%lu\n", static_cast<unsigned>(speaker_config.dma_buf_count),
+  speaker_config.dma_buf_count = orcsdr::board_defaults::kSpeakerBuffers;
+  Serial.printf("RTL_SPEAKER_DMA len=256 count=%u largest=%lu\n", orcsdr::board_defaults::kSpeakerBuffers,
                 static_cast<unsigned long>(dma_largest));
   M5.Speaker.config(speaker_config);
   if (M5.Speaker.isRunning()) M5.Speaker.end();
@@ -8464,7 +8466,7 @@ void service_rf_lab() {
 // the codec running. The disconnect callback runs on the USB task and must
 // not touch the speaker, so the main loop powers it down here.
 void service_rtl_speaker_idle() {
-  if (!rtl_device_ready()) idle_rtl_speaker("no_receiver");
+  if (!rtl_device_ready() && !rtl_audio_test_tone.load(std::memory_order_acquire)) idle_rtl_speaker("no_receiver");
 }
 
 void service_rtl_speaker_watchdog() {
@@ -11317,7 +11319,7 @@ void initialize_wifi() {
   Serial.printf("RTL_WIFI_DMA free=%lu largest=%lu txq=%d rxq=%d\n",
                 static_cast<unsigned long>(dma_free),
                 static_cast<unsigned long>(dma_largest),
-                CONFIG_ESP_HOSTED_HOST_SDIO_TX_Q_SIZE, CONFIG_ESP_HOSTED_HOST_SDIO_RX_Q_SIZE);
+                orcsdr::wifi::kHostedTxQueue, orcsdr::wifi::kHostedRxQueue);
   apply_wifi_antenna();
   wifi_station_ready = orcsdr::wifi::start();
   strlcpy(wifi_hosted_failure_stage, orcsdr::wifi::hosted_failure_stage(),
@@ -14558,7 +14560,7 @@ void close_rf24_dashboard() {
 
 // ---- FT8 RX dashboard glue. Opening the screen never retunes the receiver; only a band choice does. The decoder is
 // not bound yet, so Hunter requests are refused and nothing here claims a decode.
-orcsdr::ft8::DecodeStore g_ft8_store;
+ORCSDR_SMALL_RAM_OBJECT(orcsdr::ft8::DecodeStore, g_ft8_store);
 #if ORCSDR_ORCDIAL
 orcsdr::ft8::dial_preview::Delivery g_ft8_dial_delivery;
 #endif
@@ -14574,7 +14576,8 @@ uint32_t g_ft8_capabilities = 0;    // DecoderCapability bits of the bound decod
 
 // Decodes arrive on the decoder task; the UI thread drains them into the store (the store is not thread-safe).
 portMUX_TYPE g_ft8_pending_lock = portMUX_INITIALIZER_UNLOCKED;
-orcsdr::ft8::Decode g_ft8_pending[32];
+using Ft8PendingDecodes = orcsdr::ft8::Decode[32];
+ORCSDR_SMALL_RAM_OBJECT(Ft8PendingDecodes, g_ft8_pending);
 uint8_t g_ft8_pending_band[32];    // band-table index and dial in force when each decode arrived (a retune before the next drain must not re-stamp them)
 uint32_t g_ft8_pending_dial[32];
 size_t g_ft8_pending_count = 0;
@@ -14770,7 +14773,7 @@ static uint32_t g_heard_last_try_ms = 0;
 static uint32_t g_heard_errors = 0;
 // Threading: the table is touched only from the main task (decodes are drained in ft8_native_drain_pending, the dashboard looks stations up while it draws and
 // handles touch, serial commands run in the same loop), so it needs no lock. Anything that moves these calls to another task must add one.
-constexpr size_t kHeardDbEntries = 16384;       // 16384 x 40 bytes = 640 KB of PSRAM
+constexpr size_t kHeardDbEntries = orcsdr::memory_budget::kHeardStations;   // x 40 bytes of PSRAM: 640 KB, 160 KB on a 16 MB board
 constexpr uint32_t kHeardJournalMaxBytes = 8u * 1024u * 1024u;
 constexpr const char* kHeardJournalPath = "/orcsdr/ft8/heard.journal";
 
@@ -14917,7 +14920,7 @@ static bool ft8_heard_lookup(const char* callsign, orcsdr::ft8::HeardInfo* out) 
 }
 
 void ft8_native_drain_pending() {
-  static orcsdr::ft8::Decode local[32];   // static: the main task stack is shared with the screen draw (8 KB snapshots)
+  ORCSDR_SMALL_RAM_OBJECT(Ft8PendingDecodes, local);   // static: the main task stack is shared with the screen draw (8 KB snapshots)
   static uint8_t local_band[32];
   static uint32_t local_dial[32];
   size_t n = 0;
@@ -15060,6 +15063,18 @@ void ft8_hf_agc_service() {
   if (action != Action::none) (void)rtl_gain_set_rtl_agc("FT8", action == Action::enable);
 }
 
+// Chooses the band again when the decoder came back without its receiver rate (ft8_rate_keeper.hpp).
+void ft8_keep_rate() {
+  static orcsdr::ft8::RateKeeper keeper;
+  const bool listening = orcsdr::screens::owns(orcsdr::screens::Id::ft8) &&
+                         rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running;
+  const bool low_rate = !rtl_device_ready() || !esp_rtl_sdr_is_rate_supported(240000u) ||
+                        rtl_active_sample_rate_sps.load(std::memory_order_acquire) == 240000u;
+  if (!keeper.step(listening, rtl_rate_override_sps.load(std::memory_order_acquire) != 0, low_rate, millis())) return;
+  Serial.println("ORC_FT8_RATE restored for the decoder");
+  (void)ft8_select_band(ft8_selected_band());
+}
+
 void ft8_native_service() {
   ft8_hf_agc_service();
   if (!orcsdr::ft8_runtime::active()) {
@@ -15071,8 +15086,11 @@ void ft8_native_service() {
           (rtl_ui_band == RtlBand::shortwave || rtl_ui_band == RtlBand::browse))
         (void)queue_local_rtl_listen(rtl_ui_band, rtl_ui_frequency_hz, false);
     }
+    // Not while the FT8 screen is up: it draws from the decoder's buffers.
+    if (orcsdr::memory_budget::kReturnIdleDecoder && !orcsdr::screens::owns(orcsdr::screens::Id::ft8)) orcsdr::ft8_runtime::return_idle_memory();
     return;
   }
+  ft8_keep_rate();
   ft8_native_drain_pending();
   if (orcsdr::screens::owns(orcsdr::screens::Id::ft8) && orcsdr::ft8::active() && !rtl_header_audio_control.expanded)
     orcsdr::ft8::pump_waterfall(orcsdr::ft8_runtime::waterfall().sequence);
@@ -15368,7 +15386,7 @@ void draw_ft8_dashboard(bool static_panel) {
   if (!static_panel) orcsdr::screens::note_visible_update(orcsdr::screens::Id::ft8);
   orcsdr::ft8::set_header_hook(draw_global_header_controls);
   orcsdr::ft8::set_heard_lookup(ft8_heard_lookup);
-  static orcsdr::ft8::Snapshot snapshot;
+  ORCSDR_SMALL_RAM_OBJECT(orcsdr::ft8::Snapshot, snapshot);
   ft8_dashboard_fill_snapshot(snapshot);
   if (static_panel || !orcsdr::ft8::active()) orcsdr::ft8::enter(snapshot);
   else orcsdr::ft8::update(snapshot);
@@ -16891,7 +16909,7 @@ void service_clock() {
   if(orcsdr::maps::downloads::take_time_sync_request() &&
      !orcsdr::time_service::now().wallclock_valid)
     (void)orcsdr::ntp_sync::start(network_connected());
-#if ORCSDR_BOARD_WS4B
+#if ORCSDR_PLAIN_BOARD
   // No RTC chip: fetch the time whenever Wi-Fi is up and the clock is still unset.
   if (!orcsdr::time_service::now().wallclock_valid && orcsdr::ntp_sync::ms_since_last_attempt() >= 60000u)
     (void)orcsdr::ntp_sync::start(network_connected());
@@ -17137,7 +17155,7 @@ __attribute__((noinline)) void load_state() {  // 576-byte frame; kept out of se
     strlcpy(wifi_ssid, wifi_profiles[0].ssid, sizeof(wifi_ssid));
     strlcpy(wifi_password, wifi_profiles[0].password, sizeof(wifi_password));
   }
-  settings_brightness = preferences.getUChar("set_bright", 180);
+  settings_brightness = preferences.getUChar("set_bright", orcsdr::board_defaults::kBrightness);
   if (settings_brightness < 16) settings_brightness = 16;
 #if ORCSDR_COMPACT_UI
   settings_rotation = M5.Display.getRotation();  // the splash already stands upright; AUTO keeps following
@@ -17145,8 +17163,8 @@ __attribute__((noinline)) void load_state() {  // 576-byte frame; kept out of se
                                              orcsdr::auto_rotate::kAutoMode);
   if (settings_rotation_mode < orcsdr::auto_rotate::kAutoMode) settings_rotation = settings_rotation_mode;
 #else
-  settings_rotation = preferences.getUChar("set_rotation", 3);
-  if (settings_rotation != 1 && settings_rotation != 3) settings_rotation = 3;
+  settings_rotation = preferences.getUChar("set_rotation", orcsdr::board_defaults::kRotation);
+  if (settings_rotation != 1 && settings_rotation != 3) settings_rotation = orcsdr::board_defaults::kRotation;
 #endif
   settings_screen_timeout_sec = preferences.getUShort("set_timeout", 0);
   settings_wifi_power_enabled = preferences.getBool("set_wifi_power", true);
@@ -19751,7 +19769,7 @@ void emit_identity() {
   (void)esp_flash_get_size(nullptr, &flash_size);
   const char* wifi_ip = wifi_connected ? orcsdr::wifi::ip() : "0.0.0.0";
   const int32_t battery_level = battery_percent_cached();
-  const int16_t battery_mv = M5.Power.getBatteryVoltage();
+  const int16_t battery_mv = orcsdr::battery_gauge::millivolts();
   const int32_t battery_ma = M5.Power.getBatteryCurrent();
   const int16_t vbus_mv = M5.Power.getVBUSVoltage();
   const auto& journal = orcsdr::session_journal::journal();
@@ -22818,7 +22836,7 @@ static constexpr orcsdr::serial_wifi::Hooks kSerialWifiHooks{
 #if ORCSDR_BOARD_COREP4X
       bus.wlan_enable = orcsdr::board_corep4x::status().l3b_on;
       bus.wlan_input = bus.wlan_enable;
-#elif ORCSDR_BOARD_WS4B
+#elif ORCSDR_PLAIN_BOARD
       bus.wlan_enable = true;  // the C6 rail is not switchable
       bus.wlan_input = true;
 #else
@@ -22928,7 +22946,11 @@ static constexpr orcsdr::serial_status::Hooks kSerialStatusHooks{
     },
     [] { print_adsb_status(); },
     [](uint8_t reg) -> uint8_t {
-#if !ORCSDR_TAB5_HW
+#if ORCSDR_BOARD_GUITION10
+      return orcsdr::board_guition10::codec_register(reg);
+#elif ORCSDR_BOARD_GUITION7
+      return orcsdr::board_guition7::codec_register(reg);
+#elif !ORCSDR_TAB5_HW
       (void)reg;
       return 0;  // ES8311 codec, not ES8388; register dump is a later diagnostic
 #else
@@ -22938,7 +22960,13 @@ static constexpr orcsdr::serial_status::Hooks kSerialStatusHooks{
     },
     []() -> orcsdr::serial_status::AudioState {
       orcsdr::serial_status::AudioState a;
-#if !ORCSDR_TAB5_HW
+#if ORCSDR_BOARD_GUITION10
+      a.hp_detect = 0;
+      a.amp_pin = orcsdr::board_guition10::amplifier_enabled() ? 1 : 0;
+#elif ORCSDR_BOARD_GUITION7
+      a.hp_detect = 0;
+      a.amp_pin = orcsdr::board_guition7::amplifier_enabled() ? 1 : 0;
+#elif !ORCSDR_TAB5_HW
       a.hp_detect = 0;
       a.amp_pin = 0;
 #else
@@ -23626,7 +23654,7 @@ void emit_power_sample(const char* tag) {
       "POWER_SAMPLE tag=%s uptime_ms=%lu battery_mv=%d battery_ma=%ld battery_pct=%ld "
       "charging=%s\n",
       tag ? tag : "sample", static_cast<unsigned long>(millis()),
-      M5.Power.getBatteryVoltage(), static_cast<long>(M5.Power.getBatteryCurrent()),
+      orcsdr::battery_gauge::millivolts(), static_cast<long>(M5.Power.getBatteryCurrent()),
       static_cast<long>(battery_percent_cached()), charging_state());
 }
 
@@ -23671,8 +23699,8 @@ void set_boot_init_stage(BootInitStage stage) {
 void set_usb_host_power(bool enable) {
 #if ORCSDR_BOARD_COREP4X
   orcsdr::board_corep4x::set_usb_a_vbus(enable);
-#elif ORCSDR_BOARD_WS4B
-  (void)enable;  // the OTG port has no VBUS switch and does not source 5 V
+#elif ORCSDR_PLAIN_BOARD
+  (void)enable;  // no VBUS switch on these boards
 #else
   M5.Power.setExtOutput(enable, m5::ext_USB);
 #endif
@@ -24171,6 +24199,10 @@ void setup() {
 #endif
 #if ORCSDR_BOARD_WS4B
   orcsdr::board_ws4b::begin(config);  // this board is unknown to M5Unified; it wraps M5.begin()
+#elif ORCSDR_BOARD_GUITION10
+  orcsdr::board_guition10::begin(config);  // likewise
+#elif ORCSDR_BOARD_GUITION7
+  orcsdr::board_guition7::begin(config);  // likewise
 #else
   M5.begin(config);
 #endif
@@ -24207,14 +24239,14 @@ void setup() {
   {
     orcsdr::NvsStore rot_prefs;
     if (rot_prefs.begin("orclink", true)) {
-      settings_rotation = rot_prefs.getUChar("set_rotation", 3);
+      settings_rotation = rot_prefs.getUChar("set_rotation", orcsdr::board_defaults::kRotation);
       rot_prefs.end();
     }
-    if (settings_rotation != 1 && settings_rotation != 3) settings_rotation = 3;
+    if (settings_rotation != 1 && settings_rotation != 3) settings_rotation = orcsdr::board_defaults::kRotation;
   }
 #endif
   M5.Display.setRotation(settings_rotation);
-  M5.Display.setBrightness(180);
+  M5.Display.setBrightness(orcsdr::board_defaults::kBrightness);
   const bool visualizer_initialized =
       orcsdr::visualizer::initialize(nullptr, visualizer_audio_sink);
   if (!visualizer_initialized || !orcsdr::visualizer::self_check()) {

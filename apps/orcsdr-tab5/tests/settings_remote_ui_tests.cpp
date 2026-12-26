@@ -181,6 +181,28 @@ int main() {
   settings::enter(state, settings::Section::location_adsb);
   assert(visible("APPLY LOOKUP RESULT") && visible("SD pack read failed - try again"));
 
+  // 12. The System page's battery row follows a cell being removed (percentage -> "--") without a full-screen clear,
+  // and shows the same after leaving and coming back.
+  state = base_state();
+  state.battery_mv = 7900;
+  state.battery_level = 80;
+  settings::enter(state, settings::Section::system);
+  assert(visible("7900 mV  /  80%"));
+  const int power_clears = M5.Display.screen_clears;
+  M5.Display.strings.clear();
+  state.battery_mv = 0;
+  state.battery_level = -1;
+  settings::update(state);
+  assert(visible("0 mV  /  --") && !visible("0 mV  /  -1%"));
+  const int power_regions = M5.Display.region_clears;
+  settings::update(state);                       // unchanged: nothing to repaint
+  assert(M5.Display.region_clears == power_regions);
+  assert(M5.Display.screen_clears == power_clears);
+  settings::leave();
+  M5.Display.strings.clear();
+  settings::enter(state, settings::Section::system);
+  assert(visible("0 mV  /  --"));
+
   std::printf("SETTINGS_REMOTE_UI_TESTS pass=1\n");
   return 0;
 }

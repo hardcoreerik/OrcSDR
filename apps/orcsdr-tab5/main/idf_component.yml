@@ -3,8 +3,11 @@ dependencies:
     version: ">=6.1.0,<6.2.0"
   espressif/esp_hosted:
     version: "3.0.6"
+    rules: &p4_only  # the ESP32-S31 has its own Wi-Fi
+      - if: "target == esp32p4"
   espressif/esp_wifi_remote:
     version: "1.6.4"
+    rules: *p4_only
   espressif/esp-dsp:
     version: "^1.3.4"
   espressif/mdns:

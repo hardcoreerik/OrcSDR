@@ -148,6 +148,9 @@ run_suite js8_decoder_tests \
 run_suite ft8_hf_agc_tests \
   tests/ft8_hf_agc_tests.cpp
 
+run_suite ft8_rate_keeper_tests \
+  tests/ft8_rate_keeper_tests.cpp
+
 run_suite js8_message_tests \
   tests/js8_message_tests.cpp \
   apps/orcsdr-tab5/ui/js8_codec.cpp \

@@ -8,6 +8,7 @@
 #include <esp_heap_caps.h>
 #include <esp_lcd_panel_ops.h>
 #include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>
+#include "panel_memory.hpp"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -56,10 +57,8 @@ M5Canvas g_canvas(&M5.Display);
 M5Canvas g_display_canvas;
 void* g_display_buffer = nullptr;
 size_t g_display_buffer_bytes = 0;
-esp_lcd_panel_handle_t g_dsi_panel = nullptr;
-uint16_t g_dsi_width = 0;
-uint16_t g_dsi_height = 0;
 void* g_frame_buffers[2] = {};
+void* g_canvas_frame = nullptr;  // the framebuffer g_canvas draws in, from its first byte
 uint8_t g_front_frame_buffer = 0;
 uint8_t g_back_frame_buffer = 1;
 bool g_page_flip_active = false;
@@ -150,6 +149,8 @@ uint32_t g_last_present_report_ms = 0;
 float g_analysis_fps = 0;
 float g_presentation_fps = 0;
 uint32_t g_last_canvas_push_ms = 0;
+uint32_t g_ui_edits = 0;       // counts changes to what the controls show
+uint32_t g_shown_ui = 0;       // ui_signature() of the controls last sent to the panel
 uint32_t g_last_waterfall_row_ms = 0;
 bool g_waterfall_initialized = false;
 bool g_waterfall_canvas_synced = true;
@@ -267,6 +268,7 @@ int choice_count(const char* choices) {
 }
 
 void set_value(size_t index, float next, bool persist = true) {
+  ++g_ui_edits;
   size_t count = 0;
   const auto* list = controls(&count);
   if (index >= count || index >= kMaxControls) return;
@@ -386,16 +388,15 @@ bool is_full_repaint_view(View current) {
 
 void set_canvas_buffer(uint8_t index) {
   if (!g_frame_buffers[index]) return;
-  const auto* panel = static_cast<lgfx::Panel_DSI*>(M5.Display.getPanel());
-  const auto& config = panel->config();
-  g_canvas.setBuffer(g_frame_buffers[index], config.panel_width, config.panel_height);
-  g_display_canvas.setBuffer(g_frame_buffers[index], config.panel_width, config.panel_height);
-  g_canvas.setRotation(M5.Display.getRotation());
-  g_display_canvas.setRotation(M5.Display.getRotation());
+  g_canvas_frame = g_frame_buffers[index];
+  panel_memory::attach_frame(g_canvas, g_canvas_frame);
+  panel_memory::attach_frame(g_display_canvas, g_canvas_frame);
 }
 
 void enable_page_flip() {
-  if (g_page_flip_active || !g_dsi_panel || !g_frame_buffers[0] || !g_frame_buffers[1]) return;
+  if (g_page_flip_active) return;
+  if (!g_frame_buffers[1]) g_frame_buffers[1] = panel_memory::frame(1);
+  if (!g_frame_buffers[0] || !g_frame_buffers[1]) return;
   memcpy(g_frame_buffers[1], g_frame_buffers[0], g_display_buffer_bytes);
   g_front_frame_buffer = 0;
   g_back_frame_buffer = 1;
@@ -408,9 +409,7 @@ void disable_page_flip() {
   if (!g_page_flip_active) return;
   const uint8_t visible = g_page_flip_pending ? g_back_frame_buffer : g_front_frame_buffer;
   if (visible != 0) memcpy(g_frame_buffers[0], g_frame_buffers[visible], g_display_buffer_bytes);
-  if (g_dsi_panel)
-    esp_lcd_panel_draw_bitmap(g_dsi_panel, 0, 0, g_dsi_width, g_dsi_height,
-                              g_frame_buffers[0]);
+  (void)panel_memory::show_frame(g_frame_buffers[0]);
   g_front_frame_buffer = 0;
   g_back_frame_buffer = 1;
   g_page_flip_active = false;
@@ -428,18 +427,25 @@ bool service_page_flip(uint32_t now) {
   return true;
 }
 
+// Changes exactly when the controls on the screen do, not with time.
+uint32_t ui_signature(uint32_t now) {
+  const bool message_shown = g_message_until_ms && static_cast<int32_t>(g_message_until_ms - now) > 0;
+  return g_ui_edits << 5 | (g_inspect ? 1u : 0u) | (g_drawer ? 2u : 0u) | (g_chooser ? 4u : 0u) | (message_shown ? 8u : 0u) |
+         (g_source_lost_drawn ? 16u : 0u);
+}
+
 void present_canvas(uint32_t now) {
   if (g_page_flip_active) {
-    if (g_page_flip_pending || !g_dsi_panel) return;
-    if (esp_lcd_panel_draw_bitmap(g_dsi_panel, 0, 0, g_dsi_width, g_dsi_height,
-                                  g_canvas.getBuffer()) == ESP_OK) {
+    if (g_page_flip_pending) return;
+    if (panel_memory::show_frame(g_canvas_frame)) {
       g_page_flip_pending = true;
       g_page_flip_queued_ms = now;
     }
     return;
   }
-  if (g_canvas.getBuffer() && g_display_buffer && g_canvas.getBuffer() != g_display_buffer)
-    memcpy(g_display_buffer, g_canvas.getBuffer(), g_display_buffer_bytes);
+  if (g_canvas_frame && g_display_buffer && g_canvas_frame != g_display_buffer)
+    memcpy(g_display_buffer, g_canvas_frame, g_display_buffer_bytes);
+  panel_memory::show_direct_drawing();
 }
 
 void text(const char* s, int x, int y, uint16_t color = TFT_WHITE, int size = 2,
@@ -908,6 +914,7 @@ void process_channel_audio(const uint8_t* iq, size_t bytes) {
 
 
 void draw_frame_chrome() {
+  ++g_ui_edits;
   g_canvas.setFont(nullptr);
   g_canvas.clearScrollRect();
   g_waterfall_initialized = false;
@@ -1924,25 +1931,17 @@ bool initialize(NvsStore* store, AudioSink audio_sink) {
     return true;
   }
   g_canvas.setColorDepth(lgfx::rgb565_nonswapped);
-  auto* panel = static_cast<lgfx::Panel_DSI*>(M5.Display.getPanel());
-  const auto& panel_config = panel->config();
-  g_dsi_panel = panel->getPanelHandle();
-  g_dsi_width = panel_config.panel_width;
-  g_dsi_height = panel_config.panel_height;
-  g_frame_buffers[0] = panel->getFrameBuffer(0);
-  g_frame_buffers[1] = panel->getFrameBuffer(1);
+  g_frame_buffers[0] = panel_memory::frame(0);
+  if (!panel_memory::kSecondFrameOnDemand) g_frame_buffers[1] = panel_memory::frame(1);
   g_display_buffer = g_frame_buffers[0];
-  g_display_buffer_bytes = static_cast<size_t>(panel_config.panel_width) *
-                           panel_config.panel_height * sizeof(uint16_t);
-  if (!g_display_buffer || !g_frame_buffers[1] || !g_dsi_panel) return false;
-  g_canvas.setBuffer(g_display_buffer, panel_config.panel_width, panel_config.panel_height);
+  g_display_buffer_bytes = panel_memory::frame_bytes();
+  if (!g_display_buffer || (!panel_memory::kSecondFrameOnDemand && !g_frame_buffers[1])) return false;
+  g_canvas_frame = g_display_buffer;
+  panel_memory::attach_frame(g_canvas, g_canvas_frame);
   g_canvas.setSwapBytes(true);
   g_display_canvas.setColorDepth(lgfx::rgb565_nonswapped);
-  g_display_canvas.setBuffer(g_display_buffer, panel_config.panel_width,
-                             panel_config.panel_height);
+  panel_memory::attach_frame(g_display_canvas, g_canvas_frame);
   g_display_canvas.setSwapBytes(true);
-  g_canvas.setRotation(M5.Display.getRotation());
-  g_display_canvas.setRotation(M5.Display.getRotation());
   g_persist = {};
   g_persist.magic = kPersistMagic;
   g_persist.version = kPersistVersion;
@@ -2028,6 +2027,10 @@ bool enter(uint8_t origin_screen_value, uint8_t origin_tab_value) {
 
 void leave() {
   disable_page_flip();
+  if (panel_memory::kSecondFrameOnDemand) {
+    g_frame_buffers[1] = nullptr;
+    panel_memory::release_second_frame();
+  }
   g_active.store(false, std::memory_order_release);
   rf_analysis::set_enabled(false);
   g_channel_solo = false;
@@ -2075,8 +2078,8 @@ void service_ui(uint32_t now) {
       g_source_available.load(std::memory_order_acquire);
   if ((view() == View::waterfall || view() == View::audio_spectrogram) &&
       !direct_history && !g_waterfall_canvas_synced &&
-      g_canvas.getBuffer() && g_display_buffer && g_canvas.getBuffer() != g_display_buffer) {
-    memcpy(g_canvas.getBuffer(), g_display_buffer, g_display_buffer_bytes);
+      g_canvas_frame && g_display_buffer && g_canvas_frame != g_display_buffer) {
+    memcpy(g_canvas_frame, g_display_buffer, g_display_buffer_bytes);
     g_waterfall_canvas_synced = true;
   }
   const View current = view();
@@ -2136,7 +2139,13 @@ void service_ui(uint32_t now) {
     present_canvas(now);
   } else if (frame_drawn) {
     g_last_canvas_push_ms = now;
+    panel_memory::show_direct_drawing();
+  } else if (!g_page_flip_active && ui_signature(now) != g_shown_ui) {
+    // Controls changed while the picture stands still (frozen, or source lost): send them to a panel that shows a copy.
+    g_last_canvas_push_ms = now;
+    panel_memory::show_direct_drawing();
   }
+  g_shown_ui = ui_signature(now);
 }
 
 void handle_touch(int32_t x, int32_t y, bool pressed, uint8_t touch_count,
@@ -2193,6 +2202,7 @@ void handle_touch(int32_t x, int32_t y, bool pressed, uint8_t touch_count,
   const bool double_tap = tap && now - g_last_tap_ms <= kDoubleTapMs &&
                           std::abs(x - g_last_tap_x) < 40 && std::abs(y - g_last_tap_y) < 40;
   g_gesture.down = false;
+  ++g_ui_edits;
   if (g_drawer) {
     if (dy > 80 || (tap && y < kDrawerY)) g_drawer = false;
     else if (tap) handle_drawer_tap(x, y);

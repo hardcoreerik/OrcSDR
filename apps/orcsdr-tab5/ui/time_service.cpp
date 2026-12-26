@@ -25,8 +25,8 @@ constexpr time_t kMaxUtc = 4102444800;  // 2100-01-01
 std::atomic<bool> g_wallclock_valid{false};
 std::atomic<int32_t> g_offset_minutes{0};
 constexpr const char* kOffsetKey = "tz_off_min";
-// The 4B has no RTC chip: the ESP32 system clock is the only clock, and it is unset after every restart.
-#if ORCSDR_BOARD_WS4B
+// These boards have no RTC chip OrcSDR can use: the ESP32 system clock is the only clock, and it is unset after every restart.
+#if ORCSDR_PLAIN_BOARD
 constexpr bool kSystemClockOnly = true;
 #else
 constexpr bool kSystemClockOnly = false;
