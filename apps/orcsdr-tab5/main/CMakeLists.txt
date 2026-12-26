@@ -547,8 +547,9 @@ endif()
 
 target_compile_features(${COMPONENT_LIB} PRIVATE cxx_std_17)
 if(ORCSDR_BOARD STREQUAL "guition7")
-    # The codec needs the audio PLL, which M5Unified has no setting for (board_guition7.cpp).
-    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=i2s_channel_init_std_mode" "-Wl,--wrap=vSemaphoreDeleteWithCaps")
+    # Each one works around a library fault on this chip; the reasons are in board_guition7.cpp.
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=i2s_channel_init_std_mode" "-Wl,--wrap=vSemaphoreDeleteWithCaps"
+        "-Wl,--wrap=usb_dwc_hal_port_enable")
 endif()
 option(ORCSDR_MAP_STARTUP_DIAG "Measure pre-app DMA reservation; test builds only" OFF)
 if(ORCSDR_MAP_STARTUP_DIAG)

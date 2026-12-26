@@ -23,7 +23,9 @@ void release_spare_frame();
 bool present(const void* frame);
 // Copies a finished byte-swapped 16-bit sprite to the screen, several times faster than M5GFX's pixel by pixel copy.
 // false = nothing was drawn (another rotation, an odd width or a place partly off the screen); use M5GFX then.
-bool push_sprite(const void* pixels, int w, int h, int x, int y);
+// `background`: may return before the copy is done; call finish_push() before changing or freeing the pixels.
+bool push_sprite(const void* pixels, int w, int h, int x, int y, bool background = false);
+void finish_push();
 
 // The microSD card, on its own four data lines; its supply has no switch.
 bool mount_card(const char* path, const esp_vfs_fat_sdmmc_mount_config_t& options,

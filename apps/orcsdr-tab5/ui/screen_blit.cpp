@@ -212,6 +212,16 @@ void push(m5gfx::M5Canvas* sprite, int x, int y) {
   M5.Display.endWrite();
 }
 
+void push_last(m5gfx::M5Canvas* sprite, int x, int y) {
+#if ORCSDR_BOARD_GUITION7
+  if (sprite != nullptr && sprite->getColorDepth() == lgfx::rgb565_2Byte &&
+      inside_active_clip(x, y, sprite->width(), sprite->height()) &&
+      board_guition7::push_sprite(sprite->getBuffer(), sprite->width(), sprite->height(), x, y, true))
+    return;
+#endif
+  push(sprite, x, y);
+}
+
 void scroll_up(int x, int y, int w, int h, int rows, uint16_t fill_color) {
   if (rows <= 0) return;
   Target t;
@@ -231,11 +241,17 @@ void scroll_up(int x, int y, int w, int h, int rows, uint16_t fill_color) {
 }
 
 DmaSprite::~DmaSprite() {
+#if ORCSDR_BOARD_GUITION7
+  board_guition7::finish_push();
+#endif
   delete canvas_;  // the buffer is ours (setBuffer), M5GFX does not free it
   heap_caps_free(buffer_);
 }
 
 m5gfx::M5Canvas* DmaSprite::begin(int width, int height, uint16_t background) {
+#if ORCSDR_BOARD_GUITION7
+  board_guition7::finish_push();  // the last picture may still be on its way out of this buffer
+#endif
   if (canvas_ != nullptr && (width_ != width || height_ != height)) {
     delete canvas_;  // the buffer is ours (setBuffer), M5GFX does not free it
     canvas_ = nullptr;

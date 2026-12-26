@@ -1,10 +1,12 @@
 #include "board_guition7.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <iterator>
 
 #include <driver/gpio.h>
 #include <driver/i2s_std.h>
+#include <driver/ppa.h>
 #include <driver/sdmmc_default_configs.h>
 #include <driver/sdmmc_host.h>
 #include <esp_cache.h>
@@ -15,6 +17,7 @@
 #include <hal/axi_icm_ll.h>
 #include <hal/gdma_channel.h>
 #include <hal/lcd_ll.h>
+#include <hal/usb_dwc_hal.h>
 #include <soc/spi_mem_s_struct.h>
 #include <esp_log.h>
 #include <esp_rom_sys.h>
@@ -58,12 +61,99 @@ uint16_t* alloc_frame() {
   return static_cast<uint16_t*>(heap_caps_aligned_calloc(128, 1, kUiBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 }
 
+// One copy at a time from a sprite into the frame, by the PPA. The CPU caches must not hold older pixels of the frame
+// afterwards, so whoever sees the end of the copy first (the drawing task or the screen task) drops them.
+class FrameCopier {
+ public:
+  using Changed = void (*)(int left, int top, int right, int bottom);
+  explicit FrameCopier(Changed changed) : changed_(changed) {}
+
+  bool begin() {
+    done_ = xSemaphoreCreateBinary();
+    lock_ = xSemaphoreCreateMutex();
+    ppa_client_config_t config = {};
+    config.oper_type = PPA_OPERATION_SRM;
+    config.max_pending_trans_num = 1;
+    config.data_burst_length = PPA_DATA_BURST_LENGTH_128;
+    if (done_ == nullptr || lock_ == nullptr || ppa_register_client(&config, &client_) != ESP_OK) client_ = nullptr;
+    ppa_event_callbacks_t callbacks = {};
+    callbacks.on_trans_done = copied;
+    if (client_ != nullptr && ppa_client_register_event_callbacks(client_, &callbacks) != ESP_OK) client_ = nullptr;
+    return client_ != nullptr;
+  }
+
+  // Only the drawing task may call this, after finish().
+  bool start(const void* pixels, int w, int h, uint16_t* frame, int x, int y, TaskHandle_t screen) {
+    if (client_ == nullptr) return false;
+    rows_ = frame + y * kUiWidth;
+    bytes_ = static_cast<size_t>(h) * kUiWidth * sizeof(uint16_t);
+    // The PPA driver drops the cached rows: what was drawn beside the picture has to reach the memory first.
+    (void)esp_cache_msync(rows_, bytes_, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    ppa_srm_oper_config_t op = {};
+    op.in.buffer = pixels;
+    op.in.pic_w = op.in.block_w = w;
+    op.in.pic_h = op.in.block_h = h;
+    op.in.srm_cm = op.out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+    op.out.buffer = frame;
+    op.out.buffer_size = kUiBytes;
+    op.out.pic_w = kUiWidth;
+    op.out.pic_h = kUiHeight;
+    op.out.block_offset_x = x;
+    op.out.block_offset_y = y;
+    op.scale_x = op.scale_y = 1.0f;
+    op.byte_swap = true;  // sprites are byte-swapped, the frame is not
+    op.mode = PPA_TRANS_MODE_NON_BLOCKING;
+    op.user_data = this;
+    left_ = x, top_ = y, right_ = x + w - 1, bottom_ = y + h - 1;
+    screen_ = screen;
+    copying_.store(true, std::memory_order_release);
+    if (ppa_do_scale_rotate_mirror(client_, &op) == ESP_OK) return true;
+    copying_.store(false, std::memory_order_release);
+    return false;
+  }
+
+  void finish() { wait(portMAX_DELAY); }
+  void finish_if_done() { wait(0); }
+
+ private:
+  static bool copied(ppa_client_handle_t, ppa_event_data_t*, void* self) {
+    auto* const copier = static_cast<FrameCopier*>(self);
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(copier->done_, &woken);
+    if (copier->screen_ != nullptr) vTaskNotifyGiveFromISR(copier->screen_, &woken);
+    return woken == pdTRUE;
+  }
+
+  void wait(TickType_t ticks) {
+    if (!copying_.load(std::memory_order_acquire)) return;
+    if (xSemaphoreTake(lock_, ticks) != pdTRUE) return;
+    if (copying_.load(std::memory_order_acquire) && xSemaphoreTake(done_, ticks) == pdTRUE) {
+      (void)esp_cache_msync(rows_, bytes_, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+      changed_(left_, top_, right_, bottom_);
+      copying_.store(false, std::memory_order_release);
+    }
+    xSemaphoreGive(lock_);
+  }
+
+  const Changed changed_;
+  ppa_client_handle_t client_ = nullptr;
+  SemaphoreHandle_t done_ = nullptr, lock_ = nullptr;
+  TaskHandle_t screen_ = nullptr;
+  std::atomic<bool> copying_{false};
+  uint16_t* rows_ = nullptr;
+  size_t bytes_ = 0;
+  int left_ = 0, top_ = 0, right_ = 0, bottom_ = 0;
+};
+
+void frame_changed(int left, int top, int right, int bottom);
+
 class Guition7Panel : public lgfx::Panel_FrameBufferBase {
  public:
   bool init(bool use_reset) override {
     if (!start_scanout()) return false;
     frames_[0] = alloc_frame();
     if (frames_[0] == nullptr) return false;
+    if (!copier_.begin()) ESP_LOGW(kTag, "no picture copier: the CPU copies instead");
     for (int y = 0; y < kUiHeight; ++y) rows_[y] = reinterpret_cast<uint8_t*>(frames_[0] + y * kUiWidth);
     _lines_buffer = rows_;
     _cfg.panel_width = _cfg.memory_width = kUiWidth;
@@ -76,6 +166,22 @@ class Guition7Panel : public lgfx::Panel_FrameBufferBase {
   }
 
   lgfx::color_depth_t setColorDepth(lgfx::color_depth_t) override { return _write_depth; }
+
+  // Called by M5GFX before it draws or reads anything: never while a picture is still being copied into the frame.
+  void beginTransaction() override {
+    copier_.finish();
+    Panel_FrameBufferBase::beginTransaction();
+  }
+
+  // Copies a picture into the frame with the PPA, which takes about half the CPU's time. `background`: returns at once; the pixels must
+  // then stay as they are until finish_copy().
+  bool copy(const void* pixels, int w, int h, int x, int y, bool background) {
+    copier_.finish();
+    if (!copier_.start(pixels, w, h, frames_[0], x, y, task_)) return false;
+    if (!background) copier_.finish();
+    return true;
+  }
+  void finish_copy() { copier_.finish(); }
 
   // Called by M5GFX at the end of each drawing transaction: scale what changed onto the panel.
   void display(uint_fast16_t x, uint_fast16_t y, uint_fast16_t w, uint_fast16_t h) override {
@@ -136,6 +242,7 @@ class Guition7Panel : public lgfx::Panel_FrameBufferBase {
   }
 
  private:
+  FrameCopier copier_{frame_changed};
   struct Span {  // the changed columns of five rows; empty when left > right
     int16_t left = INT16_MAX, right = -1;
   };
@@ -146,6 +253,7 @@ class Guition7Panel : public lgfx::Panel_FrameBufferBase {
     for (;;) {
       (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
       const TickType_t started = xTaskGetTickCount();
+      copier_.finish_if_done();
       show_changes();
       // Several drawing steps between two refreshes of the panel are shown once. The decoders on this core always get time.
       const TickType_t took = xTaskGetTickCount() - started;
@@ -288,6 +396,10 @@ class Guition7Panel : public lgfx::Panel_FrameBufferBase {
 };
 
 Guition7Panel g_panel;
+
+void frame_changed(int left, int top, int right, int bottom) {
+  g_panel.changed(static_cast<const uint16_t*>(g_panel.frame(0)), left, top, right, bottom);
+}
 lgfx::Light_PWM g_light;
 lgfx::Touch_GT911 g_touch;
 
@@ -419,15 +531,21 @@ bool mount_card(const char* path, const esp_vfs_fat_sdmmc_mount_config_t& option
 uint8_t codec_register(uint8_t reg) { return M5.In_I2C.readRegister8(kCodecAddr, reg, 400000); }
 bool amplifier_enabled() { return gpio_get_level(kAmpEnable) != 0; }
 
-void* frame_buffer(int index) { return g_panel.frame(index); }
+void* frame_buffer(int index) {
+  g_panel.finish_copy();
+  return g_panel.frame(index);
+}
 void release_spare_frame() { g_panel.release_spare(); }
 
-bool push_sprite(const void* pixels, int w, int h, int x, int y) {
+bool push_sprite(const void* pixels, int w, int h, int x, int y, bool background) {
   uint16_t* const frame = g_panel.frame(0);
   // Rotation 1 is the frame's own order. Rows of even length keep every source row aligned to two pixels.
   if (pixels == nullptr || frame == nullptr || M5.Display.getRotation() != 1 || w <= 0 || h <= 0 || (w & 1) != 0 ||
       x < 0 || y < 0 || x + w > kUiWidth || y + h > kUiHeight || (reinterpret_cast<uintptr_t>(pixels) & 3) != 0)
     return false;
+  // Setting up the PPA costs more than a small picture. In an open drawing transaction nothing would wait for a copy.
+  if (w * h >= 16'384 && g_panel.copy(pixels, w, h, x, y, background && M5.Display.getStartCount() == 0)) return true;
+  g_panel.finish_copy();
   using Pair [[gnu::may_alias]] = uint32_t;
   const Pair* from = static_cast<const Pair*>(pixels);
   for (int row = 0; row < h; ++row) {
@@ -442,6 +560,8 @@ bool push_sprite(const void* pixels, int w, int h, int x, int y) {
   g_panel.changed(frame, x, y, x + w - 1, y + h - 1);
   return true;
 }
+
+void finish_push() { g_panel.finish_copy(); }
 
 bool present(const void* frame) {
   if (frame == nullptr) return false;
@@ -483,4 +603,14 @@ extern "C" void __real_vSemaphoreDeleteWithCaps(SemaphoreHandle_t semaphore);
 extern "C" void __wrap_vSemaphoreDeleteWithCaps(SemaphoreHandle_t semaphore) {
   if (xSemaphoreGetMutexHolder(semaphore) == xTaskGetCurrentTaskHandle()) (void)xSemaphoreGive(semaphore);
   __real_vSemaphoreDeleteWithCaps(semaphore);
+}
+
+// The USB controller writes the receiver's samples to the PSRAM. ESP-IDF has it write 4 bytes at a time, and each write waits
+// for its turn: during a PPA copy it got half of the memory time it needs, and the receiver lost 12% of its samples without
+// any error. 16 words (64 bytes) at a time lose none. Called each time the port comes up, after ESP-IDF's own setting.
+extern "C" void __real_usb_dwc_hal_port_enable(usb_dwc_hal_context_t* hal);
+extern "C" void __wrap_usb_dwc_hal_port_enable(usb_dwc_hal_context_t* hal) {
+  constexpr uint32_t kIncr16 = 7;
+  usb_dwc_ll_gahbcfg_set_hbstlen(hal->dev, kIncr16);
+  __real_usb_dwc_hal_port_enable(hal);
 }

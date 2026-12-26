@@ -1229,7 +1229,7 @@ void draw_spectrum(const float* levels, size_t first_bin, size_t visible_bins,
   if (!shown || browser || keypad || match_open || current.tuner_out_of_range ||
       levels == nullptr || visible_bins < 2) return;
   const uint32_t now = millis();
-  const uint32_t interval = audio_stressed ? 333 : plot::kSpectrumIntervalMs;
+  const uint32_t interval = audio_stressed ? 333 : plot::kSpectrumDrawGapMs;
   if (now - last_spectrum_ms < interval) return;
   const uint32_t interval_ms = last_spectrum_ms ? now - last_spectrum_ms : 100;
   const uint32_t elapsed_ms = std::min<uint32_t>(interval_ms, 333);
@@ -1293,13 +1293,16 @@ void draw_spectrum(const float* levels, size_t first_bin, size_t visible_bins,
     canvas->drawFastVLine(kPlotW / 2 + half - 1, 0, h, TFT_YELLOW);
   }
   draw_spectrum_axis(*canvas, w, h);
-  const int64_t push_started_us = esp_timer_get_time();
-  plot_stats.raster_us = static_cast<uint32_t>(push_started_us - draw_started_us);
+  plot_stats.raster_us = static_cast<uint32_t>(esp_timer_get_time() - draw_started_us);
   // The P4's PPA copies the finished picture to the rotated screen (same pixels as M5GFX's pushSprite, which it falls
   // back to); the per-pixel rotated copy slowed the DSP on the other core by about a third while Home was showing.
-  orcsdr::screen_blit::push(canvas, origin_x, origin_y);
+  const auto push_picture = [&] {
+    const int64_t push_started_us = esp_timer_get_time();
+    orcsdr::screen_blit::push_last(canvas, origin_x, origin_y);
+    plot_stats.push_us = static_cast<uint32_t>(esp_timer_get_time() - push_started_us);
+  };
+  if (!orcsdr::screen_blit::kPushInBackground) push_picture();
   const int64_t waterfall_started_us = esp_timer_get_time();
-  plot_stats.push_us = static_cast<uint32_t>(waterfall_started_us - push_started_us);
 
   // Waterfall: scrolled by hardware, then the new row is filled two pixels at a time from the smoothed levels.
   // With a popup docked at the bottom it scrolls only the part above it.
@@ -1324,6 +1327,7 @@ void draw_spectrum(const float* levels, size_t first_bin, size_t visible_bins,
     M5.Display.endWrite();
   }
   plot_stats.waterfall_us = static_cast<uint32_t>(esp_timer_get_time() - waterfall_started_us);
+  if (orcsdr::screen_blit::kPushInBackground) push_picture();
   plot_stats.draw_us = static_cast<uint32_t>(esp_timer_get_time() - draw_started_us);
   plot_stats.draw_max_us = std::max(plot_stats.draw_max_us, plot_stats.draw_us);
   ++plot_stats.frames;

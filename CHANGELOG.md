@@ -14,6 +14,9 @@ This is the **project-level release and current-source index**. It links the aut
   only after they first ask for one, so the first request may answer `no_slot_yet`.
 - Fixed, Guition 7": internal memory for the radio and SD card nearly ran out with Wi-Fi connected (8 bytes at the lowest).
   At least 29 KB now stays free.
+- Changed, Guition 7": Home draws 33 frames a second instead of 24, and its frame times are more even. The chip's copy engine
+  now moves the spectrum to the screen while the processor goes on.
+- Fixed, Guition 7": the USB receiver writes its samples to memory in larger pieces, so that screen copies cannot crowd it out.
 
 ## Unreleased: FT8 after a visit to Settings
 

@@ -4,7 +4,15 @@
 #include <cstdint>
 
 namespace orcsdr::plot {
+#if ORCSDR_BOARD_GUITION7
+// The refresh time of its panel. The main loop already paces the frames by this; a second check with the same time in the
+// drawing code would drop each frame that comes a millisecond early, so that one only catches bursts.
+constexpr uint32_t kSpectrumIntervalMs = 25;
+constexpr uint32_t kSpectrumDrawGapMs = 15;
+#else
 constexpr uint32_t kSpectrumIntervalMs = 33;
+constexpr uint32_t kSpectrumDrawGapMs = kSpectrumIntervalMs;
+#endif
 
 // Bounded recent-window statistics; sort only when status is requested.
 // Place the instance in PSRAM on the device.
@@ -25,7 +33,7 @@ struct FrameIntervals {
   }
 };
 
-// Preserve the speed selector's rows per 100 ms while drawing at 33 ms.
+// Preserve the speed selector's rows per 100 ms while drawing more often.
 struct WaterfallClock {
   uint32_t last_ms = 0, remainder = 0;
   void reset(uint32_t now) { last_ms = now; remainder = 0; }

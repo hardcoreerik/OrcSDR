@@ -37,7 +37,7 @@ OrcSDR does not use the RTL-SDR on battery power alone: the "High Speed USB" por
 ## Checked on one unit
 
 - By eye: the picture. It holds still, with the right colours.
-- From the serial log: an RTL-SDR on USB receives FM at 2.4 MS/s; Home draws 24 frames a second while FM plays, with no
+- From the serial log: an RTL-SDR on USB receives FM at 2.4 MS/s; Home draws 33 frames a second while FM plays, with no
   sound dropped; a 32 GB SD card mounts; a Wi-Fi scan finds networks.
 - By ear: FM, from a speaker on CN1. The schematic shows no built-in speaker, and none was heard. **The battery connector
   (CN4) is also 2-pin: never plug a speaker in there.** It loads the battery line, and the board dropped off USB.
@@ -57,6 +57,9 @@ The workarounds are in `ui/board_guition7.cpp`; the ESP-IDF installation is not 
   then keeps every priority boost it ever gets, and starves the task that updates the panel. OrcSDR gives the mutex back first.
 - **Crackling and lost sound.** The codec makes its clock from the I2S bit clock, which M5Unified takes from the 40 MHz crystal
   through a fractional divider. OrcSDR uses the audio PLL instead.
+- **Lost samples during screen copies.** ESP-IDF lets the USB controller write only 4 bytes to the PSRAM at a time. While the
+  chip's copy engine (PPA) was busy, the receiver lost samples, 12% of them on Home, and no counter showed it. OrcSDR sets
+  64 bytes. To check, compare `samples_per_s` in `RTL_DSP_STATS` with the receiver's rate.
 
 ## Where the code is
 
@@ -67,6 +70,9 @@ on `ORCSDR_BOARD_GUITION7`, or on `ORCSDR_NATIVE_WIFI` for a chip with its own W
 
 Drawing runs on core 0 with USB. The task that scales the picture onto the panel runs on core 1, in the time the signal
 processing leaves. On core 0 it held up the drawing: Home then managed 14 frames a second.
+
+Home's spectrum picture is copied by the PPA in the background (`screen_blit::push_last`). The next drawing on the display
+waits for the end of that copy, so it must be the last step of a frame.
 
 ## Memory
 
