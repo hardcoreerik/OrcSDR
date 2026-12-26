@@ -16,8 +16,18 @@ dependencies:
     - esp32p4
     - esp32s31
     version: f24844cf579fab1b74137edc80901f1c502cc478
+  espressif/cjson:
+    component_hash: e788323270d90738662d66fffa910bfe1fba019bba087f01557e70c40485b469
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.7.19~2
   espressif/eppp_link:
-    component_hash: c1369b37f2b0b427b198ae14e07e7547d3da92b95fe4dc7f949e5de560b35f21
+    component_hash: 37eec7e7e8316f530a9e5a5531339bf2c297540f57b1c1135158579434db45e1
     dependencies:
     - name: espressif/esp_serial_slave_link
       registry_url: https://components.espressif.com
@@ -29,7 +39,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com
       type: service
-    version: 1.1.6
+    version: 1.1.7
   espressif/esp-dsp:
     component_hash: ed9ac175b14e0414399a2b33c525579414b5bad19a2a67b12ea212def96f9a98
     dependencies:
@@ -102,6 +112,23 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 1.13.1
+  espressif/usb:
+    component_hash: 99eee72ea224d9117d4c342442717a1f20bf8112e2ab5d7d7038b827874f4c92
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.5.3'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    targets:
+    - esp32s2
+    - esp32s3
+    - esp32s31
+    - esp32p4
+    - esp32h4
+    - linux
+    version: 1.6.0
   espressif/wifi_remote_over_eppp:
     component_hash: 1fd6968af20f0b19e421f6b519b0a8caf81d689afc3783b564c28559e45f66ef
     dependencies:
@@ -119,25 +146,25 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 5.5.4
+    version: 6.1.0
   m5stack/m5gfx:
-    component_hash: b07a5242ed42389520da0ef969e38d85168398ac21bdc80ea621ca887b09f904
+    component_hash: 41da6213540c5ee6428713d2f5f31a56216fe111f84b1595c575c5bf161f8c4e
     dependencies: []
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 0.2.27
+    version: 0.3.1
   m5stack/m5unified:
-    component_hash: c724c46511f68cdef357956fb797af558644be707c9adeabd83fce8ce8c8b992
+    component_hash: 220a495101cb7cebe4ad297f90306b0ad6bbd120d088cd436993d65c45022abb
     dependencies:
     - name: m5stack/m5gfx
       registry_url: https://components.espressif.com
       require: private
-      version: '>=0.2.27'
+      version: '>=0.3.1'
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 0.2.20
+    version: 0.3.1
   orcmaps:
     component_hash: f81dcf37684c3f7989cd2f2c6841c737bf76a3b644e660973ef1161dd91d2033
     dependencies:
@@ -150,14 +177,16 @@ dependencies:
     version: 6a621a70ebbf7906b1d6c089bd61dbbc456475ed
 direct_dependencies:
 - esp_rtl_sdr
+- espressif/cjson
 - espressif/esp-dsp
 - espressif/esp_hosted
 - espressif/esp_wifi_remote
 - espressif/mdns
+- espressif/usb
 - idf
 - m5stack/m5gfx
 - m5stack/m5unified
 - orcmaps
-manifest_hash: e0f9539cdd60d8b40892a0e0f47d382b6d1eb090b1ed3e04597a805b4fbec755
+manifest_hash: f0722ac3c3f3c1aa26a14ae7d1e0b69d1702a283c57145c6d52dce7f34fce81a
 target: esp32p4
-version: 2.0.0
+version: 3.0.0

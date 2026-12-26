@@ -1,7 +1,7 @@
 #include "ui_capture.hpp"
 
 #include <mbedtls/base64.h>
-#include <mbedtls/sha256.h>
+#include "orcsdr_sha256_compat.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -29,10 +29,10 @@ void put_u32(uint8_t* out, uint32_t value) {
   out[3] = static_cast<uint8_t>(value >> 24);
 }
 
-bool write_hashed(File& file, mbedtls_sha256_context& sha, const void* data,
+bool write_hashed(File& file, orcsdr_sha256_context& sha, const void* data,
                   size_t size) {
   if (file.write(static_cast<const uint8_t*>(data), size) != size) return false;
-  return mbedtls_sha256_update(&sha, static_cast<const uint8_t*>(data), size) == 0;
+  return orcsdr_sha256_update(&sha, static_cast<const uint8_t*>(data), size) == 0;
 }
 
 }  // namespace
@@ -55,7 +55,9 @@ Result save_bmp(M5GFX& display, orcsdr::storage::FileSystem& filesystem, const c
     result.error = "invalid_slug";
     return result;
   }
-  if (result.width != 1280 || result.height != 720) {
+  // Any panel size: the BMP header and row buffers are width-sized.
+  // (Tab5 1280x720 unchanged; CoreP4X 480x480 now captures too.)
+  if (result.width == 0 || result.height == 0) {
     result.error = "unexpected_dimensions";
     return result;
   }
@@ -104,9 +106,9 @@ Result save_bmp(M5GFX& display, orcsdr::storage::FileSystem& filesystem, const c
   put_u16(header + 28, 24);
   put_u32(header + 34, image_bytes);
 
-  mbedtls_sha256_context sha;
-  mbedtls_sha256_init(&sha);
-  bool ok = mbedtls_sha256_starts(&sha, 0) == 0 &&
+  orcsdr_sha256_context sha;
+  orcsdr_sha256_init(&sha);
+  bool ok = orcsdr_sha256_starts(&sha, 0) == 0 &&
             write_hashed(file, sha, header, sizeof(header));
   for (int bottom = result.height; ok && bottom > 0; bottom -= kRowsPerRead) {
     const int rows = bottom < static_cast<int>(kRowsPerRead) ? bottom : kRowsPerRead;
@@ -123,8 +125,8 @@ Result save_bmp(M5GFX& display, orcsdr::storage::FileSystem& filesystem, const c
       ok = write_hashed(file, sha, bgr, static_cast<size_t>(result.width) * 3);
     }
   }
-  if (ok) ok = mbedtls_sha256_finish(&sha, result.sha256) == 0;
-  mbedtls_sha256_free(&sha);
+  if (ok) ok = orcsdr_sha256_finish(&sha, result.sha256) == 0;
+  orcsdr_sha256_free(&sha);
   free(pixels);
   free(bgr);
   file.flush();
@@ -152,7 +154,7 @@ bool stream_png(M5GFX& display, SnapSink sink, void* context) {
     return false;
   }
   uint8_t digest[32];
-  mbedtls_sha256(static_cast<const uint8_t*>(png), png_bytes, digest, 0);
+  orcsdr_sha256(static_cast<const uint8_t*>(png), png_bytes, digest, 0);
   char hex[65];
   for (size_t i = 0; i < 32; ++i) snprintf(hex + i * 2, 3, "%02x", digest[i]);
   char begin[160];

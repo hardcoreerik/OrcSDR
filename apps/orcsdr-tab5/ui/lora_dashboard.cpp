@@ -1,3 +1,4 @@
+#include "ext_ram_object.hpp"
 #include "focus_nav.hpp"
 #include "lora_dashboard.hpp"
 
@@ -10,6 +11,11 @@
 #include "orc_badge.hpp"
 #include "lora_channel_control.hpp"
 #include "waterfall_style.hpp"
+#if ORCSDR_COMPACT_UI
+#include "compact_ui.hpp"
+#include "lora_compact_layout.hpp"
+#include "redraw_guard.hpp"
+#endif
 
 #include <M5Unified.h>
 #include <esp_attr.h>
@@ -22,6 +28,7 @@
 namespace orcsdr::lora {
 namespace {
 
+#if !ORCSDR_COMPACT_UI
 constexpr uint16_t kBg = TFT_BLACK;
 constexpr uint16_t kPanel = 0x0841;
 constexpr uint16_t kCyan = 0x2e7f;
@@ -39,9 +46,23 @@ constexpr int kPlotH = 124;
 constexpr int kWaterfallY = 402;
 constexpr int kWaterfallH = 126;
 constexpr uint32_t kDynamicRefreshIntervalMs = 1000;
-constexpr uint32_t kSpectrumRefreshIntervalMs = 33;
 constexpr float kSpectrumRangeDb = 42.0f;
 constexpr size_t kSpectrumTraceCapacity = 256;
+constexpr int kMapX=50,kMapY=182,kMapW=842,kMapH=330;
+constexpr int kMapZoomX=828,kMapZoomY=194,kMapZoomSize=52,kMapZoomStep=60;
+constexpr int kMapCaptionH=24,kMapLabelH=24;
+constexpr int kMapLabelRows[]={-6,-32,20,-58,46};
+constexpr const char* kNone = "—";
+#else
+using namespace cui;
+using namespace layout;
+constexpr int kMapX=kMap.x,kMapY=kMap.y,kMapW=kMap.w,kMapH=kMap.h;
+constexpr int kMapZoomX=kZoomIn.x,kMapZoomY=kZoomIn.y,kMapZoomSize=kZoomIn.w,kMapZoomStep=kZoomOut.y-kZoomIn.y;
+constexpr int kMapLabelH=16;
+constexpr int kMapLabelRows[]={0,-18,18,-34,34};
+constexpr const char* kNone = "--";   // the 480x480 fonts are ASCII only
+#endif
+constexpr uint32_t kSpectrumRefreshIntervalMs = 33;
 constexpr size_t kTrafficRows = 5;
 
 Snapshot g_snapshot{};
@@ -58,11 +79,10 @@ orcmap::Viewport g_map_camera;
 uint32_t g_map_revision_seen=0;
 bool g_map_drag=false,g_map_moved=false;
 int32_t g_map_start_x=0,g_map_start_y=0,g_map_last_x=0,g_map_last_y=0;
-constexpr int kMapX=50,kMapY=182,kMapW=842,kMapH=330;
-constexpr int kMapZoomX=828,kMapZoomY=194,kMapZoomSize=52,kMapZoomStep=60;
 uint8_t g_node_filter = 0;
 uint8_t g_traffic_filter = 0;
 size_t g_traffic_offset = 0;
+#if !ORCSDR_COMPACT_UI
 // State the header showed when it was last painted. The header is part of the
 // static draw, so without this it kept "RX STOPPED" (the capture starts just
 // after the screen opens) until the screen was re-entered.
@@ -70,12 +90,15 @@ bool g_header_running = false;
 bool g_header_wifi = false;
 bool g_header_decoder = false;
 bool g_header_key = false;
+#endif
 uint32_t g_last_dynamic_ms = 0;
 uint32_t g_last_spectrum_ms = 0;
+#if !ORCSDR_COMPACT_UI
 EXT_RAM_BSS_ATTR uint16_t g_waterfall_row[kPlotW]{};  // PSRAM, as in the AM dashboard
 int16_t g_previous_spectrum_y[kSpectrumTraceCapacity]{};
 size_t g_previous_spectrum_bins = 0;
 View g_previous_spectrum_view = View::count;
+#endif
 float g_waterfall_floor = -120.0f;
 bool g_waterfall_floor_valid = false;
 
@@ -112,6 +135,17 @@ float estimate_noise_floor(const float* levels, size_t first_bin, size_t visible
   return (count ? sum / static_cast<float>(count) : minimum) - 3.0f;
 }
 
+// The noise floor followed slowly, so the trace does not jump with every packet.
+float track_noise_floor(const float* levels, size_t first_bin, size_t visible_bins) {
+  const float target_floor = estimate_noise_floor(levels, first_bin, visible_bins);
+  g_waterfall_floor = g_waterfall_floor_valid
+                          ? 0.97f * g_waterfall_floor + 0.03f * target_floor
+                          : target_floor;
+  g_waterfall_floor_valid = true;
+  return g_waterfall_floor;
+}
+
+#if !ORCSDR_COMPACT_UI
 uint16_t waterfall_color(float level) {
   return waterfall_style::color565(waterfall_style::Screen::lora, level);
 }
@@ -127,6 +161,8 @@ void draw_lora_channel_markers() {
   }
   M5.Display.drawFastVLine(center, kPlotY + 1, kPlotH - 2, kGreen);
 }
+
+#endif
 
 size_t visible_event_count() {
   size_t count = 0;
@@ -188,6 +224,7 @@ void follow_selected_position() {
   center_map(node->latitude_e7,node->longitude_e7);
 }
 
+#if !ORCSDR_COMPACT_UI
 void text(const char* value, int x, int y, uint16_t color = TFT_WHITE, int size = 2,
           textdatum_t datum = middle_center) {
   M5.Display.setTextDatum(datum);
@@ -218,6 +255,8 @@ void draw_radio_icon(int cx, int cy, uint16_t color) {
   M5.Display.drawFastHLine(cx - 19, cy + 35, 38, color);
 }
 
+#endif
+
 void draw_star(int cx, int cy, uint16_t color) {
   const int8_t x[] = {0, 7, -11, 11, -7, 0};
   const int8_t y[] = {-11, 9, -3, -3, 9, -11};
@@ -225,6 +264,7 @@ void draw_star(int cx, int cy, uint16_t color) {
     M5.Display.drawLine(cx + x[i - 1], cy + y[i - 1], cx + x[i], cy + y[i], color);
 }
 
+#if !ORCSDR_COMPACT_UI
 void draw_header() {
   g_header_running = g_snapshot.running;
   g_header_wifi = g_snapshot.wifi_connected;
@@ -297,13 +337,15 @@ void draw_tabs() {
   }
 }
 
+#endif
+
 void format_id(char* out, size_t size, uint32_t id) {
-  if (id == 0) strlcpy(out, "—", size);
+  if (id == 0) strlcpy(out, kNone, size);
   else snprintf(out, size, "!%08lX", static_cast<unsigned long>(id));
 }
 
 void format_coord(char* out, size_t size, int32_t value) {
-  if (value == INT32_MAX) strlcpy(out, "—", size);
+  if (value == INT32_MAX) strlcpy(out, kNone, size);
   else snprintf(out, size, "%.5f", value / 10000000.0);
 }
 
@@ -330,6 +372,7 @@ void event_sender(const Event& event, char* out, size_t size, bool include_id) {
   }
 }
 
+#if !ORCSDR_COMPACT_UI
 void draw_metric(int x, int y, int w, const char* title, const char* value,
                  uint16_t color = TFT_WHITE) {
   card(x, y, w, 88);
@@ -453,6 +496,8 @@ void draw_health_static() {
   button(804, 578, 242, 48, "CLEAR EVENTS", kCyan);
 }
 
+#endif
+
 void split_message(const char* value, size_t line_chars, char* first, char* second) {
   const size_t length = strlen(value);
   size_t split = std::min(length, line_chars);
@@ -498,8 +543,10 @@ void format_event_time(char* output, size_t output_size, const Event& event,
 
 void format_event_details(char* output, size_t output_size, const Event& event) {
   char destination[12]{};
-  char signal[12] = "—";
-  char snr[12] = "—";
+  char signal[12]{};
+  char snr[12]{};
+  strlcpy(signal, kNone, sizeof(signal));
+  strlcpy(snr, kNone, sizeof(snr));
   format_id(destination, sizeof(destination), event.destination);
   if (event.signal_tenths != INT16_MAX)
     snprintf(signal, sizeof(signal), "%.1f", event.signal_tenths / 10.0);
@@ -510,6 +557,11 @@ void format_event_details(char* output, size_t output_size, const Event& event) 
            signal, snr);
 }
 
+const char* event_message(const Event& event) {
+  return event.text[0] ? event.text : (event.encrypted ? "ENCRYPTED FRAME" : "WAITING");
+}
+
+#if !ORCSDR_COMPACT_UI
 void draw_event_row(const Event& event, int x, int y, int w) {
   M5.Display.fillRoundRect(x, y, w, 66, 8, kPanel);
   M5.Display.drawRoundRect(x, y, w, 66, 8, event.verified ? kGrid : kYellow);
@@ -521,8 +573,7 @@ void draw_event_row(const Event& event, int x, int y, int w) {
     format_event_details(details, sizeof(details), event);
     text(details, x + 16, y + 46, TFT_WHITE, 2, middle_left);
   } else {
-    const char* message = event.text[0] ? event.text
-                                        : (event.encrypted ? "ENCRYPTED FRAME" : "WAITING");
+    const char* message = event_message(event);
     const size_t line_chars = std::min<size_t>(62, static_cast<size_t>((w - 32) / 18));
     char first[66]{}, second[66]{};
     split_message(message, line_chars, first, second);
@@ -546,8 +597,7 @@ void draw_large_event_row(const Event& event, int x, int y, int w) {
   format_event_time(received, sizeof(received), event, millis());
   text(received, x + w - 16, y + 18,
        event.received_utc ? kMuted : kYellow, 1, middle_right);
-  const char* message = event.text[0] ? event.text
-                                      : (event.encrypted ? "ENCRYPTED FRAME" : "WAITING");
+  const char* message = event_message(event);
   char first[18]{}, second[18]{};
   split_message(message, 17, first, second);
   text(first, x + 16, y + 48, TFT_WHITE, 3, middle_left);
@@ -706,80 +756,122 @@ void draw_traffic_dynamic() {
   }
 }
 
-void draw_map_dynamic(bool details=true) {
-  static EXT_RAM_BSS_ATTR maps::FrameInfo map_info;
-  g_map_revision_seen=maps::revision();
-  const Node* center = g_follow_node ? followed_node() : g_snapshot.node_count ? &g_snapshot.nodes[
+#endif
+
+// The wide screen's built-in font takes a size; the 480x480 panel uses the kit's 12 px font for both.
+void map_text(lgfx::v1::LovyanGFX& g,const char* value,int x,int y,uint16_t color,[[maybe_unused]] int size) {
+  g.setTextDatum(middle_left);
+#if ORCSDR_COMPACT_UI
+  g.setFont(kSmall);g.setTextSize(1);
+#else
+  g.setTextSize(size);
+#endif
+  g.setTextColor(color);
+  g.drawString(value,x,y);
+#if ORCSDR_COMPACT_UI
+  g.setFont(nullptr);
+#endif
+}
+
+int map_label_width(lgfx::v1::LovyanGFX& g,const char* value) {
+#if ORCSDR_COMPACT_UI
+  g.setFont(kSmall);g.setTextSize(1);
+  const int width=static_cast<int>(g.textWidth(value));
+  g.setFont(nullptr);
+  return width;
+#else
+  g.setTextSize(2);
+  return static_cast<int>(g.textWidth(value));
+#endif
+}
+
+// The node the map's text describes: the followed one, else the selected one.
+const Node* map_node() {
+  return g_follow_node ? followed_node() : g_snapshot.node_count ? &g_snapshot.nodes[
       std::min<size_t>(g_snapshot.selected_node, g_snapshot.node_count - 1)] : nullptr;
+}
+
+void place_map_camera() {
   if(!g_map_center_set) {
     const auto location=receiver_location::snapshot();
     if(location.configured)center_map(location.latitude_e7,location.longitude_e7);
     if(!g_map_center_set)follow_selected_position();
   }
   if (g_follow_node) follow_selected_position();
+}
+
+// Basemap, receiver, nodes and their names, with the map's top-left corner at (ox, oy) of `g`.
+void paint_map(lgfx::v1::LovyanGFX& g,int ox,int oy,maps::FrameInfo* info) {
+  const auto location=receiver_location::snapshot();
+  const auto map=maps::draw_camera(g,g_map_camera,ox,oy,
+      kBg,kGrid,kMuted,location.map_pack,maps::preferences::labels(maps::preferences::Consumer::lora));
+  *info=map.frame;
+  g.setClipRect(ox,oy,kMapW,kMapH-kMapCaptionH);
+  int receiver_x=0,receiver_y=0;
+  if(location.configured&&maps::project(map,location.latitude_e7,location.longitude_e7,&receiver_x,&receiver_y)) {
+    g.drawCircle(receiver_x,receiver_y,8,kYellow);
+    map_text(g,"RX",receiver_x+10,receiver_y+12,kYellow,1);
+  }
+  struct MapLabel {int x=0,y=0,width=0,left=0,top=0;bool visible=false,selected=false,placed=false;};
+  static EXT_RAM_BSS_ATTR MapLabel labels[kNodeCapacity];
+  const size_t count=std::min<size_t>(g_snapshot.node_count,kNodeCapacity);
+  for (size_t i = 0; i < count; ++i) {
+    labels[i]=MapLabel{};
+    const Node& node = g_snapshot.nodes[i];
+    if (!has_map_position(node)) continue;
+    int x = 0, y = 0;
+    if (!maps::project(map,node.latitude_e7,node.longitude_e7,&x,&y))continue;
+    const bool selected = g_follow_node ? node.id==g_follow_node_id : i==g_snapshot.selected_node;
+    const uint16_t color = selected ? kGreen : kCyan;
+    g.drawCircle(x, y, selected ? 13 : 9, color);
+    g.fillCircle(x, y, 3, color);
+    char value[32]; node_name(node, value, sizeof(value));
+    labels[i].x=x;labels[i].y=y;labels[i].width=map_label_width(g,value);
+    labels[i].visible=true;labels[i].selected=selected;
+  }
+  const auto intersects=[](int l,int t,int w,int h,int other_l,int other_t,int other_w,int other_h) {
+    return l<other_l+other_w&&l+w>other_l&&t<other_t+other_h&&t+h>other_t;
+  };
+  // Selected/followed node gets first choice. Nearby alternatives keep labels
+  // readable; crowded names remain in Nodes instead of overwriting each other.
+  for(int pass=0;pass<2;++pass)for(size_t i=0;i<count;++i) {
+    auto& label=labels[i];
+    if(!label.visible||label.selected!=(pass==0))continue;
+    for(int row=0;row<5&&!label.placed;++row)for(int side=0;side<2&&!label.placed;++side) {
+      const int left=std::clamp(side?label.x-14-label.width:label.x+14,ox+4,
+          std::max(ox+4,ox+kMapW-4-label.width));
+      const int top=label.y+kMapLabelRows[row]-kMapLabelH/2;
+      if(label.width<=0||left+label.width>ox+kMapW-4||top<oy+4||top+kMapLabelH>oy+kMapH-kMapCaptionH)continue;
+      bool blocked=intersects(left,top,label.width,kMapLabelH,ox+kMapZoomX-kMapX-2,oy+kMapZoomY-kMapY-2,
+          kMapZoomSize+4,kMapZoomStep+kMapZoomSize+4);
+      for(size_t j=0;!blocked&&j<count;++j) {
+        const auto& other=labels[j];
+        if(other.placed)blocked=intersects(left-2,top-2,label.width+4,kMapLabelH+4,
+            other.left,other.top,other.width,kMapLabelH);
+        if(!blocked&&j!=i&&other.visible)blocked=intersects(left,top,label.width,kMapLabelH,
+            other.x-11,other.y-11,22,22);
+      }
+      if(blocked)continue;
+      label.left=left;label.top=top;label.placed=true;
+      char value[32];node_name(g_snapshot.nodes[i],value,sizeof(value));
+      map_text(g,value,left,top+kMapLabelH/2,label.selected?kGreen:kCyan,2);
+    }
+  }
+  g.clearClipRect();
+}
+
+#if !ORCSDR_COMPACT_UI
+void draw_map_dynamic(bool details=true) {
+  ORCSDR_EXT_RAM_OBJECT(maps::FrameInfo, map_info);
+  g_map_revision_seen=maps::revision();
+  const Node* center = map_node();
+  place_map_camera();
   if (!g_map_center_set) {
     M5.Display.fillRect(kMapX,kMapY,kMapW,kMapH,kBg);
     text("NO MAPPABLE POSITION", 470, 350, kMuted, 2);
     text("Set receiver location or select a positioned node.",470,390,kMuted,1);
   } else {
-    const auto location=receiver_location::snapshot();
-    const auto map=maps::draw_camera(M5.Display,g_map_camera,kMapX,kMapY,
-        kBg,kGrid,kMuted,location.map_pack,maps::preferences::labels(maps::preferences::Consumer::lora));
-    map_info=map.frame;
-    M5.Display.setClipRect(kMapX,kMapY,kMapW,kMapH-24);
-    int receiver_x=0,receiver_y=0;
-    if(location.configured&&maps::project(map,location.latitude_e7,location.longitude_e7,&receiver_x,&receiver_y)) {
-      M5.Display.drawCircle(receiver_x,receiver_y,8,kYellow);
-      text("RX",receiver_x+10,receiver_y+12,kYellow,1,middle_left);
-    }
-    struct MapLabel {int x=0,y=0,width=0,left=0,top=0;bool visible=false,selected=false,placed=false;};
-    static EXT_RAM_BSS_ATTR MapLabel labels[kNodeCapacity];
-    const size_t count=std::min<size_t>(g_snapshot.node_count,kNodeCapacity);
-    for (size_t i = 0; i < count; ++i) {
-      labels[i]=MapLabel{};
-      const Node& node = g_snapshot.nodes[i];
-      if (!has_map_position(node)) continue;
-      int x = 0, y = 0;
-      if (!maps::project(map,node.latitude_e7,node.longitude_e7,&x,&y))continue;
-      const bool selected = g_follow_node ? node.id==g_follow_node_id : i==g_snapshot.selected_node;
-      const uint16_t color = selected ? kGreen : kCyan;
-      M5.Display.drawCircle(x, y, selected ? 13 : 9, color);
-      M5.Display.fillCircle(x, y, 3, color);
-      char value[32]; node_name(node, value, sizeof(value));
-      M5.Display.setTextSize(2);
-      labels[i].x=x;labels[i].y=y;labels[i].width=static_cast<int>(M5.Display.textWidth(value));
-      labels[i].visible=true;labels[i].selected=selected;
-    }
-    const auto intersects=[](int l,int t,int w,int h,int other_l,int other_t,int other_w,int other_h) {
-      return l<other_l+other_w&&l+w>other_l&&t<other_t+other_h&&t+h>other_t;
-    };
-    // Selected/followed node gets first choice. Nearby alternatives keep labels
-    // readable; crowded names remain in Nodes instead of overwriting each other.
-    for(int pass=0;pass<2;++pass)for(size_t i=0;i<count;++i) {
-      auto& label=labels[i];
-      if(!label.visible||label.selected!=(pass==0))continue;
-      for(int row=0;row<5&&!label.placed;++row)for(int side=0;side<2&&!label.placed;++side) {
-        constexpr int offsets[]={-6,-32,20,-58,46};
-        const int left=std::clamp(side?label.x-14-label.width:label.x+14,kMapX+4,
-            std::max(kMapX+4,kMapX+kMapW-4-label.width));
-        const int top=label.y+offsets[row]-12;
-        if(label.width<=0||left+label.width>kMapX+kMapW-4||top<kMapY+4||top+24>kMapY+kMapH-24)continue;
-        bool blocked=intersects(left,top,label.width,24,kMapZoomX-2,kMapZoomY-2,
-            kMapZoomSize+4,kMapZoomStep+kMapZoomSize+4);
-        for(size_t j=0;!blocked&&j<count;++j) {
-          const auto& other=labels[j];
-          if(other.placed)blocked=intersects(left-2,top-2,label.width+4,28,
-              other.left,other.top,other.width,24);
-          if(!blocked&&j!=i&&other.visible)blocked=intersects(left,top,label.width,24,
-              other.x-11,other.y-11,22,22);
-        }
-        if(blocked)continue;
-        label.left=left;label.top=top;label.placed=true;
-        char value[32];node_name(g_snapshot.nodes[i],value,sizeof(value));
-        text(value,left,top+12,label.selected?kGreen:kCyan,2,middle_left);
-      }
-    }
-    M5.Display.clearClipRect();
+    paint_map(M5.Display,kMapX,kMapY,&map_info);
     button(kMapZoomX,kMapZoomY,kMapZoomSize,kMapZoomSize,"+",kCyan);
     button(kMapZoomX,kMapZoomY+kMapZoomStep,kMapZoomSize,kMapZoomSize,"-",kCyan);
   }
@@ -891,17 +983,39 @@ void draw_static() {
   if (g_channels_open && g_view == View::overview) draw_channels_overlay();
 }
 
-}  // namespace
+void draw_lists() { draw_static(); }
+#endif  // !ORCSDR_COMPACT_UI
 
-void enter(const Snapshot& snapshot) {
-  g_snapshot = snapshot;
-  g_active = true;
-  g_channels_open = false;
+// Opening the dashboard or a tab starts the map at the receiver, else at the selected node.
+void start_map_camera() {
   g_map_center_set = false;
   g_map_drag=false;g_follow_node=false;g_follow_node_id=0;
   const auto location=receiver_location::snapshot();
   if(location.configured)center_map(location.latitude_e7,location.longitude_e7);
   if(!g_map_center_set)follow_selected_position();
+}
+
+bool map_nodes_changed(const Snapshot& snapshot) {
+  bool changed=snapshot.node_count!=g_snapshot.node_count||
+      snapshot.selected_node!=g_snapshot.selected_node;
+  for(size_t i=0;!changed&&i<std::min<size_t>(snapshot.node_count,kNodeCapacity);++i) {
+    const auto& before=g_snapshot.nodes[i];const auto& after=snapshot.nodes[i];
+    changed=before.id!=after.id||before.latitude_e7!=after.latitude_e7||
+        before.longitude_e7!=after.longitude_e7||std::strcmp(before.name,after.name)!=0;
+  }
+  return changed;
+}
+
+}  // namespace
+
+#if ORCSDR_COMPACT_UI
+#include "lora_dashboard_compact.inc"   // the 480x480 view: same API, drawing and touch only
+#else
+void enter(const Snapshot& snapshot) {
+  g_snapshot = snapshot;
+  g_active = true;
+  g_channels_open = false;
+  start_map_camera();
   g_last_dynamic_ms = 0;
   g_last_spectrum_ms = 0;
   g_previous_spectrum_bins = 0;
@@ -926,13 +1040,7 @@ void draw() {
 void update(const Snapshot& snapshot) {
   if (!g_active) return;
   const bool content_changed = snapshot.revision != g_snapshot.revision;
-  bool map_content_changed=snapshot.node_count!=g_snapshot.node_count||
-      snapshot.selected_node!=g_snapshot.selected_node;
-  for(size_t i=0;!map_content_changed&&i<std::min<size_t>(snapshot.node_count,kNodeCapacity);++i) {
-    const auto& before=g_snapshot.nodes[i];const auto& after=snapshot.nodes[i];
-    map_content_changed=before.id!=after.id||before.latitude_e7!=after.latitude_e7||
-        before.longitude_e7!=after.longitude_e7||std::strcmp(before.name,after.name)!=0;
-  }
+  const bool map_content_changed=map_nodes_changed(snapshot);
   g_snapshot = snapshot;
   if (g_header_running != g_snapshot.running || g_header_wifi != g_snapshot.wifi_connected ||
       g_header_decoder != g_snapshot.native_decoder_ready ||
@@ -968,12 +1076,7 @@ void draw_spectrum(const float* levels, size_t first_bin, size_t visible_bins, f
   const int trace_x = x + 1;
   const int trace_w = w - 2;
   visible_bins = std::min(visible_bins, kSpectrumTraceCapacity);
-  const float target_floor = estimate_noise_floor(levels, first_bin, visible_bins);
-  g_waterfall_floor = g_waterfall_floor_valid
-                          ? 0.97f * g_waterfall_floor + 0.03f * target_floor
-                          : target_floor;
-  g_waterfall_floor_valid = true;
-  const float display_floor = g_waterfall_floor;
+  const float display_floor = track_noise_floor(levels, first_bin, visible_bins);
   M5.Display.startWrite();
   const bool erase_previous = g_previous_spectrum_bins == visible_bins &&
                               g_previous_spectrum_view == g_view;
@@ -1140,16 +1243,18 @@ void show_documentation_view(View view_value, const Snapshot& snapshot) {
   enter(snapshot);
 }
 
+#endif  // ORCSDR_COMPACT_UI
+
 void toggle_filter() {
   uint8_t& filter = g_view == View::traffic ? g_traffic_filter : g_node_filter;
   filter = (filter + 1) % 2;
   g_traffic_offset = 0;
-  if (g_active) draw_static();
+  if (g_active) draw_lists();
 }
 
 void toggle_packet_details() {
   g_traffic_details = !g_traffic_details;
-  if (g_active) draw_static();
+  if (g_active) draw_lists();
 }
 
 void center_on_selected() {
@@ -1172,6 +1277,9 @@ MapState map_state() {
 }
 
 void service_map() {
+#if ORCSDR_COMPACT_UI
+  service_press();
+#endif
   if(g_active&&g_view==View::map&&!g_channels_open&&screens::owns(screens::Id::lora)&&
      g_map_revision_seen!=maps::revision()) {
     M5.Display.startWrite();draw_map_dynamic();M5.Display.endWrite();
@@ -1297,12 +1405,13 @@ bool self_check() {
   snapshot.events[0].sender = snapshot.nodes[0].id;
   snapshot.events[0].received_ms = 1000;
   snapshot.events[0].received_utc = 52328;
-  if (static_cast<uint8_t>(View::count) != 5 || kTabW * 5 != 1280 ||
-      !has_position(snapshot.nodes[0])) return false;
+  if (static_cast<uint8_t>(View::count) != 5 || !has_position(snapshot.nodes[0])) return false;
+#if !ORCSDR_COMPACT_UI
+  if (kTabW * 5 != 1280 || kSpectrumTraceCapacity != 256) return false;
+#endif
   const float scope_levels[] = {-50.0f, -49.0f, -48.0f, -10.0f};
   if (fabsf(estimate_noise_floor(scope_levels, 0, 4) + 52.0f) > 0.01f ||
-      kSpectrumRefreshIntervalMs != 33 ||
-      kSpectrumTraceCapacity != 256) return false;
+      kSpectrumRefreshIntervalMs != 33) return false;
   char value[16];
   format_id(value, sizeof(value), snapshot.nodes[0].id);
   if (strcmp(value, "!A1B2C3D4") != 0) return false;
@@ -1345,15 +1454,25 @@ bool self_check() {
   size_t index = 99;
   const bool filter_ok = visible_node_at(0, &index) == &g_snapshot.nodes[0] && index == 0 &&
                          visible_node_at(1) == nullptr;
+#if ORCSDR_COMPACT_UI
+  // The button table and the scroll limits, without a touch: a touch here would draw.
+  const bool controls_ok = compact_controls_ok();
+#else
   const bool controls_ok =
       handle_touch(60, 240).kind == ActionKind::select_node &&
       handle_touch(850, 490).kind == ActionKind::filter_next &&
       handle_touch(1050, 490).kind == ActionKind::toggle_favorite &&
       handle_touch(850, 540).kind == ActionKind::refresh && g_node_details &&
       handle_touch(1050, 540).kind == ActionKind::export_log && 576 < kTabsY;
+#endif
   g_view = View::traffic;
   g_snapshot.event_count = 8;
   g_traffic_offset = 0;
+#if ORCSDR_COMPACT_UI
+  const bool traffic_scroll_ok = traffic_max_offset() == 3 && scroll_traffic(1) && g_traffic_offset == 1 &&
+                                 scroll_traffic(-1) && g_traffic_offset == 0 && !scroll_traffic(-1);
+  const bool traffic_controls_ok = true;   // in compact_controls_ok()
+#else
   const bool traffic_scroll_ok = traffic_max_offset() == 3 &&
                                  handle_touch(1200, 560).kind == ActionKind::refresh &&
                                  g_traffic_offset == 1 &&
@@ -1364,6 +1483,7 @@ bool self_check() {
       handle_touch(400, 210).kind == ActionKind::export_log &&
       handle_touch(680, 210).kind == ActionKind::filter_next &&
       handle_touch(960, 210).kind == ActionKind::clear_events;
+#endif
   g_snapshot.events[1].port = 99;
   g_traffic_filter = 1;
   const bool traffic_filter_ok = visible_event_count() == 1 &&

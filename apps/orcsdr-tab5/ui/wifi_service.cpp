@@ -213,6 +213,47 @@ void on_ip_event(void*, esp_event_base_t, int32_t, void* data) {
 }
 }
 
+namespace {
+#if ORCSDR_COMPACT_UI
+// The C6 is an add-on: when it does not answer, the connect call retries for a long time, and it is made from the
+// loop that draws the screen. So it runs in a helper task with a bounded wait, like esp_hosted_deinit() below.
+constexpr uint32_t kConnectTimeoutMs = 4000;
+enum : int { kConnectIdle = 0, kConnectRunning = 1, kConnectDone = 2 };
+std::atomic<int> g_connect_state{kConnectIdle};
+std::atomic<int> g_connect_result{0};
+void connect_worker(void*) {
+  g_connect_result.store(esp_hosted_connect_to_slave(), std::memory_order_release);
+  g_connect_state.store(kConnectDone, std::memory_order_release);
+  vTaskDelete(nullptr);
+}
+bool connect_pending() { return g_connect_state.load(std::memory_order_acquire) == kConnectRunning; }
+void forget_connect() { g_connect_state.store(kConnectIdle, std::memory_order_release); }   // after a shutdown
+esp_err_t hosted_connect_bounded() {
+  const bool fresh = g_connect_state.load(std::memory_order_acquire) == kConnectIdle;
+  if (fresh) {
+    g_connect_state.store(kConnectRunning, std::memory_order_release);
+    if (xTaskCreatePinnedToCore(connect_worker, "wifi_connect", 6144, nullptr, 5, nullptr, xPortGetCoreID()) != pdPASS) {
+      g_connect_state.store(kConnectIdle, std::memory_order_release);
+      return ESP_ERR_NO_MEM;
+    }
+  }
+  // A connect left over from an earlier call is never waited for again; only its result is taken.
+  const TickType_t start = xTaskGetTickCount();
+  const TickType_t wait = fresh ? pdMS_TO_TICKS(kConnectTimeoutMs) : 0;
+  while (connect_pending()) {
+    if (xTaskGetTickCount() - start >= wait) return ESP_ERR_TIMEOUT;
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+  g_connect_state.store(kConnectIdle, std::memory_order_release);
+  return static_cast<esp_err_t>(g_connect_result.load(std::memory_order_acquire));
+}
+#else
+bool connect_pending() { return false; }
+void forget_connect() {}
+esp_err_t hosted_connect_bounded() { return esp_hosted_connect_to_slave(); }
+#endif
+}  // namespace
+
 bool start() {
   if (g_started) return true;
   g_failure_stage = "none";
@@ -237,7 +278,7 @@ bool start() {
     g_failure_stage = "hosted_init"; g_failure_code = hosted_init;
     set_update_status(C6UpdateState::unreachable, 0, "hosted_init"); return false;
   }
-  const esp_err_t hosted_connect = esp_hosted_connect_to_slave();
+  const esp_err_t hosted_connect = hosted_connect_bounded();
   if (hosted_connect != ESP_OK) {
     g_failure_stage = "hosted_connect"; g_failure_code = hosted_connect;
     set_update_status(C6UpdateState::unreachable, 0, "hosted_connect"); return false;
@@ -427,7 +468,7 @@ bool link_details(LinkDetails* out) {
   wifi_ap_record_t ap{};
   if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return false;
   wifi_ps_type_t ps = WIFI_PS_NONE;
-  wifi_bandwidth_t bandwidth = WIFI_BW_HT20;
+  wifi_bandwidth_t bandwidth = WIFI_BW20;  // IDF 6 renamed WIFI_BW_HT20
   (void)esp_wifi_get_ps(&ps);
   (void)esp_wifi_get_bandwidth(WIFI_IF_STA, &bandwidth);
   *out = {ap.rssi, ap.primary, static_cast<uint8_t>(ap.second), ap.phy_11b != 0, ap.phy_11g != 0,
@@ -489,6 +530,7 @@ bool hosted_deinit_bounded(int* result) {
 bool link_wedged() { return g_deinit_state.load(std::memory_order_acquire) == kDeinitRunning; }
 
 bool begin_link_recovery() {
+  if (connect_pending()) return false;   // shutting down under a connect in progress would block; try again later
   g_link_recovering.store(true, std::memory_order_release);
   // No esp_wifi_stop()/disconnect(): over a dead link each RPC blocks 5 s.
   int deinit = 0;
@@ -497,6 +539,7 @@ bool begin_link_recovery() {
     return false;
   }
   ESP_LOGW("orcsdr_wifi", "link recovery: esp_hosted_deinit=%d", deinit);
+  if (deinit == 0) forget_connect();   // a result from before the shutdown must not stand in for a new connect
   if (deinit != 0) {
     // Lifecycle lock timeout/error: teardown did not run, so re-init would
     // fail on the same lock. Leave the link marked failed and retry later.

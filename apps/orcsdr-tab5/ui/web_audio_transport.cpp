@@ -1,3 +1,4 @@
+#include "ext_ram_object.hpp"
 #include "web_audio_transport.hpp"
 #include "web_audio_buffer.hpp"
 #include "web_audio_protocol.hpp"
@@ -20,7 +21,7 @@
 namespace orcsdr::web_audio {
 namespace {
 using namespace orcsdr::web_console;
-EXT_RAM_BSS_ATTR AudioBuffer history;
+ORCSDR_EXT_RAM_OBJECT(AudioBuffer, history);
 EXT_RAM_BSS_ATTR int16_t pcm[kAudioPacketFrames];
 EXT_RAM_BSS_ATTR uint8_t packet[kAudioPacketBytes];
 std::atomic_flag history_lock = ATOMIC_FLAG_INIT;

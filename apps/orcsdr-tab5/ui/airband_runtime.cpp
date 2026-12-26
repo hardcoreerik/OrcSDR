@@ -1,3 +1,4 @@
+#include "ext_ram_object.hpp"
 #include "airband_runtime.hpp"
 
 #include "nvs_store.hpp"
@@ -158,7 +159,7 @@ void load_catalog(const LiveState& live) {
 }
 
 const Snapshot& snapshot(const LiveState& live) {
-  EXT_RAM_BSS_ATTR static Snapshot out;
+  ORCSDR_EXT_RAM_OBJECT(Snapshot, out);
   reset_snapshot(out);
   out.now_ms = live.now_ms;
   out.frequency_hz = live.frequency_hz;

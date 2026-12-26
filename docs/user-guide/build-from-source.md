@@ -15,8 +15,8 @@ See [Getting started](getting-started.md) for hardware setup.
 - An **M5Stack Tab5** (ESP32-P4) and a USB data cable connected to its
   **USB Serial/JTAG** port, not the RTL-SDR USB-host port.
 - A **Windows** computer with PowerShell, Git, and
-  [Espressif ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/v5.5.4/esp32p4/get-started/windows-setup.html)
-  **5.5.4** and its tools installed, including the ESP32-P4 toolchain.
+  [Espressif ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32p4/get-started/windows-setup.html)
+  **6.1** and its tools installed, including the ESP32-P4 toolchain.
 - An existing OrcSDR installation with the **current compatible Tab5 partition
   layout** if you intend to use the settings-preserving application-only flash.
   For a first install or an uncertain/older partition layout, use the web
@@ -49,7 +49,7 @@ Set-Location apps/orcsdr-tab5
 .\tools\build-tab5-idf.ps1
 ```
 
-The helper activates ESP-IDF 5.5.4, resolves pinned components, applies the
+The helper activates ESP-IDF 6.1, resolves pinned components, applies the
 project's display/Hosted patches, and compiles the Tab5 application.
 **Every standard build also embeds the pinned ESP-Hosted 3.0.6 C6 update
 image.** The first build generates and caches that image, so it can take
@@ -61,7 +61,7 @@ OrcDial users can choose the separate C6 update.
 If your ESP-IDF framework was installed outside the default path, specify it:
 
 ```powershell
-.\tools\build-tab5-idf.ps1 -IdfPath 'D:\Espressif\frameworks\esp-idf-v5.5.4'
+.\tools\build-tab5-idf.ps1 -IdfPath 'D:\Espressif\v6.1\esp-idf'
 ```
 
 **Expected output:** `build-native-hosted3/orcsdr_tab5.bin`. The name of
@@ -75,10 +75,10 @@ monitors, verify the Tab5's actual Windows COM port in Device Manager, and
 do not select another connected development board.
 
 If `idf.py` is not already on PATH in this PowerShell window, activate
-ESP-IDF 5.5.4 (adjust the framework path if yours differs):
+ESP-IDF 6.1 (adjust the framework path if yours differs):
 
 ```powershell
-. 'C:\Espressif\frameworks\esp-idf-v5.5.4\export.ps1'
+. 'C:\Espressif\v6.1\esp-idf\export.ps1'
 ```
 
 Then, while in `apps/orcsdr-tab5`:
@@ -130,7 +130,7 @@ for the normal source build.
 
 ## Problems?
 
-- **`export.ps1` or `idf.py` not found:** install ESP-IDF **5.5.4**, confirm
+- **`export.ps1` or `idf.py` not found:** install ESP-IDF **6.1**, confirm
   its tools and ESP32-P4 target were installed, and supply `-IdfPath` if needed.
 - **Component or patch mismatch:** start from a clean `main` checkout, check
   the pinned `dependencies.lock`, and capture the full error. Avoid changing

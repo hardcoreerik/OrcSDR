@@ -68,6 +68,9 @@ bool inside(const Target& t, int x, int y, int w, int h) {
 }  // namespace
 
 bool live_target(Target* out) {
+#if ORCSDR_BOARD_WS4B
+  return false;  // M5GFX must see every write so the panel can scale it (board_ws4b)
+#endif
   auto* panel = static_cast<lgfx::Panel_DSI*>(M5.Display.getPanel());
   if (panel == nullptr || panel->config_detail().buffer == nullptr) return false;
   out->fb = static_cast<uint16_t*>(panel->config_detail().buffer);  // where M5GFX draws

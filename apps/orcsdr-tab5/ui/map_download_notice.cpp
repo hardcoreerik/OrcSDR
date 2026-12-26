@@ -16,20 +16,38 @@ TuneWarning previous_warning{};
 bool eligible(screens::Id screen) {
   return screen!=screens::Id::none&&screen!=screens::Id::maps&&
       screen!=screens::Id::settings&&screen!=screens::Id::documentation&&
-      screen!=screens::Id::visualizer&&screens::owns(screen);
+      screen!=screens::Id::visualizer&&audio_header::on_screen(screen)&&screens::owns(screen);
 }
 bool visible(maps::downloads::Phase phase) {
   using P=maps::downloads::Phase;
   return phase==P::downloading||phase==P::verifying||phase==P::complete||
       phase==P::cancelled||phase==P::failed;
 }
+#if !ORCSDR_COMPACT_UI
 static_assert(x>=128+6*6*5&&x+width<audio_header::kStatusBarX);
 static_assert(x+width<audio_header::kTitleDividerX&&x+width<audio_header::kTitleTextX);
+#else
+constexpr int hit_y=0,hit_height=48;
+void strip(const char* value,uint16_t color) {
+  M5.Display.fillRoundRect(x,y,width,height,4,0x0841);
+  M5.Display.drawRoundRect(x,y,width,height,4,color);
+  M5.Display.setFont(&fonts::DejaVu12);M5.Display.setTextSize(1);
+  M5.Display.setTextDatum(middle_center);M5.Display.setTextColor(color,0x0841);
+  M5.Display.drawString(value,x+width/2,y+height/2);
+  M5.Display.setFont(nullptr);
 }
+#endif
+}
+bool shown(screens::Id screen){return drawn&&owner==screen;}
 void invalidate(){dirty=true;}
 bool hit(int32_t px,int32_t py,screens::Id screen,bool blocked) {
   return !blocked&&eligible(screen)&&drawn&&visible(previous)&&owner==screen&&
-      px>=x&&px<x+width&&py>=y&&py<y+height;
+      px>=x&&px<x+width&&
+#if ORCSDR_COMPACT_UI
+      py>=hit_y&&py<hit_y+hit_height;
+#else
+      py>=y&&py<y+height;
+#endif
 }
 void update(const maps::downloads::Snapshot& s,screens::Id screen,bool blocked,TuneWarning warning) {
   if(blocked||!eligible(screen)){drawn=false;owner=screens::Id::none;dirty=true;return;}
@@ -49,6 +67,16 @@ void update(const maps::downloads::Snapshot& s,screens::Id screen,bool blocked,T
   else if(s.phase==P::failed)std::snprintf(value,sizeof(value),"ERROR");
   else if(percent<0)std::snprintf(value,sizeof(value),"...");
   else std::snprintf(value,sizeof(value),"%d%%",percent);
+#if ORCSDR_COMPACT_UI
+  if(warning.frequency_hz||map_visible) {
+    char line[24];
+    if(map_visible)std::snprintf(line,sizeof(line),"%s %s",title,value);   // the one that can be tapped wins
+    else std::snprintf(line,sizeof(line),"OUT OF RANGE");
+    strip(line,!map_visible||s.phase==P::failed?TFT_ORANGE:s.phase==P::complete?0x6fe8:0x2e7f);
+    if(map_visible)focus_nav::note(x,hit_y,width,hit_height);
+    drawn=true;owner=screen;return;
+  }
+#else
   if(warning.frequency_hz) {
     const uint16_t bg=0x0841;
     M5.Display.fillRoundRect(x,y,width,height,6,bg);
@@ -72,10 +100,12 @@ void update(const maps::downloads::Snapshot& s,screens::Id screen,bool blocked,T
     M5.Display.drawString(footer,x+width/2,y+45);
     drawn=true;owner=screen;return;
   }
+#endif
   if(!map_visible) {
     if(drawn&&owner==screen)M5.Display.fillRect(x,y,width,height,TFT_BLACK);
     drawn=false;owner=screen;return;
   }
+#if !ORCSDR_COMPACT_UI
   const uint16_t color=s.phase==P::failed?TFT_ORANGE:s.phase==P::complete?0x6fe8:0x2e7f;
   M5.Display.fillRoundRect(x,y,width,height,6,0x0841);
   M5.Display.drawRoundRect(x,y,width,height,6,color);
@@ -86,5 +116,6 @@ void update(const maps::downloads::Snapshot& s,screens::Id screen,bool blocked,T
   M5.Display.drawString(value,x+width/2,y+38);
   focus_nav::note(x,y,width,height);
   drawn=true;owner=screen;
+#endif
 }
 }

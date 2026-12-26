@@ -8,6 +8,7 @@ HARNESS = r'''
 #include "orcsdr_storage.hpp"
 #include "lora_packet_log.hpp"
 #include "lora_history.hpp"
+#include "ext_ram_object.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cassert>

@@ -13,6 +13,9 @@
 #include <new>
 
 #include "digital_voice_dashboard_surface.hpp"
+#if ORCSDR_COMPACT_UI
+#include "digital_voice_compact.hpp"
+#endif
 #include "freq_match_service.hpp"
 #include "freq_match_view.hpp"
 #include "../core/picked_names.hpp"
@@ -47,6 +50,9 @@
 namespace orcsdr::digital_voice_app {
 namespace {
 using namespace digital_voice_ui;
+#if ORCSDR_COMPACT_UI
+using Surface = SurfaceCompact;   // 480x480: the same calls, drawn as the 480x480 dashboard
+#endif
 
 // Everything lives in PSRAM for the lifetime of a visit: the Tab5 internal boot pool is nearly full.
 struct State {
@@ -512,7 +518,13 @@ void refresh_plot(State& st, const dv_radio::Status& rs, const dv_radio::SignalD
 }
 
 // The shared direct-tune number pad (the one FM, AM and Home use), offered to the dashboard through two small wrappers.
-void keypad_draw(const char* title, const char* hint, const char* unit, const char* entry) { freq_keypad::draw(104, 0x0000, title, hint, unit, entry); }
+void keypad_draw(const char* title, const char* hint, const char* unit, const char* entry) {
+#if ORCSDR_COMPACT_UI
+  freq_keypad::draw(cui::kHeaderH, 0x0000, title, hint, unit, entry);
+#else
+  freq_keypad::draw(104, 0x0000, title, hint, unit, entry);
+#endif
+}
 int keypad_touch(int x, int y, char* entry, size_t n) {
   switch (freq_keypad::handle_touch(x, y, entry, n)) {
     case freq_keypad::Result::changed: return 1;
@@ -2075,7 +2087,11 @@ void run_match(State& st) {
   if (verified && (s.protocol == Protocol::p25_phase1 || s.protocol == Protocol::p25_phase2)) emission = freq_match::kEmissionP25;
   else if (verified && s.protocol == Protocol::dmr) emission = freq_match::kEmissionDmr;
   else if (verified && (s.protocol == Protocol::nxdn48 || s.protocol == Protocol::nxdn96)) emission = freq_match::kEmissionNxdn;
+#if ORCSDR_COMPACT_UI
+  freq_match_view::draw_searching(M5.Display, cui::kLeft, compact::kStrip.y, cui::kWidth, cui::kTabsY - 6 - compact::kStrip.y);
+#else
   freq_match_view::draw_searching(M5.Display, layout::kContent.x, layout::kContent.y, layout::kContent.w, layout::kContent.h);
+#endif
   st.match_channel = channel_of(st, hz);       // USE names this channel, wherever the receiver has gone by then
   st.surface.set_match_used(0);
   st.surface.set_match(freq_match_service::run(hz, freq_match::Context::land_mobile, emission,
@@ -2863,7 +2879,7 @@ bool handle_command(const char* command, bool authenticated, void (*write_line)(
 #if defined(ESP_PLATFORM)
   if (std::strncmp(arg, "PROBE ", 6) == 0) { if (probe_command(arg + 6, write_line)) return true; }
 #endif
-  if (std::strncmp(arg, "ACQ", 3) == 0 && (arg[3] == ' ' || arg[3] == ' ')) {   // driver acquisition path: RTL_DV ACQ ...
+  if (std::strncmp(arg, "ACQ", 3) == 0 && (arg[3] == '\0' || arg[3] == ' ')) {   // driver acquisition path: RTL_DV ACQ ...
     if (g_hooks.acq_command) g_hooks.acq_command(arg + 3, write_line);
     else write_line("RTL_DV_ACQ_ERROR not available");
     return true;

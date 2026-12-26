@@ -7,7 +7,7 @@
 #include <cstring>
 
 #include <esp_attr.h>
-#include <mbedtls/sha256.h>
+#include "orcsdr_sha256_compat.hpp"
 
 #include "orcsdr_storage.hpp"
 #include "sd_layout.hpp"
@@ -24,7 +24,7 @@ struct SdPutState {
   char target[sd_paths::kMaxPath]{};
   char temporary[136]{};
   uint8_t expected_sha[32]{};
-  mbedtls_sha256_context sha;
+  orcsdr_sha256_context sha;
 };
 SdPutState g_sd_put;
 struct SdGetState {
@@ -33,7 +33,7 @@ struct SdGetState {
   uint64_t size = 0;
   uint64_t sent = 0;
   char path[sd_paths::kMaxPath]{};
-  mbedtls_sha256_context sha;
+  orcsdr_sha256_context sha;
 };
 SdGetState g_sd_get;
 std::atomic<bool> g_sd_transfer_active{false};
@@ -70,11 +70,11 @@ void reset_sd_put_state() {
 bool sd_put_commit(const Hooks& hooks) {
   orcsdr::storage::FileSystem* fs = hooks.fs();
   uint8_t digest[32];
-  if (mbedtls_sha256_finish(&g_sd_put.sha, digest) != 0) {
+  if (orcsdr_sha256_finish(&g_sd_put.sha, digest) != 0) {
     put_abort(hooks, "sha_finish");
     return false;
   }
-  mbedtls_sha256_free(&g_sd_put.sha);
+  orcsdr_sha256_free(&g_sd_put.sha);
   g_sd_put.active = false;
   const bool flushed = g_sd_put.file.flush();
   const bool closed = g_sd_put.file.close();
@@ -214,7 +214,7 @@ void list(const Hooks& hooks) {
 
 void get_abort(const Hooks& hooks, const char* reason) {
   if (g_sd_get.file) g_sd_get.file.close();
-  if (g_sd_get.active) mbedtls_sha256_free(&g_sd_get.sha);
+  if (g_sd_get.active) orcsdr_sha256_free(&g_sd_get.sha);
   reset_sd_get_state();
   say(hooks, "SD_GET_ERROR %s\n", reason ? reason : "aborted");
   g_sd_transfer_active.store(false, std::memory_order_release);
@@ -264,8 +264,8 @@ void get_begin(const Hooks& hooks, const char* path_hex) {
     return;
   }
   strlcpy(g_sd_get.path, path, sizeof(g_sd_get.path));
-  mbedtls_sha256_init(&g_sd_get.sha);
-  if (mbedtls_sha256_starts(&g_sd_get.sha, 0) != 0) {
+  orcsdr_sha256_init(&g_sd_get.sha);
+  if (orcsdr_sha256_starts(&g_sd_get.sha, 0) != 0) {
     g_sd_get.active = true;
     get_abort(hooks, "sha_start");
     return;
@@ -289,7 +289,7 @@ void get_chunk(const Hooks& hooks) {
     get_abort(hooks, "read_failed");
     return;
   }
-  if (mbedtls_sha256_update(&g_sd_get.sha, g_sd_put_chunk, got) != 0) {
+  if (orcsdr_sha256_update(&g_sd_get.sha, g_sd_put_chunk, got) != 0) {
     get_abort(hooks, "sha_update");
     return;
   }
@@ -302,11 +302,11 @@ void get_chunk(const Hooks& hooks) {
   if (g_sd_get.sent != g_sd_get.size) return;
 
   uint8_t digest[32];
-  if (mbedtls_sha256_finish(&g_sd_get.sha, digest) != 0) {
+  if (orcsdr_sha256_finish(&g_sd_get.sha, digest) != 0) {
     get_abort(hooks, "sha_finish");
     return;
   }
-  mbedtls_sha256_free(&g_sd_get.sha);
+  orcsdr_sha256_free(&g_sd_get.sha);
   g_sd_get.file.close();
   g_sd_get.active = false;
   say(hooks, "SD_GET_DONE bytes=%llu sha256=", static_cast<unsigned long long>(g_sd_get.sent));
@@ -351,7 +351,7 @@ void remove(const Hooks& hooks, const char* path_hex) {
 void put_abort(const Hooks& hooks, const char* reason) {
   if (g_sd_put.file) g_sd_put.file.close();
   if (g_sd_put.temporary[0]) hooks.fs()->remove(g_sd_put.temporary);
-  if (g_sd_put.active) mbedtls_sha256_free(&g_sd_put.sha);
+  if (g_sd_put.active) orcsdr_sha256_free(&g_sd_put.sha);
   reset_sd_put_state();
   say(hooks, "SD_PUT_ERROR %s\n", reason ? reason : "aborted");
   g_sd_transfer_active.store(false, std::memory_order_release);
@@ -423,8 +423,8 @@ void put_begin(const Hooks& hooks, char* arguments) {
   }
   g_sd_put.expected = size;
   memcpy(g_sd_put.expected_sha, digest, sizeof(digest));
-  mbedtls_sha256_init(&g_sd_put.sha);
-  if (mbedtls_sha256_starts(&g_sd_put.sha, 0) != 0) {
+  orcsdr_sha256_init(&g_sd_put.sha);
+  if (orcsdr_sha256_starts(&g_sd_put.sha, 0) != 0) {
     g_sd_put.active = true;
     put_abort(hooks, "sha_start");
     return;
@@ -456,7 +456,7 @@ void put_chunk(const Hooks& hooks, const char* length_text) {
     put_abort(hooks, "write_failed");
     return;
   }
-  if (mbedtls_sha256_update(&g_sd_put.sha, g_sd_put_chunk, length) != 0) {
+  if (orcsdr_sha256_update(&g_sd_put.sha, g_sd_put_chunk, length) != 0) {
     put_abort(hooks, "sha_update");
     return;
   }

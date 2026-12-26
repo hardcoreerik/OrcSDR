@@ -5,11 +5,22 @@
 
 namespace orcsdr::bias_confirm {
 namespace {
-constexpr int kBadgeX = 1016, kBadgeY = 72, kBadgeW = 240, kBadgeH = 32;     // the red rectangle (see draw_global_bias_warning)
+#if ORCSDR_COMPACT_UI
+constexpr int kX = 12, kY = 110, kW = 456, kH = 240, kPad = 14;
+constexpr int kBtnY = kY + 166, kBtnH = 60;
+constexpr int kConfirmX = kX + kPad, kConfirmW = 250;
+constexpr int kCancelW = 164, kCancelX = kX + kW - kPad - kCancelW;
+constexpr const char* kTitleText = "ANTENNA POWER (BIAS TEE)";
+constexpr const char* kLine1 = "5 V is on the antenna connector.";
+#else
 constexpr int kX = 300, kY = 240, kW = 680, kH = 240;                         // the popup
 constexpr int kBtnY = kY + 170, kBtnH = 50;
 constexpr int kConfirmX = kX + 20, kConfirmW = 320;
 constexpr int kCancelW = 200, kCancelX = kX + kW - 20 - kCancelW;
+constexpr int kPad = 20;
+constexpr const char* kTitleText = "ANTENNA PORT POWER (BIAS TEE)";
+constexpr const char* kLine1 = "5 V is on the antenna connector for an LNA.";
+#endif
 constexpr uint16_t kCyan = 0x2e7f, kPanel = 0x0841;
 
 uint16_t* g_under = nullptr;     // the pixels the popup covers (PSRAM, only while open)
@@ -36,14 +47,14 @@ void draw() {
   M5.Display.setTextSize(2);
   M5.Display.setTextDatum(middle_left);
   M5.Display.setTextColor(TFT_RED, TFT_BLACK);
-  M5.Display.drawString("ANTENNA PORT POWER (BIAS TEE)", kX + 20, kY + 30);
+  M5.Display.drawString(kTitleText, kX + kPad, kY + 30);
   M5.Display.setTextDatum(middle_right);
-  M5.Display.drawString("NOW ON", kX + kW - 20, kY + 30);
+  M5.Display.drawString("NOW ON", kX + kW - kPad, kY + 30);
   M5.Display.setTextDatum(middle_left);
   M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
-  M5.Display.drawString("5 V is on the antenna connector for an LNA.", kX + 20, kY + 80);
-  M5.Display.drawString("It stays on until you turn it off.", kX + 20, kY + 112);
-  M5.Display.drawString("A restart turns it off.", kX + 20, kY + 144);
+  M5.Display.drawString(kLine1, kX + kPad, kY + 80);
+  M5.Display.drawString("It stays on until you turn it off.", kX + kPad, kY + 112);
+  M5.Display.drawString("A restart turns it off.", kX + kPad, kY + 144);
   button(kConfirmX, kConfirmW, "CONFIRM: TURN OFF", true);
   button(kCancelX, kCancelW, "CANCEL", false);
   M5.Display.endWrite();

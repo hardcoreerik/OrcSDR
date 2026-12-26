@@ -9,6 +9,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if ORCSDR_COMPACT_UI
+#include "map_screen_compact_paint.hpp"
+#include "redraw_guard.hpp"
+#endif
 
 namespace orcsdr::setup_ui {
 namespace {
@@ -27,7 +31,9 @@ char g_pick_state_abbr[3]{};
 bool g_coordinates_ready=false,g_lookup_allowed=false;
 int32_t g_latitude=0,g_longitude=0;
 
+void show_saving();
 bool hit(int x,int y,int bx,int by,int w,int h){return x>=bx&&x<bx+w&&y>=by&&y<by+h;}
+#if !ORCSDR_COMPACT_UI
 void text(const char* value,int x,int y,int size=4,uint16_t color=ink){
   M5.Display.setTextDatum(top_left);M5.Display.setTextSize(size);M5.Display.setTextColor(color,bg);
   M5.Display.drawString(value,x,y);
@@ -38,6 +44,8 @@ void button(const char* value,int x,int y,int w,int h=80,bool primary=false){
   M5.Display.setTextDatum(middle_left);M5.Display.setTextSize(3);M5.Display.setTextColor(primary?green:cyan,panel);
   M5.Display.drawString(value,x+16,y+h/2);
 }
+void show_saving(){button("SAVING...",680,520,560,80,true);}
+#endif
 void refresh(){if(g_hooks.snapshot)g_hooks.snapshot(&g_state);g_state.count=std::min<uint8_t>(g_state.count,6);}
 void clear_editor(){
   if(g_input!=Input::none&&text_editor::generation()==g_editor_generation){
@@ -59,7 +67,7 @@ bool decimal(const char* value,bool latitude,int32_t* out){
 bool save(int32_t latitude,int32_t longitude){
   // Show feedback before the synchronous save hook; a failed-save redraw
   // restores the original action without changing the proposed coordinates.
-  button("SAVING...",680,520,560,80,true);
+  show_saving();
   if(!g_hooks.save||!g_hooks.save(latitude,longitude)){
     strlcpy(g_error,"Location could not be saved. Retry or go Back.",sizeof(g_error));return false;
   }
@@ -88,6 +96,9 @@ void accepted(){
     else {g_longitude=value;g_coordinates_ready=true;}
   }
 }
+#if ORCSDR_COMPACT_UI
+#include "map_screen_compact_setup.inc"
+#else
 void draw_methods(){
   text("Set receiver location",32,122,5);
   text("Choose a method. Confirm the result to save.",32,180,3);
@@ -168,6 +179,7 @@ void draw_network(){
   }
   if(g_state.message[0]){char message[32];std::snprintf(message,sizeof(message),"%.31s",g_state.message);text(message,680,426,3);}
 }
+#endif
 }
 void configure(const Hooks& hooks){g_hooks=hooks;}
 void reset(){if(g_input!=Input::none)clear_editor();g_view=View::methods;g_error[0]=0;g_ssid[0]=0;g_scroll=0;g_coordinates_ready=false;g_lookup_allowed=false;refresh();}
@@ -179,6 +191,9 @@ bool poll(){
 }
 void draw(Page page){
   refresh();
+#if ORCSDR_COMPACT_UI
+  draw_compact(page);
+#else
   if(g_input!=Input::none){text_editor::draw();return;}
   if(page==Page::network)draw_network();
   else if(g_view==View::methods)draw_methods();
@@ -209,6 +224,7 @@ void draw(Page page){
     }else text("Go Back for another method or retry.",32,320,3);
   }
   if(g_error[0])text(g_error,32,608,3,TFT_ORANGE);
+#endif
 }
 Result touch(Page page,int x,int y){
   if(g_input!=Input::none){
@@ -218,6 +234,9 @@ Result touch(Page page,int x,int y){
     return Result::redraw;
   }
   refresh();g_error[0]=0;
+#if ORCSDR_COMPACT_UI
+  to_wide(page,&x,&y);
+#endif
   if(page==Page::network){
     if(hit(x,y,32,520,240,80)&&!g_state.scanning){if(g_hooks.scan)g_hooks.scan();}
     else if(hit(x,y,292,520,150,80))g_scroll=std::max(0,g_scroll-1);

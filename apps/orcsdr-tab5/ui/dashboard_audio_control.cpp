@@ -23,6 +23,23 @@ constexpr uint16_t kCyan = 0x2e7f;
 constexpr uint16_t kGreen = 0x6fe8;
 constexpr uint16_t kMuted = 0x8c71;
 constexpr uint16_t kGrid = 0x2945;
+#if ORCSDR_COMPACT_UI
+// One 48 px row: badge, title over battery, then Home, speaker and Settings.
+constexpr int kRegionX = 58, kRegionY = 27, kRegionW = 58, kRegionH = 18;   // battery text
+constexpr int kHomeX = 300, kHomeY = 2, kHomeW = 54, kHomeH = 44;
+constexpr int kMuteX = 360, kMuteY = 2, kMuteW = 54, kMuteH = 44;
+constexpr int kSettingsX = 420, kSettingsY = 2, kSettingsW = 54, kSettingsH = 44;
+constexpr int kIconX = kTrayX + 14, kIconY = kTrayY + 47, kIconW = 56, kIconH = 56;
+constexpr int kIconGlyphX = 20, kIconGlyph = 1;
+constexpr int kLabelX = kTrayX + 88, kLabelY = kTrayY + 36;
+constexpr int kSliderX = kTrayX + 88;
+constexpr int kSliderY = kTrayY + 86;
+constexpr int kSliderW = 266;
+constexpr int kSliderPadX = 14, kSliderPadY = 34;
+constexpr int kTrackH = 16, kKnobR = 16;
+constexpr int kPercentX = kTrayX + 412;
+constexpr int kTrayText = 2;
+#else
 constexpr int kRegionX = 866;
 constexpr int kRegionY = 12;
 constexpr int kRegionW = 174;
@@ -48,6 +65,10 @@ constexpr int kSliderY = kTrayY + 150;     // slider centre line
 constexpr int kSliderW = 496;
 constexpr int kTrackH = 24, kKnobR = 26;
 constexpr int kPercentX = kTrayX + 766;
+constexpr int kIconGlyphX = 32, kIconGlyph = 2;
+constexpr int kSliderPadX = 44, kSliderPadY = 60;
+constexpr int kTrayText = 4;
+#endif
 constexpr uint16_t kTrack = 0x2104;
 constexpr uint32_t kTrayTimeoutMs = 5000;
 uint16_t* g_tray_background = nullptr;
@@ -110,9 +131,9 @@ void draw_volume_slider(lgfx::LovyanGFX& g, int ox, int oy, uint8_t volume, bool
   // Speaker in a green rounded square (also the mute button).
   for (int i = 0; i < 6; ++i)
     g.drawRoundRect(kIconX + i + dx, kIconY + i + dy, kIconW - 2 * i, kIconH - 2 * i, 20 - i, accent);
-  draw_speaker(g, kIconX + 32 + dx, kIconY + kIconH / 2 + dy, accent, sound_enabled, 2);
+  draw_speaker(g, kIconX + kIconGlyphX + dx, kIconY + kIconH / 2 + dy, accent, sound_enabled, kIconGlyph);
   g.setTextDatum(middle_left);
-  g.setTextSize(4);
+  g.setTextSize(kTrayText);
   g.setTextColor(sound_enabled ? kCyan : kMuted, kBg);
   g.drawString(sound_enabled ? "VOLUME" : "MUTED", kLabelX + dx, kLabelY + dy);
   // Track, green fill and knob.
@@ -125,7 +146,7 @@ void draw_volume_slider(lgfx::LovyanGFX& g, int ox, int oy, uint8_t volume, bool
   snprintf(value, sizeof(value), "%u%%",
            static_cast<unsigned>((static_cast<uint16_t>(volume) * 100u + 127u) / 255u));
   g.setTextDatum(middle_center);
-  g.setTextSize(4);
+  g.setTextSize(kTrayText);
   g.setTextColor(TFT_WHITE, kBg);
   g.drawString(value, kPercentX + dx, kSliderY + dy);
 }
@@ -174,12 +195,56 @@ void push_tray(uint8_t volume, bool sound_enabled, uint32_t now_ms) {
 
 }  // namespace
 
+bool discard_if_screen_changed(Control& control, uint32_t screen_generation) {
+  static uint32_t opened_on = 0;
+  if (!control.expanded) {
+    opened_on = screen_generation;
+    return false;
+  }
+  if (screen_generation == opened_on) return false;
+  reset(control);   // the saved pixels belong to the old screen: restoring them would paint it over the new one
+  return true;
+}
+
 void reset(Control& control) {
   control = {};
   g_tray_background_valid = false;
   release_tray_sprite();
 }
 
+#if ORCSDR_COMPACT_UI
+void draw_badge() {
+  if (!badge::draw(12, 4, 40)) M5.Display.drawRoundRect(12, 4, 40, 40, 6, kGreen);
+}
+
+void draw_brand(const char* title) {
+  M5.Display.fillRect(0, 0, kHomeX - 4, 48, kBg);
+  map_download_notice::invalidate();
+  rtl_tcp_header_tag::invalidate();   // the header repaint wiped the RTL-TCP tag
+  draw_badge();
+  M5.Display.setFont(&fonts::DejaVu18);
+  M5.Display.setTextSize(1);
+  M5.Display.setTextDatum(middle_left);
+  M5.Display.setTextColor(TFT_WHITE, kBg);
+  M5.Display.drawString(title ? title : "", kRegionX, 15);
+  M5.Display.setFont(nullptr);
+}
+
+void draw_battery(int32_t battery_percent) {
+#if ORCSDR_BOARD_WS4B
+  battery_percent = -1;  // no battery gauge on this board; M5.Power reads 0
+#endif
+  M5.Display.fillRect(kRegionX, kRegionY, kRegionW, kRegionH, kBg);
+  char level[8] = "--";
+  if (battery_percent >= 0)
+    snprintf(level, sizeof(level), "%ld%%", static_cast<long>(std::clamp<int32_t>(battery_percent, 0, 100)));
+  M5.Display.drawRect(kRegionX, kRegionY + 4, 18, 10, kMuted);
+  M5.Display.fillRect(kRegionX + 18, kRegionY + 7, 2, 4, kMuted);
+  if (battery_percent > 0)
+    M5.Display.fillRect(kRegionX + 2, kRegionY + 6, std::clamp<int32_t>(battery_percent, 0, 100) * 14 / 100, 6, kGreen);
+  text(level, kRegionX + 40, kRegionY + 9, kMuted, 1);
+}
+#else
 void draw_badge() {
   constexpr int x = 24;
   constexpr int y = 14;
@@ -207,6 +272,9 @@ void draw_brand(const char* subtitle) {
 }
 
 void draw_battery(int32_t battery_percent) {
+#if ORCSDR_BOARD_WS4B
+  battery_percent = -1;  // no battery gauge on this board; M5.Power reads 0
+#endif
   M5.Display.fillRect(kRegionX, kRegionY, kRegionW, kRegionH, kBg);
   char level[8];
   if (battery_percent < 0)
@@ -217,6 +285,8 @@ void draw_battery(int32_t battery_percent) {
   text(level, 910, 37, battery_percent < 0 ? kMuted : TFT_WHITE, 2);
   draw_battery(950, 21, battery_percent);
 }
+
+#endif
 
 void draw(const Control& control, uint8_t volume, bool sound_enabled,
           int32_t battery_percent) {
@@ -248,7 +318,7 @@ bool header_button_hit(int32_t x, int32_t y) {
 }
 
 bool tray_contains(int32_t x, int32_t y) { return hit(x, y, kTrayX, kTrayY, kTrayW, kTrayH); }
-bool slider_hit(int32_t x, int32_t y) { return hit(x, y, kSliderX - 44, kSliderY - 60, kSliderW + 88, 120); }
+bool slider_hit(int32_t x, int32_t y) { return hit(x, y, kSliderX - kSliderPadX, kSliderY - kSliderPadY, kSliderW + 2 * kSliderPadX, 2 * kSliderPadY); }
 
 void restore_volume_background() {
   release_tray_sprite();                  // the tray is closing: free its sprite
@@ -262,9 +332,15 @@ void draw_home_button() {
   M5.Display.fillRoundRect(kHomeX, kHomeY, kHomeW, kHomeH, 8, kPanel);
   M5.Display.drawRoundRect(kHomeX, kHomeY, kHomeW, kHomeH, 8, kCyan);
   const int cx = kHomeX + kHomeW / 2;
+#if ORCSDR_COMPACT_UI
+  M5.Display.fillTriangle(cx, 8, cx - 17, 25, cx + 17, 25, kGreen);
+  M5.Display.fillRect(cx - 11, 24, 22, 15, kGreen);
+  M5.Display.fillRect(cx - 3, 30, 6, 9, kPanel);
+#else
   M5.Display.fillTriangle(cx, 17, kHomeX + 9, 38, kHomeX + kHomeW - 9, 38, kGreen);
   M5.Display.fillRect(kHomeX + 17, 35, 24, 21, kGreen);
   M5.Display.fillRect(cx - 4, 43, 8, 13, kPanel);
+#endif
 }
 
 bool home_hit(int32_t x, int32_t y) {
@@ -373,11 +449,11 @@ bool self_check() {
   reset(control);
   if (handle_touch(control, 900, 60, 0, 128) != Action::none) return false;
   return kRegionX + kRegionW <= kHomeX && kTrayX >= 0 &&
-         kTrayX + kTrayW <= 1280 && kTrayY > kMuteY + kMuteH &&
-         kTrayY + kTrayH <= 720 && kTrayW == 3 * kTrayH &&
+         kTrayX + kTrayW <= kPanelW && kTrayY > kMuteY + kMuteH &&
+         kTrayY + kTrayH <= kPanelH && kTrayW == 3 * kTrayH &&
          kIconX + kIconW < kSliderX && kSliderX + kSliderW + kKnobR < kPercentX - 18 &&
          kHomeX + kHomeW <= kMuteX && kMuteX + kMuteW <= kSettingsX &&
-         kSettingsX + kSettingsW <= 1280 &&
+         kSettingsX + kSettingsW <= kPanelW &&
          home_hit(kHomeX + 1, kHomeY + 1) &&
          !home_hit(kHomeX - 1, kHomeY) &&
          mute_hit(kMuteX + 1, kMuteY + 1) && !mute_hit(kMuteX - 1, kMuteY) &&

@@ -60,8 +60,12 @@ inline void scroll_waterfall(int x, int last_row_y, int width, const uint16_t* c
 
 // Waterfall palette and speed chips in the top-right corner of the plot, drawn into the trace sprite so they
 // refresh with it. Tapping a chip cycles that setting; the choice is stored per screen (waterfall_style).
+#if ORCSDR_COMPACT_UI
+constexpr int kChipW = 104, kChipH = 30;
+#else
 constexpr int kChipW = 128;
 constexpr int kChipH = 26;
+#endif
 constexpr int kChipGap = 6;
 constexpr int kChipMargin = 6;
 

@@ -88,6 +88,7 @@ void leave();
 void draw();
 void update();
 void set_live_snapshot(const Snapshot& snapshot);
+const Snapshot& current_snapshot();   // last published snapshot (compact dashboard reads it)
 void set_atc_listening(bool listening, uint32_t frequency_hz);
 uint32_t atc_frequency_hz();
 Action handle_touch(int32_t x, int32_t y);

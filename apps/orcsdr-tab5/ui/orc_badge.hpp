@@ -29,4 +29,28 @@ inline bool draw(int x, int y, int size) {
   return true;
 }
 
+#if ORCSDR_COMPACT_UI
+// 384px badge generated from Erik's 1254px icon (main/orc_badge_384.rgb565,
+// embedded on CoreP4X only) for the >=75%-of-screen splash badge.
+constexpr int kLargeWidth = 384;
+constexpr int kLargeHeight = 384;
+extern const uint8_t large_raw_start[] asm("_binary_orc_badge_384_rgb565_start");
+extern const uint8_t large_raw_end[] asm("_binary_orc_badge_384_rgb565_end");
+
+inline bool draw_large(int x, int y, int size) {
+  if (size <= 0 || size > kLargeWidth ||
+      large_raw_end - large_raw_start != kLargeWidth * kLargeHeight * 2)
+    return false;
+  const auto* source = reinterpret_cast<const uint16_t*>(large_raw_start);
+  static uint16_t row[kLargeWidth];
+  for (int dy = 0; dy < size; ++dy) {
+    const uint16_t* source_row = source + (dy * kLargeHeight / size) * kLargeWidth;
+    for (int dx = 0; dx < size; ++dx)
+      row[dx] = display565(source_row[dx * kLargeWidth / size]);
+    M5.Display.pushImage(x, y + dy, size, 1, row);
+  }
+  return true;
+}
+#endif
+
 }  // namespace orcsdr::badge

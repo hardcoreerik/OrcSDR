@@ -420,7 +420,7 @@ bool origin_allowed(const char* origin, const char* host) {
   portENTER_CRITICAL(&g_mux);
   snap = g_snapshot;
   portEXIT_CRITICAL(&g_mux);
-  return same_origin(origin ? origin : "", host ? host : "", snap.wifi_ip);
+  return same_origin(origin ? origin : "", host ? host : "", snap.wifi_ip, snap.eth_ip);
 }
 
 bool spectrum_demanded() {

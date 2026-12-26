@@ -1,0 +1,42 @@
+# OrcSDR CoreP4X (M5Stack C157, Stamp-P4X / ESP32-P4NRW32X rev >=3.0)
+# Overlay on sdkconfig.defaults; applied second, later keys win.
+# Seed build/sdkconfig with defaults+overlay concatenated (see build script).
+
+# --- Silicon: rev >=3.0 (mutually exclusive with Tab5 rev<3) ---
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=n
+CONFIG_ESP32P4_REV_MIN_300=y
+# 400 MHz is the rev>=3 default (360 is rev<3); pin it so validation can assert it.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y
+
+# --- PSRAM: 250 MHz is rev>=3-only. Factory demos leave the 200M default;
+# if first boot / memtest fails, drop back to SPIRAM_SPEED_200M=y.
+CONFIG_SPIRAM_SPEED_200M=y  # 250M suspect in half-rate IQ pipeline; 200M is Tab5/factory proven
+
+# --- Brownout: Tab5 disables it for PC VBUS sag. CoreP4X P4 rail is
+# M5PM1 DCDC-fed and factory firmware leaves the detector on. Re-enable;
+# if RTL-SDR VBUS load trips it, try ESP_BROWNOUT_DET_LVL_SEL_5, not full off.
+CONFIG_ESP_BROWNOUT_DET=y
+
+# --- ESP-Hosted C6 add-on (Stamp-AddOn C6 For P4), SDIO slot 1 ---
+# Drop the Tab5 board profile: it range-locks every pin/reset GPIO.
+CONFIG_ESP_HOSTED_P4_DEV_BOARD_NONE=y
+CONFIG_ESP_HOSTED_SDIO_SLOT_1=y
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=43
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD=44
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D0=45
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D1=46
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D2=47
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D3=48
+CONFIG_ESP_HOSTED_HOST_RESET_GPIO=42
+# esp_hosted 3.0.6 polarity: ACTIVE_LOW = assert reset by pulling GPIO42 LOW
+# (CoreP4X wiring; opposite of Tab5's buffered EN). Do not inherit Tab5.
+CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y
+# WAKE GPIO40: no sdkconfig entry (power-save wakeup GPIO is LP-only).
+# Board code leaves it high-Z.
+
+# --- Bootloader size: rev>=3 + PSRAM 250M + brownout code grows the
+# bootloader to 0x61c0, over the 0x6000 limit at partition offset 0x8000
+# (Tab5: 24240 B). Trim bootloader logs instead of moving the partition
+# table (which would shift NVS/PHY/factory offsets). App logs unaffected.
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+CONFIG_BOOTLOADER_COMPILE_TIME_DATE=n

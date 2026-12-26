@@ -1,3 +1,4 @@
+#include "ext_ram_object.hpp"
 #include "map_downloads.hpp"
 #include "map_install.hpp"
 #include "map_delivery_nvs.hpp"
@@ -24,7 +25,7 @@ namespace {
 constexpr uint32_t kRecover=1,kCheck=2,kReset=3,kInstall=256;
 EXT_RAM_BSS_ATTR Snapshot g_snapshot;
 EXT_RAM_BSS_ATTR Entry g_entries[catalog::kMaximumPacks];
-EXT_RAM_BSS_ATTR catalog::Catalog g_catalog;
+ORCSDR_EXT_RAM_OBJECT(catalog::Catalog, g_catalog);
 portMUX_TYPE g_lock=portMUX_INITIALIZER_UNLOCKED;
 std::atomic<uint32_t> g_command{0},g_last_command{kRecover};
 std::atomic<bool> g_busy{false},g_cancel{false};

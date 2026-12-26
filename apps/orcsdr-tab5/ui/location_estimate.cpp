@@ -29,6 +29,24 @@ bool encode_query(const char* input, char* output, size_t capacity) {
   output[used] = '\0';
   return used != 0;
 }
+// "lat,lon" in degrees. Anything else (a street number, a city) is left to the address search.
+bool parse_coordinates(const char* text, int32_t* latitude_e7, int32_t* longitude_e7) {
+  if (!text) return false;
+  char* end = nullptr;
+  const double latitude = std::strtod(text, &end);
+  if (end == text) return false;
+  while (*end == ' ') ++end;
+  if (*end != ',') return false;
+  const char* second = end + 1;
+  const double longitude = std::strtod(second, &end);
+  if (end == second) return false;
+  while (*end == ' ') ++end;
+  if (*end != '\0' || !std::isfinite(latitude) || !std::isfinite(longitude) || fabs(latitude) > 90 || fabs(longitude) > 180)
+    return false;
+  *latitude_e7 = static_cast<int32_t>(llround(latitude * 1e7));
+  *longitude_e7 = static_cast<int32_t>(llround(longitude * 1e7));
+  return true;
+}
 double coordinate(const cJSON* value,bool address) {
   if(address&&cJSON_IsString(value)) {
     char* end=nullptr;
@@ -68,6 +86,14 @@ void service() {
 bool request(bool wifi_connected) { return request(nullptr, wifi_connected); }
 bool request(const char* query, bool wifi_connected) {
   service();
+  State typed{};
+  if(!g_busy.load(std::memory_order_acquire)&&parse_coordinates(query,&typed.latitude_e7,&typed.longitude_e7)) {
+    typed.ready=true;   // no lookup needed, so no network either
+    g_query[0]='\0';
+    snprintf(typed.label,sizeof(typed.label),"%.5f, %.5f",typed.latitude_e7/1e7,typed.longitude_e7/1e7);
+    strlcpy(typed.message,"Coordinates ready to use",sizeof(typed.message));
+    set(typed);return true;
+  }
   if(!wifi_connected) {
     State error{};
     strlcpy(error.message,"Connect Wi-Fi before lookup",sizeof(error.message));
@@ -90,5 +116,8 @@ bool request(const char* query, bool wifi_connected) {
   set(pending);return false;
 }
 State state(){service();State copy{};portENTER_CRITICAL(&g_lock);copy=g_state;portEXIT_CRITICAL(&g_lock);return copy;}
-bool self_check(){char encoded[64]{};return encode_query("97401 Main St",encoded,sizeof(encoded))&&strcmp(encoded,"97401%20Main%20St")==0&&!encode_query("bad\nquery",encoded,sizeof(encoded));}
+bool self_check(){char encoded[64]{};int32_t a=0,b=0;
+  if(!parse_coordinates("10.5, -20",&a,&b)||a!=105000000||b!=-200000000||parse_coordinates("97401",&a,&b)||
+     parse_coordinates("12, Main St",&a,&b)||parse_coordinates("91,0",&a,&b))return false;
+  return encode_query("97401 Main St",encoded,sizeof(encoded))&&strcmp(encoded,"97401%20Main%20St")==0&&!encode_query("bad\nquery",encoded,sizeof(encoded));}
 }

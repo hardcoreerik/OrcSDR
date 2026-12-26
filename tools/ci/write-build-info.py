@@ -46,7 +46,7 @@ def main():
         "commits_since_tag": int(git("rev-list", "--count", f"{base}..HEAD")),
         "first_parent_since_tag": len(changes), "changes": changes,
         "asset": asset.name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-        "idf": "5.5.4", "target": "esp32p4", "run_url": a.run_url,
+        "idf": "6.1", "target": "esp32p4", "run_url": a.run_url,
     }
     if a.c6_provenance:
         c6 = json.loads(pathlib.Path(a.c6_provenance).read_text())

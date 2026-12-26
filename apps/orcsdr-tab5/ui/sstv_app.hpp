@@ -19,6 +19,7 @@ struct GainInfo {
 };
 
 struct Hooks {
+  void (*go_home)() = nullptr;                       // CoreP4X compact page: its own Home button
   bool (*receiver_ready)() = nullptr;                // an RTL-SDR is attached and usable
   bool (*streaming)() = nullptr;                     // IQ is flowing
   bool (*sd_ready)(bool mount_if_needed) = nullptr;  // SD card mounted (optionally try to mount)

@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+#include "screen_controller.hpp"
+
 namespace orcsdr::audio_header {
 
 // The header's status-bar area, between the brand and the battery/buttons. Home draws the Wi-Fi /
@@ -32,10 +34,27 @@ struct Control {
 };
 
 // Tray geometry: a 3:1 popup centred under the status bar, drawn from the volume-control artwork.
+#if ORCSDR_COMPACT_UI
+constexpr int kPanelW = 480, kPanelH = 480;
+constexpr int kTrayW = 450, kTrayH = 150, kTrayX = 15, kTrayY = 54;
+// Dashboards that draw this header on the 480x480 panel. The others still have their own title row, where a tap must not
+// be read as Home, speaker or Settings.
+constexpr bool on_screen(screens::Id id) {
+  using Id = screens::Id;
+  return id == Id::fm || id == Id::am || id == Id::wifi_analysis || id == Id::adsb || id == Id::cb ||
+         id == Id::airband || id == Id::ais || id == Id::settings || id == Id::sstv ||
+         id == Id::lora || id == Id::digital_voice || id == Id::acars ||
+         id == Id::shortwave || id == Id::pocsag ||
+         id == Id::ft8 || id == Id::dead_air;
+}
+#else
+constexpr int kPanelW = 1280, kPanelH = 720;
 constexpr int kTrayW = 840;      // twice the first design; the artwork's 3:1 shape is kept
 constexpr int kTrayH = 280;
 constexpr int kTrayX = kStatusBarX + (kStatusBarW - kTrayW) / 2;
 constexpr int kTrayY = kStatusBarY + kStatusBarH + 6;
+constexpr bool on_screen(screens::Id) { return true; }
+#endif
 constexpr uint32_t kRepeatTapGuardMs = 400;
 // True for the Home and Settings buttons (they stay usable while the tray is open).
 bool header_button_hit(int32_t x, int32_t y);
@@ -43,6 +62,8 @@ bool tray_contains(int32_t x, int32_t y);
 bool slider_hit(int32_t x, int32_t y);   // the draggable slider zone: the only part of the tray that reacts to a held finger
 
 void reset(Control& control);
+// Call once a loop with screens::status().transitions. True: the screen changed under the open tray, so it was dropped.
+bool discard_if_screen_changed(Control& control, uint32_t screen_generation);
 void draw_badge();
 void draw_brand(const char* subtitle);
 void draw_battery(int32_t battery_percent);

@@ -1,6 +1,6 @@
 #include "map_activation.hpp"
 #include "orcmap/pack_json.hpp"
-#include <mbedtls/sha256.h>
+#include "orcsdr_sha256_compat.hpp"
 #include <array>
 #include <cstring>
 #include <new>
@@ -12,7 +12,7 @@ constexpr size_t kBody=329,kRecord=361;
 struct Close {storage::File& file;~Close(){file.close();}};
 std::string hash(std::string_view bytes) {
   uint8_t out[32]{};
-  if(mbedtls_sha256(reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size(),out,0))return {};
+  if(orcsdr_sha256(reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size(),out,0))return {};
   constexpr char hex[]="0123456789abcdef";std::string text;text.reserve(64);
   for(uint8_t c:out){text+=hex[c>>4];text+=hex[c&15];}return text;
 }
@@ -60,14 +60,14 @@ std::string record(const std::string& name,const std::string& old_hash) {
   std::memcpy(bytes.data()+10,name.data(),name.size());
   std::memcpy(bytes.data()+265,old_hash.data(),64);
   uint8_t digest[32]{};
-  if(mbedtls_sha256(reinterpret_cast<const uint8_t*>(bytes.data()),kBody,digest,0))return {};
+  if(orcsdr_sha256(reinterpret_cast<const uint8_t*>(bytes.data()),kBody,digest,0))return {};
   std::memcpy(bytes.data()+kBody,digest,32);return bytes;
 }
 bool load(storage::FileSystem& fs,Job& j) {
   std::string bytes;
   if(!read(fs,j.pending,kRecord,bytes)||bytes.size()!=kRecord||std::memcmp(bytes.data(),"ORCACT01",8))return false;
   uint8_t digest[32]{};
-  if(mbedtls_sha256(reinterpret_cast<const uint8_t*>(bytes.data()),kBody,digest,0)||
+  if(orcsdr_sha256(reinterpret_cast<const uint8_t*>(bytes.data()),kBody,digest,0)||
       std::memcmp(digest,bytes.data()+kBody,32))return false;
   const auto length=static_cast<unsigned char>(bytes[8])+(static_cast<size_t>(static_cast<unsigned char>(bytes[9]))<<8);
   if(length>255)return false;

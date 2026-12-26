@@ -2,6 +2,11 @@
 #include "shortwave_dashboard.hpp"
 #include "shortwave_dashboard_state.hpp"
 
+#if ORCSDR_COMPACT_UI
+#include "compact_ui.hpp"
+#include "redraw_guard.hpp"
+#include "shortwave_compact_layout.hpp"
+#endif
 #include "dashboard_audio_control.hpp"
 #include "freq_keypad.hpp"
 #include "shortwave_model.hpp"
@@ -20,6 +25,7 @@
 namespace orcsdr::shortwave {
 namespace {
 
+#if !ORCSDR_COMPACT_UI
 constexpr uint16_t kPanel = 0x0841;
 constexpr uint16_t kCyan = 0x2e7f;
 constexpr uint16_t kGreen = 0x6fe8;
@@ -69,6 +75,7 @@ constexpr Rect kRtlAgc{1052, 176, 184, 68};
 constexpr int kGainX = 872;
 constexpr int kGainY = 442;
 constexpr int kGainW = 350;
+#endif
 
 Snapshot g_snapshot{};
 bool g_active = false;
@@ -91,6 +98,166 @@ size_t g_delete_memory = SIZE_MAX;
 size_t g_delete_log = SIZE_MAX;
 bool g_filter_dragging = false;
 bool g_tuner_drawer_open = false;
+
+uint32_t spectrum_tick_frequency(uint32_t center_hz, uint32_t span_hz,
+                                 size_t tick, size_t tick_count) {
+  if (tick_count < 2) return center_hz;
+  const uint32_t half_span = span_hz / 2u;
+  const uint32_t first = center_hz > half_span ? center_hz - half_span : 0u;
+  return first + static_cast<uint32_t>(
+      static_cast<uint64_t>(span_hz) * tick / (tick_count - 1u));
+}
+
+const char* route_name(ReceiverRoute route) {
+  switch (route) {
+    case ReceiverRoute::direct_q: return "DIRECT Q SAMPLING";
+    case ReceiverRoute::hf_upconverter: return "HF UPCONVERTER";
+    case ReceiverRoute::tuner: return "NORMAL TUNER";
+    default: return "ROUTE UNKNOWN";
+  }
+}
+
+bool ssb_mode() {
+  return std::strcmp(g_snapshot.mode, "USB") == 0 || std::strcmp(g_snapshot.mode, "LSB") == 0;
+}
+
+bool clean_preset_active() {
+  return g_snapshot.filter_bandwidth_hz == 6000 &&
+      g_snapshot.dsp.noise_reduction == audio_dsp::NoiseReduction::low &&
+      g_snapshot.dsp.auto_notch &&
+      g_snapshot.dsp.squelch == audio_dsp::SquelchMode::off;
+}
+
+size_t nearest_gain_step() {
+  size_t nearest = 0;
+  for (size_t i = 1; i < g_snapshot.gain_step_count; ++i)
+    if (std::abs(g_snapshot.gain_steps_tenth_db[i] - g_snapshot.controls.gain_tenth_db) <
+        std::abs(g_snapshot.gain_steps_tenth_db[nearest] - g_snapshot.controls.gain_tenth_db))
+      nearest = i;
+  return nearest;
+}
+
+// ---- Text entry, the same on both panels ----
+void begin_memory_save() {
+  g_edit_memory = SIZE_MAX;
+  g_pending_memory_label[0] = '\0';
+  g_pending_memory_notes[0] = '\0';
+  g_state.open(Modal::memory_label);
+  text_editor::begin("MEMORY LABEL", "", sizeof(g_pending_memory_label) - 1,
+                     false, "SAVE");
+  text_editor::draw();
+}
+
+void begin_memory_edit(size_t index, const Memory& memory) {
+  g_edit_memory = index;
+  snprintf(g_pending_memory_label, sizeof(g_pending_memory_label), "%s",
+           memory.station);
+  snprintf(g_pending_memory_notes, sizeof(g_pending_memory_notes), "%s",
+           memory.notes);
+  g_state.open(Modal::memory_label);
+  text_editor::begin("MEMORY LABEL", g_pending_memory_label,
+                     sizeof(g_pending_memory_label) - 1, false, "NEXT");
+  text_editor::draw();
+}
+
+void begin_log_current() {
+  g_edit_log = SIZE_MAX;
+  g_pending_log_antenna[0] = '\0';
+  g_pending_log_notes[0] = '\0';
+  g_state.open(Modal::log_antenna);
+  text_editor::begin("ANTENNA USED", "", sizeof(g_pending_log_antenna) - 1,
+                     false, "NEXT");
+  text_editor::draw();
+}
+
+void begin_log_edit(size_t index, const LogEntry& entry) {
+  g_edit_log = index;
+  snprintf(g_pending_log_antenna, sizeof(g_pending_log_antenna), "%s",
+           entry.antenna);
+  snprintf(g_pending_log_notes, sizeof(g_pending_log_notes), "%s",
+           entry.notes);
+  g_state.open(Modal::log_antenna);
+  text_editor::begin("ANTENNA USED", g_pending_log_antenna,
+                     sizeof(g_pending_log_antenna) - 1, false, "NEXT");
+  text_editor::draw();
+}
+
+Action handle_editor_touch(int32_t x, int32_t y) {
+  const Modal modal = g_state.modal();
+  const auto result = text_editor::handle_touch(x, y);
+  if (result == text_editor::Result::cancelled) {
+    g_state.close_modal();
+    draw();
+    return {};
+  }
+  if (result != text_editor::Result::accepted) return {};
+  if (modal == Modal::memory_label) {
+    snprintf(g_pending_memory_label, sizeof(g_pending_memory_label), "%s",
+             text_editor::value());
+    g_state.open(Modal::memory_notes);
+    text_editor::begin("MEMORY NOTES", g_pending_memory_notes,
+                       sizeof(g_pending_memory_notes) - 1, false,
+                       g_edit_memory == SIZE_MAX ? "SAVE" : "UPDATE");
+    text_editor::draw();
+    return {};
+  }
+  if (modal == Modal::memory_notes) {
+    snprintf(g_pending_memory_notes, sizeof(g_pending_memory_notes), "%s",
+             text_editor::value());
+    g_state.close_modal();
+    draw();
+    return {g_edit_memory == SIZE_MAX ? ActionKind::save_memory
+                                      : ActionKind::update_memory,
+            g_edit_memory == SIZE_MAX ? 0 : static_cast<int32_t>(g_edit_memory)};
+  }
+  if (modal == Modal::log_antenna) {
+    snprintf(g_pending_log_antenna, sizeof(g_pending_log_antenna), "%s",
+             text_editor::value());
+    g_state.open(Modal::log_notes);
+    text_editor::begin("RECEPTION NOTES", g_pending_log_notes,
+                       sizeof(g_pending_log_notes) - 1, false,
+                       g_edit_log == SIZE_MAX ? "LOG" : "UPDATE");
+    text_editor::draw();
+    return {};
+  }
+  if (modal == Modal::log_notes) {
+    snprintf(g_pending_log_notes, sizeof(g_pending_log_notes), "%s",
+             text_editor::value());
+    g_state.close_modal();
+    draw();
+    return {g_edit_log == SIZE_MAX ? ActionKind::save_log
+                                   : ActionKind::update_log,
+            g_edit_log == SIZE_MAX ? 0 : static_cast<int32_t>(g_edit_log)};
+  }
+  return {};
+}
+
+Action handle_keypad_touch(int32_t x, int32_t y) {
+  const auto result = freq_keypad::handle_touch(x, y, g_entry, sizeof(g_entry));
+  if (result == freq_keypad::Result::cancelled) {
+    g_state.close_modal();
+    g_entry[0] = '\0';
+    draw();
+    return {};
+  }
+  if (result == freq_keypad::Result::submitted) {
+    char* end = nullptr;
+    const double mhz = strtod(g_entry, &end);
+    if (end != g_entry && *end == '\0' && mhz >= 0.024 && mhz <= 30.0) {
+      g_state.close_modal();
+      const uint32_t hz = static_cast<uint32_t>(llround(mhz * 1000000.0));
+      g_entry[0] = '\0';
+      draw();
+      return {ActionKind::tune_hz, static_cast<int32_t>(hz)};
+    }
+#if ORCSDR_COMPACT_UI
+    freq_keypad::show_title("OUTSIDE 0.024 - 30.000 MHz", TFT_RED);
+#endif
+  }
+  return {};
+}
+
+#if !ORCSDR_COMPACT_UI
 EXT_RAM_BSS_ATTR uint16_t g_waterfall_row[kSpectrumClosedW]{};
 
 int spectrum_width() {
@@ -117,15 +284,6 @@ int spectrum_x_for_bin(size_t bin, size_t visible_bins) {
 
 bool hit(int32_t x, int32_t y, int bx, int by, int bw, int bh) {
   return x >= bx && x < bx + bw && y >= by && y < by + bh;
-}
-
-uint32_t spectrum_tick_frequency(uint32_t center_hz, uint32_t span_hz,
-                                 size_t tick, size_t tick_count) {
-  if (tick_count < 2) return center_hz;
-  const uint32_t half_span = span_hz / 2u;
-  const uint32_t first = center_hz > half_span ? center_hz - half_span : 0u;
-  return first + static_cast<uint32_t>(
-      static_cast<uint64_t>(span_hz) * tick / (tick_count - 1u));
 }
 
 int filter_half_width() {
@@ -161,19 +319,6 @@ void button(int x, int y, int w, int h, const char* label, bool selected = false
 void button(const Rect& rect, const char* label, bool selected = false,
             bool enabled = true) {
   button(rect.x, rect.y, rect.w, rect.h, label, selected, enabled);
-}
-
-const char* route_name(ReceiverRoute route) {
-  switch (route) {
-    case ReceiverRoute::direct_q: return "DIRECT Q SAMPLING";
-    case ReceiverRoute::hf_upconverter: return "HF UPCONVERTER";
-    case ReceiverRoute::tuner: return "NORMAL TUNER";
-    default: return "ROUTE UNKNOWN";
-  }
-}
-
-bool ssb_mode() {
-  return std::strcmp(g_snapshot.mode, "USB") == 0 || std::strcmp(g_snapshot.mode, "LSB") == 0;
 }
 
 void draw_frequency() {
@@ -235,10 +380,6 @@ void draw_quick_controls() {
   button(kMode, value, ssb_mode());
   const auto boost = receiver_controls::item(receiver_controls::Control::audio_boost,
                                               g_snapshot.controls);
-  const bool clean = g_snapshot.filter_bandwidth_hz == 6000 &&
-      g_snapshot.dsp.noise_reduction == audio_dsp::NoiseReduction::low &&
-      g_snapshot.dsp.auto_notch &&
-      g_snapshot.dsp.squelch == audio_dsp::SquelchMode::off;
   const char* nr = g_snapshot.dsp.noise_reduction == audio_dsp::NoiseReduction::off
                        ? "NR OFF"
                        : g_snapshot.dsp.noise_reduction == audio_dsp::NoiseReduction::low
@@ -251,7 +392,7 @@ void draw_quick_controls() {
     snprintf(sql, sizeof(sql), "SQL AUTO");
   else
     snprintf(sql, sizeof(sql), "SQL %d dB", g_snapshot.dsp.squelch_dbfs);
-  button(kClean, "CLEAN", clean);
+  button(kClean, "CLEAN", clean_preset_active());
   button(kBoost, "BOOST", boost.active);
   button(kNoiseReduction, nr,
          g_snapshot.dsp.noise_reduction != audio_dsp::NoiseReduction::off);
@@ -334,12 +475,7 @@ void draw_tuner_drawer() {
   M5.Display.drawRoundRect(kGainX, kGainY, kGainW, 22, 10, kCyan);
   int position = 0;
   if (g_snapshot.gain_step_count > 1) {
-    size_t nearest = 0;
-    for (size_t i = 1; i < g_snapshot.gain_step_count; ++i)
-      if (std::abs(g_snapshot.gain_steps_tenth_db[i] - g_snapshot.controls.gain_tenth_db) <
-          std::abs(g_snapshot.gain_steps_tenth_db[nearest] - g_snapshot.controls.gain_tenth_db))
-        nearest = i;
-    position = static_cast<int>(nearest * kGainW / (g_snapshot.gain_step_count - 1));
+    position = static_cast<int>(nearest_gain_step() * kGainW / (g_snapshot.gain_step_count - 1));
   }
   M5.Display.fillCircle(kGainX + position, kGainY + 11, 12,
                         g_snapshot.controls.tuner_agc ? kMuted : kGreen);
@@ -558,6 +694,7 @@ void draw_keypad() {
 uint16_t waterfall_color(float level) {
   return waterfall_style::color565(waterfall_style::Screen::shortwave, level);
 }
+#endif
 
 }  // namespace
 
@@ -592,6 +729,9 @@ void leave() {
   g_active = false;
 }
 
+#if ORCSDR_COMPACT_UI
+#include "shortwave_dashboard_compact.inc"   // the 480x480 view: same API, drawing and touch only
+#else
 void draw() {
   if (!g_active || g_self_check_running) return;
   draw_static();
@@ -724,76 +864,8 @@ Action handle_touch(int32_t x, int32_t y) {
   if (spectrum_active() &&
       scope::style_chip_tap(x, y, kSpectrumX + 1, kSpectrumY + 1, spectrum_width() - 2, waterfall_style::Screen::shortwave))
     return {};
-  if (g_state.modal() != Modal::none && g_state.modal() != Modal::frequency) {
-    const Modal modal = g_state.modal();
-    const auto result = text_editor::handle_touch(x, y);
-    if (result == text_editor::Result::cancelled) {
-      g_state.close_modal();
-      draw();
-      return {};
-    }
-    if (result != text_editor::Result::accepted) return {};
-    if (modal == Modal::memory_label) {
-      snprintf(g_pending_memory_label, sizeof(g_pending_memory_label), "%s",
-               text_editor::value());
-      g_state.open(Modal::memory_notes);
-      text_editor::begin("MEMORY NOTES", g_pending_memory_notes,
-                         sizeof(g_pending_memory_notes) - 1, false,
-                         g_edit_memory == SIZE_MAX ? "SAVE" : "UPDATE");
-      text_editor::draw();
-      return {};
-    }
-    if (modal == Modal::memory_notes) {
-      snprintf(g_pending_memory_notes, sizeof(g_pending_memory_notes), "%s",
-               text_editor::value());
-      g_state.close_modal();
-      draw();
-      return {g_edit_memory == SIZE_MAX ? ActionKind::save_memory
-                                        : ActionKind::update_memory,
-              g_edit_memory == SIZE_MAX ? 0 : static_cast<int32_t>(g_edit_memory)};
-    }
-    if (modal == Modal::log_antenna) {
-      snprintf(g_pending_log_antenna, sizeof(g_pending_log_antenna), "%s",
-               text_editor::value());
-      g_state.open(Modal::log_notes);
-      text_editor::begin("RECEPTION NOTES", g_pending_log_notes,
-                         sizeof(g_pending_log_notes) - 1, false,
-                         g_edit_log == SIZE_MAX ? "LOG" : "UPDATE");
-      text_editor::draw();
-      return {};
-    }
-    if (modal == Modal::log_notes) {
-      snprintf(g_pending_log_notes, sizeof(g_pending_log_notes), "%s",
-               text_editor::value());
-      g_state.close_modal();
-      draw();
-      return {g_edit_log == SIZE_MAX ? ActionKind::save_log
-                                     : ActionKind::update_log,
-              g_edit_log == SIZE_MAX ? 0 : static_cast<int32_t>(g_edit_log)};
-    }
-    return {};
-  }
-  if (g_state.modal() == Modal::frequency) {
-    const auto result = freq_keypad::handle_touch(x, y, g_entry, sizeof(g_entry));
-    if (result == freq_keypad::Result::cancelled) {
-      g_state.close_modal();
-      g_entry[0] = '\0';
-      draw();
-      return {};
-    }
-    if (result == freq_keypad::Result::submitted) {
-      char* end = nullptr;
-      const double mhz = strtod(g_entry, &end);
-      if (end != g_entry && *end == '\0' && mhz >= 0.024 && mhz <= 30.0) {
-        g_state.close_modal();
-        const uint32_t hz = static_cast<uint32_t>(llround(mhz * 1000000.0));
-        g_entry[0] = '\0';
-        draw();
-        return {ActionKind::tune_hz, static_cast<int32_t>(hz)};
-      }
-    }
-    return {};
-  }
+  if (g_state.modal() != Modal::none && g_state.modal() != Modal::frequency) return handle_editor_touch(x, y);
+  if (g_state.modal() == Modal::frequency) return handle_keypad_touch(x, y);
   if (audio_header::home_hit(x, y)) return {ActionKind::exit_home};
   if (audio_header::settings_hit(x, y)) return {ActionKind::open_settings};
   if (y >= kTabsY) {
@@ -854,13 +926,7 @@ Action handle_touch(int32_t x, int32_t y) {
     }
     if (g_snapshot.storage_status == StorageStatus::ready &&
         hit(x, y, 980, 170, 264, 58)) {
-      g_edit_memory = SIZE_MAX;
-      g_pending_memory_label[0] = '\0';
-      g_pending_memory_notes[0] = '\0';
-      g_state.open(Modal::memory_label);
-      text_editor::begin("MEMORY LABEL", "", sizeof(g_pending_memory_label) - 1,
-                         false, "SAVE");
-      text_editor::draw();
+      begin_memory_save();
       return {};
     }
     const size_t first = g_memory_page * 7;
@@ -874,15 +940,7 @@ Action handle_touch(int32_t x, int32_t y) {
       if (hit(x, y, 826, row_y, 100, 42))
         return {ActionKind::favorite_memory, static_cast<int32_t>(i)};
       if (hit(x, y, 936, row_y, 130, 42)) {
-        g_edit_memory = i;
-        snprintf(g_pending_memory_label, sizeof(g_pending_memory_label), "%s",
-                 memory->station);
-        snprintf(g_pending_memory_notes, sizeof(g_pending_memory_notes), "%s",
-                 memory->notes);
-        g_state.open(Modal::memory_label);
-        text_editor::begin("MEMORY LABEL", g_pending_memory_label,
-                           sizeof(g_pending_memory_label) - 1, false, "NEXT");
-        text_editor::draw();
+        begin_memory_edit(i, *memory);
         return {};
       }
       if (hit(x, y, 1076, row_y, 168, 42)) {
@@ -911,13 +969,7 @@ Action handle_touch(int32_t x, int32_t y) {
     }
     if (g_snapshot.storage_status == StorageStatus::ready &&
         hit(x, y, 720, 170, 250, 58)) {
-      g_edit_log = SIZE_MAX;
-      g_pending_log_antenna[0] = '\0';
-      g_pending_log_notes[0] = '\0';
-      g_state.open(Modal::log_antenna);
-      text_editor::begin("ANTENNA USED", "", sizeof(g_pending_log_antenna) - 1,
-                         false, "NEXT");
-      text_editor::draw();
+      begin_log_current();
       return {};
     }
     if (g_snapshot.storage_status == StorageStatus::ready &&
@@ -930,15 +982,7 @@ Action handle_touch(int32_t x, int32_t y) {
       const int row_y = 250 + static_cast<int>(row) * 50;
       if (!entry) continue;
       if (hit(x, y, 926, row_y, 140, 42)) {
-        g_edit_log = i;
-        snprintf(g_pending_log_antenna, sizeof(g_pending_log_antenna), "%s",
-                 entry->antenna);
-        snprintf(g_pending_log_notes, sizeof(g_pending_log_notes), "%s",
-                 entry->notes);
-        g_state.open(Modal::log_antenna);
-        text_editor::begin("ANTENNA USED", g_pending_log_antenna,
-                           sizeof(g_pending_log_antenna) - 1, false, "NEXT");
-        text_editor::draw();
+        begin_log_edit(i, *entry);
         return {};
       }
       if (hit(x, y, 1076, row_y, 168, 42)) {
@@ -1069,6 +1113,8 @@ bool spectrum_contains(int32_t x, int32_t y) {
           hit(x, y, kSpectrumX, kWaterfallY, width, kWaterfallH));
 }
 
+#endif  // ORCSDR_COMPACT_UI
+
 bool active() { return g_active; }
 bool keypad_open() { return g_active && g_state.modal() == Modal::frequency; }
 
@@ -1115,6 +1161,9 @@ bool dashboard_self_check() {
   g_tuner_drawer_open = false;
   g_state.close_modal();
   g_state.select_tab(Tab::live);
+#if ORCSDR_COMPACT_UI
+  const bool view_ok = compact_view_self_check();
+#else
   const bool controls_ok =
       handle_touch(center_x(kFrequencyMinus), center_y(kFrequencyMinus)).kind ==
           ActionKind::step_down &&
@@ -1203,22 +1252,10 @@ bool dashboard_self_check() {
   const bool spectrum_layout_ok =
       spectrum_x_for_bin(0, 4) == kSpectrumX &&
       spectrum_x_for_bin(3, 4) == kSpectrumX + kSpectrumClosedW - 1 &&
-      spectrum_tick_frequency(5850000, 480000, 0, 5) == 5610000 &&
-      spectrum_tick_frequency(5850000, 480000, 2, 5) == 5850000 &&
-      spectrum_tick_frequency(5850000, 480000, 4, 5) == 6090000 &&
-      spectrum_tick_frequency(30000000, 2400000, 0, 5) == 28800000 &&
-      spectrum_tick_frequency(30000000, 2400000, 1, 5) == 29400000 &&
-      spectrum_tick_frequency(30000000, 2400000, 2, 5) == 30000000 &&
-      spectrum_tick_frequency(30000000, 2400000, 3, 5) == 30600000 &&
-      spectrum_tick_frequency(30000000, 2400000, 4, 5) == 31200000 &&
       handle_touch(kSpectrumX + 10, kSpectrumY + kSpectrumPlotH + 4).kind ==
           ActionKind::none &&
       kWaterfallY > kSpectrumY + kSpectrumH &&
       kWaterfallY + kWaterfallH <= kZoomY && kZoomY + 37 < kTabsY;
-  const float resolution_test[] = {-80.0f, -20.0f, -75.0f, -40.0f};
-  const bool peak_pool_ok =
-      spectrum::peak_for_pixel(resolution_test, 0, 4, 0, 2) == -20.0f &&
-      spectrum::peak_for_pixel(resolution_test, 0, 4, 1, 2) == -40.0f;
   g_snapshot.frequency_hz = 7100000;
   g_snapshot.span_hz = 480000;
   const bool touch_tune_bounds_ok =
@@ -1242,6 +1279,24 @@ bool dashboard_self_check() {
       handle_touch(2 * kTabW + kTabW / 2, kTabsY + 20).kind == ActionKind::none &&
       handle_touch(3 * kTabW + kTabW / 2, kTabsY + 20).kind ==
           ActionKind::hunt_cancel;
+  const bool view_ok = controls_ok && hidden_drawer_ok && filter_drag_ok && tuner_opens &&
+      drawer_ok && modal_gestures_ok && direct_q_ok && tuner_closes && geometry_ok &&
+      spectrum_layout_ok && touch_tune_bounds_ok && on_air_ok && on_air_filter_ok && hunt_cancel_ok &&
+      kTabsY + 90 <= 720;
+#endif
+  const bool ticks_ok =
+      spectrum_tick_frequency(5850000, 480000, 0, 5) == 5610000 &&
+      spectrum_tick_frequency(5850000, 480000, 2, 5) == 5850000 &&
+      spectrum_tick_frequency(5850000, 480000, 4, 5) == 6090000 &&
+      spectrum_tick_frequency(30000000, 2400000, 0, 5) == 28800000 &&
+      spectrum_tick_frequency(30000000, 2400000, 1, 5) == 29400000 &&
+      spectrum_tick_frequency(30000000, 2400000, 2, 5) == 30000000 &&
+      spectrum_tick_frequency(30000000, 2400000, 3, 5) == 30600000 &&
+      spectrum_tick_frequency(30000000, 2400000, 4, 5) == 31200000;
+  const float resolution_test[] = {-80.0f, -20.0f, -75.0f, -40.0f};
+  const bool peak_pool_ok =
+      spectrum::peak_for_pixel(resolution_test, 0, 4, 0, 2) == -20.0f &&
+      spectrum::peak_for_pixel(resolution_test, 0, 4, 1, 2) == -40.0f;
   g_snapshot = saved;
   g_active = was_active;
   g_filter_dragging = was_filter_dragging;
@@ -1251,11 +1306,7 @@ bool dashboard_self_check() {
   g_state.select_tab(saved_tab);
   memcpy(g_entry, saved_entry, sizeof(g_entry));
   g_self_check_running = false;
-  return controls_ok && hidden_drawer_ok && filter_drag_ok && tuner_opens &&
-          drawer_ok && modal_gestures_ok && direct_q_ok && tuner_closes && geometry_ok &&
-          spectrum_layout_ok && peak_pool_ok && touch_tune_bounds_ok &&
-          on_air_ok && on_air_filter_ok && hunt_cancel_ok &&
-          kTabsY + 90 <= 720 && model_self_check() && receiver_controls::self_check();
+  return view_ok && ticks_ok && peak_pool_ok && model_self_check() && receiver_controls::self_check();
 }
 
 }  // namespace orcsdr::shortwave

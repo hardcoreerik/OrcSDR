@@ -1,5 +1,10 @@
 param(
-  [string]$IdfPath = 'C:\Espressif\frameworks\esp-idf-v5.5.4',
+  [ValidateSet('Tab5','CoreP4X','WS4B')]
+  [string]$Board = 'Tab5',
+  [string]$IdfPath = 'C:\Espressif\v6.1\esp-idf',
+  # The embedded C6 slave image stays on its pinned IDF (see
+  # tools/release/hosted-c6-release.json); only the host firmware moved.
+  [string]$C6IdfPath = 'C:\Espressif\frameworks\esp-idf-v5.5.4',
   # Defaults to the pinned ESP-Hosted image (built once and cached) so
   # developer builds embed the same C6 update image as releases.
   [string]$C6Firmware,
@@ -28,12 +33,22 @@ param(
 $ErrorActionPreference = 'Stop'
 $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
-$env:IDF_PYTHON_ENV_PATH = 'C:\Espressif\python_env\idf5.5_py3.14_env'
+$env:IDF_PYTHON_ENV_PATH = 'C:\Espressif\python_env\idf6.1_py3.14_env'
 $env:PATH = "$env:IDF_PYTHON_ENV_PATH\Scripts;$env:PATH"
 $resolvedC6Firmware = $null
+$isCoreP4X = $Board -eq 'CoreP4X'
+$isWs4b = $Board -eq 'WS4B'   # Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (720x720)
 if ($WithoutC6 -and $C6Firmware) { throw 'Use either -C6Firmware or -WithoutC6, not both.' }
+# CoreP4X: the Stamp-AddOn C6 ships its own slave firmware and there is no
+# pinned update image for it yet, so C6 embedding is forced off (the existing
+# -WithoutC6 path: ORCSDR_HAS_EMBEDDED_C6_FIRMWARE=0, no embed, no linker.lf).
+if ($isCoreP4X -and $C6Firmware) { throw 'CoreP4X builds do not embed a C6 image; -C6Firmware is Tab5-only.' }
+if ($isCoreP4X) { $WithoutC6 = $true }
+# WS4B: its C6 has its own wiring and firmware; the Tab5 C6 image must never be written to it.
+if ($isWs4b -and $C6Firmware) { throw 'WS4B builds do not embed a C6 image; -C6Firmware is Tab5-only.' }
+if ($isWs4b) { $WithoutC6 = $true }
 if (-not $WithoutC6 -and -not $C6Firmware) {
-  $C6Firmware = & (Join-Path $PSScriptRoot 'resolve-hosted-c6.ps1') -IdfPath $IdfPath
+  $C6Firmware = & (Join-Path $PSScriptRoot 'resolve-hosted-c6.ps1') -IdfPath $C6IdfPath
 }
 if ($C6Firmware) {
   if (-not (Test-Path -LiteralPath $C6Firmware -PathType Leaf)) {
@@ -43,17 +58,28 @@ if ($C6Firmware) {
 }
 . (Join-Path $IdfPath 'export.ps1')
 Set-Location (Join-Path $PSScriptRoot '..')
-$buildDir = 'build-native-hosted3'
+$buildDir = if ($isCoreP4X) { 'build-corep4x' } elseif ($isWs4b) { 'build-ws4b' } else { 'build-native-hosted3' }
+$overlay = if ($isCoreP4X) { 'sdkconfig.defaults.corep4x' } elseif ($isWs4b) { 'sdkconfig.defaults.ws4b' } else { $null }
+$sdkconfigDefaults = if ($overlay) { "sdkconfig.defaults;$overlay" } else { 'sdkconfig.defaults' }
 
 # sdkconfig.defaults is the source; regenerate the per-build Kconfig cache so
 # a prior transport choice cannot silently survive a configuration change.
+# CoreP4X seed trap: kconfgen loads --defaults first and the seeded sdkconfig
+# LAST, so the seed must be defaults+overlay concatenated (overlay last) or
+# Tab5 rev/hosted/brownout values silently win over the overlay.
 New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
-Copy-Item -LiteralPath 'sdkconfig.defaults' -Destination (Join-Path $buildDir 'sdkconfig') -Force
+if ($overlay) {
+  Get-Content -LiteralPath 'sdkconfig.defaults', $overlay |
+    Set-Content -LiteralPath (Join-Path $buildDir 'sdkconfig')
+} else {
+  Copy-Item -LiteralPath 'sdkconfig.defaults' -Destination (Join-Path $buildDir 'sdkconfig') -Force
+}
 $configureArgs = @('-B', $buildDir, '-D', "SDKCONFIG=$buildDir/sdkconfig",
                    '-D', "ORCSDR_WORLD_MAP=$WorldMap",
                    '-D', "ORCSDR_MAP_CATALOG_BASE_URL=$MapCatalogBaseUrl",
                    '-D', "ORCSDR_MAP_CATALOG_PUBLIC_KEY_FILE=$MapCatalogPublicKeyFile",
-                   '-D', 'SDKCONFIG_DEFAULTS=sdkconfig.defaults',
+                   '-D', "SDKCONFIG_DEFAULTS=$sdkconfigDefaults",
+                   '-D', "ORCSDR_BOARD=$($Board.ToLowerInvariant())",
                    '-D', "ORCSDR_NXDN_BENCH_VOICE=$(if ($NxdnBenchVoice) { 1 } else { 0 })",
                    '-D', "ORCSDR_DSP_AB=$(if ($DspAb) { 1 } else { 0 })",
                    '-D', "ORCSDR_DSP_STAGE_TIMING=$(if ($NoDspStageTiming) { 0 } else { 1 })",
@@ -63,6 +89,9 @@ $configureArgs = @('-B', $buildDir, '-D', "SDKCONFIG=$buildDir/sdkconfig",
                    '-D', "ORCSDR_MAP_STARTUP_DIAG=$(if ($MapStartupDiag) { 1 } else { 0 })")
 if ($resolvedC6Firmware) {
   $configureArgs += @('-D', "C6_FIRMWARE_BIN=$resolvedC6Firmware")
+} else {
+  # Always pass it (empty = no embed) so a cached Tab5 C6 path cannot leak in.
+  $configureArgs += @('-D', 'C6_FIRMWARE_BIN=')
 }
 idf.py @configureArgs reconfigure
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -74,7 +103,47 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & (Join-Path $PSScriptRoot 'apply-m5gfx-tab5-pageflip.ps1')
 & (Join-Path $PSScriptRoot 'apply-esp-hosted-trampoline-fix.ps1')
 
-$required = @(
+$required = if ($isWs4b) { @(
+  'CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y',
+  'CONFIG_ESP_CONSOLE_UART_DEFAULT=y',
+  'CONFIG_ESP_HOSTED_P4_DEV_BOARD_FUNC_BOARD=y',
+  '# CONFIG_ESP32P4_TAB5_C6_BOARD is not set',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=18',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD=19',
+  'CONFIG_ESP_HOSTED_HOST_RESET_GPIO=54',
+  'CONFIG_ESP_BROWNOUT_DET=y',
+  'CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384',
+  'CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y',
+  'CONFIG_ESP_TASK_WDT_PANIC=y'
+) } elseif ($isCoreP4X) { @(
+  '# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set',
+  'CONFIG_ESP32P4_REV_MIN_300=y',
+  'CONFIG_ESP32P4_REV_MIN_FULL=300',
+  'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y',
+  'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=400',
+  'CONFIG_SPIRAM_SPEED_200M=y',
+  'CONFIG_SPIRAM_SPEED=200',
+  'CONFIG_ESP_BROWNOUT_DET=y',
+  'CONFIG_ESP_HOSTED_P4_DEV_BOARD_NONE=y',
+  '# CONFIG_ESP32P4_TAB5_C6_BOARD is not set',
+  'CONFIG_ESP_HOSTED_SDIO_SLOT_1=y',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=43',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD=44',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D0=45',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D1=46',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D2=47',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D3=48',
+  'CONFIG_ESP_HOSTED_HOST_RESET_GPIO=42',
+  'CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y',
+  '# CONFIG_ESP_HOSTED_AUTO_CALL_INIT_BEFORE_APP_MAIN is not set',
+  'CONFIG_ESP_HOSTED_HOST_FEAT_PEER_DATA=y',
+  'CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ONLY_IF_NECESSARY=y',
+  'CONFIG_SLAVE_IDF_TARGET_ESP32C6=y',
+  'CONFIG_ESP_WIFI_REMOTE_LIBRARY_HOSTED=y',
+  'CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384',
+  'CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y',
+  'CONFIG_ESP_TASK_WDT_PANIC=y'
+) } else { @(
   'CONFIG_ESP32P4_TAB5_C6_BOARD=y',
   '# CONFIG_ESP_HOSTED_AUTO_CALL_INIT_BEFORE_APP_MAIN is not set',
   'CONFIG_ESP_HOSTED_HOST_RESET_GPIO=15',
@@ -88,9 +157,8 @@ $required = @(
   'CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ONLY_IF_NECESSARY=y',
   'CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384',
   'CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y',
-  'CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y',
   'CONFIG_ESP_TASK_WDT_PANIC=y'
-)
+) }
 $config = Get-Content -LiteralPath (Join-Path $buildDir 'sdkconfig')
 foreach ($line in $required) {
   if ($config -notcontains $line) { throw "Generated sdkconfig disagrees with defaults: $line" }
