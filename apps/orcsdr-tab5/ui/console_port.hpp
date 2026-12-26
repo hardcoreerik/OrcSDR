@@ -6,6 +6,7 @@
 
 #if ORCSDR_BOARD_WS4B
 #include <driver/uart.h>
+#include <freertos/semphr.h>
 #include <freertos/task.h>
 #else
 #include <driver/usb_serial_jtag.h>
@@ -26,12 +27,18 @@ inline void install(size_t tx_bytes, size_t rx_bytes) {
 
 inline int read(void* data, size_t size, TickType_t wait) { return uart_read_bytes(UART_NUM_0, data, size, wait); }
 
-inline int write(const void* data, size_t size, TickType_t wait) {
+// Every write to UART0's ring buffer goes through here, so holding this lock means the free space measured below can
+// only grow before the enqueue. It also keeps one task's line from landing inside another's.
+inline SemaphoreHandle_t write_lock() {
+  static SemaphoreHandle_t lock = xSemaphoreCreateMutex();
+  return lock;
+}
+
+inline int write_locked(const void* data, size_t size, TickType_t start, TickType_t wait) {
   // uart_write_bytes blocks until everything is queued, so hand it only what fits. The driver also puts a descriptor
   // and item headers in the same ring buffer, so kOverhead bytes of the reported free space are left for them.
   constexpr size_t kOverhead = 64;
   const uint8_t* const bytes = static_cast<const uint8_t*>(data);
-  const TickType_t start = xTaskGetTickCount();
   size_t sent = 0;
   for (;;) {
     size_t room = 0;
@@ -46,6 +53,14 @@ inline int write(const void* data, size_t size, TickType_t wait) {
     if (sent >= size || xTaskGetTickCount() - start >= wait) return static_cast<int>(sent);
     vTaskDelay(1);
   }
+}
+
+inline int write(const void* data, size_t size, TickType_t wait) {
+  const TickType_t start = xTaskGetTickCount();   // the wait for the lock counts against the same deadline
+  if (xSemaphoreTake(write_lock(), wait) != pdTRUE) return 0;
+  const int sent = write_locked(data, size, start, wait);
+  xSemaphoreGive(write_lock());
+  return sent;
 }
 
 #else
