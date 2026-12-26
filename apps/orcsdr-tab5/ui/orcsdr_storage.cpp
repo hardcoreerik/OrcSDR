@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <driver/gpio.h>
 #include <esp_vfs_fat.h>
 #include <esp_cache.h>
 #include <esp_private/esp_cache_private.h>
@@ -268,6 +269,13 @@ bool mount_tab5_sd() {
     }
   }
   host.pwr_ctrl_handle = g_sd_power;
+#if ORCSDR_BOARD_WS4B
+  // The card slot's power switch is GPIO45, low = on. Nothing else on this board drives it.
+  (void)gpio_reset_pin(GPIO_NUM_45);
+  (void)gpio_set_direction(GPIO_NUM_45, GPIO_MODE_OUTPUT);
+  (void)gpio_set_level(GPIO_NUM_45, 0);
+  vTaskDelay(pdMS_TO_TICKS(20));
+#endif
   sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
   slot.width = 4;
   slot.clk = GPIO_NUM_43;

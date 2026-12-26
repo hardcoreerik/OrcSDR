@@ -4397,9 +4397,12 @@ void draw_wifi_state() {
 
 const char* charging_state() {
   if (M5.Power.getType() == m5::Power_Class::pmic_unknown) return "unknown";
-  // M5Unified 0.3.1: isCharging() returns bool (was a 3-state enum, whose
-  // third state reported "unknown" here).
-  return M5.Power.isCharging() ? "charging" : "discharging";
+  // Idle (full, or charging stopped) and read errors are neither.
+  switch (M5.Power.getChargeState()) {
+    case m5::charge_state_t::charging: return "charging";
+    case m5::charge_state_t::discharging: return "discharging";
+    default: return "unknown";
+  }
 }
 
 void draw_power_state() {
@@ -9942,7 +9945,7 @@ static orcsdr::source::Active rtl_choose_source() {
   in.usb_ready = rtl_usb_device_ready();
   in.remote_configured = orcsdr::rtl_tcp_source::configured();
   // A remote stream that is still reconnecting keeps its source through a Wi-Fi blip.
-  in.network_up = orcsdr::wifi::connected() ||
+  in.network_up = network_connected() ||
                   (in.active == orcsdr::source::Active::remote_tcp &&
                    orcsdr::rtl_tcp_source::running());
   in.ms_since_boot = millis();
@@ -10120,8 +10123,8 @@ static const orcsdr::rtl_tcp_server::Hooks kRtlTcpServerHooks{
       (void)queue_local_rtl_listen(rtl_requested_band.load(std::memory_order_acquire),
                                    rtl_requested_frequency_hz.load(std::memory_order_acquire), false);
     },
-    [] { return orcsdr::wifi::connected(); },
-    [] { return orcsdr::wifi::ip(); }};
+    [] { return network_connected(); },
+    [] { return web_console_ip(); }};
 
 static void on_rtl_driver_event(esp_rtl_sdr_event_t event, const void *payload, void *ctx) {
   (void)ctx;
@@ -16881,11 +16884,11 @@ void service_clock() {
   ft8_wwv_service();
   if(orcsdr::maps::downloads::take_time_sync_request() &&
      !orcsdr::time_service::now().wallclock_valid)
-    (void)orcsdr::ntp_sync::start(orcsdr::wifi::connected());
+    (void)orcsdr::ntp_sync::start(network_connected());
 #if ORCSDR_BOARD_WS4B
   // No RTC chip: fetch the time whenever Wi-Fi is up and the clock is still unset.
   if (!orcsdr::time_service::now().wallclock_valid && orcsdr::ntp_sync::ms_since_last_attempt() >= 60000u)
-    (void)orcsdr::ntp_sync::start(orcsdr::wifi::connected());
+    (void)orcsdr::ntp_sync::start(network_connected());
 #endif
   orcsdr::ntp_sync::poll();
   ft8_auto_clock_sync();
@@ -24284,6 +24287,7 @@ void rotate_display(uint8_t rotation) {
     case Id::ais: orcsdr::ais_app::draw(true); break;
     case Id::dead_air: orcsdr::dead_air_app::draw(true); break;
     case Id::ft8: draw_ft8_dashboard(true); break;
+    case Id::maps: orcsdr::map_screen::repaint(); break;
     default: navigation_restore_screen(screen); break;
   }
   draw_global_bias_warning();
@@ -24634,6 +24638,10 @@ void loop() {
         const auto home = home_dashboard_snapshot(false);
         orcsdr::web_console::Snapshot snap{};
         strlcpy(snap.wifi_ip, home.wifi_ip, sizeof(snap.wifi_ip));
+#if ORCSDR_BOARD_COREP4X
+        if (orcsdr::board_corep4x::ethernet_connected())
+          strlcpy(snap.eth_ip, orcsdr::board_corep4x::ethernet_ip(), sizeof(snap.eth_ip));
+#endif
         strlcpy(snap.mode, home.mode, sizeof(snap.mode));
         strlcpy(snap.clock, home.clock, sizeof(snap.clock));
         strlcpy(snap.date, home.date, sizeof(snap.date));

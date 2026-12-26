@@ -2,6 +2,17 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: ESP-IDF 6.1 and new boards, review fixes
+
+- Changed: the move to ESP-IDF 6.1 means the Tab5 build no longer applies the USB root-port recovery patch from PR #239.
+  ESP-IDF 6.1 ships the USB host as a separate component with a different hub driver; the patch has not been ported.
+- Fixed, CoreP4X: Maps and setup redraw after auto-rotate instead of staying black.
+- Fixed, CoreP4X: the web console accepts controls and audio from its Ethernet address; rtl_tcp and network time also
+  work over Ethernet.
+- Fixed, 4B: the SD card slot's power switch is turned on before mounting. Not tested with a card.
+- Fixed, CoreP4X and 4B: Home's span and step buttons no longer stay highlighted.
+- Fixed: a full or idle battery reads as unknown charge state instead of discharging.
+
 ## Unreleased: Waveshare ESP32-P4 4B (720x720) board
 
 - Added: a proposed plan for releasing and flashing more than one board (`docs/MULTI_BOARD_RELEASE_PLAN.md`).
