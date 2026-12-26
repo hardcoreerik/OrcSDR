@@ -35,17 +35,18 @@ inline SemaphoreHandle_t write_lock() {
 }
 
 inline int write_locked(const void* data, size_t size, TickType_t start, TickType_t wait) {
-  // uart_write_bytes blocks until everything is queued, so hand it only what fits. The driver also puts a descriptor
-  // and item headers in the same ring buffer, so kOverhead bytes of the reported free space are left for them.
+  // uart_write_bytes blocks until everything is queued, so hand it only what fits in one piece. The reported free
+  // space adds up both ends of a wrapped ring buffer while each chunk must sit in one of them, so at most half is
+  // sure to fit. kOverhead leaves room for the driver's descriptor and item headers.
   constexpr size_t kOverhead = 64;
   const uint8_t* const bytes = static_cast<const uint8_t*>(data);
   size_t sent = 0;
   for (;;) {
     size_t room = 0;
     if (uart_get_tx_buffer_free_size(UART_NUM_0, &room) != ESP_OK) return -1;
-    if (room > kOverhead) {
+    if (room > kOverhead + 1) {
       const size_t left = size - sent;
-      const size_t fits = room - kOverhead;
+      const size_t fits = (room - kOverhead) / 2;
       const int queued = uart_write_bytes(UART_NUM_0, bytes + sent, left < fits ? left : fits);
       if (queued < 0) return -1;
       sent += static_cast<size_t>(queued);
