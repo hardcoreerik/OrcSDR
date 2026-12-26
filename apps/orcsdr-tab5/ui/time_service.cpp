@@ -172,6 +172,7 @@ bool step_ms(int32_t delta_ms, int32_t* applied_ms) {
   target.tv_sec = stepped;
   target.tv_usec = static_cast<suseconds_t>(us % 1000000);
   if (settimeofday(&target, nullptr) != 0) return finish(false);
+  if (kSystemClockOnly) return finish(true);   // no RTC to write, and none to roll back from
   // Same discipline as the network sync: write the RTC on a second boundary so it is not left off by the fraction of a second.
   const bool at_boundary = wait_for_second_boundary(&tv);
   const bool ok = at_boundary && set_utc(static_cast<uint32_t>(tv.tv_sec));

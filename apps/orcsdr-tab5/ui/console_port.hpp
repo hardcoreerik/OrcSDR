@@ -27,13 +27,23 @@ inline void install(size_t tx_bytes, size_t rx_bytes) {
 inline int read(void* data, size_t size, TickType_t wait) { return uart_read_bytes(UART_NUM_0, data, size, wait); }
 
 inline int write(const void* data, size_t size, TickType_t wait) {
-  // uart_write_bytes blocks until everything is queued, so hand it only what fits.
+  // uart_write_bytes blocks until everything is queued, so hand it only what fits. The driver also puts a descriptor
+  // and item headers in the same ring buffer, so kOverhead bytes of the reported free space are left for them.
+  constexpr size_t kOverhead = 64;
+  const uint8_t* const bytes = static_cast<const uint8_t*>(data);
   const TickType_t start = xTaskGetTickCount();
+  size_t sent = 0;
   for (;;) {
     size_t room = 0;
     if (uart_get_tx_buffer_free_size(UART_NUM_0, &room) != ESP_OK) return -1;
-    if (room > 0) return uart_write_bytes(UART_NUM_0, data, size < room ? size : room);
-    if (xTaskGetTickCount() - start >= wait) return 0;
+    if (room > kOverhead) {
+      const size_t left = size - sent;
+      const size_t fits = room - kOverhead;
+      const int queued = uart_write_bytes(UART_NUM_0, bytes + sent, left < fits ? left : fits);
+      if (queued < 0) return -1;
+      sent += static_cast<size_t>(queued);
+    }
+    if (sent >= size || xTaskGetTickCount() - start >= wait) return static_cast<int>(sent);
     vTaskDelay(1);
   }
 }

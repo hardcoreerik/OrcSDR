@@ -10,7 +10,7 @@ This is the **project-level release and current-source index**. It links the aut
   fetched by itself once Wi-Fi connects.
 - Fixed, 4B: the ESP32-C6 is reset with the correct polarity. Wi-Fi also needs new C6 firmware
   (`docs/WAVESHARE_4B.md`).
-- Added: a build target for the Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (`tools/build-ws4b-idf.ps1`). It uses the
+- Added: a build target for the Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (`apps/orcsdr-tab5/tools/build-ws4b-idf.ps1`). It uses the
   CoreP4X 480x480 screens, scaled to exactly 1.5x with smoothed edges to fill the 720x720 panel; they are not redrawn at
   native 720x720. Serial commands use UART0 (the board's USB-UART port) at 115200.
 

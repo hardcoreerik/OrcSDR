@@ -36,7 +36,7 @@ Add `boards/boards.json` as the single source of truth for CI, release packaging
 | `id` | `ws4b` |
 | `name` | Waveshare ESP32-P4 4B |
 | `support` | `supported`, `beta` or `community` |
-| `build` | `tools/build-ws4b-idf.ps1` (plus the Linux CI equivalent) |
+| `build` | `apps/orcsdr-tab5/tools/build-ws4b-idf.ps1` (plus the Linux CI equivalent) |
 | `chip_rev` | `<3.0` or `>=3.0` |
 | `flash_mb` | 32 |
 | `asset` | `OrcSDR-WS4B-{tag}.bin` |
