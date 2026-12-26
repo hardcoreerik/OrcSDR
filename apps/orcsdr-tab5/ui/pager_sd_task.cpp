@@ -136,7 +136,11 @@ bool recover_file(const char* path) {
 
 uint32_t post_file(const char* path, char* data, size_t size) {
   if (data == nullptr) return 0;
-  const uint32_t id = ++g_posted == 0 ? ++g_posted : g_posted;
+  // gnu++26 deprecates ++ on volatile; explicit load/store, same semantics
+  // (monotonic id, skipping 0 on wrap).
+  uint32_t id = g_posted + 1;
+  if (id == 0) id = 1;
+  g_posted = id;
   if (g_task == nullptr || std::strlen(path) >= kPathMax) {
     publish_done(id, write_now(path, data, size));
     return id;

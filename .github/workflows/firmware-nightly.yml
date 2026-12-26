@@ -82,12 +82,49 @@ jobs:
       - name: P25 core tests
         run: bash tools/test-p25-core.sh
 
+  # The embedded C6 image stays on ESP-IDF 5.5.4 (tools/release/hosted-c6-release.json), so it builds in its own container.
+  c6:
+    needs: gate
+    if: needs.gate.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: espressif/idf:v5.5.4@sha256:b9f2d6ea1c19e0c9f7959bdb74a9e3c775642f9d0f3b841937c5fa3363db892b
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - name: Prepare container
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          command -v jq >/dev/null || (apt-get update -qq && apt-get install -y -qq jq >/dev/null)
+      - name: Restore ESP-Hosted C6 image
+        id: c6cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .ci-cache/hosted-c6
+          key: hosted-c6-v1-${{ hashFiles('tools/release/hosted-c6-release.json', 'orcdial/c6/CMakeLists.txt', 'orcdial/c6/main/CMakeLists.txt', 'orcdial/c6/main/main.c', 'orcdial/c6/sdkconfig.defaults', 'orcdial/c6/partitions_eh_cp_ota_4m.csv', 'tools/ci/build-hosted-c6.sh') }}
+      - name: Build ESP-Hosted C6 image
+        if: steps.c6cache.outputs.cache-hit != 'true'
+        run: . "$IDF_PATH/export.sh" >/dev/null && bash tools/ci/build-hosted-c6.sh --patch-idf .ci-cache/hosted-c6 "$RUNNER_TEMP/esp-hosted"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hosted-c6
+          path: .ci-cache/hosted-c6/
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
   build:
-    needs: [gate, tests]
+    needs: [gate, tests, c6]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     container:
-      image: espressif/idf:v5.5.4@sha256:b9f2d6ea1c19e0c9f7959bdb74a9e3c775642f9d0f3b841937c5fa3363db892b
+      image: espressif/idf:v6.1@sha256:81893c71bb5e570088901f21def8684c25cd2a9020281bd01b843a7655edb18c
     defaults:
       run:
         # GitHub replaces the image entrypoint, so ESP-IDF's export.sh is never sourced on its own.
@@ -109,15 +146,10 @@ jobs:
           short=$(git rev-parse --short=7 HEAD)
           echo "short=$short" >> "$GITHUB_OUTPUT"
           echo "build_id=nightly $short $(TZ=America/Los_Angeles date +%F)" >> "$GITHUB_OUTPUT"
-      - name: Restore ESP-Hosted C6 image
-        id: c6cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          name: hosted-c6
           path: .ci-cache/hosted-c6
-          key: hosted-c6-v1-${{ hashFiles('tools/release/hosted-c6-release.json', 'orcdial/c6/CMakeLists.txt', 'orcdial/c6/main/CMakeLists.txt', 'orcdial/c6/main/main.c', 'orcdial/c6/sdkconfig.defaults', 'orcdial/c6/partitions_eh_cp_ota_4m.csv', 'tools/ci/build-hosted-c6.sh') }}
-      - name: Build ESP-Hosted C6 image
-        if: steps.c6cache.outputs.cache-hit != 'true'
-        run: . "$IDF_PATH/export.sh" >/dev/null && bash tools/ci/build-hosted-c6.sh --patch-idf .ci-cache/hosted-c6 "$RUNNER_TEMP/esp-hosted"
       - name: Restore world map
         id: worldcache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -255,7 +287,7 @@ jobs:
             echo "::warning::theorc-site dispatch failed (HTTP $code); its hourly sync will pick the build up. Token expired?"
           fi
 
-  # Runs only after gate, tests, build, web, and publish have finished or been skipped.
+  # Runs only after gate, tests, c6, build, web, and publish have finished or been skipped.
   # always() is required: a failed or skipped needed job would otherwise skip this one,
   # including the deliberate "nothing changed" skip (tests/build/publish skipped).
   # !cancelled() is quoted so YAML does not treat it as a tag, and so a cancelled run
@@ -266,7 +298,7 @@ jobs:
   # This job cannot publish firmware. Its token can edit issues and cannot write contents.
   alert:
     name: Update nightly-failure issue
-    needs: [gate, tests, build, web, publish]
+    needs: [gate, tests, c6, build, web, publish]
     if: "${{ always() && !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -286,7 +318,8 @@ jobs:
           LABEL: nightly-failure
           GATE_RESULT: ${{ needs.gate.result }}
           TESTS_RESULT: ${{ needs.tests.result }}
-          BUILD_RESULT: ${{ needs.build.result }}
+          # A failed C6 image skips the build job; report it as a build failure so the alert still fires.
+          BUILD_RESULT: ${{ (needs.c6.result == 'failure' || needs.c6.result == 'cancelled') && needs.c6.result || needs.build.result }}
           WEB_RESULT: ${{ needs.web.result }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
           GATE_BUILD: ${{ needs.gate.outputs.build }}

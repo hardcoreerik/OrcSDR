@@ -10,10 +10,16 @@
 #include "acars_archive.hpp"
 #include "acars_dashboard.hpp"
 #include "acars_dashboard_ui.hpp"
+#if ORCSDR_COMPACT_UI
+#include "acars_compact_view.hpp"
+#endif
 #include "acars_receiver.hpp"
 #include "screen_controller.hpp"
 
 namespace orcsdr::acars_app {
+#if ORCSDR_COMPACT_UI
+namespace acars_dashboard = acars_dashboard_compact;   // 480x480: same entry points, drawn for the small panel
+#endif
 namespace {
 
 // Model (two bounded stores, ~50 KB) and Controller are allocated once, lazily, outside internal-DRAM BSS --
@@ -110,7 +116,11 @@ void draw(bool static_panel) {
 
 void touch(int32_t x, int32_t y) {
   if (!g_state || !acars_dashboard::active()) return;
+#if ORCSDR_COMPACT_UI
+  const acars_ui::Action action = acars_dashboard::touch(x, y);   // the compact view maps the tap onto the same Controller
+#else
   const acars_ui::Action action = g_state->ui.touch(x, y, g_state->model);
+#endif
   if (action.kind == acars_ui::ActionKind::tune_requested) {
     (void)acars_receiver::request_channel(action.value);
     if (g_hooks.request_tune) g_hooks.request_tune(action.value);

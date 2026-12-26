@@ -1,3 +1,4 @@
+#include "ext_ram_object.hpp"
 #include "map_service.hpp"
 #include "map_timing.hpp"
 #include "map_preview.hpp"
@@ -42,17 +43,18 @@ SemaphoreHandle_t g_preview_lock = nullptr;
 TaskHandle_t g_task = nullptr, g_download_task = nullptr;
 std::atomic<bool> g_download_finished{false};
 SemaphoreHandle_t g_discovery_lock = nullptr;
-EXT_RAM_BSS_ATTR MapSnapshot g_snapshot;
-EXT_RAM_BSS_ATTR FrameInfo g_frame;
-EXT_RAM_BSS_ATTR Request g_requested, g_ready;
+ORCSDR_EXT_RAM_OBJECT(MapSnapshot, g_snapshot);
+ORCSDR_EXT_RAM_OBJECT(FrameInfo, g_frame);
+ORCSDR_EXT_RAM_OBJECT(Request, g_requested);
+ORCSDR_EXT_RAM_OBJECT(Request, g_ready);
 EXT_RAM_BSS_ATTR Inventory g_inventory;
 // This object and path are worker/UI state, never ISR or DMA descriptors.
 // Keep them out of the on-chip heap boundary: ESP-IDF reserves the existing
 // 40 KiB DMA pool before app_main, before this service can handle failures.
 EXT_RAM_BSS_ATTR M5Canvas g_canvas(&M5.Display);
 EXT_RAM_BSS_ATTR M5Canvas g_preview(&M5.Display);
-EXT_RAM_BSS_ATTR Request g_preview_request;
-EXT_RAM_BSS_ATTR FrameInfo g_preview_info;
+ORCSDR_EXT_RAM_OBJECT(Request, g_preview_request);
+ORCSDR_EXT_RAM_OBJECT(FrameInfo, g_preview_info);
 bool g_preview_valid=false;
 std::atomic<uint32_t> g_preview_lifetime{0};
 std::atomic<size_t> g_preview_bytes{0};
@@ -87,7 +89,7 @@ EXT_RAM_BSS_ATTR uint64_t g_worker_wait_us;
 EXT_RAM_BSS_ATTR uint32_t g_worker_yields;
 struct FreeReadBuffer { void operator()(uint8_t* p) const {heap_caps_free(p);} };
 EXT_RAM_BSS_ATTR std::unique_ptr<uint8_t,FreeReadBuffer> g_read_buffer;
-EXT_RAM_BSS_ATTR ReadCache g_read_cache;
+ORCSDR_EXT_RAM_OBJECT(ReadCache, g_read_cache);
 std::atomic<size_t> g_read_cache_bytes{0};
 constexpr size_t kReplayCapacity = 768 * 1024;
 EXT_RAM_BSS_ATTR FeatureCache g_feature_cache;
@@ -280,7 +282,7 @@ void discover() {
   // Never expose partially activated metadata before its journal is recovered.
   const auto recovery=recover_before_discovery();
   (void)g_inventory.scan(files,kDirectory,g_sd&&recovery==activation::Error::none);
-  static EXT_RAM_BSS_ATTR MapSnapshot next;
+  ORCSDR_EXT_RAM_OBJECT(MapSnapshot, next);
   // Value-initialise in place; a temporary snapshot would exceed the worker stack.
   next.~MapSnapshot();new(&next) MapSnapshot();
   next.loaded=true;next.sd=g_sd;next.overflow=g_inventory.limit_exceeded();
@@ -495,7 +497,6 @@ size_t release() {
 bool begin(storage::FileSystem* sd) {
   if(g_task)return true;
   // External BSS is NOLOAD: restore this polymorphic object's vtable at runtime.
-  new(&g_read_cache) ReadCache();
   new(&g_feature_cache) FeatureCache();
   preferences::load();
   g_sd=sd!=nullptr;

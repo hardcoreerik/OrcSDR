@@ -8,10 +8,16 @@
 
 #include <M5Unified.h>
 
+#if ORCSDR_COMPACT_UI
+#include "auto_rotate_device.hpp"
+#include "nvs_store.hpp"
+#include "orc_badge.hpp"
+#else
 #include "orcsdr_storage.hpp"
+#endif
 
 #include <driver/gpio.h>
-#include <driver/usb_serial_jtag.h>
+#include "console_port.hpp"
 
 #include <atomic>
 #include <cstdarg>
@@ -23,11 +29,25 @@
 /* Main app services COM17 while the loading screen owns setup(). */
 void orcsdr_splash_poll_serial(void);
 
+#if !ORCSDR_COMPACT_UI
 extern const uint8_t orcsdr_splash_jpg_start[] asm("_binary_orcsdr_splash_1280x720_jpg_start");
 extern const uint8_t orcsdr_splash_jpg_end[] asm("_binary_orcsdr_splash_1280x720_jpg_end");
+#endif
 
 namespace {
 
+#if ORCSDR_COMPACT_UI
+// Drawn compact splash: no 1280 JPEG, no SD mount, no GPIO45 (that is C6
+// SDIO D0 here; SD mounts later over SPI from ensure_tab5_sd()).
+constexpr int kStatusY = 368;
+constexpr int kStatusBarH = 28;
+constexpr int kReadyButtonX = 80;
+constexpr int kReadyButtonY = 396;
+constexpr int kReadyButtonW = 320;
+constexpr int kReadyButtonH = 68;
+char g_log_lines[6][64]{};
+int g_log_count = 0;
+#else
 constexpr int kTab5SdPowerPin = 45;
 /** Status text sits in the black band at the top of the art. */
 constexpr int kStatusY = 18;
@@ -36,6 +56,7 @@ constexpr int kReadyButtonX = 440;
 constexpr int kReadyButtonY = 600;
 constexpr int kReadyButtonW = 400;
 constexpr int kReadyButtonH = 82;
+#endif
 
 std::atomic<bool> g_active{false};
 
@@ -47,17 +68,11 @@ void splash_log(const char* fmt, ...) {
   const int n = vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
   if (n <= 0) return;
-  if (!usb_serial_jtag_is_driver_installed()) {
-    usb_serial_jtag_driver_config_t cfg = {
-        .tx_buffer_size = 2048,
-        .rx_buffer_size = 256,
-    };
-    usb_serial_jtag_driver_install(&cfg);
-  }
-  usb_serial_jtag_write_bytes(buf, static_cast<size_t>(n), pdMS_TO_TICKS(50));
+  if (!orcsdr::console_port::installed()) orcsdr::console_port::install(2048, 256);
+  orcsdr::console_port::write(buf, static_cast<size_t>(n), pdMS_TO_TICKS(50));
   if (buf[n - 1] != '\n') {
     const char nl = '\n';
-    usb_serial_jtag_write_bytes(&nl, 1, pdMS_TO_TICKS(20));
+    orcsdr::console_port::write(&nl, 1, pdMS_TO_TICKS(20));
   }
 }
 
@@ -66,6 +81,7 @@ void splash_log(const char* fmt, ...) {
  * main application adopts this mount afterwards. The artwork no longer comes
  * from SD, but keep this side effect so the startup sequence is unchanged.
  */
+#if !ORCSDR_COMPACT_UI
 void splash_sd_begin() {
   gpio_config_t power{};
   power.pin_bit_mask = 1ULL << kTab5SdPowerPin;
@@ -76,29 +92,72 @@ void splash_sd_begin() {
   splash_log(orcsdr::storage::mount_tab5_sd() ? "SPLASH_SD ready bus=sdmmc"
                                               : "SPLASH_SD fail sdmmc");
 }
+#endif
 
 void draw_status_strip(const char* msg) {
   const char* text = msg && msg[0] ? msg : "Loading…";
+#if ORCSDR_COMPACT_UI
+  // Boot log ring: last lines under the badge, partial repaint only.
+  if (g_log_count < 6) {
+    strlcpy(g_log_lines[g_log_count++], text, sizeof(g_log_lines[0]));
+  } else {
+    memmove(g_log_lines, g_log_lines + 1, sizeof(g_log_lines) - sizeof(g_log_lines[0]));
+    strlcpy(g_log_lines[5], text, sizeof(g_log_lines[0]));
+  }
+  M5.Display.fillRect(0, kStatusY - 14, M5.Display.width(), 28, TFT_BLACK);
+  M5.Display.setFont(nullptr);
+  M5.Display.setTextDatum(middle_center);
+  M5.Display.setTextSize(2);
+  M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
+  if (g_log_count > 0)
+    M5.Display.drawString(g_log_lines[g_log_count - 1], M5.Display.width() / 2,
+                          kStatusY);
+#else
   M5.Display.fillRect(0, kStatusY, M5.Display.width(), kStatusBarH, TFT_BLACK);
   M5.Display.setTextDatum(middle_center);
   M5.Display.setTextSize(2);
   M5.Display.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
   M5.Display.drawString(text, M5.Display.width() / 2, kStatusY + kStatusBarH / 2);
+#endif
 }
 
 void draw_ready_button() {
+#if ORCSDR_COMPACT_UI
+  // Badge neon green #70F020 accent (rgb565 0x7784 / dark 0x0941).
+  constexpr uint16_t kFill = 0x0941;
+  constexpr uint16_t kEdge = 0x7784;
+#else
+  constexpr uint16_t kFill = TFT_DARKCYAN;
+  constexpr uint16_t kEdge = TFT_CYAN;
+#endif
   M5.Display.fillRoundRect(kReadyButtonX, kReadyButtonY, kReadyButtonW, kReadyButtonH, 18,
-                           TFT_DARKCYAN);
+                           kFill);
   M5.Display.drawRoundRect(kReadyButtonX, kReadyButtonY, kReadyButtonW, kReadyButtonH, 18,
-                           TFT_CYAN);
+                           kEdge);
   M5.Display.setTextDatum(middle_center);
+#if ORCSDR_COMPACT_UI
+  M5.Display.setTextSize(3);
+#else
   M5.Display.setTextSize(4);
-  M5.Display.setTextColor(TFT_WHITE, TFT_DARKCYAN);
+#endif
+  M5.Display.setTextColor(TFT_WHITE, kFill);
   M5.Display.drawString("Press OK/Enter", kReadyButtonX + kReadyButtonW / 2,
                         kReadyButtonY + kReadyButtonH / 2);
 }
 
 void draw_splash_image() {
+#if ORCSDR_COMPACT_UI
+  M5.Display.fillScreen(TFT_BLACK);
+  // Erik: splash Orc icon at least 75% of screen (360px of 480).
+  orcsdr::badge::draw_large(240 - 180, 0, 360);
+  M5.Display.setFont(&fonts::DejaVu40);
+  M5.Display.setTextSize(1);
+  M5.Display.setTextDatum(middle_center);
+  M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
+  M5.Display.drawString("OrcSDR", 240, 330);
+  M5.Display.setFont(nullptr);
+  splash_log("SPLASH_IMAGE drawn_compact 480x480");
+#else
   const size_t bytes = static_cast<size_t>(orcsdr_splash_jpg_end - orcsdr_splash_jpg_start);
   const uint32_t started_ms = millis();
   M5.Display.fillScreen(TFT_BLACK);
@@ -112,12 +171,30 @@ void draw_splash_image() {
   M5.Display.setTextColor(TFT_GREEN, TFT_BLACK);
   M5.Display.setTextSize(6);
   M5.Display.drawString("OrcSDR", M5.Display.width() / 2, M5.Display.height() / 2);
+#endif
 }
 
 }  // namespace
 
 bool orcsdr_splash_begin(void) {
   splash_log("SPLASH_BOOT begin (loading screen)");
+#if ORCSDR_COMPACT_UI
+  // Settings are not loaded yet, so read the one saved value this needs.
+  orcsdr::NvsStore saved;
+  uint8_t mode = orcsdr::auto_rotate::kAutoMode;
+  if (saved.begin("orclink", true)) {
+    mode = saved.getUChar("c_rotate", mode);
+    saved.end();
+  }
+  const uint8_t turned = orcsdr::auto_rotate::boot_rotation(mode);
+  M5.Display.setRotation(turned);
+  splash_log("SPLASH_ROTATION ui=%u compact", static_cast<unsigned>(turned));
+  g_active.store(true, std::memory_order_release);
+  draw_splash_image();
+  orcsdr_splash_set_status("Starting…");
+  splash_log("SPLASH_MODE drawn_compact");
+  return true;
+#else
   uint8_t rotation = M5.Display.getRotation();
   if (rotation != 3) rotation = 1;
   M5.Display.setRotation(rotation);
@@ -128,6 +205,7 @@ bool orcsdr_splash_begin(void) {
   orcsdr_splash_set_status("Starting…");
   splash_log("SPLASH_MODE embedded");
   return true;
+#endif
 }
 
 void orcsdr_splash_set_status(const char* message) {

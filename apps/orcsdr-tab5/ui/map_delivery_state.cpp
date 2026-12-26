@@ -1,6 +1,6 @@
 #include "map_delivery_state.hpp"
 #include "map_product.hpp"
-#include <mbedtls/sha256.h>
+#include "orcsdr_sha256_compat.hpp"
 #include <algorithm>
 #include <cstring>
 #include <new>
@@ -38,7 +38,7 @@ bool valid(const State& state) {
 }
 std::string checksum(std::string_view bytes) {
   std::string result(32,'\0');
-  if(mbedtls_sha256(reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size(),
+  if(orcsdr_sha256(reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size(),
       reinterpret_cast<uint8_t*>(result.data()),0))return {};
   return result;
 }

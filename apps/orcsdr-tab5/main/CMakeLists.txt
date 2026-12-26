@@ -1,8 +1,48 @@
 include("${CMAKE_CURRENT_LIST_DIR}/map_catalog_config.cmake")
+
+# Board selection (tools/build-tab5-idf.ps1 -Board, always passed so a cached
+# value cannot leak between boards). Compile-time only: Tab5 geometry and its
+# hardware hazards must not exist in the CoreP4X image, and vice versa.
+set(ORCSDR_BOARD "tab5" CACHE STRING "Target board: tab5, corep4x or ws4b")
+if(NOT ORCSDR_BOARD MATCHES "^(tab5|corep4x|ws4b)$")
+    message(FATAL_ERROR "ORCSDR_BOARD must be tab5, corep4x or ws4b, got: ${ORCSDR_BOARD}")
+endif()
+# corep4x (480x480) and ws4b (720x720, the same screens drawn at 1.5x) share the square UI.
+if(NOT ORCSDR_BOARD STREQUAL "tab5")
+    set(ORCSDR_HOME_SRC "../ui/compact_home.cpp")
+    set(ORCSDR_FM_DASH_SRC "../ui/fm_dashboard_compact.cpp" "../ui/compact_ui.cpp")
+    set(ORCSDR_FT8_DASH_SRC "../ui/ft8_dashboard_compact.cpp")
+    set(ORCSDR_SETTINGS_SRC "../ui/settings_app_compact.cpp")
+    set(ORCSDR_RF_LAB_SRC "../ui/rf_lab_compact.cpp")
+    set(ORCSDR_VISUALIZER_SRC "../ui/rf_visualizer_compact.cpp")
+    set(ORCSDR_RF24_SRC "../ui/rf24_dashboard_compact.cpp")
+    set(ORCSDR_DEAD_AIR_DASH_SRC "../ui/dead_air_dashboard_compact.cpp")
+    set(ORCSDR_SSTV_DASH_SRC "../ui/sstv_dashboard_compact.cpp")
+    if(ORCSDR_BOARD STREQUAL "corep4x")
+        set(ORCSDR_BOARD_SRCS "../ui/board_corep4x.cpp" "../ui/esp_eth_phy_ip101_compat.c")
+    else()
+        set(ORCSDR_BOARD_SRCS "../ui/board_ws4b.cpp")
+    endif()
+    list(APPEND ORCSDR_BOARD_SRCS "../ui/ais_compact.cpp" "../ui/acars_compact.cpp" "../ui/digital_voice_compact.cpp" "../ui/auto_rotate_device.cpp")
+    set(ORCSDR_SPLASH_EMBED "orc_badge_384.rgb565")
+else()
+    set(ORCSDR_HOME_SRC "../ui/home_dashboard.cpp")
+    set(ORCSDR_FM_DASH_SRC "../ui/fm_dashboard.cpp")
+    set(ORCSDR_FT8_DASH_SRC "../ui/ft8_dashboard.cpp")
+    set(ORCSDR_SETTINGS_SRC "../ui/settings_app.cpp")
+    set(ORCSDR_RF_LAB_SRC "../ui/rf_lab.cpp")
+    set(ORCSDR_VISUALIZER_SRC "../ui/rf_visualizer.cpp")
+    set(ORCSDR_RF24_SRC "../ui/rf24_dashboard.cpp")
+    set(ORCSDR_DEAD_AIR_DASH_SRC "../ui/dead_air_dashboard.cpp")
+    set(ORCSDR_SSTV_DASH_SRC "../ui/sstv_dashboard.cpp")
+    set(ORCSDR_BOARD_SRCS "../ui/tab5_keyboard.cpp")
+    set(ORCSDR_SPLASH_EMBED "orcsdr_splash_1280x720.jpg")
+endif()
+
 set(ORCSDR_EMBED_FILES
     "orc_badge_104.png"
     "orc_badge_104.rgb565"
-    "orcsdr_splash_1280x720.jpg"
+    ${ORCSDR_SPLASH_EMBED}
     "../ui/web_console.html"
     "../ui/web_audio.js"
     "orcsdr_us_fcc.ordb.z")
@@ -172,7 +212,7 @@ idf_component_register(
         "../ui/serial_status.cpp"
         "../ui/serial_bench.cpp"
         "../ui/ft8_hunter.cpp"
-        "../ui/ft8_dashboard.cpp"
+        ${ORCSDR_FT8_DASH_SRC}
         "../ui/ft8_map_source.cpp"
         "../ui/sstv_receiver.cpp"
         "../ui/sstv_modes.cpp"
@@ -186,7 +226,7 @@ idf_component_register(
         "../ui/sstv_settings.cpp"
         "../ui/sstv_app.cpp"
         "../ui/sstv_diag.cpp"
-        "../ui/sstv_dashboard.cpp"
+        ${ORCSDR_SSTV_DASH_SRC}
         "../ui/ft8_tuning.cpp"
         "../ui/ft8_info_text.cpp"
         "../ui/ft8_heard_db.cpp"
@@ -264,9 +304,9 @@ idf_component_register(
         "../ui/device_status_service.cpp"
         "../ui/screen_controller.cpp"
         "../ui/scan_engine.cpp"
-        "../ui/fm_dashboard.cpp"
+        ${ORCSDR_FM_DASH_SRC}
         "../ui/fm_config.cpp"
-        "../ui/home_dashboard.cpp"
+        ${ORCSDR_HOME_SRC}
         "../ui/lora_dashboard.cpp"
         "../ui/lora_packet_log.cpp"
         "../ui/lora_history.cpp"
@@ -342,13 +382,13 @@ idf_component_register(
         "../core/pager_forecast.cpp"
         "../core/rf_autopop.cpp"
         "../ui/rf_analysis.cpp"
-        "../ui/rf_lab.cpp"
-        "../ui/rf_visualizer.cpp"
+        ${ORCSDR_RF_LAB_SRC}
+        ${ORCSDR_VISUALIZER_SRC}
         "../ui/rf_visualizer_controls.cpp"
-        "../ui/settings_app.cpp"
+        ${ORCSDR_SETTINGS_SRC}
         "../ui/text_editor.cpp"
         "../ui/keyboard_input.cpp"
-        "../ui/tab5_keyboard.cpp"
+        ${ORCSDR_BOARD_SRCS}
         "../ui/focus_nav.cpp"
         "../ui/focus_ring.cpp"
         "../ui/filter_standards.cpp"
@@ -368,7 +408,7 @@ idf_component_register(
         "../ui/dead_air_model.cpp"
         "../ui/dead_air_journal.cpp"
         "../ui/dead_air_sd_journal.cpp"
-        "../ui/dead_air_dashboard.cpp"
+        ${ORCSDR_DEAD_AIR_DASH_SRC}
         "../ui/dead_air_app.cpp"
         "../ui/dead_air_sweep.cpp"
         "../ui/dead_air_palette.cpp"
@@ -388,7 +428,7 @@ idf_component_register(
         "../ui/dead_air_veil26_log.cpp"
         "../ui/dead_air_info.cpp"
         "../ui/dead_air_mic.cpp"
-        "../ui/rf24_dashboard.cpp"
+        ${ORCSDR_RF24_SRC}
         "../ui/wifi_service.cpp"
     INCLUDE_DIRS "." "../ui" "../dsp" "../core" "${CMAKE_CURRENT_BINARY_DIR}"
         "../../../components/orcsdr_dmr/include" "../../../components/orcsdr_dmr/d1_protocol/include"
@@ -406,6 +446,8 @@ idf_component_register(
         esp_rtl_sdr
         orcmaps
         esp_driver_usb_serial_jtag
+        esp_driver_uart
+        esp_hal_wdt
         esp_driver_i2c
         esp_driver_gpio
         esp_driver_jpeg
@@ -430,9 +472,14 @@ idf_component_register(
         esp_http_server
         mdns
         esp-tls
-        json
         spi_flash
         usb
+        # CoreP4X Ethernet/SD-SPI deps, unconditional: IDF early expansion
+        # collects REQUIRES without the ORCSDR_BOARD cache var, so a
+        # board-conditional list is silently dropped (build2 evidence).
+        esp_eth
+        esp_driver_sdspi
+        esp_driver_spi
     EMBED_FILES ${ORCSDR_EMBED_FILES}
     LDFRAGMENTS ${ORCSDR_LDFRAGMENTS}
     EMBED_TXTFILES
@@ -472,6 +519,12 @@ set(ORCSDR_DSP_AB 0 CACHE STRING "1 = Stage-1 old-vs-new DSP A/B harness (test b
 set(ORCSDR_DSP_STAGE_TIMING 1 CACHE STRING "1 = per-stage DSP timing in RTL_DSP STATS")
 option(ORCSDR_C6_FAULT_TEST "Enable authenticated C6 power interruption diagnostics; never ship" OFF)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    ORCSDR_BOARD_COREP4X=$<STREQUAL:${ORCSDR_BOARD},corep4x>
+    ORCSDR_BOARD_WS4B=$<STREQUAL:${ORCSDR_BOARD},ws4b>
+    ORCSDR_TAB5_HW=$<STREQUAL:${ORCSDR_BOARD},tab5>
+    ORCSDR_COMPACT_UI=$<NOT:$<STREQUAL:${ORCSDR_BOARD},tab5>>
+    ORCSDR_MONO_SPEAKER=$<NOT:$<STREQUAL:${ORCSDR_BOARD},tab5>>
+    "ORCSDR_ID_PREFIX=\"$<IF:$<STREQUAL:${ORCSDR_BOARD},tab5>,m5tab5,${ORCSDR_BOARD}>\""
     ORCSDR_HAS_EMBEDDED_C6_FIRMWARE=$<BOOL:${C6_FIRMWARE_BIN}>
     ORCSDR_DSP_AB=$<BOOL:${ORCSDR_DSP_AB}>
     ORCSDR_C6_FAULT_TEST=$<BOOL:${ORCSDR_C6_FAULT_TEST}>
@@ -492,12 +545,12 @@ target_compile_options(${COMPONENT_LIB} PRIVATE
 set(ORCSDR_KEEP_EXCEPTIONS
     adsb_dashboard airband_catalog airband_catalog_storage airband_dashboard airband_runtime airband_scanner
     am_dashboard cb_dashboard cb_scanner clock_settings clock_sync_status dashboard_audio_control
-    dashboard_registry filter_standards fm_dashboard focus_nav freq_keypad ft8_conditions ft8_dashboard
+    dashboard_registry filter_standards fm_dashboard focus_nav freq_keypad ft8_conditions ft8_dashboard ft8_dashboard_compact
     ft8_hunter ft8_info_text ft8_map_source ft8_model ft8_tuning home_dashboard keyboard_input
-    lora_channel_control lora_dashboard memory_reclaim navigation_service nvs_store orcsdr_restart
+    compact_home compact_ui fm_dashboard_compact board_corep4x lora_channel_control lora_dashboard memory_reclaim navigation_service nvs_store orcsdr_restart
     orcsdr_storage p25_config p25_decoder_core pager_app_layer pocsag_dashboard receiver_location
     receiver_tuning_controls rf24_dashboard rf_database rtl_tcp_header_tag screen_blit screen_controller
-    settings_app setup_ui sstv_archive sstv_audio_scope sstv_auto_detect sstv_dashboard sstv_modes
+    settings_app setup_ui board_ws4b sstv_archive sstv_audio_scope sstv_auto_detect sstv_dashboard sstv_modes
     sstv_receiver sstv_status sstv_tune text_editor time_service waterfall_style wifi_service)
 get_target_property(_orcsdr_sources ${COMPONENT_LIB} SOURCES)
 foreach(_source IN LISTS _orcsdr_sources)
@@ -507,3 +560,8 @@ foreach(_source IN LISTS _orcsdr_sources)
             -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables)
     endif()
 endforeach()
+
+# The 480x480 screens cut long labels to fit their fixed boxes on purpose.
+if(NOT ORCSDR_BOARD STREQUAL "tab5")
+    target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error=format-truncation)
+endif()

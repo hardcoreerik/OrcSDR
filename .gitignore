@@ -1,6 +1,8 @@
 # ESP-IDF / PlatformIO
 build/
 build-native-hosted3/
+build-corep4x/
+build-ws4b/
 .pio/
 sdkconfig
 sdkconfig.old

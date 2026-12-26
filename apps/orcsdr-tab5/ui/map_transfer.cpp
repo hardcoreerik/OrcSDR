@@ -2,7 +2,7 @@
 #include "orcmap/byte_source.hpp"
 #include "orcmap/pmtiles.hpp"
 #include "orcmap/pack_json.hpp"
-#include <mbedtls/sha256.h>
+#include "orcsdr_sha256_compat.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -18,7 +18,7 @@ constexpr uint64_t kSpaceReserve=1024*1024;
 constexpr size_t kRecordBytes=250,kRecordBody=218;
 std::string digest_text(const void* data,size_t size) {
   uint8_t hash[32]{};
-  if(mbedtls_sha256(static_cast<const uint8_t*>(data),size,hash,0))return {};
+  if(orcsdr_sha256(static_cast<const uint8_t*>(data),size,hash,0))return {};
   constexpr char hex[]="0123456789abcdef";std::string out;out.reserve(64);
   for(uint8_t c:hash){out+=hex[c>>4];out+=hex[c&15];}return out;
 }
@@ -34,7 +34,7 @@ bool read_record(storage::FileSystem& fs,const Paths& paths,const orcmap::PackMa
     auto file=fs.open(paths.record[slot].c_str(),FILE_READ);CloseFile close{file};
     std::array<uint8_t,kRecordBytes> bytes{};uint8_t hash[32]{};
     if(!file||file.size()!=bytes.size()||file.read(bytes.data(),bytes.size())!=bytes.size()||
-        mbedtls_sha256(bytes.data(),kRecordBody,hash,0)||
+        orcsdr_sha256(bytes.data(),kRecordBody,hash,0)||
         std::memcmp(hash,bytes.data()+kRecordBody,32)||std::memcmp(bytes.data(),"ORCMRS01",8)||
         get64(bytes.data()+8)!=expected.size_bytes||
         std::memcmp(bytes.data()+24,expected.output_sha256.data(),64))continue;
@@ -54,7 +54,7 @@ bool checkpoint(storage::FileSystem& fs,const Paths& paths,const orcmap::PackMan
   put64(bytes.data()+16,offset);std::memcpy(bytes.data()+24,expected.output_sha256.data(),64);
   bytes[88]=static_cast<uint8_t>(etag.size());bytes[89]=static_cast<uint8_t>(etag.size()>>8);
   std::memcpy(bytes.data()+90,etag.data(),etag.size());
-  if(mbedtls_sha256(bytes.data(),kRecordBody,bytes.data()+kRecordBody,0))return false;
+  if(orcsdr_sha256(bytes.data(),kRecordBody,bytes.data()+kRecordBody,0))return false;
   const int next=active==0?1:0;
   if(fs.exists(paths.record[next].c_str())&&!fs.remove(paths.record[next].c_str()))return false;
   auto file=fs.open(paths.record[next].c_str(),FILE_WRITE,true);CloseFile close{file};

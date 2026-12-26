@@ -1,6 +1,12 @@
+#include "ext_ram_object.hpp"
 #include "focus_nav.hpp"
 #include "airband_dashboard.hpp"
 
+#if ORCSDR_COMPACT_UI
+#include "airband_compact_layout.hpp"
+#include "compact_ui.hpp"
+#include "redraw_guard.hpp"
+#endif
 #include "dashboard_audio_control.hpp"
 #include "spectrum_resample.hpp"
 #include "waterfall_style.hpp"
@@ -15,6 +21,11 @@
 namespace orcsdr::airband {
 namespace {
 
+#if ORCSDR_COMPACT_UI
+using namespace cui;      // colours, fonts and widgets
+using namespace layout;   // the 480x480 geometry
+constexpr uint16_t kAmber = kOrange;
+#else
 constexpr uint16_t kPanel = 0x0841;
 constexpr uint16_t kGrid = 0x2945;
 constexpr uint16_t kCyan = 0x2e7f;
@@ -54,10 +65,13 @@ constexpr Rect kScopeScan{998, 558, 110, 52};
 constexpr Rect kScopeGuard{1114, 558, 94, 52};
 constexpr Rect kScopePaletteChip{900, 100, 170, 52};
 constexpr Rect kScopeSpeedChip{1086, 100, 170, 52};
+constexpr int kScopeGrab = 26;   // generous: a fingertip is much wider than a one-pixel line
+#endif
 constexpr float kScopeMinRangeDb = 24.0f;
 constexpr float kScopeHeadroomDb = 5.0f;
 constexpr float kScopeWaterfallRangeDb = 18.0f;
 
+#if !ORCSDR_COMPACT_UI
 constexpr Rect kNowCard{24, 108, 520, 286};
 constexpr Rect kControlsCard{556, 108, 700, 286};
 constexpr Rect kStatusCard{24, 404, 1232, 112};
@@ -86,8 +100,9 @@ constexpr int kSetupRows = 7;
 constexpr Rect kMinusBase{780, 8, 104, 50};
 constexpr Rect kValueBase{896, 8, 232, 50};
 constexpr Rect kPlusBase{1140, 8, 104, 50};
+#endif
 
-EXT_RAM_BSS_ATTR static Snapshot g_snapshot{};
+ORCSDR_EXT_RAM_OBJECT(Snapshot, g_snapshot);
 bool g_active = false;
 Tab g_tab = Tab::listen;
 EXT_RAM_BSS_ATTR uint16_t g_scope_row[kScopeW]{};
@@ -118,6 +133,69 @@ uint32_t g_last_activity_redraw_ms = 0;
 float g_meter_snr_db = 0.0f;
 bool g_meter_open = false;
 
+double mhz(uint32_t hz) { return static_cast<double>(hz) / 1000000.0; }
+
+uint16_t state_color() {
+  switch (g_snapshot.scan_state) {
+    case ScanState::receiving: return kGreen;
+    case ScanState::settling: return kYellow;
+    case ScanState::hang: return kAmber;
+    case ScanState::held: return kAmber;
+    case ScanState::scanning: return kCyan;
+    case ScanState::off: return kMuted;
+  }
+  return kMuted;
+}
+
+void format_mhz(char* out, size_t size, uint32_t hz) {
+  std::snprintf(out, size, "%.3f", static_cast<double>(hz) / 1e6);
+}
+
+void format_age(uint32_t now_ms, const Activity& item, char* out, size_t size) {
+  const uint32_t ended = item.start_ms + item.duration_ms;
+  const uint32_t seconds = (now_ms - ended) / 1000u;
+  if (seconds < 60u)
+    std::snprintf(out, size, "%lus ago", static_cast<unsigned long>(seconds));
+  else
+    std::snprintf(out, size, "%lum ago", static_cast<unsigned long>(seconds / 60u));
+}
+
+void setup_value(int row, char* out, size_t size) {
+  switch (row) {
+    case 0: std::snprintf(out, size, "%s", spacing_name(g_snapshot.scan.spacing)); break;
+    case 1: std::snprintf(out, size, "%s", source_name(g_snapshot.scan.source)); break;
+    case 2:
+      if (g_snapshot.scan.squelch_db == 0)
+        std::snprintf(out, size, "OPEN");
+      else
+        std::snprintf(out, size, "+%d dB", static_cast<int>(g_snapshot.scan.squelch_db));
+      break;
+    case 3: std::snprintf(out, size, "%u ms", static_cast<unsigned>(g_snapshot.scan.settle_ms)); break;
+    case 4:
+      std::snprintf(out, size, "%.1f s", static_cast<double>(g_snapshot.scan.hang_ms) / 1000.0);
+      break;
+    case 5:
+      std::snprintf(out, size, "%s", g_snapshot.scan.priority_guard ? "ON" : "OFF");
+      break;
+    case 6:
+      std::snprintf(out, size, "%s", g_snapshot.catalog_loaded ? "LOADED" : "MISSING");
+      break;
+    default: out[0] = '\0'; break;
+  }
+}
+
+// A tap on the scope's spectrum or waterfall tunes to the frequency under it.
+Action scope_plot_touch(int32_t x, int32_t y) {
+  if (g_scope_span_hz != 0 && x >= kScopeX && x < kScopeX + kScopeW && y >= kScopeSpecY &&
+      y < kScopeWfY + kScopeWfH) {
+    const int64_t offset = static_cast<int64_t>(x - (kScopeX + kScopeW / 2)) * g_scope_span_hz / kScopeW;
+    const int64_t target = static_cast<int64_t>(g_snapshot.frequency_hz) + offset;
+    if (target > 0) return {ActionKind::tune_to, static_cast<int32_t>(target)};
+  }
+  return {};
+}
+
+#if !ORCSDR_COMPACT_UI
 bool hit(int32_t x, int32_t y, const Rect& r) {
   return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
@@ -161,20 +239,6 @@ Rect setup_rect(const Rect& base, int row) {
   return {base.x, kSetupY + row * kSetupRowH + base.y, base.w, base.h};
 }
 
-double mhz(uint32_t hz) { return static_cast<double>(hz) / 1000000.0; }
-
-uint16_t state_color() {
-  switch (g_snapshot.scan_state) {
-    case ScanState::receiving: return kGreen;
-    case ScanState::settling: return kYellow;
-    case ScanState::hang: return kAmber;
-    case ScanState::held: return kAmber;
-    case ScanState::scanning: return kCyan;
-    case ScanState::off: return kMuted;
-  }
-  return kMuted;
-}
-
 void draw_header() {
   audio_header::draw_brand("AIRBAND");
   M5.Display.drawFastVLine(350, 18, 58, kCyan);
@@ -206,10 +270,6 @@ void draw_scope_chips() {
   chip(kScopePaletteChip, "PALETTE",
        waterfall_style::palette_name(waterfall_style::palette(Screen::airband)));
   chip(kScopeSpeedChip, "SPEED", waterfall_style::speed_name(waterfall_style::speed(Screen::airband)));
-}
-
-void format_mhz(char* out, size_t size, uint32_t hz) {
-  std::snprintf(out, size, "%.3f", static_cast<double>(hz) / 1e6);
 }
 
 void draw_scope_axis() {
@@ -543,15 +603,6 @@ void draw_airports() {
   }
 }
 
-void format_age(uint32_t now_ms, const Activity& item, char* out, size_t size) {
-  const uint32_t ended = item.start_ms + item.duration_ms;
-  const uint32_t seconds = (now_ms - ended) / 1000u;
-  if (seconds < 60u)
-    std::snprintf(out, size, "%lus ago", static_cast<unsigned long>(seconds));
-  else
-    std::snprintf(out, size, "%lum ago", static_cast<unsigned long>(seconds / 60u));
-}
-
 void draw_activity() {
   page_title("ACTIVITY", "Bounded local log of transmissions that opened the airband scanner.");
   button({1010, 114, 246, 58}, "CLEAR LOG", false, g_snapshot.activity_count != 0);
@@ -577,30 +628,6 @@ void draw_activity() {
                   static_cast<double>(item.peak_snr_db), item.label, age);
     button(list_row(static_cast<int>(i)), value,
            item.frequency_hz == g_snapshot.frequency_hz, true, 2);
-  }
-}
-
-void setup_value(int row, char* out, size_t size) {
-  switch (row) {
-    case 0: std::snprintf(out, size, "%s", spacing_name(g_snapshot.scan.spacing)); break;
-    case 1: std::snprintf(out, size, "%s", source_name(g_snapshot.scan.source)); break;
-    case 2:
-      if (g_snapshot.scan.squelch_db == 0)
-        std::snprintf(out, size, "OPEN");
-      else
-        std::snprintf(out, size, "+%d dB", static_cast<int>(g_snapshot.scan.squelch_db));
-      break;
-    case 3: std::snprintf(out, size, "%u ms", static_cast<unsigned>(g_snapshot.scan.settle_ms)); break;
-    case 4:
-      std::snprintf(out, size, "%.1f s", static_cast<double>(g_snapshot.scan.hang_ms) / 1000.0);
-      break;
-    case 5:
-      std::snprintf(out, size, "%s", g_snapshot.scan.priority_guard ? "ON" : "OFF");
-      break;
-    case 6:
-      std::snprintf(out, size, "%s", g_snapshot.catalog_loaded ? "LOADED" : "MISSING");
-      break;
-    default: out[0] = '\0'; break;
   }
 }
 
@@ -678,13 +705,7 @@ Action scope_touch(int32_t x, int32_t y) {
     draw_scope_chips();
     return {};
   }
-  if (g_scope_span_hz != 0 && x >= kScopeX && x < kScopeX + kScopeW && y >= kScopeSpecY &&
-      y < kScopeWfY + kScopeWfH) {
-    const int64_t offset = static_cast<int64_t>(x - (kScopeX + kScopeW / 2)) * g_scope_span_hz / kScopeW;
-    const int64_t target = static_cast<int64_t>(g_snapshot.frequency_hz) + offset;
-    if (target > 0) return {ActionKind::tune_to, static_cast<int32_t>(target)};
-  }
-  return {};
+  return scope_plot_touch(x, y);
 }
 
 Action listen_touch(int32_t x, int32_t y) {
@@ -774,6 +795,7 @@ Action setup_touch(int32_t x, int32_t y) {
   }
   return {};
 }
+#endif  // !ORCSDR_COMPACT_UI
 
 }  // namespace
 
@@ -789,6 +811,9 @@ void dashboard_leave() {
   g_active = false;
 }
 
+#if ORCSDR_COMPACT_UI
+#include "airband_dashboard_compact.inc"   // the 480x480 view: same API, drawing and touch only
+#else
 void dashboard_draw() {
   if (!g_active) return;
   M5.Display.fillScreen(TFT_BLACK);
@@ -921,6 +946,7 @@ Action dashboard_handle_touch(int32_t x, int32_t y) {
   }
   return {};
 }
+#endif  // ORCSDR_COMPACT_UI
 
 void dashboard_select_tab(Tab tab) {
   if (!g_active) return;
@@ -946,8 +972,7 @@ bool dashboard_scope_edge_hit(int32_t x, int32_t y) {
   if (y < kScopeSpecY || y >= kScopeWfY + kScopeWfH) return false;
   const int centre = kScopeX + kScopeW / 2;
   const int half = scope_half_filter_px();
-  constexpr int kGrab = 26;   // generous: a fingertip is much wider than a one-pixel line
-  return std::abs(x - (centre - half)) <= kGrab || std::abs(x - (centre + half)) <= kGrab;
+  return std::abs(x - (centre - half)) <= kScopeGrab || std::abs(x - (centre + half)) <= kScopeGrab;
 }
 
 uint32_t dashboard_scope_filter_from_x(int32_t x) {
@@ -1058,7 +1083,7 @@ Tab dashboard_tab() { return g_tab; }
 bool dashboard_self_check() {
   const bool was_active = g_active;
   const Tab saved_tab = g_tab;
-  EXT_RAM_BSS_ATTR static Snapshot saved;
+  ORCSDR_EXT_RAM_OBJECT(Snapshot, saved);
   saved = g_snapshot;
   g_active = true;
   reset_snapshot(g_snapshot);
@@ -1068,22 +1093,35 @@ bool dashboard_self_check() {
   g_snapshot.activity_count = 1;
   g_snapshot.activity[0].frequency_hz = 125800000u;
 
+#if ORCSDR_COMPACT_UI
+  const int saved_page = g_list_page;
+  g_list_page = 0;
+  const auto cx = [](const Rect& r) { return r.cx(); };
+  const auto cy = [](const Rect& r) { return r.cy(); };
+  const Rect spacing = setup_cycle(0), gain_up = gain_cell(3);
+#else
+  const Rect spacing = setup_rect(kValueBase, 0), gain_up = kGainUp;
+#endif
   bool ok = listen_touch(cx(control(0, 0)), cy(control(0, 0))).kind ==
                 ActionKind::scan_toggle &&
             listen_touch(cx(control(1, 1)), cy(control(1, 1))).kind ==
                 ActionKind::tune_guard &&
             airports_touch(cx(list_row(0)), cy(list_row(0))).value == 0 &&
             activity_touch(cx(list_row(0)), cy(list_row(0))).value == -1 &&
-            setup_touch(cx(setup_rect(kValueBase, 0)),
-                        cy(setup_rect(kValueBase, 0))).kind ==
-                ActionKind::spacing_cycle &&
-            listen_touch(cx(kGainUp), cy(kGainUp)).kind == ActionKind::none &&
+            setup_touch(cx(spacing), cy(spacing)).kind == ActionKind::spacing_cycle &&
+            listen_touch(cx(gain_up), cy(gain_up)).kind == ActionKind::none;
+#if ORCSDR_COMPACT_UI
+  g_list_page = saved_page;
+  g_press_guard = -1;
+#else
+  ok = ok &&
             kGainCard.y + kGainCard.h <= kTabsY &&
             kStatusCard.y + kStatusCard.h <= kGainCard.y &&
             kTabsY + 90 <= 720 &&
             kStatusCard.y + kStatusCard.h <= kTabsY &&
             kScopeWfY + kScopeWfH <= kScopeRowAY - 4 && kScopeRowBY + kScopeRowH <= kTabsY && kScopeAxisY + kScopeAxisH <= kScopeWfY &&
             kTabW * kTabCount <= 1280;
+#endif
 
   g_snapshot = saved;
   g_tab = saved_tab;

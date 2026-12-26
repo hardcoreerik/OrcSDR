@@ -64,7 +64,7 @@ const char* const kAudio[] = {
     "With no demodulated audio (no receiver, or the demodulator is",
     "off) the view says so and draws no levels.",
     "",
-    "The Tab5 microphone is a different source. It is never mixed",
+    "The device microphone is a different source. It is never mixed",
     "into this meter; see the Review tab for microphone clips.",
 };
 

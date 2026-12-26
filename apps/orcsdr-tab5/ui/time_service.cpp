@@ -25,6 +25,12 @@ constexpr time_t kMaxUtc = 4102444800;  // 2100-01-01
 std::atomic<bool> g_wallclock_valid{false};
 std::atomic<int32_t> g_offset_minutes{0};
 constexpr const char* kOffsetKey = "tz_off_min";
+// The 4B has no RTC chip: the ESP32 system clock is the only clock, and it is unset after every restart.
+#if ORCSDR_BOARD_WS4B
+constexpr bool kSystemClockOnly = true;
+#else
+constexpr bool kSystemClockOnly = false;
+#endif
 
 bool valid_epoch(time_t value) { return value >= kMinUtc && value < kMaxUtc; }
 
@@ -67,7 +73,14 @@ Snapshot now() {
 
 bool set_utc(uint32_t epoch) {
   const time_t requested = static_cast<time_t>(epoch);
-  if (!M5.Rtc.isEnabled() || !valid_epoch(requested)) return false;
+  if (!valid_epoch(requested)) return false;
+  if (kSystemClockOnly) {
+    const timeval value{requested, 0};
+    const bool ok = settimeofday(&value, nullptr) == 0;
+    g_wallclock_valid.store(ok, std::memory_order_release);
+    return ok;
+  }
+  if (!M5.Rtc.isEnabled()) return false;
   tm utc{};
   if (gmtime_r(&requested, &utc) == nullptr) return false;
   M5.Rtc.setDateTime(&utc);
@@ -136,7 +149,7 @@ bool wait_for_second_boundary(timeval* out) {
 
 bool step_ms(int32_t delta_ms, int32_t* applied_ms) {
   if (applied_ms != nullptr) *applied_ms = 0;
-  if (!g_wallclock_valid.load(std::memory_order_acquire) || !M5.Rtc.isEnabled()) return false;
+  if (!g_wallclock_valid.load(std::memory_order_acquire) || (!kSystemClockOnly && !M5.Rtc.isEnabled())) return false;
   timeval tv{};
   gettimeofday(&tv, nullptr);
   const timeval wall0 = tv;
@@ -159,6 +172,7 @@ bool step_ms(int32_t delta_ms, int32_t* applied_ms) {
   target.tv_sec = stepped;
   target.tv_usec = static_cast<suseconds_t>(us % 1000000);
   if (settimeofday(&target, nullptr) != 0) return finish(false);
+  if (kSystemClockOnly) return finish(true);   // no RTC to write, and none to roll back from
   // Same discipline as the network sync: write the RTC on a second boundary so it is not left off by the fraction of a second.
   const bool at_boundary = wait_for_second_boundary(&tv);
   const bool ok = at_boundary && set_utc(static_cast<uint32_t>(tv.tv_sec));

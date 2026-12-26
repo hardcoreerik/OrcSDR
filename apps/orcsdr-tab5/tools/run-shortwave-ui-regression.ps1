@@ -16,7 +16,7 @@ param(
   [ValidatePattern('^COM[0-9]+$')]
   [string]$Port = 'COM17',
   [string]$CapturePath,
-  [string]$IdfPath = 'C:\Espressif\frameworks\esp-idf-v5.5.4',
+  [string]$IdfPath = 'C:\Espressif\v6.1\esp-idf',
   [string]$BuildDirectory = 'build-native-shortwave',
   [string]$PairingKeyPath = (Join-Path $PSScriptRoot '..\..\..\.orclink\ui-doc.key')
 )

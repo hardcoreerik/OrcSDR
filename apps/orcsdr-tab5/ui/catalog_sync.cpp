@@ -10,7 +10,7 @@
 #include <esp_timer.h>
 #include <mbedtls/base64.h>
 #include <mbedtls/pk.h>
-#include <mbedtls/sha256.h>
+#include "orcsdr_sha256_compat.hpp"
 #include <cJSON.h>
 
 #include <atomic>
@@ -268,12 +268,12 @@ bool verify_signature(const uint8_t* manifest, size_t manifest_size,
   if (mbedtls_base64_decode(signature, sizeof(signature), &signature_bytes,
                             signature_text, signature_size) != 0 || signature_bytes == 0) return false;
   uint8_t digest[32]{};
-  mbedtls_sha256_context sha;
-  mbedtls_sha256_init(&sha);
-  const bool digest_ok = mbedtls_sha256_starts(&sha, 0) == 0 &&
-                         mbedtls_sha256_update(&sha, manifest, manifest_size) == 0 &&
-                         mbedtls_sha256_finish(&sha, digest) == 0;
-  mbedtls_sha256_free(&sha);
+  orcsdr_sha256_context sha;
+  orcsdr_sha256_init(&sha);
+  const bool digest_ok = orcsdr_sha256_starts(&sha, 0) == 0 &&
+                         orcsdr_sha256_update(&sha, manifest, manifest_size) == 0 &&
+                         orcsdr_sha256_finish(&sha, digest) == 0;
+  orcsdr_sha256_free(&sha);
   if (!digest_ok) return false;
   mbedtls_pk_context key;
   mbedtls_pk_init(&key);
@@ -425,9 +425,9 @@ bool download_artifact(const Artifact& artifact, uint8_t pack_index,
            status, static_cast<long long>(declared));
   uint8_t* write_batch = static_cast<uint8_t*>(
       heap_caps_malloc(kTransferBatchBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  mbedtls_sha256_context sha;
-  mbedtls_sha256_init(&sha);
-  if (ok && (!write_batch || mbedtls_sha256_starts(&sha, 0) != 0)) ok = false;
+  orcsdr_sha256_context sha;
+  orcsdr_sha256_init(&sha);
+  if (ok && (!write_batch || orcsdr_sha256_starts(&sha, 0) != 0)) ok = false;
   uint32_t total = 0;
   uint32_t next_yield = kYieldBytes;
   uint32_t next_progress_log = kProgressLogBytes;
@@ -452,7 +452,7 @@ bool download_artifact(const Artifact& artifact, uint8_t pack_index,
       memcpy(header + header_size, target, header_take);
       header_size += header_take;
     }
-    if (mbedtls_sha256_update(&sha, target, static_cast<size_t>(got)) != 0) { ESP_LOGE(kTag, "download stage=hash_failed"); ok = false; break; }
+    if (orcsdr_sha256_update(&sha, target, static_cast<size_t>(got)) != 0) { ESP_LOGE(kTag, "download stage=hash_failed"); ok = false; break; }
     total += static_cast<uint32_t>(got);
     if (batch_used == kTransferBatchBytes || total == artifact.bytes) {
       const int64_t write_started_us = esp_timer_get_time();
@@ -486,9 +486,9 @@ bool download_artifact(const Artifact& artifact, uint8_t pack_index,
     }
   }
   uint8_t digest[32]{};
-  if (ok && (total != artifact.bytes || mbedtls_sha256_finish(&sha, digest) != 0 ||
+  if (ok && (total != artifact.bytes || orcsdr_sha256_finish(&sha, digest) != 0 ||
              !hash_matches(digest, artifact.sha256))) ok = false;
-  mbedtls_sha256_free(&sha);
+  orcsdr_sha256_free(&sha);
   if (write_batch) heap_caps_free(write_batch);
   if (client) { esp_http_client_close(client); esp_http_client_cleanup(client); }
   file.close();

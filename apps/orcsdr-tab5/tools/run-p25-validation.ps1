@@ -108,11 +108,11 @@ function Read-PairingKey {
     throw 'Provide a valid -PairingKeyPath or -BackupPath.'
   }
 
-  $python = 'C:\Espressif\python_env\idf5.5_py3.14_env\Scripts\python.exe'
-  $nvsTool = 'C:\Espressif\frameworks\esp-idf-v5.5.4\components\nvs_flash\nvs_partition_tool\nvs_tool.py'
+  $python = 'C:\Espressif\python_env\idf6.1_py3.14_env\Scripts\python.exe'
+  $nvsTool = 'C:\Espressif\v6.1\esp-idf\components\nvs_flash\nvs_partition_tool\nvs_tool.py'
   if (-not (Test-Path -LiteralPath $python -PathType Leaf) -or
       -not (Test-Path -LiteralPath $nvsTool -PathType Leaf)) {
-    throw 'ESP-IDF 5.5.4 NVS tools are not installed.'
+    throw 'ESP-IDF 6.1 NVS tools are not installed.'
   }
   $script:tempNvs = [IO.Path]::Combine([IO.Path]::GetTempPath(),
     'orcsdr-p25-nvs-' + [guid]::NewGuid().ToString('N') + '.bin')

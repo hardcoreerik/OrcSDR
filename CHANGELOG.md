@@ -2,6 +2,96 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: ESP-IDF 6.1 and new boards, review fixes
+
+- Changed: the move to ESP-IDF 6.1 means the Tab5 build no longer applies the USB root-port recovery patch from PR #239.
+  ESP-IDF 6.1 ships the USB host as a separate component with a different hub driver; the patch has not been ported.
+- Fixed, Tab5: with sound on, the first ESP-IDF 6.1 builds played audio at half speed and dropped half the receiver's
+  samples. The speaker now uses four buffers instead of two. Checked on one Tab5 against the ESP-IDF 5.5.4 firmware.
+- Fixed, CoreP4X: Maps and setup redraw after auto-rotate instead of staying black.
+- Fixed, CoreP4X: the web console accepts controls and audio from its Ethernet address; rtl_tcp and network time also
+  work over Ethernet.
+- Fixed, 4B: the SD card slot's power switch is turned on before mounting. Not tested with a card.
+- Fixed, CoreP4X and 4B: Home's span and step buttons no longer stay highlighted.
+- Fixed: a full or idle battery reads as unknown charge state instead of discharging.
+
+## Unreleased: Waveshare ESP32-P4 4B (720x720) board
+
+- Added: a proposed plan for releasing and flashing more than one board (`docs/MULTI_BOARD_RELEASE_PLAN.md`).
+
+- Fixed, 4B: the time can be set. The board has no clock chip, so network time now goes to the system clock and is
+  fetched by itself once Wi-Fi connects.
+- Fixed, 4B: the ESP32-C6 is reset with the correct polarity. Wi-Fi also needs new C6 firmware
+  (`docs/WAVESHARE_4B.md`).
+- Added: a build target for the Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (`apps/orcsdr-tab5/tools/build-ws4b-idf.ps1`). It uses the
+  CoreP4X 480x480 screens, scaled to exactly 1.5x with smoothed edges to fill the 720x720 panel; they are not redrawn at
+  native 720x720. Serial commands use UART0 (the board's USB-UART port) at 115200.
+
+## Unreleased: CoreP4X and 4B Home header
+
+- Added, CoreP4X and 4B: tapping the spectrum or waterfall on Home tunes to that frequency, as on the Tab5.
+- Added, CoreP4X and 4B: Home has the Tab5's waterfall palette and speed buttons, in the bottom row beside Dashboards and Gain.
+- Added, CoreP4X and 4B: Home has the dashboards' Home, speaker (volume tray with mute) and Settings buttons in the upper right.
+- Removed, CoreP4X and 4B: Home's bottom Vol-, Vol+ and Mute buttons; the speaker button replaces them.
+- Changed, CoreP4X and 4B: typed text in the on-screen keyboard's entry field (Wi-Fi password and others) and its SHOW
+  button are green instead of dark blue.
+- Changed, CoreP4X and 4B: the Home and FM waterfalls use the Tab5's colour scaling (24 dB above a floor near the
+  average level), so signals are no longer drowned in the dim end of the palette.
+- Fixed, CoreP4X and 4B: a volume tray left open while the screen changed (by a serial or remote command) no longer
+  paints the previous screen's controls over the new one when it times out.
+- Fixed: `JS8 STATUS` showed the last slot's decode count as `decodes=` beside the running `slots=` count. `decodes=` is now
+  the total since start, and the last slot's count is `last_decodes=`.
+- Fixed, CoreP4X and Waveshare 4B: web console audio read the mono audio block as stereo, skipping samples and playing stale ones.
+- Fixed, CoreP4X and Waveshare 4B: LoRa RF Health shows the waiting message, not an empty packet row, before the first packet.
+- Fixed, CoreP4X: the web console address shows when only Ethernet is connected.
+
+## Unreleased: JS8 frame text and weak-signal HF reception
+
+- JS8 Normal now shows every frame it can verify, not only `HEARTBEAT SNR`: heartbeats and CQs (with the grid), compound calls, all directed
+  commands, group names such as `@ALLCALL` and `@HB`, `/P` calls, and Huffman text. Dictionary-compressed text is shown as `[compressed text]`
+  because OrcSDR does not carry JS8Call's word list. The ordered-statistics fallback still accepts only frames with checkable fields.
+- A JS8 frame that just misses now gets a few retries a few milliseconds and about a hertz away. A live 40 m frame that only JS8Call read
+  before now decodes on the same audio. A retry counts only if its message has checkable fields.
+- Fixed: a guessed JS8 codeword whose checksum happened to match could be shown as a message (`Z4ZRBY/383: HO28`). Guesses (ordered
+  statistics and retries) must now name a normally shaped callsign.
+- JS8 now reads each weak frame two ways (amplitude ratios, then a noise-measured likelihood). In 150 synthetic slots per level, decodes rose
+  from 43 to 53 at -20 dB, with smaller gains at -16 and -18 dB.
+- FT8, FT4 and JS8 turn the dongle's digital AGC on when the band has no tuner gain (HF direct sampling) and restore it afterwards. On 20 m FT8
+  (CoreP4X, Nooelec SMArt v5) three alternating 90 second rounds gave 46 decodes with it and 26 without.
+
+## Unreleased: starting values in external memory
+
+- Fixed, both boards: more objects kept in external memory started as all zeros instead of their declared values,
+  the same cause as the FT8 fix below. Affected settings, location, pager, LoRa, map, Airband, CB, RF Lab, AIS and
+  web audio state now starts as declared.
+- Added: the build fails if a new object would lose its starting values this way (`tools/check_ext_ram_bss.py`;
+  declare it with `ORCSDR_EXT_RAM_OBJECT` from `ui/ext_ram_object.hpp`).
+
+## Unreleased: CoreP4X 480x480 dashboards
+
+- Fixed, both boards: the FT8/FT4/JS8 decoder could not start, because its settings were kept in
+  external memory that does not load starting values. The boot splash on CoreP4X now stands upright.
+- Fixed, CoreP4X: the screen no longer waits on a Wi-Fi add-on that does not answer. After 4 s the
+  start is reported as failed and the app's usual link recovery retries it. The add-on is
+  now also reset when the board starts, so a restart no longer finds it stuck.
+- Added: on the M5Stack CoreP4X, every Tab5 dashboard now has its own 480x480 screen with the Tab5's tabs, readings
+  and controls: FM, AM, Shortwave, Airband, CB, ADS-B, Pagers (POCSAG/FLEX), LoRa, AIS, ACARS/VDL2, FT8/JS8, SSTV,
+  Dead Air, Digital Voice (with P25), Wi-Fi Analysis, RF Lab, Visualizer (all twelve views), Settings (all sections)
+  and Maps with the setup wizard. Weather, Marine, Satellite and Utilities tune Home, as on the Tab5.
+  `docs/COREP4X_DASHBOARDS.md` records the differences.
+- Added: the CoreP4X screen turns with the motion sensor. Settings > Display & Audio cycles Auto (default), 0, 90, 180
+  and 270 degrees.
+- Added: the CoreP4X runs the map service, so map downloads, the location picker and the download notice work there.
+- Changed: the CoreP4X receiver runs at 2.56 Msps; the 1.2 Msps cap is gone after a listening A/B.
+- Changed: CI builds the Tab5 firmware with ESP-IDF 6.1, like local builds. The embedded C6 image still builds with
+  ESP-IDF 5.5.4, in its own job.
+- Changed: a typed "lat,lon" receiver location is accepted directly, without Wi-Fi or an online address search.
+- Fixed: the Wi-Fi Analysis screen owns its touches, so tapping it no longer retunes the radio (both boards).
+- Fixed: picking channel 9-16 in the Visualizer channelizer no longer writes past its channel table (both boards).
+- Fixed: Airband no longer draws over Settings or the header popups (both boards).
+- Fixed: OrcDial builds again after M5GFX 0.2.31 was removed from the PlatformIO registry; it now comes from the same
+  release's Git commit.
+
 ## Unreleased: review fixes
 
 - Fixed: a short numeric page on function 0 is no longer shown as letters; changing the pager charset no longer

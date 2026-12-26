@@ -1,6 +1,6 @@
 dependencies:
   idf:
-    version: ">=5.5.0,<5.6.0"
+    version: ">=6.1.0,<6.2.0"
   espressif/esp_hosted:
     version: "3.0.6"
   espressif/esp_wifi_remote:
@@ -17,7 +17,14 @@ dependencies:
     git: https://github.com/hardcoreerik/OrcMaps.git
     # Development candidate: offscreen feature rejection; native timing pending.
     version: 6a621a70ebbf7906b1d6c089bd61dbbc456475ed
+  # ESP-IDF 6.1: built-in json/usb components were externalized (IDF 6.0).
+  espressif/cjson:
+    version: "^1.7.19"
+  espressif/usb:
+    # Matches esp_rtl_sdr's IDF>=6.0 rule; USB host left the IDF tree in 6.0.
+    version: "1.6.0"
   m5stack/m5unified:
-    version: "0.2.20"
+    # 0.3.1: CoreP4X support (since 0.2.21) + ESP-IDF 6.1.1 compile fix.
+    version: "0.3.1"
   m5stack/m5gfx:
-    version: "0.2.27"
+    version: "0.3.1"

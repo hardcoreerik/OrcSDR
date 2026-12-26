@@ -27,6 +27,11 @@ if (ORCSDR_BUILD_ID_LEN GREATER 39)
     message(FATAL_ERROR "ORCSDR_BUILD_ID is longer than 39 characters: ${ORCSDR_BUILD_ID}")
 endif()
 # Materialize the reviewed SDK patch per build before IDF resolves components.
+# ESP-IDF >= 6.0 externalized the USB host component (espressif/usb managed
+# component); the 5.5.4 in-tree override below only applies to IDF 5.x trees
+# that still ship components/usb. On 6.1 the managed component is used as-is
+# until the root-recovery fixes are verified/ported there.
+if(EXISTS "$ENV{IDF_PATH}/components/usb/hub.c")
 if(NOT PYTHON)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(PYTHON "${Python3_EXECUTABLE}")
@@ -42,6 +47,10 @@ if(NOT usb_recovery_result EQUAL 0)
     message(FATAL_ERROR "${usb_recovery_error}")
 endif()
 list(APPEND EXTRA_COMPONENT_DIRS "${usb_recovery_component}")
+else()
+    message(STATUS "ESP-IDF USB host is a managed component on this IDF; "
+                   "5.5.4 USB root-recovery override not applied")
+endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(orcsdr_tab5)
 
@@ -62,6 +71,13 @@ add_custom_target(orcsdr_orcmaps_symbols ALL
 add_custom_target(orcsdr_ft8_scratch_placement ALL
     COMMAND ${PYTHON} "${CMAKE_CURRENT_LIST_DIR}/../../tools/check_tab5_ft8_scratch.py"
             "${CMAKE_BINARY_DIR}/${CMAKE_PROJECT_NAME}.elf" --nm "${CMAKE_NM}"
+    DEPENDS "${CMAKE_BINARY_DIR}/${CMAKE_PROJECT_NAME}.elf"
+    VERBATIM)
+
+# PSRAM .bss is not loaded: an initialised EXT_RAM_BSS_ATTR object boots as zeros. Fail the build on any new one.
+add_custom_target(orcsdr_ext_ram_bss ALL
+    COMMAND ${PYTHON} "${CMAKE_CURRENT_LIST_DIR}/../../tools/check_ext_ram_bss.py"
+            "${CMAKE_BINARY_DIR}" --cxxfilt "${_CMAKE_TOOLCHAIN_PREFIX}c++filt"
     DEPENDS "${CMAKE_BINARY_DIR}/${CMAKE_PROJECT_NAME}.elf"
     VERBATIM)
 

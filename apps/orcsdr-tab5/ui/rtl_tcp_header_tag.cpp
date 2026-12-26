@@ -49,6 +49,10 @@ void describe(const State& state, char* label, size_t label_size, Severity* seve
 }
 
 Place place_for(screens::Id screen) {
+#if ORCSDR_COMPACT_UI
+  // 480x480: the free half of the title's second row, between the battery and the BIAS badge.
+  return audio_header::on_screen(screen) ? Place{Style::strip, 118, 28, 120, 16} : Place{};
+#else
   using I = screens::Id;
   switch (screen) {
     // These leave the header status bar empty by design.
@@ -68,6 +72,7 @@ Place place_for(screens::Id screen) {
     default:
       return {};
   }
+#endif
 }
 
 void invalidate() { dirty = true; }

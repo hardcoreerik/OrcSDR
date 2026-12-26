@@ -2,6 +2,15 @@
 
 #include <cstdint>
 
+namespace orcsdr::waterfall_style {
+// The 480x480 screens colour the waterfall as the Tab5 Home does at its default contrast: 24 dB from just under the
+// average level. The trace keeps its wider scale; over that scale the waterfall stayed in the dim end of every palette.
+constexpr float kCompactRangeDb = 24.0f;
+constexpr float compact_floor(float mean_db, float pipeline_floor) {
+  return (mean_db - 4.0f > pipeline_floor ? mean_db - 4.0f : pipeline_floor) - 4.0f;
+}
+}  // namespace orcsdr::waterfall_style
+
 // Waterfall palette and scroll speed, shared by every dashboard that draws a waterfall.
 // Each dashboard keeps its own choice (Home, LoRa, ...) so one screen's taste does not change another's,
 // and a persistence hook lets the application store the choice without this module knowing how.

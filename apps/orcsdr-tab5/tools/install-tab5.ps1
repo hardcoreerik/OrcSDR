@@ -2,7 +2,7 @@ param(
   [Parameter(Mandatory = $true)]
   [ValidatePattern('^COM[0-9]+$')]
   [string]$Port,
-  [string]$IdfPath = 'C:\Espressif\frameworks\esp-idf-v5.5.4',
+  [string]$IdfPath = 'C:\Espressif\v6.1\esp-idf',
   # Test builds only; see build-tab5-idf.ps1.
   [switch]$DspAb,
   [switch]$NoDspStageTiming,
@@ -11,10 +11,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path -LiteralPath (Join-Path $IdfPath 'export.ps1'))) {
-  throw "ESP-IDF 5.5.4 is not installed at $IdfPath."
+  throw "ESP-IDF 6.1 is not installed at $IdfPath."
 }
 
-Write-Host 'Building OrcSDR with native ESP-IDF 5.5.4...'
+Write-Host 'Building OrcSDR with native ESP-IDF 6.1...'
 & (Join-Path $PSScriptRoot 'build-tab5-idf.ps1') -IdfPath $IdfPath -DspAb:$DspAb `
   -NoDspStageTiming:$NoDspStageTiming -DspLab:$DspLab
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

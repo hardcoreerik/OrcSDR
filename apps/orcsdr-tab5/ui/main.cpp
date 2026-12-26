@@ -1,5 +1,5 @@
 #include <new>
-
+#include "ext_ram_object.hpp"
 #include <M5Unified.h>
 #include <esp_mac.h>
 #include <esp_intr_alloc.h>
@@ -16,8 +16,8 @@
 #include <esp_psram.h>
 #include <nvs_flash.h>
 #include <mbedtls/md.h>
-#include <mbedtls/sha256.h>
-#include <driver/usb_serial_jtag.h>
+#include "orcsdr_sha256_compat.hpp"
+#include "console_port.hpp"
 #include <usb/usb_helpers.h>
 #include <usb/usb_host.h>
 #include <freertos/FreeRTOS.h>
@@ -80,6 +80,7 @@
 #include "ft8_hunter.hpp"
 #include "ft8_model.hpp"
 #include "ft8_dial_delivery.hpp"
+#include "ft8_hf_agc.hpp"
 #include "ft8_runtime.hpp"
 #include "memory_reclaim.hpp"
 #include "buffer_claim.hpp"
@@ -179,7 +180,14 @@
 #include "dsp_stats.hpp"
 #include "freq_keypad.hpp"
 #include "text_editor.hpp"
+#if ORCSDR_BOARD_COREP4X
+#include "board_corep4x.hpp"
+#else
 #include "tab5_keyboard.hpp"
+#endif
+#if ORCSDR_BOARD_WS4B
+#include "board_ws4b.hpp"
+#endif
 #include "focus_nav.hpp"
 #include "waterfall_style.hpp"
 #include "airband_audio_filter.hpp"
@@ -189,6 +197,8 @@
 #include "band_profile.hpp"
 #include "home_vfo.hpp"
 #include "home_dashboard.hpp"
+#if ORCSDR_BOARD_COREP4X
+#endif
 #include "plot_cadence.hpp"
 #include "lora_dashboard.hpp"
 #include "lora_packet_log.hpp"
@@ -208,6 +218,7 @@
 #include "map_service.hpp"
 #include "map_screen.hpp"
 #include "map_download_notice.hpp"
+#include "auto_rotate_device.hpp"
 #include "rtl_tcp_header_tag.hpp"
 #include "map_serial.hpp"
 #include "location_store.hpp"
@@ -308,12 +319,9 @@ void apply_serial_verbosity(SerialVerbosity level) {
 class OrcConsole {
  public:
   void begin(uint32_t) {
-    if (usb_serial_jtag_is_driver_installed()) return;
-    usb_serial_jtag_driver_config_t config = {
-        .tx_buffer_size = 4096,
-        .rx_buffer_size = 8192,   // scripted FT8 recording uploads send long lines in bursts
-    };
-    usb_serial_jtag_driver_install(&config);
+    if (orcsdr::console_port::installed()) return;
+    // The large receive buffer is for scripted FT8 recording uploads: long lines in bursts.
+    orcsdr::console_port::install(4096, 8192);
   }
 
   int available() {
@@ -321,7 +329,7 @@ class OrcConsole {
     // A zero-tick USB Serial/JTAG poll can miss a packet handed off just
     // after this loop iteration. One RTOS tick keeps the CLI responsive
     // without moving radio/DSP work off its existing task.
-    has_pending_ = usb_serial_jtag_read_bytes(&pending_, 1, pdMS_TO_TICKS(1)) == 1;
+    has_pending_ = orcsdr::console_port::read(&pending_, 1, pdMS_TO_TICKS(1)) == 1;
     return has_pending_ ? 1 : 0;
   }
 
@@ -339,7 +347,7 @@ class OrcConsole {
       has_pending_ = false;
     }
     while (received < size) {
-      const int count = usb_serial_jtag_read_bytes(
+      const int count = orcsdr::console_port::read(
           output + received, size - received, pdMS_TO_TICKS(timeout_ms));
       if (count <= 0) break;
       received += static_cast<size_t>(count);
@@ -367,7 +375,7 @@ class OrcConsole {
   size_t writeBytes(const uint8_t* data, size_t size) {
     size_t written = 0;
     while (written < size) {
-      const int count = usb_serial_jtag_write_bytes(
+      const int count = orcsdr::console_port::write(
           data + written, size - written, pdMS_TO_TICKS(3000));
       if (count <= 0) break;
       written += static_cast<size_t>(count);
@@ -385,10 +393,10 @@ class OrcConsole {
   void write(const void* data, size_t size) {
     const uint32_t now = millis();
     if (stalled_ && now - stalled_since_ms_ < kStallRetryMs) {
-      usb_serial_jtag_write_bytes(data, size, 0);
+      orcsdr::console_port::write(data, size, 0);
       return;
     }
-    const int written = usb_serial_jtag_write_bytes(data, size, pdMS_TO_TICKS(100));
+    const int written = orcsdr::console_port::write(data, size, pdMS_TO_TICKS(100));
     if (written < 0 || static_cast<size_t>(written) < size) {
       stalled_ = true;
       stalled_since_ms_ = now;
@@ -430,6 +438,9 @@ constexpr int kWifiData2Pin = 9;
 constexpr int kWifiData3Pin = 8;
 constexpr int kWifiResetPin = 15;
 constexpr uint32_t kRtlSampleRateSps = 960000;
+// CoreP4X uses the same rates as the Tab5. The earlier robot/chipmunk FM was the stereo speaker path
+// (playRaw drained 24k frames/s and blocked the DSP task), not these rates; with the mono speaker,
+// 2.56 Msps measured producer 47,997/s, zero IQ drops, DSP 3.07 ms per 6.5 ms block.
 constexpr uint32_t kRtlDashboardSampleRateSps = 2400000;
 constexpr uint32_t kRtlBrowseSampleRateSps = 2560000;   // Home's wide view on the RTL-SDR Blog V4/V4L (the vendor's stable ceiling)
 constexpr uint32_t kRtlDemodRateSps = 240000;
@@ -708,7 +719,11 @@ constexpr uint32_t kRtlSpectrumIntervalMs = 33;
 constexpr uint32_t kRtlLoraSpectrumIntervalMs = 33;
 constexpr uint32_t kRtlSpectrumStressedIntervalMs = 220;
 constexpr size_t kRtlRingDepth = 3;
+#if ORCSDR_BOARD_COREP4X
+constexpr UBaseType_t kRtlDspTaskPrio = 8;  // above speaker(6): demod must not wait
+#else
 constexpr UBaseType_t kRtlDspTaskPrio = 6;
+#endif
 constexpr uint32_t kRtlAudioPrimeMs = 450;
 constexpr uint32_t kRtlSignalMeterIntervalMs = 200;
 /* Tab5 microSD (M5 docs): SPI pins for optional WAV export. */
@@ -1488,11 +1503,11 @@ EXT_RAM_BSS_ATTR static float pocsag_candidate_dbfs[kPocsagDiscoveryMaxChannels]
 EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_valid[kPocsagDiscoveryMaxChannels];
 EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_corrected[kPocsagDiscoveryMaxChannels];
 EXT_RAM_BSS_ATTR static uint32_t pocsag_candidate_messages[kPocsagDiscoveryMaxChannels];
-EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::ChannelState pocsag_channels[kPocsagDiscoveryMaxChannels];
-EXT_RAM_BSS_ATTR static orcsdr::pocsag::ChannelRow pocsag_ui_rows[orcsdr::pocsag::kChannelListCapacity];
+ORCSDR_EXT_RAM_OBJECT(orcsdr::pocsag_verifier::ChannelState[kPocsagDiscoveryMaxChannels], pocsag_channels);
+ORCSDR_EXT_RAM_OBJECT(orcsdr::pocsag::ChannelRow[orcsdr::pocsag::kChannelListCapacity], pocsag_ui_rows);
 EXT_RAM_BSS_ATTR static orcsdr::pocsag::WatchlistChip pocsag_ui_wl_chips[orcsdr::pocsag::kWatchlistDisplayCapacity];
 EXT_RAM_BSS_ATTR static orcsdr::pocsag::IdentitySummary pocsag_ui_capcodes[orcsdr::pocsag::kCapcodeListCapacity];
-EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::ChannelState pocsag_saved_channels[128];
+ORCSDR_EXT_RAM_OBJECT(orcsdr::pocsag_verifier::ChannelState[128], pocsag_saved_channels);
 static size_t pocsag_saved_channel_count = 0;
 // One slot per channel: widely spaced lists can need a block each, and a short array would silently drop channels.
 EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::WidebandBlock pocsag_wb_blocks[kPocsagDiscoveryMaxChannels];
@@ -1526,7 +1541,7 @@ EXT_RAM_BSS_ATTR static float pocsag_wb_levels[kRtlSpectrumBins];
 static uint32_t pocsag_capcodes_revision = 0;
 EXT_RAM_BSS_ATTR static uint32_t pocsag_watchlist_hz[orcsdr::pocsag_verifier::kWatchlistCapacity];
 EXT_RAM_BSS_ATTR static uint32_t pocsag_fast_tune_list_hz[kPocsagDiscoveryMaxChannels];
-EXT_RAM_BSS_ATTR static orcsdr::pocsag_verifier::FastScanner pocsag_fast_scanner;
+ORCSDR_EXT_RAM_OBJECT(orcsdr::pocsag_verifier::FastScanner, pocsag_fast_scanner);
 static size_t pocsag_watchlist_count = 0;
 static bool pocsag_watchlist_loaded = false;
 static bool pocsag_watchlist_seeded = false;  // defaults picked by us and not edited since
@@ -2022,7 +2037,7 @@ static LoraDisplayPacket lora_display_packets[kLoraDisplayPacketCount]{};
 constexpr size_t kLoraLogQueueDepth = 32;
 constexpr uint32_t kLoraLogRetryMs = 2000;
 constexpr char kLoraLogPath[] = "/orcsdr/lora_packets_v2.csv";
-EXT_RAM_BSS_ATTR static orcsdr::lora_history::Store lora_history;
+ORCSDR_EXT_RAM_OBJECT(orcsdr::lora_history::Store, lora_history);
 static std::atomic<bool> lora_history_loaded{false};
 static std::atomic<uint32_t> lora_history_replayed{0}, lora_history_rejected{0}, lora_history_written{0};
 static std::atomic<uint32_t> lora_history_revision{0};
@@ -2389,6 +2404,22 @@ bool settings_wifi_start_at_boot = false;
 bool settings_wifi_external_antenna = false;
 bool wifi_connected = false;
 bool wifi_connecting = false;
+// Catalog/web/rtl_tcp gate on any network, not just Wi-Fi: on CoreP4X the
+// wired Ethernet link counts. Tab5 has no Ethernet, so this is wifi only.
+bool network_connected() {
+#if ORCSDR_BOARD_COREP4X
+  return wifi_connected || orcsdr::board_corep4x::ethernet_connected();
+#else
+  return wifi_connected;
+#endif
+}
+// The address to show for the web console: Wi-Fi's, or on CoreP4X the Ethernet one when only that is up.
+const char* web_console_ip() {
+#if ORCSDR_BOARD_COREP4X
+  if (!wifi_connected && orcsdr::board_corep4x::ethernet_connected()) return orcsdr::board_corep4x::ethernet_ip();
+#endif
+  return wifi_connected ? orcsdr::wifi::ip() : "";
+}
 // Power Off remains a separate, conservative path until its freeze is isolated.
 bool wifi_poweroff_radio_paused = false;
 bool wifi_connect_radio_paused = false;
@@ -2442,6 +2473,9 @@ uint16_t wifi_last_scan_duration_ms = 0;
 uint32_t wifi_scan_revision = 0;
 uint8_t settings_brightness = 180;
 uint8_t settings_rotation = 3;
+#if ORCSDR_COMPACT_UI
+uint8_t settings_rotation_mode = orcsdr::auto_rotate::kAutoMode;
+#endif
 uint16_t settings_screen_timeout_sec = 0;
 bool settings_sound_default = true;
 bool settings_auto_start_reception = true;
@@ -2599,7 +2633,7 @@ enum class P25FollowState : uint8_t { control, voice, phase2_probe };
 std::atomic<P25FollowState> p25_follow_state{P25FollowState::control};
 uint32_t p25_control_frequency_hz = kP25DefaultHz;
 orcsdr::p25config::Config p25_config{};
-EXT_RAM_BSS_ATTR orcsdr::p25config::StoreState p25_profiles{};   // PSRAM: 128 entries of 80 bytes
+ORCSDR_EXT_RAM_OBJECT(orcsdr::p25config::StoreState, p25_profiles);   // PSRAM: 128 entries of 80 bytes
 char p25_config_status[64] = "SD profile pending";
 uint32_t p25_config_revision = 0;
 std::atomic<bool> p25_config_save_pending{false};
@@ -4273,6 +4307,10 @@ void draw_global_header_controls();
 bool handle_global_header_audio_touch(int32_t x, int32_t y);
 bool shared_keypad_open();
 void navigation_restore_screen(orcsdr::screens::Id restore);
+#if ORCSDR_COMPACT_UI
+void rotate_display(uint8_t rotation);
+void service_auto_rotate(uint32_t now);
+#endif
 void draw_global_bias_warning();
 void draw_ft8_dashboard(bool static_panel);
 orcsdr::fm::Snapshot fm_dashboard_snapshot();
@@ -4312,7 +4350,7 @@ void draw_touch_state(const char* message, uint32_t color) {
 
 /** True while loading splash owns the display — home chrome must not paint. */
 static bool g_suppress_home_paint = false;
-EXT_RAM_BSS_ATTR orcsdr::settings::State g_settings_snapshot;
+ORCSDR_EXT_RAM_OBJECT(orcsdr::settings::State, g_settings_snapshot);
 
 void draw_session_state(const char* message, uint32_t color) {
   // Session notices are useful on the landing surface, but must never paint
@@ -4359,13 +4397,11 @@ void draw_wifi_state() {
 
 const char* charging_state() {
   if (M5.Power.getType() == m5::Power_Class::pmic_unknown) return "unknown";
-  switch (M5.Power.isCharging()) {
-    case m5::Power_Class::is_charging:
-      return "charging";
-    case m5::Power_Class::is_discharging:
-      return "discharging";
-    default:
-      return "unknown";
+  // Idle (full, or charging stopped) and read errors are neither.
+  switch (M5.Power.getChargeState()) {
+    case m5::charge_state_t::charging: return "charging";
+    case m5::charge_state_t::discharging: return "discharging";
+    default: return "unknown";
   }
 }
 
@@ -5197,13 +5233,31 @@ bool restart_rtl_speaker_i2s(uint8_t volume) {
   if (mutex == nullptr || xSemaphoreTake(mutex, pdMS_TO_TICKS(250)) != pdTRUE)
     return false;
   auto speaker_config = M5.Speaker.config();
+#if ORCSDR_MONO_SPEAKER
+  // ES8311/M5Unified native rate is 24 kHz. At cfg 48k the speaker consumed
+  // playRaw batches at 24k frames/s (blocking playRaw capped DSP producer
+  // at exactly 24,000 samples/s, half the IQ dropped = robot/chipmunk).
+  // cfg 24k + playRaw 48k: mixer resamples 2:1, consumption 48k/s.
   speaker_config.sample_rate = 48000;
+#else
+  speaker_config.sample_rate = 48000;
+#endif
+#if ORCSDR_MONO_SPEAKER
+  speaker_config.stereo = false;  // ES8311 mono speaker; stereo slot path halved consumption
+#else
   speaker_config.stereo = true;
+#endif
   speaker_config.task_priority = 6;
   speaker_config.task_pinned_core = 1;
   speaker_config.dma_buf_len = 256;
-  speaker_config.dma_buf_count = 2;
-  Serial.printf("RTL_SPEAKER_DMA len=256 count=2 largest=%lu\n",
+#if ORCSDR_MONO_SPEAKER
+  speaker_config.dma_buf_count = 2;   // a mono write fills a whole buffer
+#else
+  // M5Unified writes half a stereo buffer at a time. With only two buffers the ESP-IDF 6.1 driver takes a new one for
+  // every write, so half of each stayed silent, playback ran at half speed and the receiver dropped half its samples.
+  speaker_config.dma_buf_count = 4;
+#endif
+  Serial.printf("RTL_SPEAKER_DMA len=256 count=%u largest=%lu\n", static_cast<unsigned>(speaker_config.dma_buf_count),
                 static_cast<unsigned long>(dma_largest));
   M5.Speaker.config(speaker_config);
   if (M5.Speaker.isRunning()) M5.Speaker.end();
@@ -5403,10 +5457,16 @@ void flush_audio_play_batch(bool force) {
     return;
   }
   const size_t submitted_index = rtl_audio_play_block_index;
+  // CoreP4X and Waveshare 4B queue mono blocks; the Tab5 duplicates each sample into stereo.
   orcsdr::web_console::tap_audio(rtl_audio_play_blocks[submitted_index],
-                                 rtl_audio_play_count, 2);
+                                 rtl_audio_play_count, ORCSDR_MONO_SPEAKER ? 1 : 2);
+#if ORCSDR_MONO_SPEAKER
+  if (M5.Speaker.playRaw(rtl_audio_play_blocks[submitted_index], rtl_audio_play_count,
+                         48000, false, 1, 0, false)) {
+#else
   if (M5.Speaker.playRaw(rtl_audio_play_blocks[submitted_index], rtl_audio_play_count * 2,
                          48000, true, 1, 0, false)) {
+#endif
     ++rtl_audio.queued_chunks;
     const uint32_t duration_ms = static_cast<uint32_t>(
         (rtl_audio_play_count * 1000u + 47999u) / 48000u);
@@ -5594,7 +5654,11 @@ bool ensure_tab5_sd() {
   if (orcsdr::storage::mount_tab5_sd()) {
     g_sd_fs = &orcsdr::storage::filesystem();
     g_sd_ready = true;
+#if ORCSDR_BOARD_COREP4X
+    Serial.println("RTL_REC_SD ready bus=sdspi");
+#else
     Serial.println("RTL_REC_SD ready bus=sdmmc");
+#endif
     orcsdr::sd_layout::start();  // moves files an older version left loose in /orcsdr into their folders
     return true;
   }
@@ -6010,7 +6074,7 @@ void lora_sd_log_failure(const char* stage, int error) {
 void lora_sd_log_task(void*) {
   File csv, journal;
   EXT_RAM_BSS_ATTR static char line[orcsdr::lora_history::kLineMax];
-  EXT_RAM_BSS_ATTR static LoraDisplayPacket record;
+  ORCSDR_EXT_RAM_OBJECT(LoraDisplayPacket, record);
   EXT_RAM_BSS_ATTR static char journal_path[80];
   orcsdr::lora_log::AppendCheckpoint checkpoint;
   bool replayed = false;
@@ -7570,7 +7634,21 @@ void update_signal_level_from_iq(const uint8_t* iq, size_t bytes) {
 }
 #endif
 
+// The CoreP4X Home has its own header and only borrows the speaker button and volume tray.
+bool compact_home_header_audio() {
+#if ORCSDR_COMPACT_UI
+  return orcsdr::screens::status().active == orcsdr::screens::Id::home && orcsdr::home::header_audio();
+#else
+  return false;
+#endif
+}
+
 void draw_global_header_controls() {
+  if (compact_home_header_audio()) {
+    orcsdr::audio_header::draw_mute_button(rtl_audio_user_enabled.load(std::memory_order_acquire));
+    return;
+  }
+  if (!orcsdr::audio_header::on_screen(orcsdr::screens::status().active)) return;
   orcsdr::audio_header::draw(rtl_header_audio_control, rtl_ui_volume,
                              rtl_audio_user_enabled.load(std::memory_order_acquire),
                              battery_percent_cached());
@@ -7590,11 +7668,13 @@ bool map_download_notice_blocked() {
 bool rtl_bias_is_on();
 
 bool handle_global_header_audio_touch(int32_t x, int32_t y) {
+  if (!compact_home_header_audio() && !orcsdr::audio_header::on_screen(orcsdr::screens::status().active)) return false;
   // The red BIAS ON rectangle: tapping it asks to turn bias OFF (confirmed in a popup). While the popup is open it owns every touch.
   if (orcsdr::bias_confirm::active()) {
     if (orcsdr::bias_confirm::touch(x, y) == orcsdr::bias_confirm::Result::turn_off) {
       (void)rtl_bias_owner_set(false, "header");
-      M5.Display.fillRect(1016, 72, 240, 32, TFT_BLACK);        // the rectangle goes away with the bias
+      using namespace orcsdr::bias_confirm;
+      M5.Display.fillRect(kBadgeX, kBadgeY, kBadgeW, kBadgeH, TFT_BLACK);        // the rectangle goes away with the bias
     }
     return true;
   }
@@ -7636,6 +7716,8 @@ bool handle_global_header_audio_touch(int32_t x, int32_t y) {
 // slider), while ui_touch_detail() keeps every dashboard blind. The Home, visualizer and Settings buttons stay live: a tap on one
 // closes the tray and goes through to the dashboard.
 void service_volume_tray_touch() {
+  (void)orcsdr::audio_header::discard_if_screen_changed(rtl_header_audio_control,
+                                                        orcsdr::screens::status().transitions);
   orcsdr::screens::set_draw_hold(rtl_header_audio_control.expanded);   // dashboards hold still under the open tray
   // Keep the tray the top drawn item: re-composite it over anything painted there since the last loop.
   orcsdr::audio_header::refresh_tray_overlay(rtl_header_audio_control, rtl_live_volume.load(std::memory_order_acquire),
@@ -7713,13 +7795,14 @@ bool rtl_bias_is_on() {
 }
 
 void draw_global_bias_warning() {
-  if (!rtl_bias_is_on()) return;
-  M5.Display.fillRoundRect(1016, 72, 240, 32, 6, TFT_RED);
+  if (!rtl_bias_is_on() || !orcsdr::audio_header::on_screen(orcsdr::screens::status().active)) return;
+  using namespace orcsdr::bias_confirm;
+  M5.Display.fillRoundRect(kBadgeX, kBadgeY, kBadgeW, kBadgeH, 6, TFT_RED);
   M5.Display.setFont(nullptr);
   M5.Display.setTextDatum(middle_center);
   M5.Display.setTextColor(TFT_WHITE, TFT_RED);
   M5.Display.setTextSize(2);
-  M5.Display.drawString("BIAS ON", 1136, 88);
+  M5.Display.drawString(kBadgeText, kBadgeX + kBadgeW / 2, kBadgeY + kBadgeH / 2);
 }
 
 orcsdr::airband::LiveState airband_live_state() {
@@ -8020,13 +8103,18 @@ uint8_t active_dashboard_tab(orcsdr::screens::Id screen) {
 }
 
 void show_visualizer_unavailable() {
-  M5.Display.fillRoundRect(430, 82, 420, 54, 8, TFT_BLACK);
-  M5.Display.drawRoundRect(430, 82, 420, 54, 8, TFT_ORANGE);
+#if ORCSDR_COMPACT_UI
+  constexpr int kX = 30, kY = 200;
+#else
+  constexpr int kX = 430, kY = 82;
+#endif
+  M5.Display.fillRoundRect(kX, kY, 420, 54, 8, TFT_BLACK);
+  M5.Display.drawRoundRect(kX, kY, 420, 54, 8, TFT_ORANGE);
   M5.Display.setFont(nullptr);
   M5.Display.setTextDatum(middle_center);
   M5.Display.setTextColor(TFT_ORANGE, TFT_BLACK);
   M5.Display.setTextSize(2);
-  M5.Display.drawString("Start an RF source first", 640, 109);
+  M5.Display.drawString("Start an RF source first", kX + 210, kY + 27);
 }
 
 void acquire_radio_owner(orcsdr::radio::Owner owner) {
@@ -8042,6 +8130,7 @@ void acquire_radio_owner(orcsdr::radio::Owner owner) {
 }
 
 void open_visualizer() {
+  if (orcsdr::visualizer::active()) return;   // opening it again would lose the screen to return to
   dismiss_volume_tray();
   if (rtl_capture_state.load(std::memory_order_acquire) != RtlCaptureState::running) {
     show_visualizer_unavailable();
@@ -8056,6 +8145,9 @@ void open_visualizer() {
     show_visualizer_unavailable();
     return;
   }
+#if ORCSDR_COMPACT_UI
+  orcsdr::home::leave();   // the compact Home may have its launcher open; close_visualizer() starts it afresh
+#endif
   acquire_radio_owner(orcsdr::radio::Owner::rf_visualizer);
   orcsdr::screens::finish_transition();
 }
@@ -8067,7 +8159,9 @@ void close_visualizer() {
   orcsdr::screens::begin_transition(origin, millis());
   orcsdr::screens::finish_transition();
   switch (origin) {
+#if !ORCSDR_COMPACT_UI
     case orcsdr::screens::Id::home: orcsdr::home::draw(); break;
+#endif
     case orcsdr::screens::Id::fm: orcsdr::fm::draw(); break;
     case orcsdr::screens::Id::am: orcsdr::am::draw(); break;
     case orcsdr::screens::Id::shortwave: orcsdr::shortwave::draw(); break;
@@ -8256,6 +8350,11 @@ void close_rf_lab() {
   draw_global_bias_warning();
 }
 
+#if ORCSDR_COMPACT_UI
+struct RfLabSerialTap { volatile int32_t x = 0, y = 0; volatile uint8_t phase = 0; };
+static RfLabSerialTap g_rf_lab_serial_tap;
+#endif
+
 void service_rf_lab() {
   static uint32_t last_runtime_ms = 0;
   const uint32_t now = millis();
@@ -8265,6 +8364,15 @@ void service_rf_lab() {
     orcsdr::rf_lab::set_runtime(rf_lab_runtime());
   }
   const auto touch = ui_touch_detail(0);
+#if ORCSDR_COMPACT_UI
+  // Serial RTL_UI TAP: RF Lab polls touch each loop, so a tap is replayed as a
+  // press on one pass and a release on the next.
+  if (g_rf_lab_serial_tap.phase != 0) {
+    g_rf_lab_serial_tap.phase = 0;
+    orcsdr::rf_lab::handle_touch(g_rf_lab_serial_tap.x, g_rf_lab_serial_tap.y, true, now);
+    orcsdr::rf_lab::handle_touch(g_rf_lab_serial_tap.x, g_rf_lab_serial_tap.y, false, now);
+  } else
+#endif
   orcsdr::rf_lab::handle_touch(touch.x, touch.y,
                                touch.isPressed() || touch.wasPressed(), now);
   orcsdr::rf_lab::service_ui(now);
@@ -8375,6 +8483,9 @@ void service_rtl_speaker_watchdog() {
 }
 
 void service_headphone_speaker_route() {
+#if !ORCSDR_TAB5_HW
+  return;  // no headphone detect; expander pin 1 is audio power here
+#endif
   if (!rtl_speaker_start_allowed.load(std::memory_order_acquire)) return;
   static uint32_t last_poll_ms = 0;
   static bool configured = false;
@@ -8478,6 +8589,7 @@ void draw_sdr_screen(RtlBand band, uint32_t frequency_hz, uint8_t volume) {
          airband_scope_span_hook, airband_scope_span_set_hook});
     orcsdr::airband::enter(airband_live_state());
     orcsdr::screens::finish_transition();
+    draw_global_bias_warning();
     return;
   }
   if (band == RtlBand::cb) {
@@ -8745,6 +8857,7 @@ void draw_spectrum(const uint8_t* iq, size_t bytes) {
       orcsdr::home::active() &&
       (orcsdr::screens::owns(orcsdr::screens::Id::home) || ui_documentation_mode);
   if (home_scope) {
+    if (rtl_header_audio_control.expanded) return;   // the volume tray overlaps the spectrum
     const bool audio_stressed = rtl_audio.dropped_chunks > 0 &&
         rtl_audio.dropped_chunks * 2u > rtl_audio.queued_chunks + 2u;
     orcsdr::home::draw_spectrum(rtl_spectrum_levels, first_bin, visible_bins,
@@ -8975,8 +9088,12 @@ void queue_audio_samples_unfiltered(int16_t* audio, size_t audio_count) {
       if (!rtl_audio_select_writable_block(millis())) break;
     }
     int16_t* const output = rtl_audio_play_blocks[rtl_audio_play_block_index];
+#if ORCSDR_MONO_SPEAKER
+    output[rtl_audio_play_count] = audio[i];
+#else
     output[rtl_audio_play_count * 2] = audio[i];
     output[rtl_audio_play_count * 2 + 1] = audio[i];
+#endif
     ++rtl_audio_play_count;
   }
   flush_audio_play_batch(false);
@@ -9834,7 +9951,7 @@ static orcsdr::source::Active rtl_choose_source() {
   in.usb_ready = rtl_usb_device_ready();
   in.remote_configured = orcsdr::rtl_tcp_source::configured();
   // A remote stream that is still reconnecting keeps its source through a Wi-Fi blip.
-  in.network_up = orcsdr::wifi::connected() ||
+  in.network_up = network_connected() ||
                   (in.active == orcsdr::source::Active::remote_tcp &&
                    orcsdr::rtl_tcp_source::running());
   in.ms_since_boot = millis();
@@ -10012,8 +10129,8 @@ static const orcsdr::rtl_tcp_server::Hooks kRtlTcpServerHooks{
       (void)queue_local_rtl_listen(rtl_requested_band.load(std::memory_order_acquire),
                                    rtl_requested_frequency_hz.load(std::memory_order_acquire), false);
     },
-    [] { return orcsdr::wifi::connected(); },
-    [] { return orcsdr::wifi::ip(); }};
+    [] { return network_connected(); },
+    [] { return web_console_ip(); }};
 
 static void on_rtl_driver_event(esp_rtl_sdr_event_t event, const void *payload, void *ctx) {
   (void)ctx;
@@ -11144,12 +11261,20 @@ void select_wifi_profile(uint8_t index) {
 }
 
 void apply_wifi_antenna() {
+#if !ORCSDR_TAB5_HW
+  Serial.println("RTL_WIFI_ANTENNA fixed_addon");
+  return;
+#endif
   M5.getIOExpander(0).digitalWrite(0, settings_wifi_external_antenna);
   Serial.printf("RTL_WIFI_ANTENNA %s\n",
                 settings_wifi_external_antenna ? "external_mmcx" : "internal");
 }
 
 void log_radio_power_registers(const char* reason) {
+#if !ORCSDR_TAB5_HW
+  Serial.printf("RTL_RADIO_POWER reason=%s bus=" ORCSDR_ID_PREFIX "_addon no_0x44\n", reason);
+  return;
+#endif
   uint8_t direction = 0, output = 0, input = 0;
   const bool direction_ok = M5.In_I2C.readRegister(0x44, 0x03, &direction, 1, 400000);
   const bool output_ok = M5.In_I2C.readRegister(0x44, 0x05, &output, 1, 400000);
@@ -11164,6 +11289,13 @@ void log_radio_power_registers(const char* reason) {
 
 void prepare_wifi_coprocessor() {
   if (wifi_c6_power_prepared) return;
+#if !ORCSDR_TAB5_HW
+  // No switched C6 rail on these boards; hosted reset is set in sdkconfig.
+  // No Tab5 0x44 WLAN_PWR_EN cycle exists on this board.
+  wifi_c6_power_prepared = true;
+  Serial.println("RTL_WIFI_C6_POWER board=" ORCSDR_ID_PREFIX " switch=none");
+  return;
+#endif
   // Tab5 IO expander #2 (0x44), P0 is WLAN_PWR_EN.  Cycle the rail once
   // before Hosted init so a timed-out C6 cannot survive a P4 app restart.
   const bool off_ok = M5.In_I2C.bitOff(0x44, 0x05, 1, 400000);
@@ -13751,7 +13883,11 @@ const orcsdr::settings::State& global_settings_state() {
   strlcpy(state.ip_location_label, ip_location.label, sizeof(state.ip_location_label));
   strlcpy(state.ip_location_message, ip_location.message, sizeof(state.ip_location_message));
   state.brightness = settings_brightness;
+#if ORCSDR_COMPACT_UI
+  state.rotation = settings_rotation_mode;
+#else
   state.rotation = settings_rotation;
+#endif
   state.screen_timeout_sec = settings_screen_timeout_sec;
   state.volume = rtl_live_volume.load(std::memory_order_acquire);
   state.sound_default = rtl_audio_user_enabled.load(std::memory_order_acquire);
@@ -13787,9 +13923,9 @@ const orcsdr::settings::State& global_settings_state() {
   state.companion_supported = false;
   state.web_console_enabled = settings_web_console_enabled;
   state.web_console_listening = orcsdr::web_console::listening();
-  if (state.web_console_listening && device.wifi_connected)
+  if (state.web_console_listening)
     orcsdr::web_console::format_url(state.web_console_url, sizeof(state.web_console_url),
-                                    device.wifi_ip);
+                                    web_console_ip());
   else
     state.web_console_url[0] = '\0';
   state.battery_level = device.battery_percent;
@@ -14074,6 +14210,7 @@ void navigation_restore_screen(orcsdr::screens::Id restore) {
   } else if (restore == orcsdr::screens::Id::airband) {
     resume_rtl_speaker();
     orcsdr::airband::redraw();
+    draw_global_bias_warning();
     bump_rtl_ui();
   } else if (restore == orcsdr::screens::Id::lora) {
     orcsdr::lora::draw();
@@ -14345,6 +14482,12 @@ void show_home(bool demo) {
     orcsdr::rf_lab::leave();
     acquire_radio_owner(orcsdr::radio::owner_for_band(rtl_ui_band));
   }
+#if ORCSDR_COMPACT_UI
+  if (orcsdr::visualizer::active()) {
+    orcsdr::visualizer::leave();
+    acquire_radio_owner(orcsdr::radio::owner_for_band(rtl_ui_band));
+  }
+#endif
   orcsdr::sstv_app::close();
   orcsdr::acars_app::close();
   orcsdr::ais_app::close();
@@ -14366,7 +14509,9 @@ void show_home(bool demo) {
 
 void draw_home_dashboard() {
   orcsdr::navigation::draw_home();
-  draw_global_bias_warning();
+#if !ORCSDR_COMPACT_UI
+  draw_global_bias_warning();  // x1016 badge is off-panel at 480
+#endif
 }
 
 orcsdr::dashboards::Id dashboard_for_band(RtlBand band, uint32_t frequency_hz) {
@@ -14900,7 +15045,23 @@ void ft8_hunt_service(const orcsdr::ft8_runtime::Status& rt) {
 }
 
 // Called every loop(): hands decodes from the decoder task to the store, so a headless run keeps the list current.
+// Digital AGC on HF while the decoder listens (ft8_hf_agc.hpp).
+void ft8_hf_agc_service() {
+  static orcsdr::ft8::HfDigitalAgc agc;
+  static uint32_t last_ms = 0;
+  if (millis() - last_ms < 500) return;
+  last_ms = millis();
+  if (g_rtl == nullptr || !rtl_has_device_capability(ESP_RTL_SDR_CAP_RTL_AGC)) return;
+  bool on = false;
+  if (esp_rtl_sdr_get_rtl_agc(g_rtl, &on) != ESP_OK) return;
+  using Action = orcsdr::ft8::HfDigitalAgc::Action;
+  const Action action = agc.step(orcsdr::ft8_runtime::active(), rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running,
+                                 !rtl_tuner_gain_available(rtl_ui_frequency_hz), on);
+  if (action != Action::none) (void)rtl_gain_set_rtl_agc("FT8", action == Action::enable);
+}
+
 void ft8_native_service() {
+  ft8_hf_agc_service();
   if (!orcsdr::ft8_runtime::active()) {
     ft8_native_release_rate();   // the decoder stopped (screen left): later band starts use their normal rate
     if (g_ft8_rate_restart_pending.exchange(false)) {
@@ -15306,6 +15467,7 @@ void handle_ft8_dashboard_action(const orcsdr::ft8::Action& action) {
       else Serial.println(wifi_connected ? "ORC_NTP_ERROR busy" : "ORC_NTP_ERROR no_wifi");
       break;
     case Kind::clear_decodes: g_ft8_store.clear(); g_ft8_item = 0; break;
+    case Kind::go_home: show_home(); return;
     case Kind::select_mode:
       // A mode is selectable only when the bound decoder reports it; the dashboard already enforces this.
       if (orcsdr::ft8::valid_mode(static_cast<uint8_t>(action.value)) &&
@@ -15430,6 +15592,7 @@ void fill_orcdial_ft8_state(orc::Packet& p) {
 // SSTV logic lives in sstv_app; these adapters hand it what only this file can reach.
 orcsdr::sstv_app::Hooks sstv_app_hooks() {
   orcsdr::sstv_app::Hooks hooks;
+  hooks.go_home = [] { show_home(); };
   hooks.receiver_ready = [] { return rtl_device_ready(); };
   hooks.streaming = [] { return rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running; };
   hooks.sd_ready = [](bool mount) {
@@ -15497,6 +15660,7 @@ orcsdr::acars_app::Hooks acars_app_hooks() {
   hooks.sound_enabled = [] { return rtl_audio_user_enabled.load(std::memory_order_acquire); };
   hooks.overlay_open = [] { return rtl_header_audio_control.expanded || orcsdr::bias_confirm::active(); };
   hooks.archive_ops = &orcsdr::acars_archive_sd::file_ops();   // verified blocks are saved to the SD card
+  hooks.go_home = [] { show_home(); };                          // CoreP4X: the compact page's own Home button
   hooks.store.get_bool = [](const char* key, bool fallback) { return preferences.getBool(key, fallback); };
   hooks.store.put_bool = [](const char* key, bool value) { preferences.putBool(key, value); };
   hooks.store.get_u8 = [](const char* key, uint8_t fallback) { return preferences.getUChar(key, fallback); };
@@ -15883,8 +16047,63 @@ const orcsdr::sstv_diag::Hooks kSstvDiagHooks = {
     [](uint32_t hz) { return orcsdr::sstv_app::tune_to(hz); },
     [](const char* args, char* reply, size_t size) { return orcsdr::sstv_app::tune_command(args, reply, size); },
     [](char* out, size_t size) { orcsdr::sstv_app::tune_summary(out, size); }};
+#if ORCSDR_COMPACT_UI
+// Dashboards converted to 480x480: they open the way they do on the 1280x720 build.
+constexpr bool compact_has_own_screen(orcsdr::dashboards::Id id) {
+  using Id = orcsdr::dashboards::Id;
+  switch (id) {
+    case Id::home: case Id::fm: case Id::am: case Id::wifi_analysis: case Id::adsb: case Id::cb: case Id::rf_lab:
+    case Id::visualizer: case Id::airband: case Id::ais: case Id::settings: case Id::sstv: case Id::lora:
+    case Id::digital_voice: case Id::p25: case Id::acars: case Id::shortwave: case Id::pocsag: case Id::ft8: case Id::dead_air:   // P25 lives in Digital Voice
+      return true;
+    default: return false;
+  }
+}
+
+// The frequency a receiver dashboard opens on (0 = keep the current tuning). Same sources the 1280x720
+// dashboards use; the saved value only applies while that band is already the one on air.
+bool compact_receiver_preset(orcsdr::dashboards::Id id, uint32_t* hz) {
+  using Id = orcsdr::dashboards::Id;
+  switch (id) {
+    case Id::weather: *hz = kRtlWxHz; return true;
+    case Id::marine: *hz = 156800000; return true;
+    case Id::satellite: *hz = 137500000; return true;
+    case Id::utilities: *hz = 0; return true;
+    default: return false;
+  }
+}
+#endif
 void open_dashboard(orcsdr::dashboards::Id id) {
   using Id = orcsdr::dashboards::Id;
+#if ORCSDR_COMPACT_UI
+  if (id != Id::visualizer && orcsdr::visualizer::active()) show_home();   // any other page closes the Visualizer
+  // Every dashboard with a 1280x720 screen has a 480x480 one and takes the shared path below. The rest
+  // (Weather, Marine, Satellite, Utilities) are receiver presets on Home.
+  if (id != Id::home) {
+    if (id != Id::settings && orcsdr::settings::active()) close_global_settings();
+    if (id != Id::rf_lab && orcsdr::rf_lab::active()) orcsdr::rf_lab::leave();
+    if (id != Id::wifi_analysis && orcsdr::rf24::active()) orcsdr::rf24::leave();
+  }
+  if (!compact_has_own_screen(id)) {
+    // Receiver dashboards are band presets on the compact receiver page: Home already tunes the whole range and
+    // picks band, mode and filter from the frequency, so a preset is one tune, not a second screen.
+    uint32_t preset_hz = 0;
+    if (compact_receiver_preset(id, &preset_hz)) {
+      persist_dashboard_open(id);
+      if (!orcsdr::home::active()) show_home();
+      else orcsdr::home::close_popup();   // Home may be showing the launcher or a data page: show the receiver being tuned
+      const bool tuned = preset_hz == 0 || home_tune_to(preset_hz, true);
+      draw_home_dashboard();
+      Serial.printf("RTL_COMPACT_RECEIVER dashboard=%d hz=%u tuned=%d\n", static_cast<int>(id),
+                    static_cast<unsigned>(preset_hz), tuned ? 1 : 0);
+      return;
+    }
+    if (!orcsdr::home::active()) show_home();
+    orcsdr::home::show_compact_pending(id);
+    Serial.printf("RTL_COMPACT_PENDING dashboard=%d\n", static_cast<int>(id));
+    return;
+  }
+#endif
   if (id == Id::pocsag && orcsdr::screens::status().active == orcsdr::screens::Id::home &&
       home_full_range()) {
     pocsag_home_vfo.capture(rtl_ui_frequency_hz, kRtlBrowseMinHz, kRtlBrowseMaxHz);
@@ -16425,9 +16644,15 @@ void handle_global_settings_action(const orcsdr::settings::Action& action) {
       preferences.putUChar("set_bright", settings_brightness);
       break;
     case orcsdr::settings::ActionKind::rotation_changed:
+#if ORCSDR_COMPACT_UI
+      settings_rotation_mode = static_cast<uint8_t>(action.value % 5);
+      preferences.putUChar("c_rotate", settings_rotation_mode);
+      if (settings_rotation_mode < orcsdr::auto_rotate::kAutoMode) rotate_display(settings_rotation_mode);
+#else
       settings_rotation = action.value == 3 ? 3 : 1;
       M5.Display.setRotation(settings_rotation);
       preferences.putUChar("set_rotation", settings_rotation);
+#endif
       redraw_global_settings();
       break;
     case orcsdr::settings::ActionKind::timeout_changed:
@@ -16499,7 +16724,7 @@ void handle_global_settings_action(const orcsdr::settings::Action& action) {
       settings_web_console_enabled = action.value != 0;
       preferences.putBool("set_web_console", settings_web_console_enabled);
       orcsdr::web_console::set_enabled(settings_web_console_enabled);
-      orcsdr::web_console::poll(wifi_connected);
+      orcsdr::web_console::poll(network_connected());
       Serial.printf("RTL_WEB_OK enabled=%d listening=%d\n",
                     settings_web_console_enabled ? 1 : 0,
                     orcsdr::web_console::listening() ? 1 : 0);
@@ -16665,7 +16890,12 @@ void service_clock() {
   ft8_wwv_service();
   if(orcsdr::maps::downloads::take_time_sync_request() &&
      !orcsdr::time_service::now().wallclock_valid)
-    (void)orcsdr::ntp_sync::start(orcsdr::wifi::connected());
+    (void)orcsdr::ntp_sync::start(network_connected());
+#if ORCSDR_BOARD_WS4B
+  // No RTC chip: fetch the time whenever Wi-Fi is up and the clock is still unset.
+  if (!orcsdr::time_service::now().wallclock_valid && orcsdr::ntp_sync::ms_since_last_attempt() >= 60000u)
+    (void)orcsdr::ntp_sync::start(network_connected());
+#endif
   orcsdr::ntp_sync::poll();
   ft8_auto_clock_sync();
   bool ok = false;
@@ -16909,8 +17139,15 @@ __attribute__((noinline)) void load_state() {  // 576-byte frame; kept out of se
   }
   settings_brightness = preferences.getUChar("set_bright", 180);
   if (settings_brightness < 16) settings_brightness = 16;
+#if ORCSDR_COMPACT_UI
+  settings_rotation = M5.Display.getRotation();  // the splash already stands upright; AUTO keeps following
+  settings_rotation_mode = std::min<uint8_t>(preferences.getUChar("c_rotate", orcsdr::auto_rotate::kAutoMode),
+                                             orcsdr::auto_rotate::kAutoMode);
+  if (settings_rotation_mode < orcsdr::auto_rotate::kAutoMode) settings_rotation = settings_rotation_mode;
+#else
   settings_rotation = preferences.getUChar("set_rotation", 3);
   if (settings_rotation != 1 && settings_rotation != 3) settings_rotation = 3;
+#endif
   settings_screen_timeout_sec = preferences.getUShort("set_timeout", 0);
   settings_wifi_power_enabled = preferences.getBool("set_wifi_power", true);
   settings_wifi_start_at_boot = preferences.getBool("set_wifi_boot", false);
@@ -17081,9 +17318,7 @@ uint32_t append_journal(const char* kind, int16_t x = -1, int16_t y = -1) {
 
 // HMAC-SHA256 keyed with the pairing key: the session protocol's proofs and signatures (serial_session.cpp).
 bool pairing_hmac(const uint8_t* data, size_t size, uint8_t out[32]) {
-  const mbedtls_md_info_t* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-  return info != nullptr &&
-         mbedtls_md_hmac(info, pairing_key, sizeof(pairing_key), data, size, out) == 0;
+  return orcsdr_hmac_sha256(pairing_key, sizeof(pairing_key), data, size, out) == 0;
 }
 
 // Settings > System > FORGET COMPUTER: drop the stored key so the next PAIR is a first pairing again. Only from the
@@ -18576,7 +18811,9 @@ void route_key(const orcsdr::keyboard_input::Key& key) {
 }
 
 void service_keyboard() {
+#if ORCSDR_TAB5_HW
   orcsdr::tab5_keyboard::service(millis());
+#endif
   service_tap_queue();
   // A finger on the panel takes over: drop the ring and rebuild the control map next time.
   if (!g_tap.active && M5.Touch.getCount() > 0 && orcsdr::focus_ring::visible()) {
@@ -18594,7 +18831,11 @@ void service_keyboard() {
     }
   }
   orcsdr::keyboard_input::Key key;
+#if !ORCSDR_TAB5_HW
+  while (false) {
+#else
   while (orcsdr::tab5_keyboard::pop(&key)) {
+#endif
     if (g_keyboard_echo && !orcsdr::text_editor::masked())
       Serial.printf("RTL_KEYBOARD_KEY special=%u ch=%d ctrl=%d alt=%d\n",
                     static_cast<unsigned>(key.special), static_cast<int>(key.ch),
@@ -18651,7 +18892,8 @@ void poll_sdr_touch(bool from_stream) {
   // The FT8 dashboard owns its whole touch surface. Without this its taps fell through to the generic scope handling below:
   // on bands above 30 MHz (2 m, 6 m) FT8 runs on the BROWSE band, where point_in_scope() is true over the spectrum area, so the
   // band buttons were consumed as scope drags that retuned the radio and the band could no longer be changed.
-  if (orcsdr::ft8::active()) {
+  // Wi-Fi Analysis is the same: its taps retuned the radio on bands without a dashboard of their own.
+  if (orcsdr::ft8::active() || orcsdr::rf24::active()) {
     if (pressed && !was_pressed) handle_sdr_touch(touch.x, touch.y);
     was_pressed = pressed;
     return;
@@ -18955,6 +19197,32 @@ void poll_sdr_touch(bool from_stream) {
 }
 
 void handle_sdr_touch(int32_t x, int32_t y) {
+#if ORCSDR_COMPACT_UI
+  // Serial RTL_UI TAP routing: compact home has no header chrome, so taps
+  // on home go straight to it (physical taps already do via loop()).
+  // Home stays "active" underneath the full-screen compact pages, so those
+  // surfaces must take the tap first (the physical loop checks them first).
+  if (orcsdr::visualizer::active()) {   // polled like a finger: one press, one release
+    orcsdr::visualizer::handle_touch(x, y, false, 0, 0, 0, millis());
+    orcsdr::visualizer::handle_touch(x, y, true, 1, 0, 0, millis());
+    orcsdr::visualizer::handle_touch(x, y, false, 0, 0, 0, millis());
+    return;
+  }
+  if (orcsdr::rf_lab::active()) {
+    g_rf_lab_serial_tap.x = x;
+    g_rf_lab_serial_tap.y = y;
+    g_rf_lab_serial_tap.phase = 1;
+    return;
+  }
+  if (orcsdr::home::active() && !orcsdr::screens::owns(orcsdr::screens::Id::maps) &&
+      !orcsdr::settings::active() && !orcsdr::rf24::active() && !orcsdr::sstv::ui_active() && !orcsdr::acars_app::active() && !orcsdr::ais_app::active() &&
+      !orcsdr::digital_voice_app::active() && !orcsdr::dead_air_app::active() &&
+      !orcsdr::ft8::active()) {
+    if (handle_global_header_audio_touch(x, y)) return;
+    handle_home_action(orcsdr::home::handle_touch(x, y, true));
+    return;
+  }
+#endif
   if (orcsdr::screens::owns(orcsdr::screens::Id::maps)) {
     orcsdr::map_screen::touch(x, y, true, true); return;
   }
@@ -18985,11 +19253,12 @@ void handle_sdr_touch(int32_t x, int32_t y) {
     open_visualizer();
     return;
   }
-  if (orcsdr::audio_header::home_hit(x, y)) {
+  const bool shared_header = orcsdr::audio_header::on_screen(orcsdr::screens::status().active);
+  if (shared_header && orcsdr::audio_header::home_hit(x, y)) {
     show_home();
     return;
   }
-  if (orcsdr::audio_header::settings_hit(x, y)) {
+  if (shared_header && orcsdr::audio_header::settings_hit(x, y)) {
     open_global_settings(orcsdr::ft8::active() || orcsdr::acars_app::active() || orcsdr::ais_app::active() || orcsdr::digital_voice_app::active() || orcsdr::dead_air_app::active()
                              ? orcsdr::settings::Section::system :
                          rtl_ui_band == RtlBand::adsb
@@ -19542,10 +19811,10 @@ constexpr UiDocScreen kUiDocScreens[] = {
     {"digital_voice.signal", "live"},
     {"digital_voice.setup", "live"},
     {"pocsag.live", "live,demo"},
-    {"pocsag.ids", "live,demo"},
+    {"pocsag.pages", "live,demo"},
     {"pocsag.signal", "live,demo"},
-    {"pocsag.activity", "live,demo"},
-    {"pocsag.session", "live,demo"},
+    {"pocsag.channels", "live,demo"},
+    {"pocsag.capcodes", "live,demo"},
     {"home", "live,demo"},
     {"settings.connectivity", "demo"},
     {"settings.firmware-updates", "demo"},
@@ -19769,6 +20038,16 @@ bool ui_doc_view_for_suffix(const char* suffix, orcsdr::fm::View* view) {
 // stack frame. It uses the same production Settings drawing and touch layout.
 [[gnu::noinline]] bool ui_doc_render_settings(const char* screen_id, bool demo) {
   if (!ui_doc_screen_exists(screen_id, demo ? "demo" : "live")) return false;
+#if ORCSDR_COMPACT_UI
+  show_home(demo);
+  orcsdr::home::show_compact_pending_title(screen_id);
+  if (demo) ui_doc_badge();
+  orcsdr::screens::begin_transition(orcsdr::screens::Id::documentation, millis());
+  orcsdr::screens::finish_transition();
+  strlcpy(ui_doc.current_screen, screen_id, sizeof(ui_doc.current_screen));
+  ui_doc.current_demo = demo;
+  return true;
+#endif
   ui_doc_leave_surfaces();
     // Same order as orcsdr::settings::Section.
     static constexpr const char* names[] = {"connectivity", "firmware-updates",
@@ -19815,6 +20094,19 @@ __attribute__((noinline)) void ui_doc_show_lora(orcsdr::lora::View view) {
 /* noinline: inlined into process_command it put its frame on every serial command's stack (see ui_doc_enter). */
 __attribute__((noinline)) bool ui_doc_render(const char* screen_id, bool demo) {
   if (!ui_doc_screen_exists(screen_id, demo ? "demo" : "live")) return false;
+#if ORCSDR_COMPACT_UI
+  if (strcmp(screen_id, "home") != 0) {
+    // Honest 480x480 pending evidence instead of clipped 1280 art.
+    show_home(demo);
+    orcsdr::home::show_compact_pending_title(screen_id);
+    if (demo) ui_doc_badge();
+    orcsdr::screens::begin_transition(orcsdr::screens::Id::documentation, millis());
+    orcsdr::screens::finish_transition();
+    strlcpy(ui_doc.current_screen, screen_id, sizeof(ui_doc.current_screen));
+    ui_doc.current_demo = demo;
+    return true;
+  }
+#endif
   // A second Digital Voice view request keeps the open dashboard (its events, Last Heard and replay) and only switches view.
   if (!(strncmp(screen_id, "digital_voice.", 14) == 0 && orcsdr::digital_voice_app::active())) ui_doc_leave_surfaces();
 
@@ -19831,10 +20123,14 @@ __attribute__((noinline)) bool ui_doc_render(const char* screen_id, bool demo) {
     publish_pocsag_snapshot(millis());
     if (demo) orcsdr::pocsag::load_demo_snapshot(pocsag_config_frequency_hz);   // illustrative, badged by ui_doc_badge()
     orcsdr::pocsag::enter(pocsag_dashboard_settings);
-    static constexpr const char* names[] = {"live", "ids", "signal", "activity", "session"};
+    static constexpr const char* names[] = {"live", "pages", "channels", "capcodes", "signal"};
     for (size_t i = 0; i < std::size(names); ++i)
       if (strcmp(screen_id + 7, names[i]) == 0)
+#if ORCSDR_COMPACT_UI
+        (void)orcsdr::pocsag::handle_touch(i * 96 + 48, 450);
+#else
         (void)orcsdr::pocsag::handle_touch(i * 256 + 128, 680);
+#endif
   } else if (strncmp(screen_id, "digital_voice.", 14) == 0) {
     // Real renderer and real receiver state (no injected data); tabs are chosen by tapping the same hit areas.
     static constexpr const char* names[] = {"scan", "live", "heard", "systems", "signal", "setup"};
@@ -19850,7 +20146,11 @@ __attribute__((noinline)) bool ui_doc_render(const char* screen_id, bool demo) {
     }
     for (size_t i = 0; i < std::size(names); ++i)
       if (strcmp(screen_id + 14, names[i]) == 0 && (i != 0 || was_open)) {
+#if ORCSDR_COMPACT_UI
+        orcsdr::digital_voice_app::touch(static_cast<int32_t>((i + 1) * 480 / 7 + 34), 450);
+#else
         orcsdr::digital_voice_app::touch(static_cast<int32_t>(i * 213 + 106), 675);
+#endif
       }
     orcsdr::digital_voice_app::tick();
   } else if (strcmp(screen_id, "home") == 0) {
@@ -20855,11 +21155,11 @@ void process_js8_command(const char* args) {
   if (strcmp(verb, "STATUS") == 0) {
     const auto js = rt();
     const auto status = orcsdr::ft8_runtime::status();
-    Serial.printf("ORC_JS8_STATUS mode=%s active=%d attached=%d submode=NORMAL supported=NORMAL slot_ms=15000 band=%s dial_hz=%lu slots=%u decodes=%u state=%d clock=%d\n",
+    Serial.printf("ORC_JS8_STATUS mode=%s active=%d attached=%d submode=NORMAL supported=NORMAL slot_ms=15000 band=%s dial_hz=%lu slots=%u decodes=%u last_decodes=%u state=%d clock=%d\n",
                   orcsdr::ft8::mode_name(g_ft8_mode), js.active ? 1 : 0, js.attached ? 1 : 0,
                   orcsdr::ft8::band(ft8_selected_band()) ? orcsdr::ft8::band(ft8_selected_band())->label : "?",
                   static_cast<unsigned long>(orcsdr::ft8::mode_dial_hz(ft8_selected_band(), DigitalMode::js8_normal)),
-                  static_cast<unsigned>(js.slots), static_cast<unsigned>(js.decodes), static_cast<int>(status.state), ft8_native_clock_valid() ? 1 : 0);
+                  static_cast<unsigned>(js.slots), static_cast<unsigned>(js.decodes_total), static_cast<unsigned>(js.decodes), static_cast<int>(status.state), ft8_native_clock_valid() ? 1 : 0);
     return;
   }
   if (strcmp(verb, "STATS") == 0) {
@@ -21181,8 +21481,8 @@ static constexpr orcsdr::serial_audio_test::Hooks kSerialAudioTestHooks{
 // The web console commands live in serial_web.cpp. The address is only reported while the server listens and Wi-Fi is up.
 static orcsdr::serial_web::Status serial_web_status() {
   orcsdr::serial_web::Status status;
-  if (orcsdr::web_console::listening() && wifi_connected) {
-    orcsdr::web_console::format_url(status.url, sizeof(status.url), orcsdr::wifi::ip());
+  if (orcsdr::web_console::listening()) {
+    orcsdr::web_console::format_url(status.url, sizeof(status.url), web_console_ip());
   }
   status.enabled = orcsdr::web_console::enabled();
   status.listening = orcsdr::web_console::listening();
@@ -21192,10 +21492,10 @@ static orcsdr::serial_web::Status serial_web_apply_enabled(bool enable) {
   settings_web_console_enabled = enable;
   preferences.putBool("set_web_console", settings_web_console_enabled);
   orcsdr::web_console::set_enabled(settings_web_console_enabled);
-  orcsdr::web_console::poll(wifi_connected);
+  orcsdr::web_console::poll(network_connected());
   orcsdr::serial_web::Status status;
-  if (orcsdr::web_console::listening() && wifi_connected) {
-    orcsdr::web_console::format_url(status.url, sizeof(status.url), orcsdr::wifi::ip());
+  if (orcsdr::web_console::listening()) {
+    orcsdr::web_console::format_url(status.url, sizeof(status.url), web_console_ip());
   }
   status.enabled = settings_web_console_enabled;
   status.listening = orcsdr::web_console::listening();
@@ -21946,7 +22246,11 @@ static constexpr orcsdr::serial_decoder_diag::Hooks kSerialDecoderDiagHooks{
 static constexpr orcsdr::serial_keyboard::Hooks kSerialKeyboardHooks{
     [](const char* text) { Serial.print(text); },
     [](const char* text) { Serial.println(text); },
+#if !ORCSDR_TAB5_HW
+    []() { return orcsdr::tab5_keyboard::Status{}; },  // no Tab5 keyboard
+#else
     orcsdr::tab5_keyboard::status,
+#endif
     []() -> bool { return g_keyboard_echo; },
     orcsdr::text_editor::active,
     []() -> orcsdr::serial_keyboard::Focus {
@@ -22495,10 +22799,15 @@ static constexpr orcsdr::serial_wifi::Hooks kSerialWifiHooks{
     []() -> bool { return disconnect_wifi(); },
 #if ORCSDR_C6_FAULT_TEST
     [](bool enable) -> bool {
+#if !ORCSDR_TAB5_HW
+      (void)enable;
+      return false;  // no 0x44 WLAN rail on CoreP4X
+#else
       const bool ok = enable ? M5.In_I2C.bitOn(0x44, 0x05, 1, 400000)
                              : M5.In_I2C.bitOff(0x44, 0x05, 1, 400000);
       log_radio_power_registers(enable ? "test_wlan_on" : "test_wlan_off");
       return ok;
+#endif
     },
 #else
     nullptr,
@@ -22506,8 +22815,16 @@ static constexpr orcsdr::serial_wifi::Hooks kSerialWifiHooks{
     []() -> orcsdr::serial_wifi::BusStatus {
       log_radio_power_registers("serial_status");
       orcsdr::serial_wifi::BusStatus bus;
+#if ORCSDR_BOARD_COREP4X
+      bus.wlan_enable = orcsdr::board_corep4x::status().l3b_on;
+      bus.wlan_input = bus.wlan_enable;
+#elif ORCSDR_BOARD_WS4B
+      bus.wlan_enable = true;  // the C6 rail is not switchable
+      bus.wlan_input = true;
+#else
       bus.wlan_enable = M5.getIOExpander(1).getWriteValue(0);
       bus.wlan_input = M5.getIOExpander(1).digitalRead(0);
+#endif
       bus.hosted_ready = orcsdr::wifi::hosted_transport_ready();
       bus.link_failed = orcsdr::wifi::link_failed();
       bus.capture_state = unsigned(rtl_capture_state.load(std::memory_order_acquire));
@@ -22578,7 +22895,11 @@ static constexpr orcsdr::serial_wifi::Hooks kSerialWifiHooks{
       status.match = orcsdr::wifi::hosted_versions_match() ? 1 : 0;
       return status;
     },
+#if !ORCSDR_TAB5_HW
+    []() -> bool { return false; },  // no embedded C6 image for the add-on
+#else
     []() -> bool { return orcsdr::wifi::begin_c6_update(); },
+#endif
     [] { print_wifi_coexistence_status(); },
 };
 
@@ -22607,14 +22928,24 @@ static constexpr orcsdr::serial_status::Hooks kSerialStatusHooks{
     },
     [] { print_adsb_status(); },
     [](uint8_t reg) -> uint8_t {
+#if !ORCSDR_TAB5_HW
+      (void)reg;
+      return 0;  // ES8311 codec, not ES8388; register dump is a later diagnostic
+#else
       static constexpr uint8_t kEs8388 = 0x10;
       return M5.In_I2C.readRegister8(kEs8388, reg, 400000);
+#endif
     },
     []() -> orcsdr::serial_status::AudioState {
-      auto& audio_io = M5.getIOExpander(0);
       orcsdr::serial_status::AudioState a;
+#if !ORCSDR_TAB5_HW
+      a.hp_detect = 0;
+      a.amp_pin = 0;
+#else
+      auto& audio_io = M5.getIOExpander(0);
       a.hp_detect = audio_io.digitalRead(7) ? 1 : 0;
       a.amp_pin = audio_io.getWriteValue(1) ? 1 : 0;
+#endif
       a.muted = rtl_internal_speaker_muted.load(std::memory_order_relaxed) ? 1 : 0;
       a.running = M5.Speaker.isRunning() ? 1 : 0;
       a.volume = M5.Speaker.getVolume();
@@ -22765,7 +23096,11 @@ static constexpr orcsdr::serial_bench::Hooks kSerialBenchHooks{
     [](const char* text) { Serial.println(text); },
     []() { (void)orcsdr::storage::run_file_semantics_check(); },
     [](unsigned file_mib) { (void)orcsdr::storage::run_write_benchmark(file_mib); },
+#if !ORCSDR_TAB5_HW
+    []() {},  // no expander-1 WLAN rail; getIOExpander(1) would null-deref
+#else
     []() { M5.getIOExpander(1).digitalWrite(0, false); },
+#endif
 };
 
 // RTL_DISPLAY_BENCH (serial_display_bench.cpp, display_bench.cpp): screen-copy benchmark into the hidden framebuffer.
@@ -23330,11 +23665,24 @@ void set_boot_init_stage(BootInitStage stage) {
   begin_power_monitor(boot_init_stage_name(stage));
 }
 
+// USB host rail control. Tab5: ext_USB expander rail. CoreP4X: USB-A VBUS
+// is M5IOE1 IO2 behind a 0.52 A switch, driven via board_corep4x (which
+// also logs it); USB-C VBUS IO4 was turned on explicitly at board bring-up.
+void set_usb_host_power(bool enable) {
+#if ORCSDR_BOARD_COREP4X
+  orcsdr::board_corep4x::set_usb_a_vbus(enable);
+#elif ORCSDR_BOARD_WS4B
+  (void)enable;  // the OTG port has no VBUS switch and does not source 5 V
+#else
+  M5.Power.setExtOutput(enable, m5::ext_USB);
+#endif
+}
+
 void begin_boot_device_staging() {
   boot_auto_start_allowed = false;
-  // The Tab5 already owns this rail. Reassert power without cycling it: a
+  // The board already owns this rail. Reassert power without cycling it: a
   // restart-time off/on pulse can reset the P4 while a powered RTL-SDR is attached.
-  M5.Power.setExtOutput(true, m5::ext_USB);
+  set_usb_host_power(true);
   set_rtl_sdr_status("Boot: USB-A rail settling");
   set_boot_init_stage(BootInitStage::usb_power_settle);
 }
@@ -23363,7 +23711,7 @@ void service_boot_device_staging() {
           // the rail once and retry detection instead of giving up.
           if (!boot_rtl_power_recovered) {
             boot_rtl_power_recovered = true;
-            M5.Power.setExtOutput(false, m5::ext_USB);
+            set_usb_host_power(false);
             set_rtl_sdr_status("Boot: power-cycling RTL-SDR");
             Serial.println("BOOT_RTL_RECOVERY power_cycle off_ms=1000");
             set_boot_init_stage(BootInitStage::rtl_power_recover);
@@ -23382,7 +23730,7 @@ void service_boot_device_staging() {
     case BootInitStage::rtl_power_recover:
       // 1 s off lets the dongle's supply capacitors discharge fully.
       if (elapsed_ms < 1000) return;
-      M5.Power.setExtOutput(true, m5::ext_USB);
+      set_usb_host_power(true);
       set_rtl_sdr_status("Boot: detecting RTL-SDR");
       set_boot_init_stage(BootInitStage::rtl_enumerating);
       return;
@@ -23582,6 +23930,15 @@ __attribute__((noinline)) static bool setup_self_checks() {
 // The Ready screen's one-line state of the three things boot brought up.
 static void show_boot_summary() {
   char boot_summary[96];
+#if ORCSDR_BOARD_COREP4X
+  snprintf(boot_summary, sizeof(boot_summary), "SD: %s | Net: %s | RTL: %s",
+           g_sd_ready ? "ready" : "none",
+           orcsdr::board_corep4x::ethernet_connected() ? "Ethernet"
+           : wifi_connected ? "Wi-Fi" : "off",
+           rtl_device_ready() ? "ready" : "not detected");
+  orcsdr_splash_set_status(boot_summary);
+  return;
+#endif
   snprintf(boot_summary, sizeof(boot_summary), "SD card: %s   |   Wi-Fi: %s   |   RTL-SDR: %s",
            g_sd_ready ? "ready" : "not found",
            wifi_connected ? "connected"
@@ -23607,7 +23964,8 @@ __attribute__((noinline)) static void setup_boot_to_home() {
 
   uint8_t mac[6];
   esp_read_mac(mac, ESP_MAC_BASE);
-  snprintf(node_id, sizeof(node_id), "m5tab5_%02x%02x%02x%02x%02x%02x",
+  snprintf(node_id, sizeof(node_id),
+           ORCSDR_ID_PREFIX "_%02x%02x%02x%02x%02x%02x",
            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   load_state();
   orcsdr::sd_pack_loader::start();  // load_state() left the SD pack for this
@@ -23659,7 +24017,8 @@ __attribute__((noinline)) static void setup_boot_to_home() {
   orcsdr_splash_set_status("Loading settings…");
   uint8_t mac[6];
   esp_read_mac(mac, ESP_MAC_BASE);
-  snprintf(node_id, sizeof(node_id), "m5tab5_%02x%02x%02x%02x%02x%02x",
+  snprintf(node_id, sizeof(node_id),
+           ORCSDR_ID_PREFIX "_%02x%02x%02x%02x%02x%02x",
            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   // Issue #66: read Wi-Fi prefs early; Hosted bring-up is deferred to loop().
   // Slot 0 (SD) may be active before Slot 1 (Hosted) — intentional.
@@ -23749,8 +24108,16 @@ __attribute__((noinline)) static void setup_boot_to_home() {
   orcsdr_splash_end();
   g_suppress_home_paint = false;
   show_home();
+#if ORCSDR_BOARD_COREP4X
+  if (wifi_hosted_update_required)
+    Serial.println("RTL_WIFI_C6_UPDATE_REQUIRED compact_no_embedded_image nonfatal");
+  orcsdr::board_corep4x::log_boot_summary(
+      g_sd_ready, wifi_station_ready, wifi_connected, rtl_device_ready(),
+      M5.Speaker.config().sample_rate, M5.Speaker.config().stereo);
+#else
   if (wifi_hosted_update_required)
     open_global_settings(orcsdr::settings::Section::connectivity);
+#endif
   append_journal("boot");
   last_ping_ms = millis();
   offline_transition_handled = !paired;
@@ -23799,12 +24166,31 @@ void setup() {
 #endif
 
   auto config = M5.config();
+#if ORCSDR_BOARD_COREP4X
+  config.external_display_value = 0;
+#endif
+#if ORCSDR_BOARD_WS4B
+  orcsdr::board_ws4b::begin(config);  // this board is unknown to M5Unified; it wraps M5.begin()
+#else
   M5.begin(config);
+#endif
+#if ORCSDR_BOARD_COREP4X
+  orcsdr::board_corep4x::begin_early();
+#elif ORCSDR_TAB5_HW
   orcsdr::tab5_keyboard::begin();
+#endif
   // Tab5 codec/amp remains owned by M5Unified. Configure its one worker before first begin.
   auto speaker_config = M5.Speaker.config();
+#if ORCSDR_MONO_SPEAKER
+  speaker_config.sample_rate = 48000;  // see restart_rtl_speaker_i2s
+#else
   speaker_config.sample_rate = 48000;
+#endif
+#if ORCSDR_MONO_SPEAKER
+  speaker_config.stereo = false;
+#else
   speaker_config.stereo = true;
+#endif
   // 4 × 512 stereo (~8 KiB) is the reserved I2S DMA slice. Do not shrink
   // this to fake stack room and do not grow it without raising
   // RESERVE_INTERNAL — Hosted still needs a 1.5 KiB SDIO block after this.
@@ -23815,6 +24201,9 @@ void setup() {
   M5.Speaker.config(speaker_config);
   log_dram_budget("boot");
   log_lora_memory("boot");
+#if ORCSDR_COMPACT_UI
+  settings_rotation = 0;
+#else
   {
     orcsdr::NvsStore rot_prefs;
     if (rot_prefs.begin("orclink", true)) {
@@ -23823,6 +24212,7 @@ void setup() {
     }
     if (settings_rotation != 1 && settings_rotation != 3) settings_rotation = 3;
   }
+#endif
   M5.Display.setRotation(settings_rotation);
   M5.Display.setBrightness(180);
   const bool visualizer_initialized =
@@ -23875,8 +24265,52 @@ static void service_rtl_tcp_header_tag(uint32_t now) {
     tag_blocked = g_suppress_home_paint || orcsdr::text_editor::active() ||
                   rtl_header_audio_control.expanded || shared_keypad_open() || orcsdr::home::popup_open();
   }
+#if ORCSDR_COMPACT_UI
+  tag_blocked |= orcsdr::map_download_notice::shown(tag_screen);   // both use the strip under the title
+#endif
   orcsdr::rtl_tcp_header_tag::update(tag, tag_screen, now, tag_blocked);
 }
+
+#if ORCSDR_COMPACT_UI
+namespace {
+// Square panel: turning it needs no new layout, only a repaint of whatever is showing.
+void rotate_display(uint8_t rotation) {
+  using Id = orcsdr::screens::Id;
+  if (rotation == settings_rotation) return;
+  settings_rotation = rotation;
+  M5.Display.setRotation(rotation);
+  M5.Display.clearClipRect();
+  M5.Display.fillScreen(TFT_BLACK);
+  if (orcsdr::visualizer::active()) { orcsdr::visualizer::repaint(); return; }
+  if (orcsdr::rf_lab::active()) { orcsdr::rf_lab::repaint(); return; }
+  if (orcsdr::settings::active()) { orcsdr::settings::draw(); return; }
+  switch (const Id screen = orcsdr::screens::status().active; screen) {
+    case Id::home: orcsdr::home::draw(); return;
+    case Id::cb: orcsdr::cb::draw(); break;
+    case Id::wifi_analysis: draw_rf24_dashboard(true); return;
+    case Id::sstv: draw_sstv_dashboard(true); break;
+    case Id::acars: orcsdr::acars_app::draw(true); break;
+    case Id::ais: orcsdr::ais_app::draw(true); break;
+    case Id::dead_air: orcsdr::dead_air_app::draw(true); break;
+    case Id::ft8: draw_ft8_dashboard(true); break;
+    case Id::maps: orcsdr::map_screen::repaint(); break;
+    default: navigation_restore_screen(screen); break;
+  }
+  draw_global_bias_warning();
+}
+
+void service_auto_rotate(uint32_t now) {
+  uint8_t next = 0;
+  if (!orcsdr::auto_rotate::poll(now, settings_rotation, &next)) return;
+  // Never turn the screen under a finger or an open popup; the sensor is asked again on the next pass.
+  if (settings_rotation_mode != orcsdr::auto_rotate::kAutoMode || ui_touch_detail(0).isPressed() ||
+      orcsdr::text_editor::active() || orcsdr::bias_confirm::active() || shared_keypad_open() ||
+      rtl_header_audio_control.expanded)
+    return;
+  rotate_display(next);
+}
+}  // namespace
+#endif
 
 // Runs on every pass of loop(), so it also works while the receiver is stopped or Settings is open. Leaving the LoRa dashboard stops
 // a channel survey (the saved channel comes back if the receiver is still on LoRa), closes a manual capture that was left running,
@@ -23956,6 +24390,15 @@ void loop() {
     }
   }
   static bool c6_probe_done = false;
+#if !ORCSDR_TAB5_HW
+  // CoreP4X: do not bring up ESP-Hosted just to read the C6 version. The
+  // add-on slave (2.12.1) in SDIO streaming mode against host 3.0.6 left
+  // core 1 starved: IQ pipeline delivered exactly half rate (producer
+  // 24,000 audio samples/s, half the IQ blocks dropped) -> robot/chipmunk
+  // FM. Hosted now starts only on an actual Wi-Fi scan/connect request
+  // (initialize_wifi() callers there); version reads unknown until then.
+  c6_probe_done = true;
+#endif
   if (!c6_probe_done && !wifi_boot_bringup_pending && millis() >= kWifiBootDeferMs) {
     c6_probe_done = true;
     // A queued boot connect brings up the same Hosted link and reads the C6
@@ -24014,7 +24457,9 @@ void loop() {
   if (rtl_ui_band == RtlBand::airband) {
     const auto live = airband_live_state();
     orcsdr::airband::service(live);
-    if (orcsdr::airband::active())
+    // Airband stays active under Settings and the header popups: it must not paint over them.
+    if (orcsdr::airband::active() && orcsdr::screens::owns(orcsdr::screens::Id::airband) &&
+        !rtl_header_audio_control.expanded && !orcsdr::bias_confirm::active())
       orcsdr::airband::update(airband_live_state());
   }
   const uint32_t m5_elapsed_ms = millis() - m5_started_ms;
@@ -24138,14 +24583,14 @@ void loop() {
       resume_radio_after_catalog();
     }
     catalog_was_busy = catalog_state.busy;
-    orcsdr::catalog::poll(wifi_connected);
+    orcsdr::catalog::poll(network_connected());
   }
   {
     static uint32_t last_web_ms = 0;
     if (millis() - last_web_ms >= 400) {
       last_web_ms = millis();
       const uint32_t started_ms = millis();
-      orcsdr::web_console::poll(wifi_connected);
+      orcsdr::web_console::poll(network_connected());
       const uint32_t elapsed_ms = millis() - started_ms;
       if (elapsed_ms >= 500)
         Serial.printf("RTL_MAIN_STALL stage=web_poll elapsed_ms=%u\n", elapsed_ms);
@@ -24199,6 +24644,10 @@ void loop() {
         const auto home = home_dashboard_snapshot(false);
         orcsdr::web_console::Snapshot snap{};
         strlcpy(snap.wifi_ip, home.wifi_ip, sizeof(snap.wifi_ip));
+#if ORCSDR_BOARD_COREP4X
+        if (orcsdr::board_corep4x::ethernet_connected())
+          strlcpy(snap.eth_ip, orcsdr::board_corep4x::ethernet_ip(), sizeof(snap.eth_ip));
+#endif
         strlcpy(snap.mode, home.mode, sizeof(snap.mode));
         strlcpy(snap.clock, home.clock, sizeof(snap.clock));
         strlcpy(snap.date, home.date, sizeof(snap.date));
@@ -24384,6 +24833,13 @@ void loop() {
     was_pressed = pressed;
   } else if (home_ui) {
     const auto touch = ui_touch_detail(0);
+#if ORCSDR_COMPACT_UI
+    // The speaker and its volume tray are shared; compact home owns every other tap.
+    if ((touch.wasPressed() || (rtl_header_audio_control.expanded && touch.isPressed())) &&
+        handle_global_header_audio_touch(touch.x, touch.y)) {
+    } else if (touch.wasPressed())
+      handle_home_action(orcsdr::home::handle_touch(touch.x, touch.y, touch.isPressed()));
+#else
     if ((touch.wasPressed() ||
          (rtl_header_audio_control.expanded && touch.isPressed())) &&
         handle_global_header_audio_touch(touch.x, touch.y)) {
@@ -24392,6 +24848,7 @@ void loop() {
       open_visualizer();
     else
       handle_home_action(orcsdr::home::handle_touch(touch.x, touch.y, touch.isPressed()));
+#endif
     static uint32_t home_last_update_ms = 0;
     if (millis() - home_last_update_ms >= 500) {
       home_last_update_ms = millis();
@@ -24462,6 +24919,9 @@ void loop() {
   }
 
   const uint32_t now = millis();
+#if ORCSDR_COMPACT_UI
+  service_auto_rotate(now);
+#endif
   static uint32_t last_map_notice_ms=0;
   if(now-last_map_notice_ms>=250) {
     last_map_notice_ms=now;
@@ -24492,7 +24952,7 @@ void loop() {
     last_heartbeat_ms = now;
     ++heartbeat_sequence;
     Serial.printf(
-        "{\"type\":\"heartbeat\",\"message_id\":\"m5tab5_heartbeat_%llu\","
+        "{\"type\":\"heartbeat\",\"message_id\":\"" ORCSDR_ID_PREFIX "_heartbeat_%llu\","
         "\"protocol_version\":{\"major\":1,\"minor\":0},"
         "\"payload\":{\"node_id\":\"%s\",\"sequence\":%llu,"
         "\"uptime_ms\":%u,\"free_heap_bytes\":%u,\"journal_pending\":%u}}\n",

@@ -12,8 +12,13 @@ Snapshot collect(bool connected, const char* fallback_ssid, bool rtl_ready,
   Snapshot snapshot{};
   snapshot.wifi_connected = connected;
   snapshot.rtl_ready = rtl_ready;
+#if ORCSDR_BOARD_WS4B
+  snapshot.battery_percent = -1;   // no battery gauge on this board; M5.Power reads 0
+  snapshot.battery_mv = -1;
+#else
   snapshot.battery_percent = M5.Power.getBatteryLevel();
   snapshot.battery_mv = M5.Power.getBatteryVoltage();
+#endif
   snapshot.battery_current_ma = M5.Power.getBatteryCurrent();
   snapshot.vbus_mv = M5.Power.getVBUSVoltage();
   strlcpy(snapshot.rtl_status, rtl_status ? rtl_status : "", sizeof(snapshot.rtl_status));

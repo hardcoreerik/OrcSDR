@@ -8,7 +8,7 @@
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include <mbedtls/aes.h>
+#include <psa/crypto.h>
 
 #include <algorithm>
 #include <atomic>
@@ -307,16 +307,30 @@ bool decrypt_ctr(const uint8_t* encrypted, size_t encrypted_size, const uint8_t*
   uint8_t nonce[16]{};
   write_le32(nonce, packet_id);
   write_le32(nonce + 8, sender);
-  uint8_t stream_block[16]{};
-  size_t nonce_offset = 0;
-  mbedtls_aes_context aes;
-  mbedtls_aes_init(&aes);
-  const int result = mbedtls_aes_setkey_enc(&aes, key, static_cast<unsigned>(key_size * 8)) == 0
-                         ? mbedtls_aes_crypt_ctr(&aes, encrypted_size, &nonce_offset, nonce,
-                                                 stream_block, encrypted, output)
-                         : -1;
-  mbedtls_aes_free(&aes);
-  return result == 0;
+  if (psa_crypto_init() != PSA_SUCCESS) return false;
+  psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_type(&attributes, PSA_KEY_TYPE_AES);
+  psa_set_key_bits(&attributes, key_size * 8);
+  psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_DECRYPT);
+  psa_set_key_algorithm(&attributes, PSA_ALG_CTR);
+  psa_key_id_t key_id = PSA_KEY_ID_NULL;
+  const psa_status_t imported = psa_import_key(&attributes, key, key_size, &key_id);
+  psa_reset_key_attributes(&attributes);
+  if (imported != PSA_SUCCESS) return false;
+  psa_cipher_operation_t operation = PSA_CIPHER_OPERATION_INIT;
+  psa_status_t status = psa_cipher_decrypt_setup(&operation, key_id, PSA_ALG_CTR);
+  if (status == PSA_SUCCESS) status = psa_cipher_set_iv(&operation, nonce, sizeof(nonce));
+  size_t output_size = 0;
+  if (status == PSA_SUCCESS)
+    status = psa_cipher_update(&operation, encrypted, encrypted_size, output,
+                               encrypted_size, &output_size);
+  size_t tail_size = 0;
+  if (status == PSA_SUCCESS)
+    status = psa_cipher_finish(&operation, output + output_size,
+                               encrypted_size - output_size, &tail_size);
+  if (status != PSA_SUCCESS) psa_cipher_abort(&operation);
+  psa_destroy_key(key_id);
+  return status == PSA_SUCCESS && output_size + tail_size == encrypted_size;
 }
 
 bool parse_position(const uint8_t* data, size_t size, int32_t* latitude, int32_t* longitude) {

@@ -32,7 +32,7 @@ bool accept_word(const uint8_t* codeword, void* ctx) {
   codec::Fields f;
   codec::extract_fields(codeword, &f);
   message::Rendered r;
-  return message::render(f, &r);
+  return message::render(f, &r) && r.strict;
 }
 
 void finish(const uint8_t* codeword, const uint8_t* hard, Method method, Result* r) {
@@ -108,6 +108,8 @@ bool decode(const float energy[codec::kChannelTones][8], const Config& config, W
   if (energy == nullptr) return false;
   float llr[codec::kCodewordBits];
   codec::tone_llrs(energy, config.llr_gain, llr);
+  if (decode_llrs(llr, config, ws, result)) return true;
+  codec::tone_likelihood_llrs(energy, llr);
   return decode_llrs(llr, config, ws, result);
 }
 
