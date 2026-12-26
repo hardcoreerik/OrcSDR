@@ -528,6 +528,10 @@ void use_selected_map() {
 #include "map_screen_compact.inc"
 #endif
 } // namespace
+void repaint() {
+  g_layout_valid=false;
+  draw();
+}
 void draw() {
   if(!screens::is_active(screens::Id::maps))return;
 #if ORCSDR_COMPACT_UI

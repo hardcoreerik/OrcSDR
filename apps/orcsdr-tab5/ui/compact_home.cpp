@@ -195,7 +195,10 @@ void draw_freq() {
   }
 }
 
+uint32_t tune_pressed_ms = 0;  // when a tune button was drawn pressed; 0 = none is
+
 void draw_tune_row() {
+  tune_pressed_ms = 0;
   button(tune_button(0), "<< SPAN", false, kAccent);
   button(tune_button(1), "< STEP", false, kAccent);
   button(tune_button(2), "STEP >", false, kAccent);
@@ -439,6 +442,7 @@ void update(const Snapshot& snapshot) {
   const Snapshot previous = current;
   current = snapshot;
   if (!shown || page != Page::receiver) return;
+  if (tune_pressed_ms != 0 && millis() - tune_pressed_ms >= 150) draw_tune_row();
   // Revision-gated partial repaint: only the region whose value changed.
   if (snapshot.status_revision != previous.status_revision) {
     draw_header();
@@ -584,15 +588,19 @@ Action handle_touch(int32_t x, int32_t y, bool pressed) {
       return {};
     case Target::span_down:
       button(tune_button(0), "<< SPAN", true, kAccent);
+      tune_pressed_ms = millis() | 1u;
       return {ActionKind::span_down};
     case Target::step_down:
       button(tune_button(1), "< STEP", true, kAccent);
+      tune_pressed_ms = millis() | 1u;
       return {ActionKind::step_down};
     case Target::step_up:
       button(tune_button(2), "STEP >", true, kAccent);
+      tune_pressed_ms = millis() | 1u;
       return {ActionKind::step_up};
     case Target::span_up:
       button(tune_button(3), "SPAN >>", true, kAccent);
+      tune_pressed_ms = millis() | 1u;
       return {ActionKind::span_up};
     case Target::dashboards_open:
       button(kDashboardsBtn, "Dashboards", true, kAccent);

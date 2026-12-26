@@ -7,8 +7,12 @@ namespace orcsdr::board_defaults {
 // Speaker buffers of 256 frames each. On the ESP32-S31 the sound has gaps with two and none with four or six.
 #if ORCSDR_BOARD_GUITION7
 inline constexpr uint8_t kSpeakerBuffers = 6;
+#elif ORCSDR_MONO_SPEAKER
+inline constexpr uint8_t kSpeakerBuffers = 2;  // a mono write fills a whole buffer
 #else
-inline constexpr uint8_t kSpeakerBuffers = 2;
+// M5Unified writes half a stereo buffer at a time. With only two buffers the ESP-IDF 6.1 driver takes a new one for
+// every write, so half of each stayed silent, playback ran at half speed and the receiver dropped half its samples.
+inline constexpr uint8_t kSpeakerBuffers = 4;
 #endif
 
 // First-start display settings. A value the user has saved in Settings always wins.

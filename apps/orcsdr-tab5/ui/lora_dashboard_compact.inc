@@ -243,8 +243,8 @@ void draw_recent(int guard, bool survey) {
     return;
   }
   for (int i = 0; i < kRecentRows; ++i) {
-    // RF HEALTH always shows both rows, as WAITING until a packet arrives.
-    const bool shown = i < s.event_count || g_view == View::rf_health;
+    // A row without a packet yet is drawn empty, the first one saying so (RF HEALTH included).
+    const bool shown = i < s.event_count;
     draw_event_row(guard + 1 + i * 2, recent_row(i), shown ? &s.events[i] : nullptr, false, true,
                    s.event_count == 0 && i == 0 ? "WAITING FOR VERIFIED TRAFFIC" : "");
   }

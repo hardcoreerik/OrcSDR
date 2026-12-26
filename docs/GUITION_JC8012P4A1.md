@@ -45,12 +45,13 @@ A unit's factory image shows which one it has: its JD9365 table sets page 1 regi
 ## Checked on one unit
 
 - By eye: the picture. It was upside down with the Tab5 default, so this board starts the other way up, at full brightness
-  (255, a 100% backlight signal). Settings can change both, and a saved value wins over the default.
+  (255, a 100% backlight signal). Settings can change both, and a saved value wins over the default. The centred picture
+  was also checked by eye, on the version that introduced it.
 - From the serial log: the board starts, the display and touch controllers and the audio codec answer, all start-up
   self-checks pass, and an RTL-SDR Blog V4 on USB is detected and receives FM at 2.56 MS/s with no USB or audio drops.
 - By ear: test tones through the speaker.
 - Wi-Fi connects and gets an address with the factory ESP32-C6 firmware.
-- Not confirmed: touch position and an SD card.
+- Not confirmed: touch position (including after the picture was centred), the battery reading, and an SD card.
 
 The factory firmware leaves the ES8311 codec muted (register 0x31 = 0x60), and the codec keeps that through an ESP32
 restart, so OrcSDR clears it whenever the speaker starts. `AUDIO_CODEC` on the serial port prints codec registers in

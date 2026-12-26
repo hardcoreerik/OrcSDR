@@ -35,7 +35,10 @@ how the dongle on the test unit is powered has not been checked.
 ## Wi-Fi needs new ESP32-C6 firmware
 
 The factory C6 firmware reports version `0.0.0` and esp-hosted 3.0.6 refuses it. The test unit was updated over SDIO,
-with no wiring, and Wi-Fi then scanned and joined a network:
+with no wiring, and Wi-Fi then scanned and joined a network.
+
+**This is not yet a procedure you can follow from this repository:** the temporary updater app in step 2 is not
+included, so you would have to write it yourself. These were the steps:
 
 1. Build the stock coprocessor example `examples/wifi/sta/cp` from esp-hosted 3.0.6 (source revision as in
    `tools/release/hosted-c6-release.json`) for `esp32c6`.

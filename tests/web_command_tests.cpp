@@ -42,5 +42,9 @@ int main() {
   assert(!same_origin("null", "orcsdr.local", "192.168.1.75"));
   assert(!same_origin("https://evil.example", "192.168.1.75", "192.168.1.75"));
   assert(!same_origin("http://", "", "192.168.1.75"));
+  // Ethernet address: alone, and beside Wi-Fi.
+  assert(same_origin("http://10.0.0.5", "10.0.0.5", "", "10.0.0.5"));
+  assert(same_origin("http://10.0.0.5", "10.0.0.5", "192.168.1.75", "10.0.0.5"));
+  assert(!same_origin("http://10.0.0.6", "10.0.0.6", "192.168.1.75", "10.0.0.5"));
   std::puts("WEB_COMMAND_OK");
 }

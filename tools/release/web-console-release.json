@@ -1,0 +1,42 @@
+{
+  "component": "components/orcsdr-web",
+  "asset_prefix": "orcsdr-web",
+  "checksums_file": "SHA256SUMS-web-console.txt",
+  "build_info_file": "build-info-web-console.json",
+  "node": {
+    "version": "v24.24.0",
+    "line": "24 LTS",
+    "source": "https://nodejs.org/dist/v24.24.0/",
+    "license": "MIT (LICENSE copied into each package)"
+  },
+  "platforms": {
+    "windows-x64": {
+      "archive": "zip",
+      "node_file": "node-v24.24.0-win-x64.zip",
+      "node_sha256": "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc",
+      "hosts": ["Windows 10/11 PC"],
+      "receivers": ["rtltcp", "tab5-serial", "sim"]
+    },
+    "linux-x64": {
+      "archive": "tar.gz",
+      "node_file": "node-v24.24.0-linux-x64.tar.xz",
+      "node_sha256": "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17",
+      "hosts": ["Linux PC (x86-64, systemd)"],
+      "receivers": ["rtltcp", "tab5-serial", "sim", "bridge (build it yourself)"]
+    },
+    "linux-arm64": {
+      "archive": "tar.gz",
+      "node_file": "node-v24.24.0-linux-arm64.tar.xz",
+      "node_sha256": "1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31",
+      "hosts": ["Raspberry Pi 4/5 with 64-bit Pi OS", "other 64-bit ARM Linux"],
+      "receivers": ["bridge (included when built on ARM)", "rtltcp", "tab5-serial", "sim"]
+    }
+  },
+  "tab5_assets": [
+    "apps/orcsdr-tab5/ui/web_console.html",
+    "apps/orcsdr-tab5/ui/web_audio.js",
+    "apps/orcsdr-tab5/main/orc_badge_104.png",
+    "apps/orcsdr-tab5/ui/ft8_world_data.cpp",
+    "apps/orcsdr-tab5/main/sstv_testpattern_320x240.rgb"
+  ]
+}

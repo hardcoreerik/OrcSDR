@@ -195,6 +195,17 @@ void push_tray(uint8_t volume, bool sound_enabled, uint32_t now_ms) {
 
 }  // namespace
 
+bool discard_if_screen_changed(Control& control, uint32_t screen_generation) {
+  static uint32_t opened_on = 0;
+  if (!control.expanded) {
+    opened_on = screen_generation;
+    return false;
+  }
+  if (screen_generation == opened_on) return false;
+  reset(control);   // the saved pixels belong to the old screen: restoring them would paint it over the new one
+  return true;
+}
+
 void reset(Control& control) {
   control = {};
   g_tray_background_valid = false;

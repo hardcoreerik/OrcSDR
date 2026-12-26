@@ -62,6 +62,8 @@ bool tray_contains(int32_t x, int32_t y);
 bool slider_hit(int32_t x, int32_t y);   // the draggable slider zone: the only part of the tray that reacts to a held finger
 
 void reset(Control& control);
+// Call once a loop with screens::status().transitions. True: the screen changed under the open tray, so it was dropped.
+bool discard_if_screen_changed(Control& control, uint32_t screen_generation);
 void draw_badge();
 void draw_brand(const char* subtitle);
 void draw_battery(int32_t battery_percent);

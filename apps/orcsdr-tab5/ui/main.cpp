@@ -2421,6 +2421,13 @@ bool network_connected() {
   return wifi_connected;
 #endif
 }
+// The address to show for the web console: Wi-Fi's, or on CoreP4X the Ethernet one when only that is up.
+const char* web_console_ip() {
+#if ORCSDR_BOARD_COREP4X
+  if (!wifi_connected && orcsdr::board_corep4x::ethernet_connected()) return orcsdr::board_corep4x::ethernet_ip();
+#endif
+  return wifi_connected ? orcsdr::wifi::ip() : "";
+}
 // Power Off remains a separate, conservative path until its freeze is isolated.
 bool wifi_poweroff_radio_paused = false;
 bool wifi_connect_radio_paused = false;
@@ -4398,9 +4405,12 @@ void draw_wifi_state() {
 
 const char* charging_state() {
   if (M5.Power.getType() == m5::Power_Class::pmic_unknown) return "unknown";
-  // M5Unified 0.3.1: isCharging() returns bool (was a 3-state enum, whose
-  // third state reported "unknown" here).
-  return M5.Power.isCharging() ? "charging" : "discharging";
+  // Idle (full, or charging stopped) and read errors are neither.
+  switch (M5.Power.getChargeState()) {
+    case m5::charge_state_t::charging: return "charging";
+    case m5::charge_state_t::discharging: return "discharging";
+    default: return "unknown";
+  }
 }
 
 void draw_power_state() {
@@ -5449,8 +5459,9 @@ void flush_audio_play_batch(bool force) {
     return;
   }
   const size_t submitted_index = rtl_audio_play_block_index;
+  // CoreP4X and Waveshare 4B queue mono blocks; the Tab5 duplicates each sample into stereo.
   orcsdr::web_console::tap_audio(rtl_audio_play_blocks[submitted_index],
-                                 rtl_audio_play_count, 2);
+                                 rtl_audio_play_count, ORCSDR_MONO_SPEAKER ? 1 : 2);
 #if ORCSDR_MONO_SPEAKER
   if (M5.Speaker.playRaw(rtl_audio_play_blocks[submitted_index], rtl_audio_play_count,
                          48000, false, 1, 0, false)) {
@@ -7707,6 +7718,8 @@ bool handle_global_header_audio_touch(int32_t x, int32_t y) {
 // slider), while ui_touch_detail() keeps every dashboard blind. The Home, visualizer and Settings buttons stay live: a tap on one
 // closes the tray and goes through to the dashboard.
 void service_volume_tray_touch() {
+  (void)orcsdr::audio_header::discard_if_screen_changed(rtl_header_audio_control,
+                                                        orcsdr::screens::status().transitions);
   orcsdr::screens::set_draw_hold(rtl_header_audio_control.expanded);   // dashboards hold still under the open tray
   // Keep the tray the top drawn item: re-composite it over anything painted there since the last loop.
   orcsdr::audio_header::refresh_tray_overlay(rtl_header_audio_control, rtl_live_volume.load(std::memory_order_acquire),
@@ -9940,7 +9953,7 @@ static orcsdr::source::Active rtl_choose_source() {
   in.usb_ready = rtl_usb_device_ready();
   in.remote_configured = orcsdr::rtl_tcp_source::configured();
   // A remote stream that is still reconnecting keeps its source through a Wi-Fi blip.
-  in.network_up = orcsdr::wifi::connected() ||
+  in.network_up = network_connected() ||
                   (in.active == orcsdr::source::Active::remote_tcp &&
                    orcsdr::rtl_tcp_source::running());
   in.ms_since_boot = millis();
@@ -10118,8 +10131,8 @@ static const orcsdr::rtl_tcp_server::Hooks kRtlTcpServerHooks{
       (void)queue_local_rtl_listen(rtl_requested_band.load(std::memory_order_acquire),
                                    rtl_requested_frequency_hz.load(std::memory_order_acquire), false);
     },
-    [] { return orcsdr::wifi::connected(); },
-    [] { return orcsdr::wifi::ip(); }};
+    [] { return network_connected(); },
+    [] { return web_console_ip(); }};
 
 static void on_rtl_driver_event(esp_rtl_sdr_event_t event, const void *payload, void *ctx) {
   (void)ctx;
@@ -13912,9 +13925,9 @@ const orcsdr::settings::State& global_settings_state() {
   state.companion_supported = false;
   state.web_console_enabled = settings_web_console_enabled;
   state.web_console_listening = orcsdr::web_console::listening();
-  if (state.web_console_listening && device.wifi_connected)
+  if (state.web_console_listening)
     orcsdr::web_console::format_url(state.web_console_url, sizeof(state.web_console_url),
-                                    device.wifi_ip);
+                                    web_console_ip());
   else
     state.web_console_url[0] = '\0';
   state.battery_level = device.battery_percent;
@@ -16895,11 +16908,11 @@ void service_clock() {
   ft8_wwv_service();
   if(orcsdr::maps::downloads::take_time_sync_request() &&
      !orcsdr::time_service::now().wallclock_valid)
-    (void)orcsdr::ntp_sync::start(orcsdr::wifi::connected());
+    (void)orcsdr::ntp_sync::start(network_connected());
 #if ORCSDR_PLAIN_BOARD
   // No RTC chip: fetch the time whenever Wi-Fi is up and the clock is still unset.
   if (!orcsdr::time_service::now().wallclock_valid && orcsdr::ntp_sync::ms_since_last_attempt() >= 60000u)
-    (void)orcsdr::ntp_sync::start(orcsdr::wifi::connected());
+    (void)orcsdr::ntp_sync::start(network_connected());
 #endif
   orcsdr::ntp_sync::poll();
   ft8_auto_clock_sync();
@@ -21160,11 +21173,11 @@ void process_js8_command(const char* args) {
   if (strcmp(verb, "STATUS") == 0) {
     const auto js = rt();
     const auto status = orcsdr::ft8_runtime::status();
-    Serial.printf("ORC_JS8_STATUS mode=%s active=%d attached=%d submode=NORMAL supported=NORMAL slot_ms=15000 band=%s dial_hz=%lu slots=%u decodes=%u state=%d clock=%d\n",
+    Serial.printf("ORC_JS8_STATUS mode=%s active=%d attached=%d submode=NORMAL supported=NORMAL slot_ms=15000 band=%s dial_hz=%lu slots=%u decodes=%u last_decodes=%u state=%d clock=%d\n",
                   orcsdr::ft8::mode_name(g_ft8_mode), js.active ? 1 : 0, js.attached ? 1 : 0,
                   orcsdr::ft8::band(ft8_selected_band()) ? orcsdr::ft8::band(ft8_selected_band())->label : "?",
                   static_cast<unsigned long>(orcsdr::ft8::mode_dial_hz(ft8_selected_band(), DigitalMode::js8_normal)),
-                  static_cast<unsigned>(js.slots), static_cast<unsigned>(js.decodes), static_cast<int>(status.state), ft8_native_clock_valid() ? 1 : 0);
+                  static_cast<unsigned>(js.slots), static_cast<unsigned>(js.decodes_total), static_cast<unsigned>(js.decodes), static_cast<int>(status.state), ft8_native_clock_valid() ? 1 : 0);
     return;
   }
   if (strcmp(verb, "STATS") == 0) {
@@ -21486,8 +21499,8 @@ static constexpr orcsdr::serial_audio_test::Hooks kSerialAudioTestHooks{
 // The web console commands live in serial_web.cpp. The address is only reported while the server listens and Wi-Fi is up.
 static orcsdr::serial_web::Status serial_web_status() {
   orcsdr::serial_web::Status status;
-  if (orcsdr::web_console::listening() && wifi_connected) {
-    orcsdr::web_console::format_url(status.url, sizeof(status.url), orcsdr::wifi::ip());
+  if (orcsdr::web_console::listening()) {
+    orcsdr::web_console::format_url(status.url, sizeof(status.url), web_console_ip());
   }
   status.enabled = orcsdr::web_console::enabled();
   status.listening = orcsdr::web_console::listening();
@@ -21499,8 +21512,8 @@ static orcsdr::serial_web::Status serial_web_apply_enabled(bool enable) {
   orcsdr::web_console::set_enabled(settings_web_console_enabled);
   orcsdr::web_console::poll(network_connected());
   orcsdr::serial_web::Status status;
-  if (orcsdr::web_console::listening() && wifi_connected) {
-    orcsdr::web_console::format_url(status.url, sizeof(status.url), orcsdr::wifi::ip());
+  if (orcsdr::web_console::listening()) {
+    orcsdr::web_console::format_url(status.url, sizeof(status.url), web_console_ip());
   }
   status.enabled = settings_web_console_enabled;
   status.listening = orcsdr::web_console::listening();
@@ -24312,6 +24325,7 @@ void rotate_display(uint8_t rotation) {
     case Id::ais: orcsdr::ais_app::draw(true); break;
     case Id::dead_air: orcsdr::dead_air_app::draw(true); break;
     case Id::ft8: draw_ft8_dashboard(true); break;
+    case Id::maps: orcsdr::map_screen::repaint(); break;
     default: navigation_restore_screen(screen); break;
   }
   draw_global_bias_warning();
@@ -24662,6 +24676,10 @@ void loop() {
         const auto home = home_dashboard_snapshot(false);
         orcsdr::web_console::Snapshot snap{};
         strlcpy(snap.wifi_ip, home.wifi_ip, sizeof(snap.wifi_ip));
+#if ORCSDR_BOARD_COREP4X
+        if (orcsdr::board_corep4x::ethernet_connected())
+          strlcpy(snap.eth_ip, orcsdr::board_corep4x::ethernet_ip(), sizeof(snap.eth_ip));
+#endif
         strlcpy(snap.mode, home.mode, sizeof(snap.mode));
         strlcpy(snap.clock, home.clock, sizeof(snap.clock));
         strlcpy(snap.date, home.date, sizeof(snap.date));

@@ -34,6 +34,8 @@ Read the [RTL-SDR Blog feature](https://www.rtl-sdr.com/orcsdr-running-rtl-sdr-d
 2. Restart the Tab5, then connect a supported RTL-SDR receiver to its USB host port.
 3. Connect an antenna suitable for the signals you want to receive and choose a dashboard.
 
+**Web console on a PC or Pi:** every release and nightly also has the OrcSDR web console for Windows, Linux and the Raspberry Pi: live spectrum, dashboards and timed IQ recordings in a browser, with the radio from a Pi, any rtl_tcp server or a Tab5. See [docs/web-console](docs/web-console/README.md).
+
 Current release images include the matching ESP-Hosted C6 firmware used by the Tab5. Installation, updating, and recovery instructions are in the [Getting Started guide](docs/user-guide/getting-started.md) and [troubleshooting guide](docs/user-guide/troubleshooting.md).
 
 ## Dashboards
@@ -145,6 +147,7 @@ The standalone [`esp-rtl-sdr`](https://github.com/hardcoreerik/esp-rtl-sdr) comp
 - [Project changelog](CHANGELOG.md)
 - [User Guide](docs/user-guide/index.md)
 - [Downloads and installation](docs/user-guide/downloads.md)
+- [Web console for Windows, Linux, Raspberry Pi and Android TV](docs/web-console/README.md)
 - [Offline maps: download or copy to SD (development pilot)](docs/user-guide/offline-maps.md)
 - [Common controls and workflows](docs/user-guide/shared-controls.md)
 - [Settings and Wi-Fi](docs/user-guide/settings.md)
