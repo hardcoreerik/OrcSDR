@@ -21,8 +21,13 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
       ++n;
     }
     int hunt = -1;
-    if (rest[n] == ' ' && rest[n + 1] >= '0' && rest[n + 1] <= '9' && !rest[n + 2]) hunt = rest[n + 1] - '0';
-    hooks.write_line(hooks.page(name, hunt) ? "HUNT_PAGE_OK" : "HUNT_PAGE_INVALID use board|brief|live|dex|log [0-5]");
+    bool valid = n > 0 && !rest[n];
+    if (n > 0 && rest[n] == ' ' && rest[n + 1] >= '0' && rest[n + 1] <= '5' && !rest[n + 2]) {
+      hunt = rest[n + 1] - '0';
+      valid = true;
+    }
+    hooks.write_line(valid && hooks.page(name, hunt) ? "HUNT_PAGE_OK"
+                                                     : "HUNT_PAGE_INVALID use board|brief|live|dex|log [0-5]");
     return true;
   }
   if (strcmp(command, "HUNT_REC") == 0) {

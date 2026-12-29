@@ -385,8 +385,9 @@ class OrcConsole {
   size_t writeBytes(const uint8_t* data, size_t size) {
     size_t written = 0;
     while (written < size) {
+      // usb_serial_jtag refuses a single write larger than its 4 KB TX buffer, so longer ones go out in pieces.
       const int count = orcsdr::console_port::write(
-          data + written, size - written, pdMS_TO_TICKS(3000));
+          data + written, min(size - written, static_cast<size_t>(4000)), pdMS_TO_TICKS(3000));
       if (count <= 0) break;
       written += static_cast<size_t>(count);
     }
@@ -2541,6 +2542,7 @@ std::atomic<RtlBand> rtl_requested_band{RtlBand::fm};
 std::atomic<uint32_t> rtl_requested_frequency_hz{kRtlFmDefaultHz};
 // Non-zero = apply PLL retune without tearing down the IQ stream (fluid scroll).
 std::atomic<uint32_t> rtl_hot_retune_hz{0};
+std::atomic<uint32_t> rtl_hot_retune_applied_hz{0};   // the last centre the stream task actually put on the tuner
 std::atomic<uint8_t> rtl_requested_volume{kRtlVolumeDefault};
 std::atomic<uint8_t> rtl_live_volume{kRtlVolumeDefault};
 std::atomic<bool> rtl_audio_user_enabled{true};
@@ -10894,6 +10896,7 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
       last_lo_apply_ms = now_retune;
       if (te == ESP_OK) {
         last_lo_applied_hz = next;
+        rtl_hot_retune_applied_hz.store(next, std::memory_order_release);
         orcsdr::lora_channel::note_survey_tuned(millis());   // the LoRa survey's settle window starts when the retune has returned
         /* Channel changes need a demod/RDS wipe. */
         if (force_lo || g_stream_band != RtlBand::fm) {
@@ -10914,6 +10917,7 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
                       esp_rtl_sdr_err_to_name(te));
       }
     } else if (desired_lo != 0 && !force_lo && desired_lo == last_lo_applied_hz) {
+      rtl_hot_retune_applied_hz.store(desired_lo, std::memory_order_release);
       orcsdr::lora_channel::note_survey_tuned(millis());   // already on the requested centre: no retune, so the settle window starts now
     }
 
@@ -15774,11 +15778,22 @@ void open_signal_hunter_dashboard() {
     }
     return acars_receiver_hooks().tune(center_hz, rate);
   };
+  app.tuned = [](uint32_t center_hz, uint32_t rate) {
+    const uint32_t pending = rtl_hot_retune_hz.load(std::memory_order_acquire);
+    return rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running &&
+           !rtl_restart_requested.load(std::memory_order_acquire) &&
+           !rtl_stop_requested.load(std::memory_order_acquire) && rtl_ui_band == RtlBand::browse &&
+           rtl_ui_frequency_hz == center_hz && rtl_active_sample_rate_sps.load(std::memory_order_acquire) == rate &&
+           (pending == 0 || pending == rtl_hot_retune_applied_hz.load(std::memory_order_acquire));
+  };
   app.release = [] {
     RxAppTuning own_release;
     const uint32_t owned = rtl_rate_override_sps.exchange(0, std::memory_order_acq_rel);
+    // A tune that has not started yet is ours to take back too, or the receiver would come up on the hunt frequency.
+    const RtlCaptureState state = rtl_capture_state.load(std::memory_order_acquire);
     if (owned != 0 && g_hunt_return_hz != 0 &&
-        rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running)
+        (state == RtlCaptureState::running || state == RtlCaptureState::queued ||
+         rtl_capture_requested.load(std::memory_order_acquire)))
       (void)queue_local_rtl_listen(g_hunt_return_band, g_hunt_return_hz, false);
     g_hunt_return_hz = 0;
   };
@@ -21600,8 +21615,9 @@ static constexpr orcsdr::serial_hunt::Hooks kSerialHuntHooks{
     // A screen row can be longer than the transmit buffer, so these lines wait for the host instead of being cut.
     [] {
       orcsdr::hunt_app::dump_screen([](const char* line) {
-        (void)Serial.writeBytes(reinterpret_cast<const uint8_t*>(line), strlen(line));
-        (void)Serial.writeBytes(reinterpret_cast<const uint8_t*>("\n"), 1);
+        const size_t length = strlen(line);
+        return Serial.writeBytes(reinterpret_cast<const uint8_t*>(line), length) == length &&
+               Serial.writeBytes(reinterpret_cast<const uint8_t*>("\n"), 1) == 1;
       });
     }};
 

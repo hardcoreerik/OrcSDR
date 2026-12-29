@@ -7,8 +7,8 @@ namespace orcsdr::dashboards {
 namespace {
 
 constexpr Descriptor kEntries[] = {
-    {Id::signal_hunter, "SIGNAL HUNT", "Collect raw signals for OrcSense", Category::digital, true},
     {Id::fm, "FM RADIO", "Broadcast FM, stereo and RDS", Category::audio, true},
+    {Id::signal_hunter, "SIGNAL HUNT", "Collect raw signals for OrcSense", Category::digital, true},
     {Id::p25, "P25 RADIO", "Trunking monitor and voice follow", Category::digital, true},
     {Id::adsb, "ADS-B", "1090 MHz aircraft tracking", Category::aviation, true},
     {Id::shortwave, "SHORTWAVE", "General HF receiver workspace", Category::audio, true},

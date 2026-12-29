@@ -88,7 +88,9 @@ int g_hunt = 0;
 uint32_t g_hz[kHuntCount];
 std::atomic<bool> g_radio_held{false};
 std::atomic<uint32_t> g_rate{0};
-bool g_tuned_ok = false;
+bool g_tuned_ok = false;          // the tune request was accepted
+uint32_t g_settled_from_ms = 0;   // since when the receiver has really been on frequency (0 = it is not)
+constexpr uint32_t kSettleMs = 300;   // blocks from the previous frequency still in the pipeline
 
 CardRecord* g_cards = nullptr;
 int g_card_count = 0;
@@ -114,6 +116,11 @@ float g_snr_db = 0;
 bool g_have_signal = false;
 uint32_t g_last_fft_ms = 0, g_last_value_ms = 0;
 bool g_recording_pending = false;   // a capture started and its log line is not written yet
+struct {
+  char slug[16];
+  uint32_t hz, rate;
+} g_rec{};                          // what that capture is, whatever the screen shows by the time it ends
+bool g_log_loaded = false;
 bool g_capture_ready = false;
 char g_note[64] = "";
 
@@ -146,6 +153,22 @@ void hexagon(int cx, int cy, int r, uint16_t color) {
 }
 void format_mhz(uint32_t hz, char* out, size_t size) {
   snprintf(out, size, "%u.%03u MHz", static_cast<unsigned>(hz / 1000000u), static_cast<unsigned>(hz / 1000u % 1000u));
+}
+
+// Values are only painted when this dashboard owns the screen and nothing is over it.
+bool can_draw() {
+  return g_open && screens::owns(screens::Id::signal_hunter) && !(g_hooks.overlay_open && g_hooks.overlay_open());
+}
+bool receiver_settled() {
+  if (!g_tuned_ok) return false;
+  if (!g_hooks.tuned) return true;
+  if (!g_hooks.tuned(g_hz[g_hunt], kHunts[g_hunt].rate)) {
+    g_settled_from_ms = 0;
+    return false;
+  }
+  const uint32_t now = millis();
+  if (!g_settled_from_ms) g_settled_from_ms = now | 1u;
+  return now - g_settled_from_ms >= kSettleMs;
 }
 
 // ---------------------------------------------------------------- cards
@@ -221,6 +244,7 @@ void load_log() {
   g_done_mask = 0;
   g_log_seconds_x10 = 0;
   if (!g_hooks.sd_ready || !g_hooks.sd_ready()) return;
+  g_log_loaded = true;
   File f = storage::filesystem().open("/orcsdr/hunt/log.csv", FILE_READ);
   if (!f) return;
   char line[128];
@@ -243,13 +267,13 @@ void finish_recording() {
   if (s.state != hunt_capture::State::done && s.state != hunt_capture::State::failed) return;
   LogEntry e{};
   e.seq = s.sequence;
-  e.hz = g_hz[g_hunt];
-  e.rate = kHunts[g_hunt].rate;
+  e.hz = g_rec.hz;
+  e.rate = g_rec.rate;
   e.bytes = static_cast<uint32_t>(s.written_bytes);
   e.drops = s.dropped_blocks;
   e.epoch = g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0;
   e.ok = s.state == hunt_capture::State::done && s.written_bytes > 0;
-  snprintf(e.slug, sizeof(e.slug), "%s", kHunts[g_hunt].slug);
+  snprintf(e.slug, sizeof(e.slug), "%s", g_rec.slug);
   File f = storage::filesystem().open("/orcsdr/hunt/log.csv", FILE_APPEND);
   if (f) {
     f.printf("%u,%s,%u,%u,%u,%u,%u,%u\n", static_cast<unsigned>(e.seq), e.slug, static_cast<unsigned>(e.hz),
@@ -280,6 +304,7 @@ void tune_current() {
   const Hunt& hunt = kHunts[g_hunt];
   g_have_signal = false;
   g_snr_db = 0;
+  g_settled_from_ms = 0;
   if (g_power)
     for (int i = 0; i < kBins; ++i) g_power[i] = -1000.0f;
   g_tuned_ok = g_capture_ready && g_hooks.device_ready && g_hooks.device_ready() && g_hooks.tune &&
@@ -347,7 +372,7 @@ bool analyse() {
   return true;
 }
 void draw_scope() {
-  if (!g_spec || !g_fall || !g_power) return;
+  if (!g_spec || !g_fall || !g_power || !can_draw()) return;
   float low = 1e9f;
   for (int i = 0; i < kBins; ++i) low = std::min(low, g_power[i]);
   if (low < -900.0f) return;
@@ -393,21 +418,20 @@ uint32_t planned_seconds(int index) {
     return std::max<uint32_t>(1, std::min<uint32_t>(hunt.seconds, hunt_capture::ring_bytes() / (hunt.rate * 2u)));
   return hunt.seconds;
 }
-void draw_board() {
-  title("Choose your next hunt", g_cards ? "Aircraft first" : "Card art not on the SD card");
-  for (int i = 0; i < kHuntCount; ++i) {
-    const int y = 168 + i * 76;
-    const bool on = i == g_hunt, done = g_done_mask & (1u << i);
-    panel(32, y, 700, 70, on ? kLime : kCyan, on ? kSelected : kPanel);
-    char number[4], mhz[24];
-    snprintf(number, sizeof(number), "%02d", i + 1);
-    format_mhz(g_hz[i], mhz, sizeof(mhz));
-    text(number, 52, y + 36, on ? kLime : kCyan, &fonts::DejaVu24);
-    text(kHunts[i].name, 112, y + 23, kWhite, &fonts::DejaVu24);
-    text(kHunts[i].what, 112, y + 51, kMuted);
-    text(mhz, 560, y + 36, kMuted, &fonts::DejaVu18, middle_right);
-    text(done ? "RECORDED" : "TO FIND", 712, y + 36, done ? kLime : kMuted, &fonts::DejaVu18, middle_right);
-  }
+void draw_board_row(int i) {
+  const int y = 168 + i * 76;
+  const bool on = i == g_hunt, done = g_done_mask & (1u << i);
+  panel(32, y, 700, 70, on ? kLime : kCyan, on ? kSelected : kPanel);
+  char number[12], mhz[24];
+  snprintf(number, sizeof(number), "%02d", i + 1);
+  format_mhz(g_hz[i], mhz, sizeof(mhz));
+  text(number, 52, y + 36, on ? kLime : kCyan, &fonts::DejaVu24);
+  text(kHunts[i].name, 112, y + 23, kWhite, &fonts::DejaVu24);
+  text(kHunts[i].what, 112, y + 51, kMuted);
+  text(mhz, 560, y + 36, kMuted, &fonts::DejaVu18, middle_right);
+  text(done ? "RECORDED" : "TO FIND", 712, y + 36, done ? kLime : kMuted, &fonts::DejaVu18, middle_right);
+}
+void draw_board_detail() {
   const Hunt& hunt = kHunts[g_hunt];
   panel(752, 168, 496, 450);
   text("SIGNAL", 778, 196, kLime);
@@ -418,6 +442,11 @@ void draw_board() {
   snprintf(line, sizeof(line), "Record %u s of raw IQ", static_cast<unsigned>(planned_seconds(g_hunt)));
   text(line, 1000, 486, kCyan, &fonts::DejaVu18, middle_center);
   button(778, 528, 444, 66, "View recording task");
+}
+void draw_board() {
+  title("Choose your next hunt", g_cards ? "Aircraft first" : "Card art not on the SD card");
+  for (int i = 0; i < kHuntCount; ++i) draw_board_row(i);
+  draw_board_detail();
 }
 
 void draw_check(int row, const char* head, const char* detail, bool ok) {
@@ -431,9 +460,12 @@ void draw_check(int row, const char* head, const char* detail, bool ok) {
   text(detail, 864, y + 18, ok ? kMuted : kAmber);
 }
 void draw_brief_values() {
+  if (!can_draw()) return;
   const bool device = g_hooks.device_ready && g_hooks.device_ready();
-  draw_check(0, "Receiver", !device ? "No RTL-SDR found" : g_tuned_ok ? "Tuned, check the antenna" : "Could not tune",
-             device && g_tuned_ok);
+  const bool settled = receiver_settled();
+  draw_check(0, "Receiver",
+             !device ? "No RTL-SDR found" : settled ? "Tuned, check the antenna" : g_tuned_ok ? "Tuning..." : "Could not tune",
+             device && settled);
   char detail[48];
   if (g_tuned_ok) snprintf(detail, sizeof(detail), "Peak %.0f dB over the floor", static_cast<double>(g_snr_db));
   else snprintf(detail, sizeof(detail), "Waiting for the receiver");
@@ -447,6 +479,7 @@ void draw_brief_values() {
 void draw_frequency() {
   char mhz[24];
   format_mhz(g_hz[g_hunt], mhz, sizeof(mhz));
+  if (!can_draw()) return;
   M5.Display.fillRect(60, 226, 660, 70, kPanel);
   text(mhz, 62, 262, kWhite, &fonts::DejaVu56);
 }
@@ -478,6 +511,7 @@ void draw_brief() {
 }
 
 void draw_live_values() {
+  if (!can_draw()) return;
   const Hunt& hunt = kHunts[g_hunt];
   const auto s = hunt_capture::status();
   const bool busy = g_recording_pending;
@@ -485,8 +519,8 @@ void draw_live_values() {
   const float planned = s.target_bytes ? static_cast<float>(s.target_bytes) / (hunt.rate * 2.0f) : planned_seconds(g_hunt);
   const float done = busy && s.target_bytes ? std::clamp(captured / planned, 0.0f, 1.0f) : 0.0f;
   const bool saving = busy && s.state == hunt_capture::State::saving;
+  M5.Display.fillRect(912, 174, 320, 34, kPanel);   // "READY" is shorter than "RECORDING"
   text(busy ? (saving ? "SAVING" : "RECORDING") : "READY", 924, 190, busy ? kAmber : kCyan, &fonts::DejaVu24);
-  M5.Display.fillRect(1100, 174, 120, 34, kPanel);
   M5.Display.fillRect(958, 222, 204, 204, kPanel);
   M5.Display.fillArc(1060, 324, 100, 90, 0, 360, kDim);
   if (done > 0) M5.Display.fillArc(1060, 324, 100, 90, 270, 270 + static_cast<int>(done * 360), kCyan);
@@ -548,7 +582,7 @@ void dex_cell(int slot, int* cx, int* cy) {   // honeycomb rows of 5, 4, 5
   const int row = slot < 5 ? 0 : slot < 9 ? 1 : 2;
   const int col = slot < 5 ? slot : slot < 9 ? slot - 5 : slot - 9;
   *cx = 108 + col * 164 + (row == 1 ? 82 : 0);
-  *cy = 234 + row * 136;
+  *cy = 237 + row * 125;   // the selection outline stays inside the panel
 }
 void wrapped(const char* s, int x, int y, int chars, int lines, uint16_t color, const lgfx::IFont* font, int step) {
   char line[64];
@@ -564,6 +598,29 @@ void wrapped(const char* s, int x, int y, int chars, int lines, uint16_t color, 
     while (*s == ' ') ++s;
   }
 }
+void draw_dex_detail(int index) {
+  const CardRecord& card = g_cards[index];
+  const bool recorded = card_recorded(index);
+  panel(876, 164, 372, 462);
+  text(recorded ? "RECORDED" : "TO FIND", 898, 190, recorded ? kLime : kCyan);
+  card_art(index, 1062, 282, 1.25f);
+  wrapped(card.name, 898, 388, 24, 3, kWhite, &fonts::DejaVu24, 32);
+  text(card.frequency, 898, 494, kMuted);
+  text(card.modulation, 898, 524, kMuted);
+  button(898, 552, 328, 56, g_dex_mine ? "Show all cards" : "Show my hunts");
+}
+void select_card(const int* list, int pos) {
+  if (pos == g_dex_selected) return;
+  const int old = g_dex_selected;
+  g_dex_selected = pos;
+  if (!can_draw()) return;
+  int cx, cy;
+  dex_cell(old - g_dex_page * kDexPerPage, &cx, &cy);
+  hexagon(cx, cy, 71, kPanel);
+  dex_cell(pos - g_dex_page * kDexPerPage, &cx, &cy);
+  hexagon(cx, cy, 71, kWhite);
+  draw_dex_detail(list[pos]);
+}
 void draw_dex() {
   int* list = g_dex_list;
   const int count = g_cards && list ? dex_list(list, kDexMax) : 0;
@@ -572,8 +629,13 @@ void draw_dex() {
   title("Signal Dex", right);
   if (!count) {
     panel(32, 176, 1216, 444);
-    text("The card art is not on the SD card.", 640, 370, kWhite, &fonts::DejaVu24, middle_center);
-    text("Copy signaldex.pak to /orcsdr/signaldex/", 640, 414, kMuted, &fonts::DejaVu18, middle_center);
+    if (!g_cards) {
+      text("The card art is not on the SD card.", 640, 370, kWhite, &fonts::DejaVu24, middle_center);
+      text("Copy signaldex.pak to /orcsdr/signaldex/", 640, 414, kMuted, &fonts::DejaVu18, middle_center);
+      return;
+    }
+    text("None of your hunts is in this card pack.", 640, 370, kWhite, &fonts::DejaVu24, middle_center);
+    button(898, 552, 328, 56, g_dex_mine ? "Show all cards" : "Show my hunts");
     return;
   }
   const int pages = (count + kDexPerPage - 1) / kDexPerPage;
@@ -595,15 +657,7 @@ void draw_dex() {
   snprintf(line, sizeof(line), "Page %d of %d", g_dex_page + 1, pages);
   text(line, 442, 598, kMuted, &fonts::DejaVu18, middle_center);
 
-  const CardRecord& card = g_cards[list[g_dex_selected]];
-  const bool recorded = card_recorded(list[g_dex_selected]);
-  panel(876, 164, 372, 462);
-  text(recorded ? "RECORDED" : "TO FIND", 898, 190, recorded ? kLime : kCyan);
-  card_art(list[g_dex_selected], 1062, 282, 1.25f);
-  wrapped(card.name, 898, 388, 24, 3, kWhite, &fonts::DejaVu24, 32);
-  text(card.frequency, 898, 494, kMuted);
-  text(card.modulation, 898, 524, kMuted);
-  button(898, 552, 328, 56, g_dex_mine ? "Show all cards" : "Show my hunts");
+  draw_dex_detail(list[g_dex_selected]);
 }
 
 void draw_log() {
@@ -662,14 +716,15 @@ void chrome() {
   if (g_hooks.header_controls) g_hooks.header_controls();
   paint_page();
 }
-void go_page(Page page) {
-  if (g_recording_pending && page != Page::live) return;   // stay on the capture until it is saved
+bool go_page(Page page) {
+  if (g_recording_pending && page != Page::live) return false;   // stay on the capture until it is saved
   const bool wants_radio = page == Page::brief || page == Page::live;
   g_page = page;
   if (wants_radio && !g_radio_held.load()) tune_current();
   if (!wants_radio) release_radio();
   g_note[0] = 0;
-  paint_page();
+  if (!(g_hooks.overlay_open && g_hooks.overlay_open())) paint_page();
+  return true;
 }
 
 }  // namespace
@@ -706,8 +761,9 @@ void open() {
   } else {
     g_fall->fillScreen(kBg);
   }
-  g_page = Page::board;
+  g_page = g_recording_pending ? Page::live : Page::board;
   g_art_index = -1;
+  g_log_loaded = false;
   screens::begin_transition(screens::Id::signal_hunter, millis());
   load_cards();
   load_log();
@@ -725,6 +781,7 @@ void close() {
   release_radio();
   g_open = false;
   hunt_capture::end();
+  finish_recording();   // end() waits longer than the loop above
   g_capture_ready = false;
   delete g_spec;
   delete g_fall;
@@ -740,9 +797,20 @@ void close() {
 }
 
 void tick() {
-  if (!g_open) return;
   const bool was_pending = g_recording_pending;
-  finish_recording();
+  finish_recording();   // also after close(), when a slow card finished late
+  if (!g_open) {
+    const auto state = hunt_capture::status().state;
+    if (hunt_capture::ring_bytes() && state != hunt_capture::State::recording && state != hunt_capture::State::saving)
+      hunt_capture::end();   // buffers an earlier end() had to keep
+    return;
+  }
+  // Samples are labelled with one frequency: if something else moves the receiver, the recording ends there.
+  if (g_radio_held.load() && !receiver_settled() && g_recording_pending && !g_settled_from_ms &&
+      hunt_capture::status().state == hunt_capture::State::recording) {
+    hunt_capture::stop();
+    snprintf(g_note, sizeof(g_note), "Receiver changed: recording ended.");
+  }
   if (!screens::owns(screens::Id::signal_hunter) || (g_hooks.overlay_open && g_hooks.overlay_open())) return;
   const uint32_t now = millis();
   if (was_pending && !g_recording_pending && g_page == Page::live) draw_live_values();
@@ -772,6 +840,12 @@ bool start_recording() {
     draw_live_values();
     return false;
   }
+  if (!receiver_settled()) {
+    snprintf(g_note, sizeof(g_note), "Still tuning. Try again.");
+    draw_live_values();
+    return false;
+  }
+  if (!g_log_loaded) load_log();   // the card may have arrived after the dashboard opened
   hunt_capture::Request request;
   request.slug = hunt.slug;
   request.center_hz = g_hz[g_hunt];
@@ -785,9 +859,12 @@ bool start_recording() {
     return false;
   }
   g_recording_pending = true;
+  snprintf(g_rec.slug, sizeof(g_rec.slug), "%s", hunt.slug);
+  g_rec.hz = request.center_hz;
+  g_rec.rate = hunt.rate;
   char report[160];
   snprintf(report, sizeof(report), "HUNT_REC_START seq=%u hunt=%s freq_hz=%u rate=%u seconds=%u ring_bytes=%u",
-           static_cast<unsigned>(g_next_seq), hunt.slug, static_cast<unsigned>(request.center_hz),
+           static_cast<unsigned>(hunt_capture::status().sequence), hunt.slug, static_cast<unsigned>(request.center_hz),
            static_cast<unsigned>(hunt.rate), static_cast<unsigned>(request.seconds),
            static_cast<unsigned>(hunt_capture::ring_bytes()));
   if (g_hooks.log) g_hooks.log(report);
@@ -807,8 +884,13 @@ void touch(int32_t x, int32_t y) {
     case Page::board:
       for (int i = 0; i < kHuntCount; ++i)
         if (inside(x, y, 32, 168 + i * 76, 700, 70)) {
+          const int old = g_hunt;
           g_hunt = i;
-          paint_page();
+          if (old != i && can_draw()) {
+            draw_board_row(old);
+            draw_board_row(i);
+            draw_board_detail();
+          }
           return;
         }
       if (inside(x, y, 778, 528, 444, 66)) go_page(Page::brief);
@@ -854,8 +936,7 @@ void touch(int32_t x, int32_t y) {
           int cx, cy;
           dex_cell(slot, &cx, &cy);
           if (pos < count && inside(x, y, cx - 64, cy - 64, 128, 128)) {
-            g_dex_selected = pos;
-            paint_page();
+            select_card(list, pos);
             break;
           }
         }
@@ -876,12 +957,12 @@ bool show_page(const char* name, int hunt) {
   if (!g_open) return false;
   for (int i = 0; i < 5; ++i)
     if (strcasecmp(name, kPageNames[i]) == 0) {
-      if (hunt >= 0 && hunt < kHuntCount && !g_recording_pending && hunt != g_hunt) {
+      if (hunt >= 0 && hunt < kHuntCount && hunt != g_hunt) {
+        if (g_recording_pending) return false;
         release_radio();
         g_hunt = hunt;
       }
-      go_page(static_cast<Page>(i));
-      return true;
+      return go_page(static_cast<Page>(i));
     }
   return false;
 }
@@ -899,14 +980,18 @@ void describe(char* out, size_t size) {
            storage::mounted() ? 1 : 0);
 }
 
-void dump_screen(void (*write_line)(const char* text)) {
+void dump_screen(bool (*write_line)(const char* text)) {
+  if (!can_draw()) {
+    (void)write_line("HUNT_SHOT_REFUSED open Signal Hunt first");
+    return;
+  }
   constexpr int kW = 1280, kH = 720;
   auto* row = static_cast<uint16_t*>(heap_caps_malloc(kW * 2, MALLOC_CAP_SPIRAM));
   auto* rle = static_cast<uint16_t*>(heap_caps_malloc(kW * 4, MALLOC_CAP_SPIRAM));
   auto* out = static_cast<char*>(heap_caps_malloc(kW * 6 + 32, MALLOC_CAP_SPIRAM));
   if (row && rle && out) {
-    write_line("HUNT_SHOT_BEGIN 1280 720");
-    for (int y = 0; y < kH; ++y) {
+    bool sent = write_line("HUNT_SHOT_BEGIN 1280 720");
+    for (int y = 0; sent && y < kH; ++y) {
       M5.Display.readRect(0, y, kW, 1, reinterpret_cast<lgfx::rgb565_t*>(row));
       int n = 0;
       for (int x = 0; x < kW;) {
@@ -921,9 +1006,9 @@ void dump_screen(void (*write_line)(const char* text)) {
       mbedtls_base64_encode(reinterpret_cast<unsigned char*>(out + head), kW * 6, &length,
                             reinterpret_cast<const unsigned char*>(rle), static_cast<size_t>(n) * 2);
       out[head + length] = 0;
-      write_line(out);
+      sent = write_line(out);   // a host that stopped reading must not hold the main loop row after row
     }
-    write_line("HUNT_SHOT_END");
+    if (sent) (void)write_line("HUNT_SHOT_END");
   }
   for (void* p : {static_cast<void*>(row), static_cast<void*>(rle), static_cast<void*>(out)})
     if (p) heap_caps_free(p);

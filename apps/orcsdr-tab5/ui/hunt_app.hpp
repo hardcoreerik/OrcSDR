@@ -16,6 +16,9 @@ struct Hooks {
   bool (*device_ready)() = nullptr;
   bool (*tune)(uint32_t center_hz, uint32_t sample_rate) = nullptr;
   void (*release)() = nullptr;               // give the receiver back as it was before the first tune()
+  // True once the stream is running on this centre and rate with no retune or restart pending. tune() only
+  // accepts a request; samples are recorded only after this has held for a moment.
+  bool (*tuned)(uint32_t center_hz, uint32_t sample_rate) = nullptr;
   bool (*sd_ready)() = nullptr;              // mounts the card if needed (UI task only)
   uint32_t (*utc_epoch)() = nullptr;         // 0 when the clock is not set
   int (*gain_tenth_db)() = nullptr;
@@ -41,5 +44,7 @@ bool show_page(const char* name, int hunt);   // board | brief | live | dex | lo
 bool start_recording();
 void stop_recording();
 void describe(char* out, size_t size);
-void dump_screen(void (*write_line)(const char* text));   // RGB565, run-length encoded, base64 per row
+// RGB565, run-length encoded, base64 per row. Refused unless Signal Hunt owns the screen (other screens can show
+// secrets, such as a revealed Wi-Fi password). Stops at the first line write_line() could not send.
+void dump_screen(bool (*write_line)(const char* text));
 }  // namespace orcsdr::hunt_app

@@ -1,7 +1,7 @@
 #pragma once
 // Signal Hunter serial commands, for bench testing over USB: HUNT_STATUS, HUNT_PAGE <board|brief|live|dex|log> [hunt],
 // HUNT_REC, HUNT_STOP and HUNT_SHOT (screen dump). They need no login, like RTL_REC_START: they only drive the
-// receive-only capture screen.
+// receive-only capture screen. The dump is refused while any other screen is up (the app checks that).
 #include <cstddef>
 
 namespace orcsdr::serial_hunt {

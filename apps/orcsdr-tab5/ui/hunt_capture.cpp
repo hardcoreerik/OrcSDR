@@ -36,7 +36,7 @@ uint32_t g_sequence = 0;
 const char* g_error = "";
 TaskHandle_t g_task = nullptr;
 
-void write_meta() {
+bool write_meta() {
   char path[96];
   std::snprintf(path, sizeof(path), "/orcsdr/hunt/%04u_%s.sigmf-meta", static_cast<unsigned>(g_sequence), g_slug);
   char json[640];
@@ -50,9 +50,12 @@ void write_meta() {
       static_cast<unsigned>(g_drops.load()), static_cast<unsigned>(g_request.center_hz),
       static_cast<unsigned>(g_request.utc_epoch));
   File meta = storage::filesystem().open(path, FILE_WRITE);
-  if (!meta) return;
-  meta.write(reinterpret_cast<const uint8_t*>(json), static_cast<size_t>(n));
-  meta.close();
+  if (!meta) return false;
+  bool ok = n > 0 && static_cast<size_t>(n) < sizeof(json) &&
+            meta.write(reinterpret_cast<const uint8_t*>(json), static_cast<size_t>(n)) == static_cast<size_t>(n);
+  ok = meta.close() && ok;
+  if (!ok) (void)storage::filesystem().remove(path);   // never leave a cut-off description beside the samples
+  return ok;
 }
 
 void record_to_card() {
@@ -90,8 +93,11 @@ void record_to_card() {
   }
   ok = file.close() && ok;
   heap_caps_free(piece);
-  if (ok) write_meta();
   g_error = ok ? "" : "card write failed";
+  if (ok && !write_meta()) {
+    g_error = "metadata write failed";
+    ok = false;
+  }
   g_state.store(ok ? State::done : State::failed);
 }
 
@@ -105,10 +111,24 @@ void writer_task(void*) {
   vTaskDelete(nullptr);
 }
 
+bool start_writer() {
+  if (g_task) return true;
+  if (xTaskCreatePinnedToCore(writer_task, "hunt_sd", 6144, nullptr, 2, &g_task, 0) == pdPASS) return true;
+  g_task = nullptr;
+  return false;
+}
+bool busy() {
+  const State state = g_state.load();
+  return state == State::recording || state == State::saving;
+}
+
 }  // namespace
 
 bool begin() {
-  if (g_ring) return true;
+  if (g_ring) {   // kept by an end() that found the writer still at work
+    g_quit.store(false);
+    return start_writer();
+  }
   if (!g_snapshot) g_snapshot = static_cast<uint8_t*>(heap_caps_malloc(kSnapshotBytes, MALLOC_CAP_SPIRAM));
   for (const size_t size : kRingChoices) {
     g_ring = static_cast<uint8_t*>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM));
@@ -122,8 +142,7 @@ bool begin() {
     return false;
   }
   g_quit.store(false);
-  if (!g_task && xTaskCreatePinnedToCore(writer_task, "hunt_sd", 6144, nullptr, 2, &g_task, 0) != pdPASS) {
-    g_task = nullptr;
+  if (!start_writer()) {
     end();
     return false;
   }
@@ -133,11 +152,12 @@ bool begin() {
 void end() {
   stop();
   // The writer finishes what is buffered before anything is freed.
-  for (int i = 0; i < 3000 && (g_state.load() == State::recording || g_state.load() == State::saving); ++i)
-    vTaskDelay(pdMS_TO_TICKS(10));
+  for (int i = 0; i < 3000 && busy(); ++i) vTaskDelay(pdMS_TO_TICKS(10));
+  if (busy()) return;   // a stuck card: the writer still reads the ring, so nothing is freed yet
   g_quit.store(true);
   if (g_task) xTaskNotifyGive(g_task);
   for (int i = 0; i < 100 && g_task; ++i) vTaskDelay(pdMS_TO_TICKS(10));
+  if (g_task) return;
   uint8_t* ring = g_ring;
   uint8_t* snap = g_snapshot;
   g_ring = nullptr;
@@ -190,8 +210,14 @@ bool start(const Request& request, uint32_t sequence) {
   fs.mkdir("/orcsdr/hunt");
   g_request = request;
   std::snprintf(g_slug, sizeof(g_slug), "%s", request.slug);
+  // Never write over a recording that is already on the card, whatever the caller's count says.
+  for (;; ++sequence) {
+    char meta[96];
+    std::snprintf(g_path, sizeof(g_path), "/orcsdr/hunt/%04u_%s.sigmf-data", static_cast<unsigned>(sequence), g_slug);
+    std::snprintf(meta, sizeof(meta), "/orcsdr/hunt/%04u_%s.sigmf-meta", static_cast<unsigned>(sequence), g_slug);
+    if (!fs.exists(g_path) && !fs.exists(meta)) break;
+  }
   g_sequence = sequence;
-  std::snprintf(g_path, sizeof(g_path), "/orcsdr/hunt/%04u_%s.sigmf-data", static_cast<unsigned>(sequence), g_slug);
   g_target = static_cast<uint64_t>(request.sample_rate) * 2u * request.seconds;
   g_head.store(0);
   g_tail.store(0);

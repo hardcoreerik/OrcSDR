@@ -27,7 +27,11 @@ int main() {
   assert(run("HUNT_STATUS") && g_out == "HUNT_STATUS open=0\n");
   assert(run("HUNT_PAGE dex") && g_page == "dex" && g_hunt == -1 && g_out == "HUNT_PAGE_OK\n");
   assert(run("HUNT_PAGE live 3") && g_page == "live" && g_hunt == 3);
-  assert(run("HUNT_PAGE live 33") && g_hunt == -1);
+  g_page.clear();
+  for (const char* bad : {"HUNT_PAGE live 33", "HUNT_PAGE live 9", "HUNT_PAGE live ", "HUNT_PAGE live x", "HUNT_PAGE "}) {
+    assert(run(bad) && g_out.rfind("HUNT_PAGE_INVALID", 0) == 0);
+    assert(g_page.empty());
+  }
   assert(run("HUNT_REC") && g_out == "HUNT_REC_OK\n");
   g_accept = false;
   assert(run("HUNT_REC") && g_out == "HUNT_REC_ERROR see HUNT_STATUS\n");

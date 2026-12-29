@@ -875,4 +875,4 @@ No login needed (bench testing over USB; receive only).
 | `HUNT_STATUS` | One line: page, hunt, frequency, tuned, bytes captured and written, dropped blocks, cards loaded |
 | `HUNT_PAGE <board\|brief\|live\|dex\|log> [0-5]` | Opens the dashboard on a page, optionally picking a hunt |
 | `HUNT_REC` / `HUNT_STOP` | Starts or ends a recording |
-| `HUNT_SHOT` | Dumps the screen: `HUNT_ROW <y> <base64 of (run, RGB565) pairs>` |
+| `HUNT_SHOT` | Dumps the screen: `HUNT_ROW <y> <base64 of (run, RGB565) pairs>`. Refused unless Signal Hunt is on screen. A row can lose bytes over USB: keep only rows whose runs add up to 1280 |

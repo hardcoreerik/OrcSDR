@@ -15,6 +15,7 @@ from pathlib import Path
 
 RECORD = struct.Struct("<72s72s36s24sII")
 ART_MAX = 24 * 1024
+CARD_MAX = 2000  # hunt_app.cpp
 
 
 def text(value, size):
@@ -43,6 +44,8 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     cards = sorted(read_cards(args.source), key=lambda c: c[1].lower())
+    if len(cards) > CARD_MAX:
+        raise SystemExit(f"{len(cards)} cards: the Tab5 reads at most {CARD_MAX}")
     offset = 12 + RECORD.size * len(cards)
     records, blobs, drawn = [], [], 0
     for card_id, name, frequency, modulation, png in cards:
