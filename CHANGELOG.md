@@ -2,6 +2,13 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: Signal Hunt (Tab5)
+
+- Added: a SIGNAL HUNT dashboard, the OrcSense collection game: hunt board, hunt brief, live capture, Signal Dex and hunt
+  log. It records raw IQ to `/orcsdr/hunt/` as SigMF pairs and uploads nothing. Dex art is read from
+  `/orcsdr/signaldex/signaldex.pak` (`apps/orcsdr-tab5/tools/build_signaldex_pack.py`); it is not in this repository.
+- Added: `HUNT_STATUS`, `HUNT_PAGE`, `HUNT_REC`, `HUNT_STOP` and `HUNT_SHOT` serial commands for bench testing.
+
 ## Unreleased: fixes from review of the Guition boards
 
 - Fixed, Guition 7": leaving the RF visualizer could free a picture that the screen task was still reading, and controls opened

@@ -43,6 +43,7 @@ on:
       - 'tests/serial_status_tests.cpp'
       - 'tests/serial_audio_tests.cpp'
       - 'tests/serial_audio_test_tests.cpp'
+      - 'tests/serial_hunt_tests.cpp'
       - 'tests/serial_web_tests.cpp'
       - 'tests/serial_tune_tests.cpp'
       - 'tests/serial_signal_tests.cpp'

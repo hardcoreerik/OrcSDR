@@ -166,6 +166,8 @@
 #include "am_finder.hpp"
 #include "dv_survey.hpp"
 #include "dv_capture.hpp"
+#include "hunt_app.hpp"
+#include "serial_hunt.hpp"
 #include "adsb_dashboard.hpp"
 #include "adsb_decoder.hpp"
 #include "atc_presets.hpp"
@@ -4588,7 +4590,7 @@ orcsdr::map_download_notice::TuneWarning rtl_dashboard_tune_warning() {
     case Id::home: case Id::fm: case Id::am: case Id::shortwave:
     case Id::airband: case Id::cb: case Id::adsb:
     case Id::pocsag: case Id::lora: case Id::radio: case Id::ft8:
-    case Id::sstv: case Id::acars: case Id::dead_air: case Id::ais: break;
+    case Id::sstv: case Id::acars: case Id::dead_air: case Id::ais: case Id::signal_hunter: break;
     default: return {};
   }
   const uint32_t hz = rtl_rejected_e4000_hz &&
@@ -8086,6 +8088,7 @@ void refresh_active_screen() {
     case Id::acars: orcsdr::acars_app::draw(false); break;
     case Id::dead_air: orcsdr::dead_air_app::draw(false); break;
     case Id::ais: orcsdr::ais_app::draw(false); break;
+    case Id::signal_hunter: orcsdr::hunt_app::draw(false); break;
     case Id::digital_voice: orcsdr::digital_voice_app::draw(false); break;
     default: break;  // Settings, documentation, and no screen own their draws.
   }
@@ -8171,6 +8174,7 @@ void close_visualizer() {
     case orcsdr::screens::Id::acars: orcsdr::acars_app::draw(true); break;
     case orcsdr::screens::Id::dead_air: orcsdr::dead_air_app::draw(true); break;
     case orcsdr::screens::Id::ais: orcsdr::ais_app::draw(true); break;
+    case orcsdr::screens::Id::signal_hunter: orcsdr::hunt_app::draw(true); break;
     case orcsdr::screens::Id::digital_voice: orcsdr::digital_voice_app::draw(true); break;
     case orcsdr::screens::Id::airband: orcsdr::airband::redraw(); break;
     case orcsdr::screens::Id::cb: orcsdr::cb::draw(); break;
@@ -8546,6 +8550,7 @@ void draw_sdr_screen(RtlBand band, uint32_t frequency_hz, uint8_t volume) {
   orcsdr::ft8::leave();
   orcsdr::sstv_app::close();
   orcsdr::acars_app::close();
+  orcsdr::hunt_app::close();
   orcsdr::ais_app::close();
   orcsdr::digital_voice_app::close();
   orcsdr::dead_air_app::close();
@@ -10302,10 +10307,11 @@ static void rtl_dsp_task(void *) {
       (void)stage_us;
 #endif
     };
-    if (orcsdr::am_finder::active() || orcsdr::dv_survey::active() || orcsdr::dv_capture::active()) {      // wideband captures take the whole block budget, like the AM finder
+    if (orcsdr::am_finder::active() || orcsdr::dv_survey::active() || orcsdr::dv_capture::active() || orcsdr::hunt_app::capturing()) {      // wideband captures take the whole block budget, like the AM finder
       orcsdr::am_finder::offer_iq(block.data, block.bytes, block.sample_rate_sps);
       orcsdr::dv_survey::offer_iq(block.data, block.bytes, block.sample_rate_sps);
       orcsdr::dv_capture::offer_iq(block.data, block.bytes, block.sample_rate_sps);
+      if (orcsdr::hunt_app::capturing()) orcsdr::hunt_app::offer_iq(block.data, block.bytes, block.sample_rate_sps);
       const uint32_t elapsed_us = micros() - dsp_started_us;
       rtl_dsp_window_us.fetch_add(elapsed_us, std::memory_order_relaxed);
       rtl_dsp_window_blocks.fetch_add(1, std::memory_order_relaxed);
@@ -14228,6 +14234,8 @@ void navigation_restore_screen(orcsdr::screens::Id restore) {
     orcsdr::acars_app::draw(true);
   } else if (restore == orcsdr::screens::Id::dead_air) {
     orcsdr::dead_air_app::draw(true);
+  } else if (restore == orcsdr::screens::Id::signal_hunter) {
+    orcsdr::hunt_app::draw(true);
   } else if (restore == orcsdr::screens::Id::ais) {
     orcsdr::ais_app::draw(true);
   } else if (restore == orcsdr::screens::Id::digital_voice) {
@@ -14492,6 +14500,7 @@ void show_home(bool demo) {
 #endif
   orcsdr::sstv_app::close();
   orcsdr::acars_app::close();
+  orcsdr::hunt_app::close();
   orcsdr::ais_app::close();
   orcsdr::digital_voice_app::hide();   // Home keeps a running Digital Voice listening in the background
   const uint32_t dead_air_return_hz = orcsdr::dead_air_app::active() ? g_dead_air_return_hz : 0u;
@@ -15735,11 +15744,57 @@ void open_acars_dashboard() {
   orcsdr::home::leave();
   orcsdr::ft8::leave();
   orcsdr::sstv_app::close();
+  orcsdr::hunt_app::close();
   orcsdr::ais_app::close();
   orcsdr::digital_voice_app::close();
   orcsdr::acars_receiver::install(acars_receiver_hooks());
   orcsdr::acars_app::install(acars_app_hooks());
   orcsdr::acars_app::open();
+}
+// Signal Hunter (hunt_app) borrows the receiver on the general band for its capture pages and gives back the band and
+// frequency it found there.
+RtlBand g_hunt_return_band = RtlBand::browse;
+uint32_t g_hunt_return_hz = 0;
+void open_signal_hunter_dashboard() {
+  persist_dashboard_open(orcsdr::dashboards::Id::signal_hunter);
+  orcsdr::home::leave();
+  orcsdr::ft8::leave();
+  orcsdr::sstv_app::close();
+  orcsdr::acars_app::close();
+  orcsdr::ais_app::close();
+  orcsdr::digital_voice_app::close();
+  g_hunt_return_hz = 0;
+  orcsdr::hunt_app::Hooks app = {};
+  app.header_controls = draw_global_header_controls;
+  app.device_ready = [] { return rtl_device_ready(); };
+  app.tune = [](uint32_t center_hz, uint32_t rate) {
+    if (g_hunt_return_hz == 0) {
+      g_hunt_return_band = rtl_ui_band;
+      g_hunt_return_hz = rtl_ui_frequency_hz;
+    }
+    return acars_receiver_hooks().tune(center_hz, rate);
+  };
+  app.release = [] {
+    RxAppTuning own_release;
+    const uint32_t owned = rtl_rate_override_sps.exchange(0, std::memory_order_acq_rel);
+    if (owned != 0 && g_hunt_return_hz != 0 &&
+        rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running)
+      (void)queue_local_rtl_listen(g_hunt_return_band, g_hunt_return_hz, false);
+    g_hunt_return_hz = 0;
+  };
+  app.sd_ready = [] { return ensure_tab5_sd(); };
+  app.utc_epoch = acars_receiver_hooks().utc_epoch;
+  app.gain_tenth_db = [] {
+    int gain = 0;
+    if (g_rtl != nullptr) (void)esp_rtl_sdr_get_tuner_gain(g_rtl, &gain);
+    return gain;
+  };
+  app.airband_hz = [] { return static_cast<uint32_t>(orcsdr::airband::default_frequency()); };
+  app.overlay_open = [] { return rtl_header_audio_control.expanded || orcsdr::bias_confirm::active(); };
+  app.go_home = [] { show_home(); };
+  app.log = [](const char* line) { Serial.println(line); };
+  orcsdr::hunt_app::install(app);
+  orcsdr::hunt_app::open();
 }
 // AIS logic lives in ais_app / ais_radio; these adapters hand them what only this file can reach. The receiver asks for the
 // same 240 kS/s general-VHF stream as ACARS, centred on 162.000 MHz, on whichever source is selected (USB or rtl_tcp).
@@ -15788,6 +15843,7 @@ void open_digital_voice_dashboard() {
   orcsdr::ft8::leave();
   orcsdr::sstv_app::close();
   orcsdr::acars_app::close();
+  orcsdr::hunt_app::close();
   orcsdr::ais_app::close();
   leave_band_views(RtlBand::p25);   // Digital Voice is the P25 band's screen: no other band view stays behind it
   orcsdr::digital_voice_app::Hooks app = {};
@@ -16146,6 +16202,7 @@ void open_dashboard(orcsdr::dashboards::Id id) {
   }
   if (id != Id::dead_air) orcsdr::dead_air_app::close();
   if (id != Id::ais) orcsdr::ais_app::close();
+  if (id != Id::signal_hunter) orcsdr::hunt_app::close();
   if (id == Id::home) orcsdr::digital_voice_app::hide();
   else if (id != Id::digital_voice) orcsdr::digital_voice_app::close();
   if (id == Id::dead_air) { open_dead_air_dashboard(); return; }
@@ -16164,6 +16221,11 @@ void open_dashboard(orcsdr::dashboards::Id id) {
     return;
   }
   if (id == Id::sstv) { open_sstv_dashboard(); return; }
+  if (id == Id::signal_hunter) {
+    orcsdr::rf24::leave();
+    open_signal_hunter_dashboard();
+    return;
+  }
   if (id == Id::acars) { open_acars_dashboard(); return; }
   if (id == Id::digital_voice) {
     orcsdr::rf24::leave();            // RF24 would otherwise intercept taps
@@ -18895,6 +18957,7 @@ void poll_sdr_touch(bool from_stream) {
   if ((orcsdr::sstv::ui_active() && orcsdr::screens::owns(orcsdr::screens::Id::sstv)) ||
       (orcsdr::acars_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::acars)) ||
       (orcsdr::ais_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::ais)) ||
+      (orcsdr::hunt_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::signal_hunter)) ||
       (orcsdr::digital_voice_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::digital_voice)) ||
       (orcsdr::dead_air_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::dead_air))) {
     if (pressed && !was_pressed) handle_sdr_touch(touch.x, touch.y);
@@ -19233,7 +19296,7 @@ void handle_sdr_touch(int32_t x, int32_t y) {
     return;
   }
   if (orcsdr::home::active() && !orcsdr::screens::owns(orcsdr::screens::Id::maps) &&
-      !orcsdr::settings::active() && !orcsdr::rf24::active() && !orcsdr::sstv::ui_active() && !orcsdr::acars_app::active() && !orcsdr::ais_app::active() &&
+      !orcsdr::settings::active() && !orcsdr::rf24::active() && !orcsdr::sstv::ui_active() && !orcsdr::acars_app::active() && !orcsdr::ais_app::active() && !orcsdr::hunt_app::active() &&
       !orcsdr::digital_voice_app::active() && !orcsdr::dead_air_app::active() &&
       !orcsdr::ft8::active()) {
     if (handle_global_header_audio_touch(x, y)) return;
@@ -19277,7 +19340,7 @@ void handle_sdr_touch(int32_t x, int32_t y) {
     return;
   }
   if (shared_header && orcsdr::audio_header::settings_hit(x, y)) {
-    open_global_settings(orcsdr::ft8::active() || orcsdr::acars_app::active() || orcsdr::ais_app::active() || orcsdr::digital_voice_app::active() || orcsdr::dead_air_app::active()
+    open_global_settings(orcsdr::ft8::active() || orcsdr::acars_app::active() || orcsdr::ais_app::active() || orcsdr::hunt_app::active() || orcsdr::digital_voice_app::active() || orcsdr::dead_air_app::active()
                              ? orcsdr::settings::Section::system :
                          rtl_ui_band == RtlBand::adsb
                              ? orcsdr::settings::Section::location_adsb
@@ -19292,6 +19355,10 @@ void handle_sdr_touch(int32_t x, int32_t y) {
   }
   if (orcsdr::acars_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::acars)) {
     orcsdr::acars_app::touch(x, y);
+    return;
+  }
+  if (orcsdr::hunt_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::signal_hunter)) {
+    orcsdr::hunt_app::touch(x, y);
     return;
   }
   if (orcsdr::ais_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::ais)) {
@@ -20729,6 +20796,7 @@ const char* ui_touch_route() {
   if (orcsdr::sstv::ui_active() && orcsdr::screens::owns(orcsdr::screens::Id::sstv)) return "sstv";
   if (orcsdr::acars_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::acars)) return "acars";
   if (orcsdr::ais_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::ais)) return "ais";
+  if (orcsdr::hunt_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::signal_hunter)) return "signal_hunter";
   if (orcsdr::digital_voice_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::digital_voice)) return "digital_voice";
   if (orcsdr::dead_air_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::dead_air)) return "dead_air";
   const bool radio_ui = rtl_ui_active.load(std::memory_order_acquire);
@@ -21519,6 +21587,24 @@ static orcsdr::serial_web::Status serial_web_apply_enabled(bool enable) {
   status.listening = orcsdr::web_console::listening();
   return status;
 }
+// HUNT_* (serial_hunt.cpp).
+static constexpr orcsdr::serial_hunt::Hooks kSerialHuntHooks{
+    [](const char* text) { Serial.println(text); },
+    [](char* out, size_t size) { orcsdr::hunt_app::describe(out, size); },
+    [](const char* name, int hunt) -> bool {
+      if (!orcsdr::hunt_app::active()) open_dashboard(orcsdr::dashboards::Id::signal_hunter);
+      return orcsdr::hunt_app::show_page(name, hunt);
+    },
+    [] { return orcsdr::hunt_app::start_recording(); },
+    [] { orcsdr::hunt_app::stop_recording(); },
+    // A screen row can be longer than the transmit buffer, so these lines wait for the host instead of being cut.
+    [] {
+      orcsdr::hunt_app::dump_screen([](const char* line) {
+        (void)Serial.writeBytes(reinterpret_cast<const uint8_t*>(line), strlen(line));
+        (void)Serial.writeBytes(reinterpret_cast<const uint8_t*>("\n"), 1);
+      });
+    }};
+
 static constexpr orcsdr::serial_web::Hooks kSerialWebHooks{
     [](const char* text) { Serial.print(text); },
     [](const char* text) { Serial.println(text); },
@@ -23626,6 +23712,7 @@ void process_command(char* command) {
   if (orcsdr::serial_tune::handle_command(command, authenticated, kSerialTuneHooks)) return;
   if (orcsdr::serial_audio::handle_command(command, authenticated, kSerialAudioHooks)) return;
   if (orcsdr::serial_web::handle_command(command, authenticated, kSerialWebHooks)) return;
+  if (orcsdr::serial_hunt::handle_command(command, authenticated, kSerialHuntHooks)) return;
   if (orcsdr::serial_audio_test::handle_command(command, authenticated, kSerialAudioTestHooks)) return;
   if (orcsdr::serial_signal::handle_command(command, authenticated, kSerialSignalHooks)) return;
   if (orcsdr::serial_pocsag::handle_command(command, authenticated, kSerialPocsagHooks)) return;
@@ -24462,6 +24549,7 @@ void loop() {
   orcsdr::sstv_app::tick();
   orcsdr::acars_app::tick();
   orcsdr::ais_app::tick();
+  orcsdr::hunt_app::tick();
   orcsdr::digital_voice_app::tick();
   if (g_rtl != nullptr && orcsdr::ais_radio::running()) {   // a USB overrun removed IQ before the callback: AIS must not join frames across it
     static uint32_t s_ais_last_overruns = 0;
@@ -24820,6 +24908,7 @@ void loop() {
        orcsdr::screens::status().active != orcsdr::screens::Id::sstv &&
       orcsdr::screens::status().active != orcsdr::screens::Id::acars &&
       orcsdr::screens::status().active != orcsdr::screens::Id::ais &&
+      orcsdr::screens::status().active != orcsdr::screens::Id::signal_hunter &&
       orcsdr::screens::status().active != orcsdr::screens::Id::digital_voice &&
       orcsdr::screens::status().active != orcsdr::screens::Id::maps &&
       orcsdr::screens::status().active != orcsdr::screens::Id::dead_air &&
@@ -24909,6 +24998,8 @@ void loop() {
     poll_sdr_touch(false);
     draw_sstv_dashboard(false);
   } else if (orcsdr::acars_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::acars)) {
+    poll_sdr_touch(false);
+  } else if (orcsdr::hunt_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::signal_hunter)) {
     poll_sdr_touch(false);
   } else if (orcsdr::ais_app::active() && orcsdr::screens::owns(orcsdr::screens::Id::ais)) {
     poll_sdr_touch(false);

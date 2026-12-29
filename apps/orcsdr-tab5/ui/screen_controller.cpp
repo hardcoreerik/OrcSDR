@@ -77,6 +77,7 @@ const char* name(Id id) {
     case Id::maps: return "maps";
     case Id::dead_air: return "dead_air";
     case Id::ais: return "ais";
+    case Id::signal_hunter: return "signal_hunter";
     case Id::digital_voice: return "digital_voice";
     default: return "none";
   }

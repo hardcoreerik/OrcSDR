@@ -218,6 +218,16 @@ void draw_menu_icon(dashboards::Id id, int x, int y, uint16_t color) {
     for (int tone = 0; tone < 8; ++tone)
       M5.Display.drawFastVLine(x - 14 + tone * 4, y + 12 - tone * 3, 4 + tone * 3, color);
     M5.Display.drawFastHLine(x - 16, y + 14, 34, color);
+  } else if (id == dashboards::Id::signal_hunter) {
+    // A hexagon badge around a signal burst.
+    M5.Display.drawLine(x, y - 18, x + 16, y - 9, color);
+    M5.Display.drawLine(x + 16, y - 9, x + 16, y + 9, color);
+    M5.Display.drawLine(x + 16, y + 9, x, y + 18, color);
+    M5.Display.drawLine(x, y + 18, x - 16, y + 9, color);
+    M5.Display.drawLine(x - 16, y + 9, x - 16, y - 9, color);
+    M5.Display.drawLine(x - 16, y - 9, x, y - 18, color);
+    for (int bar = -2; bar <= 2; ++bar)
+      M5.Display.drawFastVLine(x + bar * 4, y - 9 + std::abs(bar) * 3, 19 - std::abs(bar) * 6, color);
   } else if (id == dashboards::Id::digital_voice) {
     // A speech bubble holding a stepped (digital) waveform: voice, sent as data.
     M5.Display.drawRoundRect(x - 17, y - 15, 34, 24, 5, color);

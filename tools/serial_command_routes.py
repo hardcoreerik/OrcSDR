@@ -51,6 +51,7 @@ FAMILIES = {
     "orcsdr::serial_audio": "apps/orcsdr-tab5/ui/serial_audio.cpp",
     "orcsdr::serial_audio_test": "apps/orcsdr-tab5/ui/serial_audio_test.cpp",
     "orcsdr::serial_web": "apps/orcsdr-tab5/ui/serial_web.cpp",
+    "orcsdr::serial_hunt": "apps/orcsdr-tab5/ui/serial_hunt.cpp",
     "orcsdr::serial_adsb": "apps/orcsdr-tab5/ui/serial_adsb.cpp",
     "orcsdr::serial_location": "apps/orcsdr-tab5/ui/serial_location.cpp",
     "orcsdr::serial_catalog": "apps/orcsdr-tab5/ui/serial_catalog.cpp",
