@@ -16,7 +16,10 @@ See [Getting started](getting-started.md) for hardware setup.
   **USB Serial/JTAG** port, not the RTL-SDR USB-host port.
 - A **Windows** computer with PowerShell, Git, and
   [Espressif ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32p4/get-started/windows-setup.html)
-  **6.1** and its tools installed, including the ESP32-P4 toolchain.
+  **6.1** and its tools installed, including the ESP32-P4 toolchain — or a
+  **macOS / Linux** computer with Bash, Git, Python 3, and
+  [ESP-IDF 6.1](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32p4/get-started/linux-macos-setup.html)
+  installed (e.g. via Espressif's Installation Manager or `install.sh`).
 - An existing OrcSDR installation with the **current compatible Tab5 partition
   layout** if you intend to use the settings-preserving application-only flash.
   For a first install or an uncertain/older partition layout, use the web
@@ -44,9 +47,20 @@ commit ID when someone asks you to test a particular fix.
 
 ## 2. Build the Tab5 application
 
+On Windows (PowerShell):
+
 ```powershell
 Set-Location apps/orcsdr-tab5
 .\tools\build-tab5-idf.ps1
+```
+
+On macOS / Linux (Bash/Zsh):
+
+```bash
+cd apps/orcsdr-tab5
+./tools/build-tab5-idf.sh
+# Or skip the optional embedded Tab5 C6 update image if ESP-IDF 5.5.4 is not installed:
+./tools/build-tab5-idf.sh --without-c6
 ```
 
 The helper activates ESP-IDF 6.1, resolves pinned components, applies the
@@ -63,6 +77,10 @@ If your ESP-IDF framework was installed outside the default path, specify it:
 ```powershell
 .\tools\build-tab5-idf.ps1 -IdfPath 'D:\Espressif\v6.1\esp-idf'
 ```
+
+On macOS / Linux, `tools/orcsdr-env.sh` checks Espressif EIM
+(`~/.espressif/tools/eim_idf.json`) and `IDF_PATH` automatically, or you can
+pass `--idf-path /path/to/esp-idf`.
 
 **Expected output:** `build-native-hosted3/orcsdr_tab5.bin`. The name of
 the build directory and the embedded update image do **not** mean you must
@@ -87,7 +105,10 @@ Then, while in `apps/orcsdr-tab5`:
 idf.py -B build-native-hosted3 -p COM7 app-flash
 ```
 
-Replace **`COM7`** with your own Tab5 port. `app-flash` updates the
+Replace **`COM7`** with your own Tab5 port (on macOS, typically
+`/dev/cu.usbmodem*` or `/dev/cu.wchusbserial*`; you can also run
+`./tools/install-tab5.sh --app-only --no-build --port /dev/cu.<port>`).
+`app-flash` updates the
 application partition only; it does not erase NVS, overwrite the bootloader
 or partition table, or touch the C6. Wait for flash verification and reboot
 the Tab5. Verify the build ID under **Settings → System → BUILD**, then test
