@@ -113,7 +113,7 @@ flash_app() {
   fi
   "$esptool_py" -m esptool --chip esp32p4 --port "$com_port" --baud 460800 \
     --before default-reset --after hard-reset write-flash \
-    0x2000 "$bootloader" 0x8000 "$partition_table" 0x10000 "$application" "${extra[@]}"
+    0x2000 "$bootloader" 0x8000 "$partition_table" 0x10000 "$application" ${extra[@]+"${extra[@]}"}
   popd >/dev/null
 }
 

@@ -97,7 +97,7 @@ if [ "$without_c6" -eq 0 ] && [ -z "$c6_firmware" ]; then
   if [ -n "$c6_idf_path" ]; then
     resolve_args+=(--idf-path "$c6_idf_path")
   fi
-  if ! c6_firmware="$("$script_dir/resolve-hosted-c6.sh" "${resolve_args[@]}")"; then
+  if ! c6_firmware="$("$script_dir/resolve-hosted-c6.sh" ${resolve_args[@]+"${resolve_args[@]}"})"; then
     echo "HINT: To build without the optional embedded C6 update image (e.g. if ESP-IDF 5.5.4 is not installed on this Mac), re-run with --without-c6." >&2
     exit 1
   fi
@@ -112,6 +112,11 @@ if [ -n "$c6_firmware" ]; then
 fi
 
 orcsdr_activate_idf "$idf_path" "6.1"
+
+# dependencies.lock pins git components (esp_rtl_sdr, orcmaps) with component_hash
+# values computed on Windows with core.autocrlf=true (CRLF). Match that checkout
+# mode for this build only so idf-component-manager verifies the pinned hashes.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=true
 
 cd "$app_dir"
 
@@ -180,7 +185,7 @@ configure_args=(
   -D "C6_FIRMWARE_BIN=$resolved_c6_firmware"
 )
 
-idf.py "${preview_args[@]}" "${configure_args[@]}" reconfigure
+idf.py ${preview_args[@]+"${preview_args[@]}"} "${configure_args[@]}" reconfigure
 
 # Apply patches after reconfigure so component re-resolution cannot drop them.
 "$script_dir/apply-m5gfx-tab5-pageflip.sh"
@@ -292,4 +297,4 @@ for line in "${required[@]}"; do
   fi
 done
 
-idf.py "${preview_args[@]}" -B "$build_dir" build
+idf.py ${preview_args[@]+"${preview_args[@]}"} -B "$build_dir" build

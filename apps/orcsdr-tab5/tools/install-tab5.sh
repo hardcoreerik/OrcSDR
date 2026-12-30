@@ -89,6 +89,6 @@ if [ "$app_only" -eq 1 ]; then
 fi
 
 echo "Flashing OrcSDR ($board, $flash_cmd) to $port. Saved settings and Wi-Fi profiles are preserved."
-idf.py "${preview_args[@]}" -B "$build_dir" -p "$port" "$flash_cmd"
+idf.py ${preview_args[@]+"${preview_args[@]}"} -B "$build_dir" -p "$port" "$flash_cmd"
 
 echo "Install complete. Connect the RTL-SDR to the board's USB Host port and reset the board."
