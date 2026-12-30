@@ -3,11 +3,16 @@
 # Source this file from bash or zsh scripts:
 #   source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/orcsdr-env.sh"
 
+# Capture this file's directory at source time so orcsdr_repo_root works in both bash and zsh.
+if [ -n "${ZSH_VERSION:-}" ]; then
+  eval '_ORCSDR_ENV_SRC="${(%):-%x}"'
+else
+  _ORCSDR_ENV_SRC="${BASH_SOURCE[0]:-$0}"
+fi
+_ORCSDR_ENV_DIR="$(cd "$(dirname "$_ORCSDR_ENV_SRC")" && pwd)"
+
 orcsdr_repo_root() {
-  local src="${BASH_SOURCE[0]:-$0}"
-  local dir
-  dir="$(cd "$(dirname "$src")" && pwd)"
-  (cd "$dir/.." && pwd)
+  (cd "$_ORCSDR_ENV_DIR/.." && pwd)
 }
 
 orcsdr_sha256() {
@@ -191,6 +196,7 @@ PY
   fi
 
   # 4. Common manual installation directories on macOS and Linux.
+  [ -n "${ZSH_VERSION:-}" ] && setopt local_options null_glob
   local cand
   for cand in \
     "$HOME/.espressif/v${want_ver}"*/esp-idf \
@@ -302,6 +308,7 @@ PY
   fi
 
   # Check standard ~/.espressif Python venv locations.
+  [ -n "${ZSH_VERSION:-}" ] && setopt local_options null_glob
   for cand in \
     "$HOME/.espressif/tools/python"/*/venv/bin/python \
     "$HOME/.espressif/python_env"/*/bin/python; do
@@ -322,16 +329,15 @@ PY
 
 # List candidate USB serial ports on macOS and Linux (excluding Bluetooth/debug-console).
 orcsdr_list_serial_ports() {
+  [ -n "${ZSH_VERSION:-}" ] && setopt local_options null_glob
   local p
-  local patterns=(
-    /dev/cu.usbmodem*
-    /dev/cu.wchusbserial*
-    /dev/cu.usbserial*
-    /dev/cu.SLAB_USBtoUART*
-    /dev/ttyACM*
-    /dev/ttyUSB*
-  )
-  for p in "${patterns[@]}"; do
+  for p in \
+    /dev/cu.usbmodem* \
+    /dev/cu.wchusbserial* \
+    /dev/cu.usbserial* \
+    /dev/cu.SLAB_USBtoUART* \
+    /dev/ttyACM* \
+    /dev/ttyUSB*; do
     if [ -e "$p" ]; then
       printf '%s\n' "$p"
     fi
@@ -351,7 +357,7 @@ orcsdr_resolve_port() {
       avail="$(orcsdr_list_serial_ports || true)"
       if [ -n "$avail" ]; then
         echo "Available USB serial ports:" >&2
-        printf '  %s\n' "$avail" >&2
+        printf '%s\n' "$avail" | sed 's/^/  /' >&2
       fi
       return 1
     fi
@@ -359,22 +365,30 @@ orcsdr_resolve_port() {
     return 0
   fi
 
-  local ports=()
+  local count=0
+  local first_port=""
+  local all_ports=""
   local line
   while IFS= read -r line; do
-    [ -n "$line" ] && ports+=("$line")
+    if [ -n "$line" ]; then
+      count=$((count + 1))
+      if [ "$count" -eq 1 ]; then
+        first_port="$line"
+      fi
+      all_ports="${all_ports}${all_ports:+$'\n'}${line}"
+    fi
   done < <(orcsdr_list_serial_ports)
 
-  if [ "${#ports[@]}" -eq 1 ]; then
-    echo "Auto-detected serial port: ${ports[0]}" >&2
-    printf '%s\n' "${ports[0]}"
+  if [ "$count" -eq 1 ]; then
+    echo "Auto-detected serial port: $first_port" >&2
+    printf '%s\n' "$first_port"
     return 0
-  elif [ "${#ports[@]}" -eq 0 ]; then
+  elif [ "$count" -eq 0 ]; then
     echo "ERROR: No USB serial port detected. Connect the ESP32-P4 board and pass --port <device>." >&2
     return 1
   else
     echo "ERROR: Multiple USB serial ports detected; pass --port <device> explicitly:" >&2
-    printf '  %s\n' "${ports[@]}" >&2
+    printf '%s\n' "$all_ports" | sed 's/^/  /' >&2
     return 1
   fi
 }
