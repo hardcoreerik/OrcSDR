@@ -25,7 +25,7 @@ Usage: install-tab5.sh [options]
 
 Options:
   --port <device>                  Serial port (e.g. /dev/cu.wchusbserial110; auto-detected if single)
-  --board <Tab5|CoreP4X|WS4B|Guition10|Guition7>  Target board (default: Tab5)
+  --board <Tab5|CoreP4X|WS4B|Guition10|Guition7|CrowPanel9>  Target board (default: Tab5)
   --idf-path <path>                ESP-IDF 6.1 path
   --c6-idf-path <path>             ESP-IDF 5.5.4 path for optional Tab5 embedded C6 image
   --without-c6                     Build without embedded C6 image
@@ -64,7 +64,8 @@ case "$board" in
   CoreP4X)   build_dir="build-corep4x" ;;
   WS4B)      build_dir="build-ws4b" ;;
   Guition10) build_dir="build-guition10" ;;
-  Guition7)  build_dir="build-guition7"; preview_args+=(--preview) ;;
+  Guition7)   build_dir="build-guition7"; preview_args+=(--preview) ;;
+  CrowPanel9) build_dir="build-crowpanel9" ;;
   *) echo "ERROR: Invalid --board '$board'." >&2; exit 2 ;;
 esac
 

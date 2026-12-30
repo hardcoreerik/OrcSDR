@@ -12,7 +12,7 @@ namespace orcsdr::battery_gauge {
 #if ORCSDR_BOARD_GUITION10 || ORCSDR_BOARD_GUITION7
 int32_t percent();
 int32_t millivolts();
-#elif ORCSDR_BOARD_WS4B
+#elif ORCSDR_BOARD_WS4B || ORCSDR_BOARD_CROWPANEL9
 // No battery gauge on this board; M5.Power reads 0.
 inline int32_t percent() { return -1; }
 inline int32_t millivolts() { return -1; }

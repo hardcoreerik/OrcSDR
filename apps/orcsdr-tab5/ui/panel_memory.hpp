@@ -4,6 +4,8 @@
 
 #if ORCSDR_BOARD_GUITION7
 #include "panel_memory_guition7.hpp"
+#elif ORCSDR_BOARD_CROWPANEL9
+#include "panel_memory_crowpanel9.hpp"
 #else
 #include <esp_lcd_panel_ops.h>
 #include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>

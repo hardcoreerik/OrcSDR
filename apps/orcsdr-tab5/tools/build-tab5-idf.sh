@@ -29,7 +29,7 @@ usage() {
 Usage: build-tab5-idf.sh [options]
 
 Options:
-  --board <Tab5|CoreP4X|WS4B|Guition10|Guition7>  Target board (default: Tab5)
+  --board <Tab5|CoreP4X|WS4B|Guition10|Guition7|CrowPanel9>  Target board (default: Tab5)
   --idf-path <path>                ESP-IDF 6.1 path (auto-detected via EIM / IDF_PATH if omitted)
   --c6-idf-path <path>             ESP-IDF 5.5.4 path for building the embedded Tab5 C6 image
   --c6-firmware <path>             Prebuilt C6 firmware binary to embed (Tab5 only)
@@ -71,9 +71,9 @@ while [ $# -gt 0 ]; do
 done
 
 case "$board" in
-  Tab5|CoreP4X|WS4B|Guition10|Guition7) ;;
+  Tab5|CoreP4X|WS4B|Guition10|Guition7|CrowPanel9) ;;
   *)
-    echo "ERROR: Invalid --board '$board'. Expected Tab5, CoreP4X, WS4B, Guition10, or Guition7." >&2
+    echo "ERROR: Invalid --board '$board'. Expected Tab5, CoreP4X, WS4B, Guition10, Guition7, or CrowPanel9." >&2
     exit 2
     ;;
 esac
@@ -124,10 +124,11 @@ chip="esp32p4"
 build_dir="build-native-hosted3"
 overlay=""
 case "$board" in
-  CoreP4X)   build_dir="build-corep4x";   overlay="sdkconfig.defaults.corep4x" ;;
-  WS4B)      build_dir="build-ws4b";      overlay="sdkconfig.defaults.ws4b" ;;
-  Guition10) build_dir="build-guition10"; overlay="sdkconfig.defaults.guition10" ;;
-  Guition7)  build_dir="build-guition7";  overlay="sdkconfig.defaults.guition7"; chip="esp32s31" ;;
+  CoreP4X)    build_dir="build-corep4x";    overlay="sdkconfig.defaults.corep4x" ;;
+  WS4B)       build_dir="build-ws4b";       overlay="sdkconfig.defaults.ws4b" ;;
+  Guition10)  build_dir="build-guition10";  overlay="sdkconfig.defaults.guition10" ;;
+  Guition7)   build_dir="build-guition7";   overlay="sdkconfig.defaults.guition7"; chip="esp32s31" ;;
+  CrowPanel9) build_dir="build-crowpanel9"; overlay="sdkconfig.defaults.crowpanel9" ;;
 esac
 
 if [ -n "$overlay" ]; then
@@ -265,6 +266,28 @@ case "$board" in
       'CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ONLY_IF_NECESSARY=y'
       'CONFIG_SLAVE_IDF_TARGET_ESP32C6=y'
       'CONFIG_ESP_WIFI_REMOTE_LIBRARY_HOSTED=y'
+      'CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384'
+      'CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y'
+      'CONFIG_ESP_TASK_WDT_PANIC=y'
+    )
+    ;;
+  CrowPanel9)
+    required=(
+      'CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y'
+      'CONFIG_ESP_CONSOLE_UART_DEFAULT=y'
+      'CONFIG_ESP_HOSTED_P4_DEV_BOARD_NONE=y'
+      '# CONFIG_ESP32P4_TAB5_C6_BOARD is not set'
+      'CONFIG_ESP_HOSTED_SDIO_SLOT_1=y'
+      'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=18'
+      'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD=19'
+      'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D0=17'
+      'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D1=16'
+      'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D2=15'
+      'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D3=14'
+      'CONFIG_ESP_HOSTED_HOST_RESET_GPIO=32'
+      'CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y'
+      'CONFIG_USB_HOST_HUBS_SUPPORTED=y'
+      'CONFIG_ESP_BROWNOUT_DET=y'
       'CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384'
       'CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y'
       'CONFIG_ESP_TASK_WDT_PANIC=y'

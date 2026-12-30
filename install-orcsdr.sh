@@ -25,7 +25,7 @@ Usage: install-orcsdr.sh [options]
 
 Options:
   --port <device>                Serial port (e.g. /dev/cu.wchusbserial110; auto-detected if single)
-  --board <Tab5|CoreP4X|WS4B|Guition10>  Target ESP32-P4 board (default: Tab5)
+  --board <Tab5|CoreP4X|WS4B|Guition10|CrowPanel9>  Target ESP32-P4 board (default: Tab5)
   --idf-path <path>              ESP-IDF 6.1 path for building/flashing P4 app
   --c6-idf-path <path>           ESP-IDF 5.5.4 path for C6 / bridge builds
   --without-c6                   Build P4 app without embedded C6 image

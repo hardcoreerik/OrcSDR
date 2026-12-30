@@ -16,7 +16,7 @@ inline constexpr uint8_t kSpeakerBuffers = 4;
 #endif
 
 // First-start display settings. A value the user has saved in Settings always wins.
-#if ORCSDR_BOARD_GUITION10 || ORCSDR_BOARD_GUITION7
+#if ORCSDR_BOARD_GUITION10 || ORCSDR_BOARD_GUITION7 || ORCSDR_BOARD_CROWPANEL9
 inline constexpr uint8_t kRotation = 1;     // 3 is upside down on these boards
 inline constexpr uint8_t kBrightness = 255;
 #else
