@@ -195,6 +195,8 @@
 #include "board_guition10.hpp"
 #elif ORCSDR_BOARD_GUITION7
 #include "board_guition7.hpp"
+#elif ORCSDR_BOARD_CROWPANEL9
+#include "board_crowpanel9.hpp"
 #endif
 #include "focus_nav.hpp"
 #include "waterfall_style.hpp"
@@ -22966,6 +22968,9 @@ static constexpr orcsdr::serial_status::Hooks kSerialStatusHooks{
 #elif ORCSDR_BOARD_GUITION7
       a.hp_detect = 0;
       a.amp_pin = orcsdr::board_guition7::amplifier_enabled() ? 1 : 0;
+#elif ORCSDR_BOARD_CROWPANEL9
+      a.hp_detect = 0;
+      a.amp_pin = orcsdr::board_crowpanel9::amplifier_enabled() ? 1 : 0;
 #elif !ORCSDR_TAB5_HW
       a.hp_detect = 0;
       a.amp_pin = 0;
@@ -24203,6 +24208,8 @@ void setup() {
   orcsdr::board_guition10::begin(config);  // likewise
 #elif ORCSDR_BOARD_GUITION7
   orcsdr::board_guition7::begin(config);  // likewise
+#elif ORCSDR_BOARD_CROWPANEL9
+  orcsdr::board_crowpanel9::begin(config);  // likewise
 #else
   M5.begin(config);
 #endif

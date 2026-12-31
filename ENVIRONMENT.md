@@ -20,10 +20,26 @@ Native ESP-IDF build; PlatformIO is not a supported build or flash path.
 
 ### Build
 
+Windows (PowerShell):
+
 ```powershell
 cd apps/orcsdr-tab5
 .\tools\build-tab5-idf.ps1
 ```
+
+macOS / POSIX (bash/zsh):
+
+```bash
+cd apps/orcsdr-tab5
+./tools/build-tab5-idf.sh
+# Or without the optional embedded Tab5 C6 image (no ESP-IDF 5.5.4 needed):
+./tools/build-tab5-idf.sh --without-c6
+```
+
+The `.sh` helpers source `tools/orcsdr-env.sh` to auto-detect ESP-IDF 6.1 from
+Espressif's EIM registry (`~/.espressif/tools/eim_idf.json`) or `IDF_PATH`,
+prefer the ESP-IDF Python venv for `pyserial`/`esptool`, and resolve USB serial
+ports (`/dev/cu.*` on macOS, `/dev/ttyACM*`/`/dev/ttyUSB*` on Linux).
 
 This script activates ESP-IDF 6.1, regenerates the per-build sdkconfig from
 `sdkconfig.defaults`, and runs `idf.py reconfigure` so managed components are
@@ -65,7 +81,8 @@ but does not install it.
 
 Only after explicit hardware authorization. `<PORT>` is whatever serial
 port the Tab5's native USB Serial/JTAG connection enumerates as on your
-machine (e.g. `COM17` on Windows, `/dev/ttyACM0` on Linux) — it's
+machine (e.g. `COM17` on Windows, `/dev/cu.usbmodem*` or `/dev/cu.wchusbserial*`
+on macOS, `/dev/ttyACM0` on Linux) — it's
 machine-specific, not a fixed value, and can change if other USB serial
 devices are plugged in. Always pass it explicitly; do not rely on port
 auto-detection, which can select a different attached device if more than

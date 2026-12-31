@@ -5,6 +5,7 @@ build-corep4x/
 build-ws4b/
 build-guition10/
 build-guition7/
+build-crowpanel9/
 .pio/
 sdkconfig
 sdkconfig.old

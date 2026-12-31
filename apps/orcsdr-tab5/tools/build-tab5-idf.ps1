@@ -1,5 +1,5 @@
 param(
-  [ValidateSet('Tab5','CoreP4X','WS4B','Guition10','Guition7')]
+  [ValidateSet('Tab5','CoreP4X','WS4B','Guition10','Guition7','CrowPanel9')]
   [string]$Board = 'Tab5',
   [string]$IdfPath = 'C:\Espressif\v6.1\esp-idf',
   # The embedded C6 slave image stays on its pinned IDF (see
@@ -40,6 +40,7 @@ $isCoreP4X = $Board -eq 'CoreP4X'
 $isWs4b = $Board -eq 'WS4B'   # Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (720x720)
 $isGuition10 = $Board -eq 'Guition10'   # Guition JC8012P4A1 10.1" (1280x800)
 $isGuition7 = $Board -eq 'Guition7'   # Guition JC1060F570C 7" (1024x600), an ESP32-S31
+$isCrowPanel9 = $Board -eq 'CrowPanel9'   # Elecrow CrowPanel Advanced 9.0" (1024x600, ESP32-P4 rev v1.3)
 $chip = if ($isGuition7) { 'esp32s31' } else { 'esp32p4' }
 if ($WithoutC6 -and $C6Firmware) { throw 'Use either -C6Firmware or -WithoutC6, not both.' }
 # CoreP4X: the Stamp-AddOn C6 ships its own slave firmware and there is no
@@ -54,6 +55,8 @@ if ($isGuition10 -and $C6Firmware) { throw 'Guition10 builds do not embed a C6 i
 if ($isGuition10) { $WithoutC6 = $true }
 if ($isGuition7 -and $C6Firmware) { throw 'Guition7 has no C6; -C6Firmware is Tab5-only.' }
 if ($isGuition7) { $WithoutC6 = $true }
+if ($isCrowPanel9 -and $C6Firmware) { throw 'CrowPanel9 builds do not embed a C6 image; -C6Firmware is Tab5-only.' }
+if ($isCrowPanel9) { $WithoutC6 = $true }
 if (-not $WithoutC6 -and -not $C6Firmware) {
   $C6Firmware = & (Join-Path $PSScriptRoot 'resolve-hosted-c6.ps1') -IdfPath $C6IdfPath
 }
@@ -65,8 +68,8 @@ if ($C6Firmware) {
 }
 . (Join-Path $IdfPath 'export.ps1')
 Set-Location (Join-Path $PSScriptRoot '..')
-$buildDir = if ($isCoreP4X) { 'build-corep4x' } elseif ($isWs4b) { 'build-ws4b' } elseif ($isGuition10) { 'build-guition10' } elseif ($isGuition7) { 'build-guition7' } else { 'build-native-hosted3' }
-$overlay = if ($isCoreP4X) { 'sdkconfig.defaults.corep4x' } elseif ($isWs4b) { 'sdkconfig.defaults.ws4b' } elseif ($isGuition10) { 'sdkconfig.defaults.guition10' } elseif ($isGuition7) { 'sdkconfig.defaults.guition7' } else { $null }
+$buildDir = if ($isCoreP4X) { 'build-corep4x' } elseif ($isWs4b) { 'build-ws4b' } elseif ($isGuition10) { 'build-guition10' } elseif ($isGuition7) { 'build-guition7' } elseif ($isCrowPanel9) { 'build-crowpanel9' } else { 'build-native-hosted3' }
+$overlay = if ($isCoreP4X) { 'sdkconfig.defaults.corep4x' } elseif ($isWs4b) { 'sdkconfig.defaults.ws4b' } elseif ($isGuition10) { 'sdkconfig.defaults.guition10' } elseif ($isGuition7) { 'sdkconfig.defaults.guition7' } elseif ($isCrowPanel9) { 'sdkconfig.defaults.crowpanel9' } else { $null }
 $sdkconfigDefaults = if ($overlay) { "sdkconfig.defaults;$overlay" } else { 'sdkconfig.defaults' }
 
 # sdkconfig.defaults is the source; regenerate the per-build Kconfig cache so
@@ -175,6 +178,25 @@ $required = if ($isGuition7) { @(
   'CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ONLY_IF_NECESSARY=y',
   'CONFIG_SLAVE_IDF_TARGET_ESP32C6=y',
   'CONFIG_ESP_WIFI_REMOTE_LIBRARY_HOSTED=y',
+  'CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384',
+  'CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y',
+  'CONFIG_ESP_TASK_WDT_PANIC=y'
+) } elseif ($isCrowPanel9) { @(
+  'CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y',
+  'CONFIG_ESP_CONSOLE_UART_DEFAULT=y',
+  'CONFIG_ESP_HOSTED_P4_DEV_BOARD_NONE=y',
+  '# CONFIG_ESP32P4_TAB5_C6_BOARD is not set',
+  'CONFIG_ESP_HOSTED_SDIO_SLOT_1=y',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=18',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD=19',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D0=17',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D1=16',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D2=15',
+  'CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D3=14',
+  'CONFIG_ESP_HOSTED_HOST_RESET_GPIO=32',
+  'CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y',
+  'CONFIG_USB_HOST_HUBS_SUPPORTED=y',
+  'CONFIG_ESP_BROWNOUT_DET=y',
   'CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384',
   'CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y',
   'CONFIG_ESP_TASK_WDT_PANIC=y'

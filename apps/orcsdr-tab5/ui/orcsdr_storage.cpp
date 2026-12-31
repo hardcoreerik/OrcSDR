@@ -33,6 +33,8 @@
 #include "board_corep4x.hpp"
 #elif ORCSDR_BOARD_GUITION7
 #include "board_guition7.hpp"
+#elif ORCSDR_BOARD_CROWPANEL9
+#include "board_crowpanel9.hpp"
 #endif
 
 namespace {
@@ -253,6 +255,10 @@ bool mount_tab5_sd() {
   return g_mounted;
 #elif ORCSDR_BOARD_GUITION7
   g_mounted = orcsdr::board_guition7::mount_card("/sd", mount, &sdmmc_dma_buffer_aligned, &g_card);
+  return g_mounted;
+#elif ORCSDR_BOARD_CROWPANEL9
+  g_mounted = orcsdr::board_crowpanel9::mount_card("/sd", mount, &sdmmc_dma_buffer_aligned,
+                                                   orcsdr::wifi::hosted_transport_ready(), &g_card);
   return g_mounted;
 #else
   // M5Stack's Tab5 reference uses native SDMMC Slot 0 for the card. ESP-Hosted

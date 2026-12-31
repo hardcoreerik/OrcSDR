@@ -3,12 +3,12 @@ include("${CMAKE_CURRENT_LIST_DIR}/map_catalog_config.cmake")
 # Board selection (tools/build-tab5-idf.ps1 -Board, always passed so a cached
 # value cannot leak between boards). Compile-time only: Tab5 geometry and its
 # hardware hazards must not exist in the CoreP4X image, and vice versa.
-set(ORCSDR_BOARD "tab5" CACHE STRING "Target board: tab5, corep4x, ws4b, guition10 or guition7")
-if(NOT ORCSDR_BOARD MATCHES "^(tab5|corep4x|ws4b|guition10|guition7)$")
-    message(FATAL_ERROR "ORCSDR_BOARD must be tab5, corep4x, ws4b, guition10 or guition7, got: ${ORCSDR_BOARD}")
+set(ORCSDR_BOARD "tab5" CACHE STRING "Target board: tab5, corep4x, ws4b, guition10, guition7 or crowpanel9")
+if(NOT ORCSDR_BOARD MATCHES "^(tab5|corep4x|ws4b|guition10|guition7|crowpanel9)$")
+    message(FATAL_ERROR "ORCSDR_BOARD must be tab5, corep4x, ws4b, guition10, guition7 or crowpanel9, got: ${ORCSDR_BOARD}")
 endif()
 # corep4x (480x480) and ws4b (720x720, the same screens drawn at 1.5x) share the square UI.
-# guition10 (1280x800) shows the Tab5's 1280x720 screens, and guition7 (1024x600) shows them at 0.8x.
+# guition10 (1280x800) shows the Tab5's 1280x720 screens; guition7 and crowpanel9 (1024x600) show them at 0.8x.
 set(ORCSDR_COMPACT_UI 0)
 if(ORCSDR_BOARD MATCHES "^(corep4x|ws4b)$")
     set(ORCSDR_COMPACT_UI 1)
@@ -16,7 +16,7 @@ endif()
 # No I/O expander or clock chip OrcSDR can use. The serial port is UART0, except on guition7 (console_port.hpp). The Guitions
 # have a battery divider: battery_gauge.cpp, battery_guition7.cpp.
 set(ORCSDR_PLAIN_BOARD 0)
-if(ORCSDR_BOARD MATCHES "^(ws4b|guition10|guition7)$")
+if(ORCSDR_BOARD MATCHES "^(ws4b|guition10|guition7|crowpanel9)$")
     set(ORCSDR_PLAIN_BOARD 1)
 endif()
 if(ORCSDR_COMPACT_UI)
@@ -50,6 +50,8 @@ else()
         set(ORCSDR_BOARD_SRCS "../ui/board_guition10.cpp" "../ui/touch_gsl3680.cpp")
     elseif(ORCSDR_BOARD STREQUAL "guition7")
         set(ORCSDR_BOARD_SRCS "../ui/board_guition7.cpp" "../ui/battery_guition7.cpp")
+    elseif(ORCSDR_BOARD STREQUAL "crowpanel9")
+        set(ORCSDR_BOARD_SRCS "../ui/board_crowpanel9.cpp")
     else()
         set(ORCSDR_BOARD_SRCS "../ui/tab5_keyboard.cpp")
     endif()
@@ -579,6 +581,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     ORCSDR_TAB5_HW=$<STREQUAL:${ORCSDR_BOARD},tab5>
     ORCSDR_BOARD_GUITION10=$<STREQUAL:${ORCSDR_BOARD},guition10>
     ORCSDR_BOARD_GUITION7=$<STREQUAL:${ORCSDR_BOARD},guition7>
+    ORCSDR_BOARD_CROWPANEL9=$<STREQUAL:${ORCSDR_BOARD},crowpanel9>
     ORCSDR_NATIVE_WIFI=$<NOT:$<STREQUAL:${_orcsdr_chip},esp32p4>>
     ORCSDR_PLAIN_BOARD=${ORCSDR_PLAIN_BOARD}
     ORCSDR_GSL3680_FIRMWARE=${ORCSDR_GSL3680_FIRMWARE}
@@ -610,7 +613,7 @@ set(ORCSDR_KEEP_EXCEPTIONS
     compact_home compact_ui fm_dashboard_compact board_corep4x lora_channel_control lora_dashboard memory_reclaim navigation_service nvs_store orcsdr_restart
     orcsdr_storage p25_config p25_decoder_core pager_app_layer pocsag_dashboard receiver_location
     receiver_tuning_controls rf24_dashboard rf_database rtl_tcp_header_tag screen_blit screen_controller
-    settings_app setup_ui board_ws4b board_guition10 board_guition7 touch_gsl3680 sstv_archive sstv_audio_scope sstv_auto_detect sstv_dashboard sstv_modes
+    settings_app setup_ui board_ws4b board_guition10 board_guition7 board_crowpanel9 touch_gsl3680 sstv_archive sstv_audio_scope sstv_auto_detect sstv_dashboard sstv_modes
     sstv_receiver sstv_status sstv_tune text_editor time_service waterfall_style wifi_service)
 get_target_property(_orcsdr_sources ${COMPONENT_LIB} SOURCES)
 foreach(_source IN LISTS _orcsdr_sources)

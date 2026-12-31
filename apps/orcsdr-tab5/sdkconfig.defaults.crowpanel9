@@ -1,0 +1,35 @@
+# OrcSDR Elecrow CrowPanel Advanced 9.0" (1024x600 EK79007, ESP32-P4NRW32 rev v1.3, 16 MB flash, 32 MB PSRAM)
+# Overlay on sdkconfig.defaults; applied second, later keys win.
+# Targets V1.1 / V1.2 / V1.3 hardware (V1.0 swaps C6 SDIO D0-D3 to 14-17; V2.0 uses ESP32-P4 rev v3.2 + ES8311).
+
+# The programming connector (J1) is a CH340K bridge on UART0 (GPIO37 TX, GPIO38 RX).
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=n
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# The Tab5 turns brownout detection off for PC VBUS sag; keep it on here.
+CONFIG_ESP_BROWNOUT_DET=y
+
+# On-board ESP32-C6-MINI-1-N4 on SDIO Slot 1 (CrowPanel 9 V1.1/V1.2/V1.3 schematic):
+# CLK=18, CMD=19, D0=17, D1=16, D2=15, D3=14 (reversed D0-D3 relative to Espressif EVB / V1.0),
+# C6_EN wired directly to P4 GPIO32 with pull-up to 3.3 V.
+CONFIG_ESP_HOSTED_P4_DEV_BOARD_NONE=y
+CONFIG_ESP_HOSTED_SDIO_SLOT_1=y
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=18
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD=19
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D0=17
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D1=16
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D2=15
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D3=14
+CONFIG_ESP_HOSTED_HOST_RESET_GPIO=32
+# This board cannot power-cycle the C6, so always reset it: otherwise the host finds the bus already up and waits for
+# a start-up event that never comes.
+# CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ONLY_IF_NECESSARY is not set
+CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ALWAYS=y
+# C6 EN is wired straight to GPIO32, so reset is a low pulse.
+# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH is not set
+CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y
+
+# J16 (USB2) has reverse-blocking Schottky diodes on VBUS, so attaching an RTL-SDR often goes
+# through a self-powered USB hub. Enable external USB hub enumeration on this board.
+CONFIG_USB_HOST_HUBS_SUPPORTED=y

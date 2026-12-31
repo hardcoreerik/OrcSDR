@@ -28,7 +28,7 @@ void push(m5gfx::M5Canvas* sprite, int x, int y);
 
 // For a DmaSprite only: the same picture, but where kPushInBackground it returns while the copy is still running. The next drawing
 // on the display or DmaSprite::begin() waits for its end, so push last.
-#if ORCSDR_BOARD_GUITION7
+#if ORCSDR_BOARD_GUITION7 || ORCSDR_BOARD_CROWPANEL9
 inline constexpr bool kPushInBackground = true;
 #else
 inline constexpr bool kPushInBackground = false;
