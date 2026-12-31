@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
 import glob
 import hashlib
 import hmac
@@ -176,8 +177,23 @@ def read_pairing_key(
         if log_fn:
             log_fn(f"PAIR_KEY generating new key at {key_path} (first pairing on this device)")
         key = secrets.token_bytes(32)
-        key_path.parent.mkdir(parents=True, exist_ok=True)
-        key_path.write_text(key.hex().upper(), encoding="ascii")
+        if not key_path.parent.exists():
+            key_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            try:
+                os.chmod(key_path.parent, 0o700)
+            except OSError:
+                pass
+        fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            try:
+                os.fchmod(fd, 0o600)
+            except (AttributeError, OSError):
+                pass
+            with os.fdopen(fd, "w", encoding="ascii") as fh:
+                fh.write(key.hex().upper())
+        except BaseException:
+            key_path.unlink(missing_ok=True)
+            raise
         return key
 
     raise FileNotFoundError(
@@ -491,6 +507,9 @@ class OrcSerial:
         dest = dest.resolve()
         if not overwrite and dest.exists():
             raise FileExistsError(f"Destination already exists: {dest}")
+        # Create local parent directory before starting the device transfer so
+        # local setup failures cannot leave an active transfer open on the board.
+        dest.parent.mkdir(parents=True, exist_ok=True)
 
         ready = ""
         for attempt in range(1, 4):
@@ -507,11 +526,16 @@ class OrcSerial:
         if not m_bytes:
             raise RuntimeError(f"Invalid ready response: {ready}")
         expected = int(m_bytes.group(1))
-        tmp_path = Path(str(dest) + ".part")
-        tmp_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path: Path | None = None
         try:
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(dest.parent),
+                prefix=f"{dest.name}.",
+                suffix=".part",
+            )
+            tmp_path = Path(tmp_name)
             received = 0
-            with tmp_path.open("wb") as out:
+            with os.fdopen(fd, "wb") as out:
                 while received < expected:
                     self.write_line("SD_GET_CHUNK")
                     data_hdr = self.wait_prefixes(("SD_GET_DATA", "SD_GET_ERROR"), 15.0)
@@ -539,7 +563,25 @@ class OrcSerial:
                     raise RuntimeError(f"Invalid completion response: {done}")
                 if local_sha != m_sha.group(1):
                     raise RuntimeError(f"SHA-256 mismatch: device={m_sha.group(1)} local={local_sha}")
-            tmp_path.replace(dest)
+            if overwrite:
+                tmp_path.replace(dest)
+                tmp_path = None
+            else:
+                # Enforce overwrite=False atomically at commit time using os.link,
+                # never replacing a destination created while the transfer ran.
+                try:
+                    os.link(tmp_path, dest)
+                except FileExistsError:
+                    raise FileExistsError(f"Destination already exists: {dest}") from None
+                except OSError as exc:
+                    if exc.errno in (errno.EPERM, errno.EXDEV, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS):
+                        raise RuntimeError(
+                            f"Filesystem for {dest} does not support atomic no-overwrite link commit; "
+                            "re-run with --overwrite if replacing an existing file is acceptable."
+                        ) from exc
+                    raise
+                tmp_path.unlink(missing_ok=True)
+                tmp_path = None
             return {
                 "path": str(dest),
                 "bytes": expected,
@@ -547,12 +589,13 @@ class OrcSerial:
                 "source": remote_path,
                 "done": done,
             }
-        except Exception:
+        except BaseException:
             try:
                 self.write_line("SD_GET_ABORT")
             except Exception:
                 pass
-            tmp_path.unlink(missing_ok=True)
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
             raise
 
     def sd_put(
@@ -624,7 +667,7 @@ class OrcSerial:
             if f"sha256={digest}" not in done:
                 raise RuntimeError(f"Tab5 returned the wrong digest: {done}")
             return done
-        except Exception:
+        except BaseException:
             try:
                 self.write_line("SD_PUT_ABORT")
             except Exception:
@@ -659,9 +702,9 @@ def check_hosted_pair(
     esc = re.escape(required_version)
     ok = bool(
         re.search(r"(?:^|\s)RTL_WIFI_HOSTED\s+", line)
-        and re.search(rf"host={esc}", line)
-        and re.search(rf"(slave|coprocessor)={esc}", line)
-        and re.search(r"match=1", line)
+        and re.search(rf"(?:^|\s)host={esc}(?:\s|$)", line)
+        and re.search(rf"(?:^|\s)(?:slave|coprocessor)={esc}(?:\s|$)", line)
+        and re.search(r"(?:^|\s)match=1(?:\s|$)", line)
     )
     print(f"HOSTED_PAIR_CHECK paired={int(ok)} line={line}")
     return ok

@@ -195,13 +195,20 @@ def parse_offset_status(line: str) -> dict:
 
 
 def get_driver_regression_frequencies(profile: int) -> list[tuple[int, bool]]:
-    minimum = 100000 if profile == 3 else 24000
-    maximum = 1750000000 if profile == 3 else 1766000000
-    freqs = [
-        24000, 100000, 1000000, 10000000, 23999999, 24000000,
-        24000001, 28799999, 28800000, 28800001, 96100000,
-        162400000, 433000000, 1090000000, 1750000000, 1766000000,
-    ]
+    if profile == 5:  # ESP_RTL_SDR_PROFILE_E4000 (64-1700 MHz)
+        minimum, maximum = 64000000, 1700000000
+        freqs = [
+            24000, 100000, 28800000, 63999999, 64000000, 96100000,
+            162400000, 433000000, 1090000000, 1700000000, 1700000001, 1750000000,
+        ]
+    else:
+        minimum = 100000 if profile == 3 else 24000
+        maximum = 1750000000 if profile == 3 else 1766000000
+        freqs = [
+            24000, 100000, 1000000, 10000000, 23999999, 24000000,
+            24000001, 28799999, 28800000, 28800001, 96100000,
+            162400000, 433000000, 1090000000, 1750000000, 1766000000,
+        ]
     return [(f, minimum <= f <= maximum) for f in freqs]
 
 
@@ -287,6 +294,9 @@ def run_self_check() -> None:
         "additional_offset_mixer=0 result=ESP_OK"
     )
     assert off["requested"] and off["applied_offset"] == 2040000
+    e4k = dict(get_driver_regression_frequencies(5))
+    assert not e4k[63999999] and e4k[64000000] and e4k[1700000000] and not e4k[1700000001]
+    assert not e4k[24000] and not e4k[1750000000]
     print("RTL_UI_SOAK_SELF_CHECK pass=1")
 
 

@@ -17,6 +17,8 @@ from orcsdr_serial import DEFAULT_PAIRING_KEY, OrcSerial, resolve_port  # noqa: 
 
 DEFAULT_FREQS = [454025000, 454225000, 454350000, 929612500, 929662500, 929937500, 152240000]
 LOCK_LABELS = {0: "no_signal", 1: "searching", 2: "locked", 3: "lost"}
+# Acquisition quality ranking (enum puts lost=3 above locked=2).
+LOCK_QUALITY = {0: 0, 1: 1, 3: 2, 2: 3}
 
 
 def get_field(line: str, name: str) -> str:
@@ -114,7 +116,7 @@ def main() -> int:
 
         if args.scan_list_path:
             write_log(f"SD_PUSH begin path={args.scan_list_path}")
-            conn.send_and_wait("RTL_STOP", r"^RTL_STOPPING$", timeout=8.0, keepalive_s=2.0)
+            conn.send_and_wait("RTL_STOP", r"^(?:RTL_STOPPING|RTL_STOP_RESULT ESP_OK)$", timeout=8.0, keepalive_s=2.0)
             done = conn.sd_put(
                 Path(args.scan_list_path),
                 "/orcsdr/pocsag_scan.cfg",
@@ -156,7 +158,7 @@ def main() -> int:
             while time.monotonic() < deadline:
                 time.sleep(3.0)
                 st = get_status(conn)
-                if st.lock > best_lock:
+                if LOCK_QUALITY.get(st.lock, -1) > LOCK_QUALITY.get(best_lock, -1):
                     best_lock = st.lock
                 write_log(f"POCSAG_VALIDATION_SAMPLE frequency_hz={hz} {st.raw}")
             end_status = get_status(conn)
@@ -193,9 +195,12 @@ def main() -> int:
         if conn is not None:
             try:
                 conn.send_and_wait("RTL_POCSAG_SCAN_STOP", r"^RTL_POCSAG_SCAN_STOP_", timeout=3.0, keepalive_s=2.0)
+            except Exception as exc:
+                write_log(f"POCSAG_VALIDATION_CLEANUP scan_stop_warning={exc}")
+            try:
                 send_tune(conn, args.restore_frequency_hz)
             except Exception as exc:
-                write_log(f"POCSAG_VALIDATION_CLEANUP warning={exc}")
+                write_log(f"POCSAG_VALIDATION_CLEANUP restore_warning={exc}")
             conn.close()
 
 
