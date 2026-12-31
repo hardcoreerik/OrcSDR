@@ -14,7 +14,7 @@ cd apps/orcsdr-tab5
 Windows (PowerShell):
 
 ```powershell
-apps\orcsdr-tab5\tools\build-crowpanel9-idf.ps1
+.\apps\orcsdr-tab5\tools\build-crowpanel9-idf.ps1
 ```
 
 Save the factory firmware before the first flash (Elecrow also publishes factory images in its GitHub repository):

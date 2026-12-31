@@ -262,6 +262,31 @@ class CrowPanel9Panel : public lgfx::Panel_FrameBufferBase {
     xSemaphoreGive(reading_);
   }
 
+  bool present(const uint16_t* frame) {
+    if (frame == nullptr) return false;
+    copier_.finish();
+    // Hold reading_ while switching source_ so any in-flight worker scan of the
+    // previously presented buffer finishes before the caller can swap back and
+    // redraw it. When single-buffered (no spare frame), scale synchronously so
+    // direct writes into frame 0 cannot race with the worker.
+    (void)xSemaphoreTake(reading_, portMAX_DELAY);
+    portENTER_CRITICAL(&lock_);
+    source_ = frame;
+    for (int band = 0; band < kBands; ++band) {
+      bands_[band].left = 0;
+      bands_[band].right = kUiWidth - 1;
+    }
+    portEXIT_CRITICAL(&lock_);
+    if (frames_[1] == nullptr) {
+      show_changes();
+      xSemaphoreGive(reading_);
+      return true;
+    }
+    xSemaphoreGive(reading_);
+    if (task_ != nullptr) xTaskNotifyGive(task_);
+    return true;
+  }
+
  private:
   FrameCopier copier_{frame_changed};
   SemaphoreHandle_t reading_ = nullptr;
@@ -573,9 +598,7 @@ bool push_sprite(const void* pixels, int w, int h, int x, int y, bool background
 void finish_push() { g_panel.finish_copy(); }
 
 bool present(const void* frame) {
-  if (frame == nullptr) return false;
-  g_panel.changed(static_cast<const uint16_t*>(frame), 0, 0, kUiWidth - 1, kUiHeight - 1);
-  return true;
+  return g_panel.present(static_cast<const uint16_t*>(frame));
 }
 
 void begin(const m5::M5Unified::config_t& config) {

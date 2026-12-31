@@ -62,10 +62,11 @@ fi
 
 build_dir="build-native-hosted3"
 case "$board" in
-  Tab5)      build_dir="build-native-hosted3" ;;
-  CoreP4X)   build_dir="build-corep4x" ;;
-  WS4B)      build_dir="build-ws4b" ;;
-  Guition10) build_dir="build-guition10" ;;
+  Tab5)       build_dir="build-native-hosted3" ;;
+  CoreP4X)    build_dir="build-corep4x" ;;
+  WS4B)       build_dir="build-ws4b" ;;
+  Guition10)  build_dir="build-guition10" ;;
+  CrowPanel9) build_dir="build-crowpanel9" ;;
   *) echo "ERROR: Unsupported --board '$board' for ESP32-P4 installer." >&2; exit 2 ;;
 esac
 
