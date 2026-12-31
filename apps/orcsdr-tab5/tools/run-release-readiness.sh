@@ -53,7 +53,13 @@ def run_step(name: str, cmd: list[str], log_path: Path) -> None:
     started = time.monotonic()
     try:
         with log_path.open("w", encoding="utf-8") as fh:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(repo),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
             assert proc.stdout is not None
             for line in proc.stdout:
                 sys.stdout.write(line)

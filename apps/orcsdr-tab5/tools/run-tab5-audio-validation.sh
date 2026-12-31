@@ -8,7 +8,9 @@ repo_root="$(cd "$script_dir/../../.." && pwd)"
 source "$repo_root/tools/orcsdr-env.sh"
 
 py="$(orcsdr_find_python)"
-exec "$py" - "$script_dir" "$@" <<'PY'
+tmp_py="$(mktemp "${TMPDIR:-/tmp}/orcsdr-audio-validation.XXXXXX.py")"
+trap 'rm -f "$tmp_py"' EXIT
+cat <<'PY' > "$tmp_py"
 import argparse
 import datetime as dt
 import json
@@ -125,3 +127,4 @@ with OrcSerial(port, args.baud, read_timeout=0.25, write_timeout=1.0) as conn:
     summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(f"PASS: {summary_path}")
 PY
+"$py" "$tmp_py" "$script_dir" "$@"

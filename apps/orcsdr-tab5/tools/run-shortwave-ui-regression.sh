@@ -88,6 +88,10 @@ run_check() {
   echo "SHORTWAVE_UI_TEST pass=$name"
 }
 
+if [ -n "$capture_path" ]; then
+  capture_path="$(python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$capture_path")"
+fi
+
 cd "$repo"
 inc="-Iapps/orcsdr-tab5/ui"
 
@@ -130,9 +134,17 @@ echo "SHORTWAVE_UI_TEST pass=shared_harness"
 
 if [ "$do_build" -eq 1 ]; then
   orcsdr_activate_idf "$idf_path" "6.1"
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=true
+  case "$build_dir" in
+    /*) abs_build_dir="$build_dir" ;;
+    *)  abs_build_dir="$repo/apps/orcsdr-tab5/$build_dir" ;;
+  esac
   pushd "$repo/apps/orcsdr-tab5" >/dev/null
-  idf.py -B "$build_dir" build
-  bin="$repo/apps/orcsdr-tab5/$build_dir/orcsdr_tab5.bin"
+  idf.py -B "$abs_build_dir" reconfigure
+  "$script_dir/apply-m5gfx-tab5-pageflip.sh"
+  "$script_dir/apply-esp-hosted-trampoline-fix.sh"
+  idf.py -B "$abs_build_dir" build
+  bin="$abs_build_dir/orcsdr_tab5.bin"
   bytes="$(wc -c < "$bin" | tr -d ' ')"
   sha="$(orcsdr_sha256 "$bin")"
   echo "SHORTWAVE_UI_BUILD pass=1 bytes=$bytes sha256=$sha artifact=$bin"

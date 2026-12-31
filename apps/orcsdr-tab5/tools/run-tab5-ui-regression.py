@@ -602,6 +602,17 @@ class Runner:
                 ):
                     break
             assert_continuity(restored, last, "restoration")
+            if (
+                restored["frequency"] != initial["frequency"]
+                or (initial["gain_cap"] and restored["gain"] != initial["gain"])
+                or (initial["gain_auto_cap"] and restored["mode"] != initial["mode"])
+                or (initial["rtl_agc_cap"] and restored["rtl_agc"] != initial["rtl_agc"])
+                or (self.args.test_bias_tee and initial["bias_cap"] and restored["bias"] != initial["bias"])
+            ):
+                raise RuntimeError(
+                    f"Driver restoration did not recover initial settings: "
+                    f"expected={json.dumps(initial)} actual={json.dumps(restored)}"
+                )
             self.log("RTL_DRIVER_REGRESSION_RESTORE pass=1")
 
         bias_tested = int(bool(initial["bias_cap"] and self.args.test_bias_tee))
@@ -733,6 +744,14 @@ class Runner:
                     self.send_and_wait("RTL_SOUND", r"^RTL_SOUND_STATUS enabled=1$")
                     self.assert_fm_audio_progress()
                     self.log("RTL_UI_SOAK_SOUND pass=1")
+                if (
+                    self.args.profile in ("Stress", "Overnight")
+                    and self.args.wifi_every > 0
+                    and cycle % self.args.wifi_every == 0
+                ):
+                    self.assert_wifi_cycle()
+                    self.open_ui("FM", "FM")
+                    self.assert_fm_audio_progress()
                 assert_health_status(parse_health_status(self.send_and_wait("RTL_HEALTH", r"^RTL_HEALTH_STATUS ")))
                 self.log(f"RTL_UI_SOAK_CYCLE cycle={cycle} pass=1")
             self.log(f"RTL_UI_SOAK_RESULT pass=1 cycles={cycles} lines={self.conn.lines_seen}")
@@ -747,6 +766,79 @@ class Runner:
                     self.send_and_wait(f"RTL_SERIAL VERBOSITY {init_verb}", rf"^RTL_SERIAL_VERBOSITY_OK mode={init_verb}$")
             except Exception as exc:
                 print(f"WARNING: Could not restore initial device state: {exc}", file=sys.stderr)
+
+    def assert_wifi_cycle(self) -> None:
+        self.send_and_wait("RTL_UI ACTION SETTINGS WIFI_POWER 0", r"^RTL_UI_ACTION_OK$", 20.0)
+        self.send_and_wait("RTL_WIFI_STATUS", r"^RTL_WIFI_STATUS station=0 .*connected=0 ", 20.0)
+        self.send_and_wait("RTL_UI ACTION SETTINGS WIFI_POWER 1", r"^RTL_UI_ACTION_OK$", 20.0)
+        self.send_and_wait("RTL_WIFI_SCAN", r"^RTL_WIFI_SCAN_QUEUED$")
+        deadline = time.monotonic() + 45.0
+        status = ""
+        while time.monotonic() < deadline:
+            time.sleep(1.0)
+            status = self.send_and_wait("RTL_WIFI_STATUS", r"^RTL_WIFI_STATUS ", 10.0)
+            if re.search(r"station=1 .*scanning=0 ", status):
+                break
+        if not re.search(r"station=1 .*scanning=0 ", status):
+            raise RuntimeError(f"Wi-Fi scan did not finish: {status}")
+        if "saved_profiles=0" in status:
+            raise RuntimeError("Wi-Fi cycle requires at least one saved profile.")
+        self.send_and_wait("RTL_WIFI_CONNECT_SAVED", r"^RTL_WIFI_CONNECT_(?:QUEUED|ERROR)", 10.0)
+        deadline = time.monotonic() + 45.0
+        status = ""
+        while time.monotonic() < deadline:
+            time.sleep(1.0)
+            status = self.send_and_wait("RTL_WIFI_STATUS", r"^RTL_WIFI_STATUS ", 10.0)
+            if "connected=1 " in status:
+                break
+        if "connected=1 " not in status:
+            raise RuntimeError(f"Wi-Fi did not reconnect: {status}")
+        assert_health_status(parse_health_status(self.send_and_wait("RTL_HEALTH", r"^RTL_HEALTH_STATUS ")))
+        self.log("RTL_UI_SOAK_WIFI pass=1")
+
+    def wait_c6_update_reboot(self, port: str, before_uptime_ms: int, timeout: float = 120.0) -> None:
+        assert self.conn is not None
+        deadline = time.monotonic() + timeout
+        next_poll = time.monotonic() + 1.0
+        reboot_seen = False
+        boot_re = re.compile(r"ESP-ROM:|rst:0x|BOOT_STAGE |RTL_RESET_REASON ")
+        crash_re = re.compile(r"Guru Meditation|panic(?:ked|'ed)?|assert failed|abort\(|task watchdog|interrupt wdt|brownout detector", re.IGNORECASE)
+        while time.monotonic() < deadline:
+            try:
+                now = time.monotonic()
+                if now >= next_poll:
+                    self.conn.write_line("RTL_HEALTH")
+                    next_poll = now + 2.0
+                line = self.conn.read_line()
+            except OSError:
+                # Native USB-Serial-JTAG drops briefly during esp_restart().
+                reboot_seen = True
+                self.conn.close()
+                time.sleep(1.0)
+                while time.monotonic() < deadline:
+                    try:
+                        self.conn = OrcSerial(port, self.args.baud, read_timeout=0.25, write_timeout=2.0, on_line=self.log)
+                        break
+                    except OSError:
+                        time.sleep(0.5)
+                continue
+            if not line:
+                continue
+            if crash_re.search(line):
+                raise RuntimeError(f"Device crash detected during C6 update: {line}")
+            if boot_re.search(line):
+                reboot_seen = True
+                continue
+            if line.startswith("RTL_HEALTH_STATUS "):
+                try:
+                    cur = parse_health_status(line)
+                except Exception:
+                    continue
+                if cur["uptime_ms"] < before_uptime_ms:
+                    reboot_seen = True
+                if reboot_seen and cur["uptime_ms"] >= 11000:
+                    return
+        raise TimeoutError(f"Timed out waiting for C6 update reboot (reboot_seen={reboot_seen}).")
 
     def execute(self) -> int:
         port = resolve_port(self.args.port)
@@ -823,11 +915,19 @@ class Runner:
                     conn.wait_device_ready(60.0, 11000)
                     self.authenticate()
                     self.disable_splash_gate()
+                    before_uptime = parse_health_status(self.send_and_wait("RTL_HEALTH", r"^RTL_HEALTH_STATUS "))["uptime_ms"]
                     st_line = self.send_and_wait("RTL_WIFI_C6_STATUS", r"^RTL_WIFI_C6_STATUS ")
                     if "transport=1" not in st_line or "embedded=1" not in st_line or "state=ready" not in st_line:
                         raise RuntimeError(f"C6 update requires reachable mismatched C6 and embedded image: {st_line}")
                     self.send_and_wait("RTL_UI ACTION SETTINGS C6_UPDATE_CONFIRM", r"^RTL_UI_ACTION_OK$", 10.0)
-                    conn.wait_device_ready(90.0, 11000)
+                    writing = self.send_and_wait("RTL_WIFI_C6_STATUS", r"^RTL_WIFI_C6_STATUS ")
+                    m_pct = re.search(r"percent=(\d+)", writing)
+                    if ("state=updating" not in writing and "state=rebooting" not in writing) or (
+                        m_pct and int(m_pct.group(1)) > 100
+                    ):
+                        raise RuntimeError(f"C6 update did not enter a bounded update state: {writing}")
+                    self.wait_c6_update_reboot(port, before_uptime, timeout=120.0)
+                    self.authenticate()
                     after = self.send_and_wait("RTL_WIFI_C6_STATUS", r"^RTL_WIFI_C6_STATUS ")
                     if "match=1" not in after or "coprocessor=3.0.6" not in after or "state=current" not in after:
                         raise RuntimeError(f"C6 update verification failed: {after}")
@@ -850,7 +950,11 @@ class Runner:
                 self.log(f"RTL_UI_SOAK_RESULT pass=0 error={exc}")
                 raise
             finally:
-                self.restore_splash_gate()
+                try:
+                    self.restore_splash_gate()
+                finally:
+                    if self.conn is not None and self.conn is not conn:
+                        self.conn.close()
 
 
 def main() -> int:
