@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# macOS/POSIX equivalent of tools/copy_to_tab5_sd.ps1.
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=orcsdr-env.sh
+source "$script_dir/orcsdr-env.sh"
+
+py="$(orcsdr_find_python)"
+exec "$py" "$script_dir/orcsdr_serial.py" sd-put "$@"

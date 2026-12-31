@@ -16,7 +16,10 @@ See [Getting started](getting-started.md) for hardware setup.
   **USB Serial/JTAG** port, not the RTL-SDR USB-host port.
 - A **Windows** computer with PowerShell, Git, and
   [Espressif ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32p4/get-started/windows-setup.html)
-  **6.1** and its tools installed, including the ESP32-P4 toolchain.
+  **6.1** and its tools installed, including the ESP32-P4 toolchain — or a
+  **macOS / Linux** computer with Bash, Git, Python 3, and
+  [ESP-IDF 6.1](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32p4/get-started/linux-macos-setup.html)
+  installed (e.g. via Espressif's Installation Manager or `install.sh`).
 - An existing OrcSDR installation with the **current compatible Tab5 partition
   layout** if you intend to use the settings-preserving application-only flash.
   For a first install or an uncertain/older partition layout, use the web
@@ -38,15 +41,44 @@ git pull --ff-only origin main
 git log -1 --oneline
 ```
 
+From Bash or Zsh (macOS / Linux):
+
+```bash
+git clone https://github.com/hardcoreerik/OrcSDR.git
+cd OrcSDR
+git switch main
+git pull --ff-only origin main
+git log -1 --oneline
+```
+
 On a checkout you already have, run `git fetch origin` and
 `git pull --ff-only origin main` on your local `main`. Check the printed
 commit ID when someone asks you to test a particular fix.
 
 ## 2. Build the Tab5 application
 
+On Windows (PowerShell):
+
 ```powershell
 Set-Location apps/orcsdr-tab5
 .\tools\build-tab5-idf.ps1
+```
+
+On macOS / Linux (Bash/Zsh):
+
+```bash
+cd apps/orcsdr-tab5
+./tools/build-tab5-idf.sh
+```
+
+A standard Tab5 build embeds the pinned ESP-Hosted 3.0.6 C6 update image, which
+requires **ESP-IDF 5.5.4** (pass `--c6-idf-path /path/to/esp-idf-5.5.4` if it is
+not auto-detected). If you only have ESP-IDF 6.1 installed and do not need the
+optional embedded Tab5 C6 update image, run:
+
+```bash
+cd apps/orcsdr-tab5
+./tools/build-tab5-idf.sh --without-c6
 ```
 
 The helper activates ESP-IDF 6.1, resolves pinned components, applies the
@@ -63,6 +95,10 @@ If your ESP-IDF framework was installed outside the default path, specify it:
 ```powershell
 .\tools\build-tab5-idf.ps1 -IdfPath 'D:\Espressif\v6.1\esp-idf'
 ```
+
+On macOS / Linux, `tools/orcsdr-env.sh` checks Espressif EIM
+(`~/.espressif/tools/eim_idf.json`) and `IDF_PATH` automatically, or you can
+pass `--idf-path /path/to/esp-idf`.
 
 **Expected output:** `build-native-hosted3/orcsdr_tab5.bin`. The name of
 the build directory and the embedded update image do **not** mean you must
@@ -87,7 +123,21 @@ Then, while in `apps/orcsdr-tab5`:
 idf.py -B build-native-hosted3 -p COM7 app-flash
 ```
 
-Replace **`COM7`** with your own Tab5 port. `app-flash` updates the
+On macOS / Linux, `./tools/install-tab5.sh` activates ESP-IDF 6.1 automatically
+(pass `--idf-path /path/to/esp-idf` if needed):
+
+```bash
+./tools/install-tab5.sh --app-only --no-build --port /dev/cu.<port>
+```
+
+Or, if you prefer invoking `idf.py` directly on macOS / Linux, activate ESP-IDF
+6.1 in the same shell first (for example `source /path/to/esp-idf/export.sh` or
+`source "$HOME/.espressif/tools/activate_idf_v6.1.1.sh"`), then run
+`idf.py -B build-native-hosted3 -p /dev/cu.<port> app-flash`.
+
+Replace **`COM7`** with your own Tab5 port (on macOS, typically
+`/dev/cu.usbmodem*` or `/dev/cu.wchusbserial*`).
+`app-flash` updates the
 application partition only; it does not erase NVS, overwrite the bootloader
 or partition table, or touch the C6. Wait for flash verification and reboot
 the Tab5. Verify the build ID under **Settings → System → BUILD**, then test
