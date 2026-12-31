@@ -41,6 +41,16 @@ git pull --ff-only origin main
 git log -1 --oneline
 ```
 
+From Bash or Zsh (macOS / Linux):
+
+```bash
+git clone https://github.com/hardcoreerik/OrcSDR.git
+cd OrcSDR
+git switch main
+git pull --ff-only origin main
+git log -1 --oneline
+```
+
 On a checkout you already have, run `git fetch origin` and
 `git pull --ff-only origin main` on your local `main`. Check the printed
 commit ID when someone asks you to test a particular fix.
@@ -59,7 +69,15 @@ On macOS / Linux (Bash/Zsh):
 ```bash
 cd apps/orcsdr-tab5
 ./tools/build-tab5-idf.sh
-# Or skip the optional embedded Tab5 C6 update image if ESP-IDF 5.5.4 is not installed:
+```
+
+A standard Tab5 build embeds the pinned ESP-Hosted 3.0.6 C6 update image, which
+requires **ESP-IDF 5.5.4** (pass `--c6-idf-path /path/to/esp-idf-5.5.4` if it is
+not auto-detected). If you only have ESP-IDF 6.1 installed and do not need the
+optional embedded Tab5 C6 update image, run:
+
+```bash
+cd apps/orcsdr-tab5
 ./tools/build-tab5-idf.sh --without-c6
 ```
 
@@ -105,9 +123,20 @@ Then, while in `apps/orcsdr-tab5`:
 idf.py -B build-native-hosted3 -p COM7 app-flash
 ```
 
+On macOS / Linux, `./tools/install-tab5.sh` activates ESP-IDF 6.1 automatically
+(pass `--idf-path /path/to/esp-idf` if needed):
+
+```bash
+./tools/install-tab5.sh --app-only --no-build --port /dev/cu.<port>
+```
+
+Or, if you prefer invoking `idf.py` directly on macOS / Linux, activate ESP-IDF
+6.1 in the same shell first (for example `source /path/to/esp-idf/export.sh` or
+`source "$HOME/.espressif/tools/activate_idf_v6.1.1.sh"`), then run
+`idf.py -B build-native-hosted3 -p /dev/cu.<port> app-flash`.
+
 Replace **`COM7`** with your own Tab5 port (on macOS, typically
-`/dev/cu.usbmodem*` or `/dev/cu.wchusbserial*`; you can also run
-`./tools/install-tab5.sh --app-only --no-build --port /dev/cu.<port>`).
+`/dev/cu.usbmodem*` or `/dev/cu.wchusbserial*`).
 `app-flash` updates the
 application partition only; it does not erase NVS, overwrite the bootloader
 or partition table, or touch the C6. Wait for flash verification and reboot
