@@ -644,16 +644,22 @@ def check_hosted_pair(
     line = mock_line or ""
     if not line and not dry_run:
         resolved = resolve_port(port)
-        with OrcSerial(resolved, baud, read_timeout=0.4) as conn:
-            deadline = time.monotonic() + wait_seconds
-            while time.monotonic() < deadline:
-                cand = conn.read_line()
-                if cand and re.match(r"^RTL_WIFI_HOSTED\s+", cand):
-                    line = cand
-                    break
+        deadline = time.monotonic() + wait_seconds
+        while time.monotonic() < deadline and not line:
+            try:
+                with OrcSerial(resolved, baud, read_timeout=0.4) as conn:
+                    while time.monotonic() < deadline:
+                        cand = conn.read_line()
+                        if cand and re.search(r"(?:^|\s)RTL_WIFI_HOSTED\s+", cand):
+                            line = cand
+                            break
+            except OSError:
+                # Native USB-Serial-JTAG can briefly drop during esp_restart().
+                time.sleep(0.5)
     esc = re.escape(required_version)
     ok = bool(
-        re.search(rf"host={esc}", line)
+        re.search(r"(?:^|\s)RTL_WIFI_HOSTED\s+", line)
+        and re.search(rf"host={esc}", line)
         and re.search(rf"(slave|coprocessor)={esc}", line)
         and re.search(r"match=1", line)
     )

@@ -60,6 +60,20 @@ if [ -n "$mock_hosted_line" ] && [ "$dry_run" -eq 0 ]; then
   exit 2
 fi
 
+build_dir="build-native-hosted3"
+case "$board" in
+  Tab5)      build_dir="build-native-hosted3" ;;
+  CoreP4X)   build_dir="build-corep4x" ;;
+  WS4B)      build_dir="build-ws4b" ;;
+  Guition10) build_dir="build-guition10" ;;
+  *) echo "ERROR: Unsupported --board '$board' for ESP32-P4 installer." >&2; exit 2 ;;
+esac
+
+if [ "$update_c6" -eq 1 ] && [ "$board" != "Tab5" ]; then
+  echo "ERROR: --update-c6 flashes the Tab5 ESP32-C6 bridge (Tab5 SDIO/reset pins) and is supported only with --board Tab5." >&2
+  exit 2
+fi
+
 if [ "$dry_run" -eq 1 ] && [ -z "$port" ]; then
   port="/dev/cu.usbmodem-dryrun"
 else
@@ -69,7 +83,8 @@ fi
 py="$(orcsdr_find_python)"
 
 test_hosted_pair() {
-  local args=(check-hosted --port "$port" --required "$required_hosted" --wait "$hosted_wait_seconds")
+  local wait_sec="${1:-$hosted_wait_seconds}"
+  local args=(check-hosted --port "$port" --required "$required_hosted" --wait "$wait_sec")
   if [ "$dry_run" -eq 1 ]; then args+=(--dry-run); fi
   if [ -n "$mock_hosted_line" ]; then args+=(--mock-line "$mock_hosted_line"); fi
   "$py" "$root/tools/orcsdr_serial.py" "${args[@]}"
@@ -141,10 +156,13 @@ if [ "$update_c6" -eq 1 ]; then
     "$root/tools/release/build-c6-bridge.sh" "${bridge_args[@]}"
   fi
   flash_app "$root/apps/orcsdr-c6-bridge" "build-release-bridge" "$port"
-  if [ "$dry_run" -eq 0 ]; then
-    sleep 12
+  # Capture serial immediately after bridge reset so an already-current or fast OTA
+  # RTL_WIFI_HOSTED log line is not missed while sleeping.
+  bridge_wait="$hosted_wait_seconds"
+  if [ "$bridge_wait" -lt 90 ]; then
+    bridge_wait=90
   fi
-  if ! test_hosted_pair; then
+  if ! test_hosted_pair "$bridge_wait"; then
     echo "ERROR: C6 bridge did not establish a matching Hosted link. Stop here; use the documented manual C6 recovery path." >&2
     exit 1
   fi
@@ -153,14 +171,6 @@ elif ! test_hosted_pair; then
 fi
 
 final_app="$root/apps/orcsdr-tab5"
-build_dir="build-native-hosted3"
-case "$board" in
-  Tab5)      build_dir="build-native-hosted3" ;;
-  CoreP4X)   build_dir="build-corep4x" ;;
-  WS4B)      build_dir="build-ws4b" ;;
-  Guition10) build_dir="build-guition10" ;;
-  *) echo "ERROR: Unsupported --board '$board' for ESP32-P4 installer." >&2; exit 2 ;;
-esac
 
 if [ "$dry_run" -eq 0 ]; then
   build_args=(--board "$board")

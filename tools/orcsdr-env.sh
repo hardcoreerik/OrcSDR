@@ -16,13 +16,13 @@ orcsdr_repo_root() {
 }
 
 orcsdr_sha256() {
-  local path="$1"
+  local file_path="$1"
   if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$path" | awk '{print tolower($1)}'
+    shasum -a 256 "$file_path" | awk '{print tolower($1)}'
   elif command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$path" | awk '{print tolower($1)}'
+    sha256sum "$file_path" | awk '{print tolower($1)}'
   else
-    python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$path"
+    python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$file_path"
   fi
 }
 
@@ -82,8 +82,39 @@ orcsdr_find_idf() {
   # 1. Explicit path or activation script provided by caller.
   if [ -n "$requested" ]; then
     if [ -f "$requested" ]; then
-      ORCSDR_IDF_ACTIVATE="$requested"
-      ORCSDR_IDF_PATH="$(dirname "$requested")"
+      local act_resolved
+      act_resolved="$(cd "$(dirname "$requested")" && pwd)/$(basename "$requested")"
+      local act_idf_path=""
+      if [ -f "$eim_json" ] && command -v python3 >/dev/null 2>&1; then
+        act_idf_path="$(python3 - "$eim_json" "$act_resolved" <<'PY'
+import json, os, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+target = os.path.realpath(sys.argv[2])
+for entry in data.get("idfInstalled", []):
+    p = entry.get("path", "")
+    act = entry.get("activationScript", "")
+    if act and os.path.realpath(act) == target and p and os.path.isdir(p):
+        print(p)
+        break
+PY
+)"
+      fi
+      if [ -z "$act_idf_path" ] && [ -f "$(dirname "$act_resolved")/tools/cmake/version.cmake" ]; then
+        act_idf_path="$(dirname "$act_resolved")"
+      fi
+      if [ -n "$want_ver" ] && [ -n "$act_idf_path" ]; then
+        local act_ver=""
+        act_ver="$(orcsdr_idf_version "$act_idf_path" || true)"
+        if ! orcsdr_version_matches "$act_ver" "$want_ver"; then
+          echo "ERROR: ESP-IDF at $act_idf_path is version '${act_ver:-unknown}', expected '$want_ver'." >&2
+          return 1
+        fi
+      fi
+      ORCSDR_IDF_ACTIVATE="$act_resolved"
+      ORCSDR_IDF_PATH="${act_idf_path:-$(dirname "$act_resolved")}"
       return 0
     fi
     if [ ! -d "$requested" ]; then
@@ -92,6 +123,14 @@ orcsdr_find_idf() {
     fi
     local resolved
     resolved="$(cd "$requested" && pwd)"
+    if [ -n "$want_ver" ]; then
+      local req_ver=""
+      req_ver="$(orcsdr_idf_version "$resolved" || true)"
+      if ! orcsdr_version_matches "$req_ver" "$want_ver"; then
+        echo "ERROR: ESP-IDF at $resolved is version '${req_ver:-unknown}', expected '$want_ver'." >&2
+        return 1
+      fi
+    fi
     ORCSDR_IDF_PATH="$resolved"
     # Prefer matching EIM activation script if present.
     if [ -f "$eim_json" ] && command -v python3 >/dev/null 2>&1; then
@@ -258,6 +297,14 @@ orcsdr_activate_idf() {
   if ! command -v idf.py >/dev/null 2>&1; then
     echo "ERROR: idf.py is not on PATH after activating $ORCSDR_IDF_ACTIVATE" >&2
     return 1
+  fi
+  if [ -n "$want_ver" ]; then
+    local activated_ver=""
+    activated_ver="$(orcsdr_idf_version "${IDF_PATH:-$ORCSDR_IDF_PATH}" || true)"
+    if ! orcsdr_version_matches "$activated_ver" "$want_ver"; then
+      echo "ERROR: Activated ESP-IDF at ${IDF_PATH:-$ORCSDR_IDF_PATH} is version '${activated_ver:-unknown}', expected '$want_ver'." >&2
+      return 1
+    fi
   fi
   return 0
 }

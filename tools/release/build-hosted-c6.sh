@@ -60,9 +60,14 @@ print(f"LOCAL_SOURCE_SHA256={shlex.quote(local_sha)}")
 PY
 )"
 
-orcsdr_activate_idf "$idf_path" "${LOCK_IDF_VERSION%.*}"
+orcsdr_activate_idf "$idf_path" "$LOCK_IDF_VERSION"
+actual_idf_ver="$(orcsdr_idf_version "${IDF_PATH:-}" || true)"
+if [ "$actual_idf_ver" != "$LOCK_IDF_VERSION" ]; then
+  echo "ERROR: Expected exact ESP-IDF $LOCK_IDF_VERSION for C6 release build, got '${actual_idf_ver:-unknown}'." >&2
+  exit 1
+fi
 
-if [ ! -d "$source_dir/.git" ]; then
+if ! git -C "$source_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   git clone "$LOCK_SOURCE_REPOSITORY" "$source_dir"
 fi
 if [ -n "$(git -C "$source_dir" status --porcelain --untracked-files=no)" ]; then
@@ -102,6 +107,11 @@ idf.py -B build -D "EXTRA_COMPONENT_DIRS=$component_root" build
 source_image="$PROJECT_DIR/build/orcdial_hosted_c6.bin"
 if [ ! -f "$source_image" ]; then
   echo "ERROR: Missing C6 application image: $source_image" >&2
+  exit 1
+fi
+# Same SDIO behaviour as the shipped C6 image: the send-cap guard must be the patched one.
+if grep -a -q -F '(0, 4092]' "$source_image" || ! grep -a -q -F 'len <= 0' "$source_image"; then
+  echo "ERROR: C6 image was built against an ESP-IDF without the SDIO send-cap patch." >&2
   exit 1
 fi
 image="$output_dir/$LOCK_OUTPUT_NAME"
