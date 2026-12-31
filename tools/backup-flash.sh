@@ -93,10 +93,13 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-parse_bytes() {
-  python3 - "$1" <<'PY'
+parse_size_arg() {
+  local spec="$1"
+  local allow_zero="$2"
+  python3 - "$spec" "$allow_zero" <<'PY'
 import re, sys
 s = sys.argv[1].strip()
+allow_zero = sys.argv[2] == "1"
 if re.fullmatch(r"0[xX][0-9a-fA-F]+", s):
     val = int(s, 16)
 elif re.fullmatch(r"\d+[KkMm]?", s):
@@ -107,11 +110,20 @@ elif re.fullmatch(r"\d+[KkMm]?", s):
 else:
     sys.stderr.write(f"ERROR: Invalid size specification: {s}\n")
     sys.exit(2)
-if val <= 0:
-    sys.stderr.write(f"ERROR: Size must be positive: {s}\n")
+if (allow_zero and val < 0) or (not allow_zero and val <= 0):
+    kind = "non-negative" if allow_zero else "positive"
+    sys.stderr.write(f"ERROR: Value must be {kind}: {s}\n")
     sys.exit(2)
 print(val)
 PY
+}
+
+parse_bytes() {
+  parse_size_arg "$1" 0
+}
+
+parse_offset() {
+  parse_size_arg "$1" 1
 }
 
 if [ -z "$bootloader_offset" ]; then
@@ -147,9 +159,26 @@ verify_backup() {
   trap 'rm -rf "$tmp_dir"' RETURN
 
   local bl_off pt_off app_off
-  bl_off="$(parse_bytes "$bootloader_offset")"
-  pt_off="$(parse_bytes "$ptable_offset")"
-  app_off="$(parse_bytes "$app_offset")"
+  bl_off="$(parse_offset "$bootloader_offset")"
+  pt_off="$(parse_offset "$ptable_offset")"
+  app_off="$(parse_offset "$app_offset")"
+
+  if [ "$pt_off" -le "$bl_off" ]; then
+    echo "ERROR: Partition table offset ($ptable_offset) must be greater than bootloader offset ($bootloader_offset)." >&2
+    return 1
+  fi
+  if [ "$app_off" -lt $((pt_off + 4096)) ]; then
+    echo "ERROR: Application offset ($app_offset) must be at least 4096 bytes past partition table offset ($ptable_offset)." >&2
+    return 1
+  fi
+  if [ "$actual_bytes" -lt $((pt_off + 4096)) ]; then
+    echo "ERROR: Backup is too small ($actual_bytes bytes) to contain bootloader ($bootloader_offset) and partition table ($ptable_offset)." >&2
+    return 1
+  fi
+  if [ "$actual_bytes" -le "$app_off" ]; then
+    echo "ERROR: Backup is too small ($actual_bytes bytes) to contain application image at $app_offset." >&2
+    return 1
+  fi
 
   # 1. Partition table check (if ESP-IDF gen_esp32part.py is available).
   local gen_part=""
@@ -159,7 +188,7 @@ verify_backup() {
     gen_part="$ORCSDR_IDF_PATH/components/partition_table/gen_esp32part.py"
   fi
 
-  if [ -n "$gen_part" ] && [ "$actual_bytes" -ge $((pt_off + 4096)) ]; then
+  if [ -n "$gen_part" ]; then
     python3 - "$file" "$pt_off" 4096 "$tmp_dir/ptable.bin" <<'PY'
 import sys
 src, off, length, dst = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
@@ -174,9 +203,8 @@ PY
   fi
 
   # 2. Bootloader image-info check.
-  if [ "$actual_bytes" -gt "$bl_off" ] && [ "$pt_off" -gt "$bl_off" ]; then
-    local bl_len=$((pt_off - bl_off))
-    python3 - "$file" "$bl_off" "$bl_len" "$tmp_dir/bootloader.bin" <<'PY'
+  local bl_len=$((pt_off - bl_off))
+  python3 - "$file" "$bl_off" "$bl_len" "$tmp_dir/bootloader.bin" <<'PY'
 import sys
 src, off, length, dst = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 with open(src, "rb") as f:
@@ -185,23 +213,21 @@ with open(src, "rb") as f:
 with open(dst, "wb") as out:
     out.write(data)
 PY
-    echo "--- Bootloader image ($bootloader_offset) ---"
-    local bl_info
-    bl_info="$("$py" -m esptool --chip "$chip" image-info "$tmp_dir/bootloader.bin")"
-    printf '%s\n' "$bl_info" | grep -E '^(Entry point:|Segments:|Flash size:|Flash freq:|Flash mode:|Chip ID:|Checksum:|Validation hash:)' || true
-    if ! printf '%s\n' "$bl_info" | grep -q 'Checksum:.*(valid)'; then
-      echo "ERROR: Bootloader checksum is NOT valid!" >&2
-      return 1
-    fi
-    if printf '%s\n' "$bl_info" | grep -q 'Validation hash:' && ! printf '%s\n' "$bl_info" | grep -q 'Validation hash:.*(valid)'; then
-      echo "ERROR: Bootloader SHA-256 validation hash is NOT valid!" >&2
-      return 1
-    fi
+  echo "--- Bootloader image ($bootloader_offset) ---"
+  local bl_info
+  bl_info="$("$py" -m esptool --chip "$chip" image-info "$tmp_dir/bootloader.bin")"
+  printf '%s\n' "$bl_info" | grep -E '^(Entry point:|Segments:|Flash size:|Flash freq:|Flash mode:|Chip ID:|Checksum:|Validation hash:)' || true
+  if ! printf '%s\n' "$bl_info" | grep -q 'Checksum:.*(valid)'; then
+    echo "ERROR: Bootloader checksum is NOT valid!" >&2
+    return 1
+  fi
+  if printf '%s\n' "$bl_info" | grep -q 'Validation hash:' && ! printf '%s\n' "$bl_info" | grep -q 'Validation hash:.*(valid)'; then
+    echo "ERROR: Bootloader SHA-256 validation hash is NOT valid!" >&2
+    return 1
   fi
 
   # 3. Application image-info check.
-  if [ "$actual_bytes" -gt "$app_off" ]; then
-    python3 - "$file" "$app_off" "$tmp_dir/app.bin" <<'PY'
+  python3 - "$file" "$app_off" "$tmp_dir/app.bin" <<'PY'
 import sys
 src, off, dst = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 with open(src, "rb") as f:
@@ -210,18 +236,17 @@ with open(src, "rb") as f:
 with open(dst, "wb") as out:
     out.write(data)
 PY
-    echo "--- Application image ($app_offset) ---"
-    local app_info
-    app_info="$("$py" -m esptool --chip "$chip" image-info "$tmp_dir/app.bin")"
-    printf '%s\n' "$app_info" | grep -E '^(Project name:|App version:|Compile time:|ESP-IDF:|Segments:|Checksum:|Validation hash:)' || true
-    if ! printf '%s\n' "$app_info" | grep -q 'Checksum:.*(valid)'; then
-      echo "ERROR: Application checksum is NOT valid!" >&2
-      return 1
-    fi
-    if printf '%s\n' "$app_info" | grep -q 'Validation hash:' && ! printf '%s\n' "$app_info" | grep -q 'Validation hash:.*(valid)'; then
-      echo "ERROR: Application SHA-256 validation hash is NOT valid!" >&2
-      return 1
-    fi
+  echo "--- Application image ($app_offset) ---"
+  local app_info
+  app_info="$("$py" -m esptool --chip "$chip" image-info "$tmp_dir/app.bin")"
+  printf '%s\n' "$app_info" | grep -E '^(Project name:|App version:|Compile time:|ESP-IDF:|Segments:|Checksum:|Validation hash:)' || true
+  if ! printf '%s\n' "$app_info" | grep -q 'Checksum:.*(valid)'; then
+    echo "ERROR: Application checksum is NOT valid!" >&2
+    return 1
+  fi
+  if printf '%s\n' "$app_info" | grep -q 'Validation hash:' && ! printf '%s\n' "$app_info" | grep -q 'Validation hash:.*(valid)'; then
+    echo "ERROR: Application SHA-256 validation hash is NOT valid!" >&2
+    return 1
   fi
 
   echo "BACKUP_VERIFY_OK bytes=$actual_bytes sha256=$sha"
@@ -251,6 +276,7 @@ else
 fi
 
 total_bytes=""
+device_mac=""
 if [ "$size_spec" = "full" ]; then
   if [ "$dry_run" -eq 1 ]; then
     total_bytes=$((16 * 1024 * 1024))
@@ -259,6 +285,7 @@ if [ "$size_spec" = "full" ]; then
     flash_out="$("$py" -m esptool --chip "$chip" --port "$port" --baud "$baud" flash-id)"
     printf '%s\n' "$flash_out"
     size_mb="$(printf '%s\n' "$flash_out" | sed -n 's/^Detected flash size:[[:space:]]*\([0-9]*\)MB.*/\1/p' | head -n1)"
+    device_mac="$(printf '%s\n' "$flash_out" | sed -n 's/^MAC:[[:space:]]*\([0-9a-fA-F:]*\).*/\1/p' | head -n1)"
     if [ -z "$size_mb" ]; then
       echo "ERROR: Could not parse detected flash size; pass --size explicitly (e.g. --size 16M)." >&2
       exit 1
@@ -272,6 +299,16 @@ fi
 if [ -z "$work_dir" ]; then
   work_dir="${output}.parts"
 fi
+
+# Resolve output and work_dir without touching disk (safe for --dry-run).
+output="$(python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$output")"
+work_dir="$(python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$work_dir")"
+case "$output" in
+  "$work_dir"|"$work_dir"/*)
+    echo "ERROR: --output ($output) must not be inside --work-dir ($work_dir)." >&2
+    exit 2
+    ;;
+esac
 
 chunk_count=$(( (total_bytes + chunk_bytes - 1) / chunk_bytes ))
 
@@ -291,6 +328,57 @@ fi
 
 mkdir -p "$(dirname "$output")" "$work_dir"
 
+meta_file="$work_dir/.orcsdr-backup-meta.json"
+python3 - "$meta_file" "$work_dir" "$chip" "$total_bytes" "$chunk_bytes" "$device_mac" <<'PY'
+import glob, json, os, sys
+meta_path, work_dir, chip, total_bytes, chunk_bytes, mac = (
+    sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), sys.argv[6]
+)
+current = {
+    "version": 1,
+    "chip": chip,
+    "total_bytes": total_bytes,
+    "chunk_bytes": chunk_bytes,
+    "device_mac": mac,
+}
+if os.path.isfile(meta_path):
+    try:
+        prev = json.load(open(meta_path, encoding="utf-8"))
+    except Exception as exc:
+        sys.stderr.write(f"ERROR: Unreadable backup metadata {meta_path}: {exc}\n")
+        sys.exit(1)
+    for k in ("chip", "total_bytes", "chunk_bytes"):
+        if prev.get(k) != current[k]:
+            sys.stderr.write(
+                f"ERROR: Work directory {work_dir} belongs to an incompatible backup "
+                f"({k}: existing={prev.get(k)!r} vs requested={current[k]!r}). "
+                f"Use a fresh --work-dir or resume with matching parameters.\n"
+            )
+            sys.exit(1)
+    if prev.get("device_mac") and mac and prev.get("device_mac") != mac:
+        sys.stderr.write(
+            f"ERROR: Work directory {work_dir} belongs to a different device "
+            f"(MAC existing={prev.get('device_mac')} vs current={mac}).\n"
+        )
+        sys.exit(1)
+    if not prev.get("device_mac") and mac:
+        prev["device_mac"] = mac
+        with open(meta_path, "w", encoding="utf-8") as fh:
+            json.dump(prev, fh, indent=2)
+            fh.write("\n")
+else:
+    existing_parts = glob.glob(os.path.join(work_dir, "part-*.bin"))
+    if existing_parts:
+        sys.stderr.write(
+            f"ERROR: Work directory {work_dir} contains existing part-*.bin files without "
+            f"{os.path.basename(meta_path)}; refusing to reuse unverified chunks.\n"
+        )
+        sys.exit(1)
+    with open(meta_path, "w", encoding="utf-8") as fh:
+        json.dump(current, fh, indent=2)
+        fh.write("\n")
+PY
+
 part_files=()
 for ((idx = 0; idx < chunk_count; idx++)); do
   off=$((idx * chunk_bytes))
@@ -301,7 +389,7 @@ for ((idx = 0; idx < chunk_count; idx++)); do
   fi
   off_hex="$(printf '0x%x' "$off")"
   len_hex="$(printf '0x%x' "$len")"
-  part="$(printf '%s/part-%04d.bin' "$work_dir" "$idx")"
+  part="$(printf '%s/part-%04d-%s-%s.bin' "$work_dir" "$idx" "$off_hex" "$len_hex")"
   part_files+=("$part")
 
   if [ -f "$part" ] && [ "$(wc -c < "$part" | tr -d ' ')" -eq "$len" ]; then
@@ -321,7 +409,8 @@ for ((idx = 0; idx < chunk_count; idx++)); do
     fi
     if [ "$attempt" -ge "$max_retries" ]; then
       echo "ERROR: Chunk $((idx + 1))/$chunk_count ($off_hex) failed after $max_retries attempts." >&2
-      echo "Re-run the same command to resume from completed chunks in $work_dir (or try a lower --baud / smaller --chunk-size)." >&2
+      echo "To resume from completed chunks in $work_dir, run:" >&2
+      echo "  $0 --chip \"$chip\" --port \"$port\" --baud \"$baud\" --size \"$total_bytes\" --chunk-size \"$chunk_bytes\" --work-dir \"$work_dir\" --output \"$output\"" >&2
       exit 1
     fi
     attempt=$((attempt + 1))
@@ -329,7 +418,8 @@ for ((idx = 0; idx < chunk_count; idx++)); do
   done
 done
 
-tmp_out="${output}.tmp"
+tmp_out="$(mktemp "$(dirname "$output")/.$(basename "$output").XXXXXX.tmp")"
+trap 'rm -f "${tmp_out:-}"' EXIT
 cat "${part_files[@]}" > "$tmp_out"
 assembled_bytes="$(wc -c < "$tmp_out" | tr -d ' ')"
 if [ "$assembled_bytes" -ne "$total_bytes" ]; then
@@ -338,13 +428,15 @@ if [ "$assembled_bytes" -ne "$total_bytes" ]; then
   exit 1
 fi
 mv -f "$tmp_out" "$output"
+tmp_out=""
 
 if [ "$verify" -eq 1 ]; then
   verify_backup "$output"
 fi
 
 if [ "$keep_parts" -eq 0 ]; then
-  rm -rf "$work_dir"
+  rm -f "${part_files[@]}" "$meta_file"
+  rmdir "$work_dir" 2>/dev/null || true
 fi
 
 echo
