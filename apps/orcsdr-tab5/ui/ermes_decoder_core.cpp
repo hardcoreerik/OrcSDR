@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <new>
 
 #include "pocsag_decoder_core.hpp"
 
@@ -144,7 +145,30 @@ int correct_codeword(uint32_t w, uint32_t* corrected) {
 }
 
 void Decoder::reset() {
-  *this = Decoder();
+  // Rebuilt in place: assigning a temporary would put the whole decoder (about 3.3 KB) on the radio task's stack.
+  this->~Decoder();
+  new (this) Decoder();
+}
+
+// The carrier has gone, so the end of the page being collected is noise. About one noise word in nine still passes
+// the code check, so readable words inside that noise are not trusted: the page is cut where four of six words first
+// become unreadable.
+void Decoder::trim_faded_tail() {
+  if (!collecting_) return;
+  uint16_t keep = word_count_;
+  for (uint16_t i = 0; i + 6u <= word_count_; ++i) {
+    unsigned lost = 0;
+    for (unsigned k = 0; k < 6; ++k) lost += lost_words_[i + k];
+    if (lost >= 4) {
+      keep = i;
+      break;
+    }
+  }
+  while (keep > 0 && lost_words_[keep - 1]) --keep;
+  while (word_count_ > keep) {
+    if (lost_words_[--word_count_]) --message_uncorrectable_;
+    tail_cut_ = true;
+  }
 }
 
 void Decoder::record_fec(pocsag::Stats* stats, uint8_t outcome) {
@@ -246,7 +270,10 @@ void Decoder::accept_batch(pocsag::Stats* stats) {
 }
 
 void Decoder::drop_lock(pocsag::Stats* stats, pocsag::MessageCallback cb, void* ctx) {
-  if (in_batch_) end_batch(stats, cb, ctx);
+  if (in_batch_) {
+    trim_faded_tail();
+    end_batch(stats, cb, ctx);
+  }
   locked_ = false;
   stats->is_ermes = false;
   stats->lock = pocsag::LockState::lost;
@@ -426,6 +453,7 @@ void Decoder::on_message_word(int errors, uint32_t fixed, uint32_t raw, pocsag::
     message_corrected_ = 0;
     message_uncorrectable_ = 0;
     message_truncated_ = false;
+    tail_cut_ = false;
   }
   if (word_count_ >= kMaxMessageWords) {
     message_truncated_ = true;
@@ -536,7 +564,12 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
         if (ch == 0) ch = '?';
         if (!full && !append_char(msg.text, &len, ch)) { msg.truncated = true; full = true; }
       }
-      if (!ended && !msg.truncated) msg.incomplete = true;
+      // The end-of-message character settles it, even when the batch ran out before the closing delimiter.
+      if (ended) {
+        msg.incomplete = long_part;
+      } else if (!msg.truncated) {
+        msg.incomplete = true;
+      }
       alpha_bits = static_cast<uint16_t>(codes * 7u);  // received bits: one 7-bit code each
       break;
     }
@@ -548,12 +581,13 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
       for (uint16_t b = pos; b < total_bits; ++b) {
         if (!stream_lost(lost_words_, b) && stream_bit(words_, b)) last = b;
       }
-      if (lost_words_[count - 1]) msg.incomplete = true;
+      const bool end_unknown = tail_cut_ || lost_words_[count - 1];
+      if (end_unknown) msg.incomplete = true;
       uint16_t bits = last > static_cast<int>(pos) ? static_cast<uint16_t>(last - pos) : 0;
-      if (lost_words_[count - 1]) {
-        // The closing 1 bit was in the lost word, so a 1 before it is data, not the end: keep every bit up to the
-        // lost word (the unreadable part is not guessed at).
-        const uint16_t known_end = static_cast<uint16_t>((count - 1u) * 18u);
+      if (end_unknown) {
+        // The closing 1 bit was never read, so a 1 before it is data, not the end: keep every bit up to the last
+        // readable word (the unreadable part is not guessed at).
+        const uint16_t known_end = static_cast<uint16_t>((tail_cut_ ? count : count - 1u) * 18u);
         bits = known_end > pos ? static_cast<uint16_t>(known_end - pos) : 0;
       }
       msg.payload_bit_len = bits;

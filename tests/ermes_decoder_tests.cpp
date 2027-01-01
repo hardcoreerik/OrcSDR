@@ -114,7 +114,9 @@ struct Flip {
 };
 
 // Whole batch as a bit stream: preamble, SW, SI, SSI, addresses, APTs, codeblocks.
-Bits build_batch(const std::vector<Msg>& msgs, int batch_type, int num_addresses, const std::vector<Flip>& flips = {}) {
+// close_last false: the batch runs out before the last message's closing delimiter (filler words instead).
+Bits build_batch(const std::vector<Msg>& msgs, int batch_type, int num_addresses, const std::vector<Flip>& flips = {},
+                 bool close_last = true) {
   std::vector<uint32_t> words;  // 30-bit words after the SW
   // system information: country 250 -> 0x..., operator 1, area 2, ETI 0, BAI 0, FSI 0, cycle 7, SSN 3, batch
   Bits si;
@@ -138,8 +140,9 @@ Bits build_batch(const std::vector<Msg>& msgs, int batch_type, int num_addresses
     mp.push_back(ermes::kMessageDelimiter);
     for (uint32_t w : message_words(m, n++)) mp.push_back(ermes::encode_codeword(w));
   }
-  mp.push_back(ermes::kMessageDelimiter);
-  while (mp.size() % 9) mp.push_back(ermes::kMessageDelimiter);
+  const uint32_t closing = close_last ? ermes::kMessageDelimiter : ermes::kAddressPartitionTerminator;
+  mp.push_back(closing);
+  while (mp.size() % 9) mp.push_back(closing);
   Bits out;
   out.put(kPre, 30);
   out.put(kSw, 30);
@@ -323,6 +326,26 @@ int main() {
     Msg big{0x00ABCD, 2, big_text.c_str()};
     Result r = run(modulate(build_batch({big}, 3, 4), 0, false, 0.0f, 16));
     CHECK(r.msgs.size() == 1 && r.msgs[0].truncated && r.msgs[0].app.payload_bits == 300 * 7);
+  }
+  // A page whose end-of-message character arrived is complete, even if the batch ended before its delimiter.
+  {
+    Bits two = build_batch({msgs[0]}, 3, 4, {}, false);
+    const Bits next = build_batch({msgs[1]}, 4, 4);  // its synchronisation word is what ends the first batch
+    two.v.insert(two.v.end(), next.v.begin(), next.v.end());
+    Result r = run(modulate(two, 0, false, 0.0f, 17));
+    CHECK(r.msgs.size() == 2 && !r.msgs[0].incomplete);
+  }
+  // The signal fades in the middle of a long page: what is shown is the page's own text, not decoded noise.
+  for (unsigned seed = 20; seed < 40; ++seed) {
+    const std::string sent(300, 'A');
+    Msg big{0x00ABCD, 2, sent.c_str()};
+    Bits b = build_batch({big}, 3, 4);
+    b.v.resize((b.v.size() * 6 / 10) & ~size_t{1});
+    Result r = run(modulate(b, 0, false, 0.02f, seed, 3000, 38400 * 3));
+    CHECK(r.msgs.size() == 1);
+    if (r.msgs.size() != 1) continue;
+    CHECK(r.msgs[0].incomplete && r.msgs[0].text_length > 50);
+    CHECK(std::strspn(r.msgs[0].text, "A?") == r.msgs[0].text_length);
   }
   // A synchronisation pattern whose system information is unreadable is not a batch: it is not locked on, holds
   // nothing off, and leaves no trace in the shared statistics (Burst Watch reads them).
