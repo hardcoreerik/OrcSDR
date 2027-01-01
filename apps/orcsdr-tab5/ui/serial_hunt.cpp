@@ -30,6 +30,11 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
                                                      : "HUNT_PAGE_INVALID use board|brief|live|dex|log [0-5]");
     return true;
   }
+  if (strcmp(command, "HUNT_STEP +") == 0 || strcmp(command, "HUNT_STEP -") == 0) {
+    hooks.write_line(hooks.step(command[10] == '-' ? -1 : 1) ? "HUNT_STEP_OK"
+                                                             : "HUNT_STEP_ERROR brief page, tunable hunt, in range only");
+    return true;
+  }
   if (strcmp(command, "HUNT_REC") == 0) {
     hooks.write_line(hooks.record() ? "HUNT_REC_OK" : "HUNT_REC_ERROR see HUNT_STATUS");
     return true;

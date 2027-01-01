@@ -7,7 +7,11 @@ This is the **project-level release and current-source index**. It links the aut
 - Added: a SIGNAL HUNT dashboard, the OrcSense collection game: hunt board, hunt brief, live capture, Signal Dex and hunt
   log. It records raw IQ to `/orcsdr/hunt/` as SigMF pairs and uploads nothing. Dex art is read from
   `/orcsdr/signaldex/signaldex.pak` (`apps/orcsdr-tab5/tools/build_signaldex_pack.py`); it is not in this repository.
-- Added: `HUNT_STATUS`, `HUNT_PAGE`, `HUNT_REC`, `HUNT_STOP` and `HUNT_SHOT` serial commands for bench testing.
+- Added: `HUNT_STATUS`, `HUNT_PAGE`, `HUNT_STEP`, `HUNT_REC`, `HUNT_STOP` and `HUNT_SHOT` serial commands for bench
+  testing. `HUNT_STEP` and the - and + buttons share one handler.
+- Changed before release: the brief and capture pages repaint only the values that changed; the log counts hunts
+  "recorded", not "found", because nothing verifies what a recording contains; a recording that received no samples
+  says so.
 
 ## Unreleased: fixes from review of the Guition boards
 

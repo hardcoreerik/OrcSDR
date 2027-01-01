@@ -81,22 +81,70 @@ int main() {
   run(1200);
   assert(host::full_clears == 0 && !content_cleared() && host::drew("Tuned, check the antenna"));
 
+  // Nothing changed, nothing painted.
+  host::reset();
+  run(1200);
+  assert(host::calls == 0);
+
+  // Touch and serial share one frequency step: same result, same limits.
+  const auto frequency = [] {
+    char line[384];
+    app::describe(line, sizeof(line));
+    return std::string(std::strstr(line, "freq_hz=") + 8, 9);
+  };
+  assert(frequency() == "131550000");
+  app::touch(200, 330);                         // +
+  assert(frequency() == "131575000");
+  assert(app::step_frequency(-1) && frequency() == "131550000");
+  app::touch(100, 330);                         // -
+  assert(frequency() == "131525000");
+  assert(app::step_frequency(1) && frequency() == "131550000");
+  int steps = 0;
+  while (app::step_frequency(1)) ++steps;
+  assert(steps == 218 && frequency() == "137000000");   // the band edge refuses both
+  app::touch(200, 330);
+  assert(frequency() == "137000000");
+  while (steps--) assert(app::step_frequency(-1));
+  assert(app::show_page("brief", 0) && !app::step_frequency(1));   // ADS-B is fixed
+  assert(app::show_page("board", 1) && !app::step_frequency(1));   // only on the brief page
+  assert(app::show_page("brief", -1));
+  run(500);
+
   // Recording starts only once the receiver is really on frequency.
   fake::tuned = false;
   run(500);
   assert(!app::start_recording() && fake::starts == 0);
   fake::tuned = true;
   run(500);
-  assert(app::start_recording() && fake::starts == 1);
+  host::reset();
+  assert(app::start_recording() && fake::starts == 1 && host::drew("RECORDING") && host::drew("Stop & save"));
 
   // Progress updates on the capture page: values change, the screen is not cleared.
   host::reset();
   fake::status.captured_bytes = fake::status.written_bytes = 240000u * 2u * 7u;
   run(1200);
-  assert(host::full_clears == 0 && !content_cleared() && host::drew("00:07") && host::drew("RECORDING"));
+  assert(host::full_clears == 0 && !content_cleared() && host::drew("00:07"));
 
-  // A refused page change is reported, not acknowledged.
-  assert(!app::show_page("board", -1));
+  // A refused page change is reported, not acknowledged, and a tab tap is refused the same way.
+  assert(!app::show_page("board", -1) && !app::step_frequency(1));
+  app::touch(100, 660);
+  char line[384];
+  app::describe(line, sizeof(line));
+  assert(std::strstr(line, "page=live"));
+
+  // The same progress again paints only the scope, and more progress does not blank the ring.
+  host::reset();
+  run(1200);
+  assert(host::fills.empty() && host::texts.empty());
+  fake::status.captured_bytes += 240000u * 2u * 10u;
+  host::reset();
+  run(600);
+  assert(host::drew("00:17") && !host::drew("RECORDING") && !host::drew("Stop & save"));
+
+  // Touch stop ends the recording like HUNT_STOP.
+  const int stops = fake::stops;
+  app::touch(1000, 560);
+  assert(fake::stops == stops + 1);
 
   // Under an overlay or another screen nothing is painted, by ticks or by serial commands.
   fake::overlay = true;
@@ -134,6 +182,20 @@ int main() {
     if (a.x <= 924 && a.x + a.w >= 1220 && a.y <= 180 && a.y + a.h >= 200) label_cleared = true;
   assert(label_cleared && host::drew("READY") && !content_cleared() && host::full_clears == 0);
   assert(fake::files.at("/orcsdr/hunt/log.csv").find(",acars,131550000,240000,") != std::string::npos);
+
+  // The Record button starts one like HUNT_REC; one with no samples is failed, and no hunt is credited for it.
+  fake::tuned = true;
+  run(500);
+  const int starts = fake::starts;
+  app::touch(1000, 560);
+  assert(fake::starts == starts + 1);
+  fake::status.state = orcsdr::hunt_capture::State::done;
+  host::reset();
+  run(100);
+  assert(host::drew("Failed: no samples arrived"));
+  host::reset();
+  assert(app::show_page("log", -1));
+  assert(host::drew("1 of 6 hunts recorded") && host::drew("FAILED") && !host::drew("found") && host::drew("not uploaded"));
 
   // Leaving and coming back: one deliberate clear.
   app::close();

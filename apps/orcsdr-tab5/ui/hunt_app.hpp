@@ -41,6 +41,7 @@ void offer_iq(const uint8_t* cu8, size_t bytes, uint32_t sample_rate);
 
 // Serial automation (serial_hunt).
 bool show_page(const char* name, int hunt);   // board | brief | live | dex | log
+bool step_frequency(int direction);           // the brief page's - and + buttons; false when refused
 bool start_recording();
 void stop_recording();
 void describe(char* out, size_t size);

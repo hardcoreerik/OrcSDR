@@ -21610,6 +21610,7 @@ static constexpr orcsdr::serial_hunt::Hooks kSerialHuntHooks{
       if (!orcsdr::hunt_app::active()) open_dashboard(orcsdr::dashboards::Id::signal_hunter);
       return orcsdr::hunt_app::show_page(name, hunt);
     },
+    [](int direction) { return orcsdr::hunt_app::step_frequency(direction); },
     [] { return orcsdr::hunt_app::start_recording(); },
     [] { orcsdr::hunt_app::stop_recording(); },
     // A screen row can be longer than the transmit buffer, so these lines wait for the host instead of being cut.

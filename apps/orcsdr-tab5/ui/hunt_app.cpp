@@ -124,6 +124,19 @@ bool g_log_loaded = false;
 bool g_capture_ready = false;
 char g_note[64] = "";
 
+// What each changing value last showed, so a tick repaints only the ones that differ. Cleared when a page is painted.
+enum Shown : uint8_t { shown_check, shown_state = shown_check + 3, shown_arc, shown_time, shown_figures, shown_button,
+                       shown_note, shown_count };
+char g_shown[shown_count][128];
+bool changed(int slot, const char* now) {
+  if (std::strncmp(g_shown[slot], now, sizeof(g_shown[slot]) - 1) == 0) return false;
+  snprintf(g_shown[slot], sizeof(g_shown[slot]), "%s", now);
+  return true;
+}
+void forget_shown() {
+  for (auto& value : g_shown) value[0] = '\x01', value[1] = 0;   // equal to no real text
+}
+
 // ---------------------------------------------------------------- drawing helpers
 void text(const char* s, int x, int y, uint16_t color, const lgfx::IFont* font = &fonts::DejaVu18,
           textdatum_t datum = middle_left) {
@@ -283,7 +296,7 @@ void finish_recording() {
   }
   add_log(e);
   if (e.ok) snprintf(g_note, sizeof(g_note), "Saved on card: recording %04u", static_cast<unsigned>(e.seq));
-  else snprintf(g_note, sizeof(g_note), "Failed: %s", s.error);
+  else snprintf(g_note, sizeof(g_note), "Failed: %s", *s.error ? s.error : "no samples arrived");
   char report[192];
   snprintf(report, sizeof(report), "HUNT_SAVED seq=%u ok=%u bytes=%u dropped_blocks=%u path=%s",
            static_cast<unsigned>(e.seq), static_cast<unsigned>(e.ok), static_cast<unsigned>(e.bytes),
@@ -450,6 +463,9 @@ void draw_board() {
 }
 
 void draw_check(int row, const char* head, const char* detail, bool ok) {
+  char now[128];
+  snprintf(now, sizeof(now), "%d%s|%s", ok ? 1 : 0, head, detail);
+  if (!changed(shown_check + row, now)) return;
   const int y = 236 + row * 88;
   M5.Display.fillRect(800, y - 30, 436, 72, kPanel);
   M5.Display.drawCircle(826, y, 22, ok ? kLime : kDim);
@@ -519,28 +535,47 @@ void draw_live_values() {
   const float planned = s.target_bytes ? static_cast<float>(s.target_bytes) / (hunt.rate * 2.0f) : planned_seconds(g_hunt);
   const float done = busy && s.target_bytes ? std::clamp(captured / planned, 0.0f, 1.0f) : 0.0f;
   const bool saving = busy && s.state == hunt_capture::State::saving;
-  M5.Display.fillRect(912, 174, 320, 34, kPanel);   // "READY" is shorter than "RECORDING"
-  text(busy ? (saving ? "SAVING" : "RECORDING") : "READY", 924, 190, busy ? kAmber : kCyan, &fonts::DejaVu24);
-  M5.Display.fillRect(958, 222, 204, 204, kPanel);
-  M5.Display.fillArc(1060, 324, 100, 90, 0, 360, kDim);
-  if (done > 0) M5.Display.fillArc(1060, 324, 100, 90, 270, 270 + static_cast<int>(done * 360), kCyan);
-  char line[48];
+  const char* state = busy ? (saving ? "SAVING" : "RECORDING") : "READY";
+  if (changed(shown_state, state)) {
+    M5.Display.fillRect(912, 174, 320, 34, kPanel);   // "READY" is shorter than "RECORDING"
+    text(state, 924, 190, busy ? kAmber : kCyan, &fonts::DejaVu24);
+  }
+  char line[48], now[128];
+  const int degrees = static_cast<int>(done * 360), before = std::atoi(g_shown[shown_arc]);   // 0 on a fresh page
+  snprintf(now, sizeof(now), "%d", degrees);
+  if (changed(shown_arc, now)) {   // the ring only; the time inside it has its own area
+    const bool grows = before > 0 && degrees > before;   // progress adds to the ring, it does not blank it first
+    if (!grows) M5.Display.fillArc(1060, 324, 100, 90, 0, 360, kDim);
+    if (degrees > 0) M5.Display.fillArc(1060, 324, 100, 90, 270 + (grows ? before : 0), 270 + degrees, kCyan);
+  }
   const unsigned secs = static_cast<unsigned>(busy ? captured : 0);
-  snprintf(line, sizeof(line), "%02u:%02u", secs / 60, secs % 60);
-  text(line, 1060, 312, kWhite, &fonts::DejaVu40, middle_center);
   const unsigned want = static_cast<unsigned>(planned + 0.5f);
-  snprintf(line, sizeof(line), "of %02u:%02u", want / 60, want % 60);
-  text(line, 1060, 356, kMuted, &fonts::DejaVu18, middle_center);
-  M5.Display.fillRect(912, 436, 320, 84, kPanel);
-  snprintf(line, sizeof(line), "Peak over floor  %.0f dB", static_cast<double>(g_snr_db));
-  text(line, 924, 448, kWhite);
-  snprintf(line, sizeof(line), "On card  %.1f MB", s.written_bytes / 1048576.0);
-  text(line, 924, 476, kWhite);
-  snprintf(line, sizeof(line), "Dropped blocks  %u", static_cast<unsigned>(s.dropped_blocks));
-  text(line, 924, 504, s.dropped_blocks ? kRed : kMuted);
-  button(924, 530, 296, 66, busy ? "Stop & save" : "Record", busy ? kCyan : kLime);
-  M5.Display.fillRect(34, 604, 850, 16, kBg);
-  text(busy ? "Saved on this Tab5. Nothing is uploaded." : g_note[0] ? g_note : "Ready to record.", 40, 612, kWhite, &fonts::DejaVu12);
+  snprintf(now, sizeof(now), "%u/%u", secs, want);
+  if (changed(shown_time, now)) {
+    M5.Display.fillRect(988, 286, 144, 84, kPanel);   // stays inside the ring (inner radius 90)
+    snprintf(line, sizeof(line), "%02u:%02u", secs / 60, secs % 60);
+    text(line, 1060, 312, kWhite, &fonts::DejaVu40, middle_center);
+    snprintf(line, sizeof(line), "of %02u:%02u", want / 60, want % 60);
+    text(line, 1060, 356, kMuted, &fonts::DejaVu18, middle_center);
+  }
+  char peak[40], card[40], drops[40];
+  snprintf(peak, sizeof(peak), "Peak over floor  %.0f dB", static_cast<double>(g_snr_db));
+  snprintf(card, sizeof(card), "On card  %.1f MB", s.written_bytes / 1048576.0);
+  snprintf(drops, sizeof(drops), "Dropped blocks  %u", static_cast<unsigned>(s.dropped_blocks));
+  snprintf(now, sizeof(now), "%s%s%s", peak, card, drops);
+  if (changed(shown_figures, now)) {
+    M5.Display.fillRect(912, 436, 320, 84, kPanel);
+    text(peak, 924, 448, kWhite);
+    text(card, 924, 476, kWhite);
+    text(drops, 924, 504, s.dropped_blocks ? kRed : kMuted);
+  }
+  const char* action = busy ? "Stop & save" : "Record";
+  if (changed(shown_button, action)) button(924, 530, 296, 66, action, busy ? kCyan : kLime);
+  const char* note = busy ? "Saved on this Tab5. Nothing is uploaded." : g_note[0] ? g_note : "Ready to record.";
+  if (changed(shown_note, note)) {
+    M5.Display.fillRect(34, 604, 850, 16, kBg);
+    text(note, 40, 612, kWhite, &fonts::DejaVu12);
+  }
 }
 void draw_live() {
   const Hunt& hunt = kHunts[g_hunt];
@@ -670,7 +705,7 @@ void draw_log() {
   text("recordings", 217, 372, kWhite, &fonts::DejaVu24, middle_center);
   snprintf(line, sizeof(line), "%.1f minutes of IQ", g_log_seconds_x10 / 600.0);
   text(line, 217, 424, kCyan, &fonts::DejaVu24, middle_center);
-  snprintf(line, sizeof(line), "%d of %d hunts found", __builtin_popcount(g_done_mask), kHuntCount);
+  snprintf(line, sizeof(line), "%d of %d hunts recorded", __builtin_popcount(g_done_mask), kHuntCount);
   text(line, 217, 476, kMuted, &fonts::DejaVu24, middle_center);
   if (!g_log_count) {
     panel(428, 176, 820, 444);
@@ -700,6 +735,7 @@ void draw_log() {
 // Entry to a page: the only place the content area is cleared.
 void paint_page() {
   if (!g_open || !screens::owns(screens::Id::signal_hunter)) return;
+  forget_shown();
   M5.Display.fillRect(0, 100, 1280, 620, kBg);
   switch (g_page) {
     case Page::board: draw_board(); break;
@@ -873,6 +909,17 @@ bool start_recording() {
 }
 void stop_recording() { hunt_capture::stop(); }
 
+bool step_frequency(int direction) {
+  const Hunt& hunt = kHunts[g_hunt];
+  if (!g_open || g_page != Page::brief || g_recording_pending || !hunt.step_hz) return false;
+  const uint32_t next = direction < 0 ? g_hz[g_hunt] - hunt.step_hz : g_hz[g_hunt] + hunt.step_hz;
+  if (next < hunt.min_hz || next > hunt.max_hz) return false;
+  g_hz[g_hunt] = next;
+  draw_frequency();
+  tune_current();
+  return true;
+}
+
 void touch(int32_t x, int32_t y) {
   if (!g_open) return;
   if (y >= kTabY && y < kTabY + kTabH) {
@@ -896,15 +943,9 @@ void touch(int32_t x, int32_t y) {
       if (inside(x, y, 778, 528, 444, 66)) go_page(Page::brief);
       break;
     case Page::brief: {
-      const Hunt& hunt = kHunts[g_hunt];
       const bool down = inside(x, y, 62, 312, 110, 56), up = inside(x, y, 188, 312, 110, 56);
-      if (hunt.step_hz && (down || up)) {
-        const uint32_t next = down ? g_hz[g_hunt] - hunt.step_hz : g_hz[g_hunt] + hunt.step_hz;
-        if (next >= hunt.min_hz && next <= hunt.max_hz) {
-          g_hz[g_hunt] = next;
-          draw_frequency();
-          tune_current();
-        }
+      if (down || up) {
+        step_frequency(down ? -1 : 1);
       } else if (inside(x, y, 62, 520, 656, 74)) {
         start_recording();
       }

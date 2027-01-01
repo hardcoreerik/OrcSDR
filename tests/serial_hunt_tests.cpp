@@ -8,7 +8,7 @@
 namespace {
 std::string g_out;
 std::string g_page;
-int g_hunt = 0, g_stops = 0, g_shots = 0;
+int g_step = 0, g_hunt = 0, g_stops = 0, g_shots = 0;
 bool g_accept = true;
 }  // namespace
 
@@ -17,6 +17,7 @@ int main() {
   hooks.write_line = [](const char* t) { g_out += t; g_out += '\n'; };
   hooks.status = [](char* out, size_t size) { std::snprintf(out, size, "HUNT_STATUS open=0"); };
   hooks.page = [](const char* name, int hunt) { g_page = name; g_hunt = hunt; return g_accept; };
+  hooks.step = [](int direction) { g_step = direction; return g_accept; };
   hooks.record = [] { return g_accept; };
   hooks.stop = [] { ++g_stops; };
   hooks.shot = [] { ++g_shots; };
@@ -32,9 +33,13 @@ int main() {
     assert(run(bad) && g_out.rfind("HUNT_PAGE_INVALID", 0) == 0);
     assert(g_page.empty());
   }
+  assert(run("HUNT_STEP +") && g_step == 1 && g_out == "HUNT_STEP_OK\n");
+  assert(run("HUNT_STEP -") && g_step == -1 && g_out == "HUNT_STEP_OK\n");
+  assert(!run("HUNT_STEP") && !run("HUNT_STEP ++") && !run("HUNT_STEP 1"));
   assert(run("HUNT_REC") && g_out == "HUNT_REC_OK\n");
   g_accept = false;
   assert(run("HUNT_REC") && g_out == "HUNT_REC_ERROR see HUNT_STATUS\n");
+  assert(run("HUNT_STEP +") && g_out.rfind("HUNT_STEP_ERROR", 0) == 0);
   assert(run("HUNT_PAGE nope") && g_out.rfind("HUNT_PAGE_INVALID", 0) == 0);
   assert(run("HUNT_STOP") && g_stops == 1);
   assert(run("HUNT_SHOT") && g_shots == 1);
