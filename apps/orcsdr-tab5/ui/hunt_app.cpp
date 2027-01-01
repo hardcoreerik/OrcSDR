@@ -573,8 +573,8 @@ void draw_live_values() {
   if (changed(shown_button, action)) button(924, 530, 296, 66, action, busy ? kCyan : kLime);
   const char* note = busy ? "Saved on this Tab5. Nothing is uploaded." : g_note[0] ? g_note : "Ready to record.";
   if (changed(shown_note, note)) {
-    M5.Display.fillRect(34, 604, 850, 16, kBg);
-    text(note, 40, 612, kWhite, &fonts::DejaVu12);
+    M5.Display.fillRect(34, 614, 610, 24, kBg);   // below the spectrum frame, left of the span caption
+    text(note, 40, 626, kWhite, &fonts::DejaVu12);
   }
 }
 void draw_live() {
@@ -588,7 +588,7 @@ void draw_live() {
   M5.Display.drawRoundRect(kSpecX - 8, kSpecY - 6, kSpecW + 16, kSpecH + kFallH + 12, 14, kCyan);
   const unsigned half = hunt.rate / 2000;
   snprintf(line, sizeof(line), "%u kHz each side of centre", half);
-  text(line, 440, 626, kMuted, &fonts::DejaVu12, middle_center);
+  text(line, 860, 626, kMuted, &fonts::DejaVu12, middle_right);
   panel(894, 164, 354, 456);
   draw_live_values();
   if (g_have_signal) draw_scope();

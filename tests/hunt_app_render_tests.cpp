@@ -193,6 +193,8 @@ int main() {
   host::reset();
   run(100);
   assert(host::drew("Failed: no samples arrived"));
+  for (const auto& a : host::fills)   // a new note must not wipe the spectrum frame's bottom edge (y 609)
+    assert(a.x > 860 || a.y > 609 || a.y + a.h <= 609);
   host::reset();
   assert(app::show_page("log", -1));
   assert(host::drew("1 of 6 hunts recorded") && host::drew("FAILED") && !host::drew("found") && host::drew("not uploaded"));
