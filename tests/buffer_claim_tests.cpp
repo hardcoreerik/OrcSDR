@@ -4,6 +4,7 @@
 #include "buffer_claim.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -141,6 +142,15 @@ void test_release_never_races_a_writer() {
       active.store(false);
       while (writing.load()) std::this_thread::yield();
       saved.store(true);                       // "exported": from here the reclaimer may take it
+    }
+    // On a busy or small machine the reclaimer may never run in the gap above. Every 100th round waits for it, so the
+    // release path is always exercised; the other rounds keep racing it.
+    if (round % 100 == 99) {
+      const unsigned before = releases.load();
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      while (buffer.load() != nullptr && releases.load() == before && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+      CHECK(buffer.load() == nullptr);
     }
   }
   done.store(true);
