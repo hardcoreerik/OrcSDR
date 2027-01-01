@@ -52,10 +52,16 @@ else()
                    "5.5.4 USB root-recovery override not applied")
 endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+# One lock file per chip: the ESP32-S31 (guition7) resolves without ESP-Hosted. IDF_TARGET is passed by the build script.
+set(ORCSDR_LOCK_FILE "dependencies.lock")
+if(IDF_TARGET AND NOT IDF_TARGET STREQUAL "esp32p4")
+    set(ORCSDR_LOCK_FILE "dependencies.lock.${IDF_TARGET}")
+    idf_build_set_property(DEPENDENCIES_LOCK "${ORCSDR_LOCK_FILE}")
+endif()
 project(orcsdr_tab5)
 
 execute_process(COMMAND ${PYTHON} "${CMAKE_CURRENT_LIST_DIR}/tools/check-orcmaps-pin.py"
-    "${CMAKE_CURRENT_LIST_DIR}" RESULT_VARIABLE orcmaps_pin_result)
+    "${CMAKE_CURRENT_LIST_DIR}" "${ORCSDR_LOCK_FILE}" RESULT_VARIABLE orcmaps_pin_result)
 if(NOT orcmaps_pin_result EQUAL 0)
     message(FATAL_ERROR "OrcMaps requested/locked/fetched revision mismatch; resolve this component before building")
 endif()

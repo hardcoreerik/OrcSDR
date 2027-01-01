@@ -690,9 +690,11 @@ void draw_companion() {
 void draw_system_power() {
   M5.Display.fillRect(330, 160, 890, 200, kBg);
   char value[48];
-  if (g_state.battery_mv >= 0) {
+  if (g_state.battery_mv >= 0 && g_state.battery_level >= 0) {
     snprintf(value, sizeof(value), "%d mV  /  %ld%%", g_state.battery_mv,
              static_cast<long>(g_state.battery_level));
+  } else if (g_state.battery_mv >= 0) {   // a voltage but no percentage: no cell connected
+    snprintf(value, sizeof(value), "%d mV  /  --", g_state.battery_mv);
   } else {
     strlcpy(value, "UNAVAILABLE", sizeof(value));
   }
@@ -737,7 +739,7 @@ void draw_system() {
     return;
   }
   text(g_state.rtc_valid ?
-#if ORCSDR_BOARD_WS4B
+#if ORCSDR_PLAIN_BOARD
          "No clock chip: the time is fetched over Wi-Fi after each restart."
 #else
          "The hardware clock holds UTC; the time zone is only an offset."

@@ -1,3 +1,4 @@
+#include "battery_gauge.hpp"
 #include "ext_ram_object.hpp"
 #include "focus_nav.hpp"
 #include "adsb_dashboard.hpp"
@@ -443,7 +444,7 @@ void draw_header() {
   M5.Display.drawFastHLine(20, kHeaderH - 1, 1240, kBorder);
   audio_header::draw_brand("ADS-B 1090");
   audio_header::draw_home_button();
-  audio_header::draw_battery(M5.Power.getBatteryLevel());
+  audio_header::draw_battery(orcsdr::battery_gauge::percent());
   audio_header::draw_mute_button(g_live_snapshot.sound_enabled);
   audio_header::draw_visualizer_button(g_live_snapshot.effective_sps != 0);
   audio_header::draw_settings_button();

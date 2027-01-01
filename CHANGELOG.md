@@ -13,6 +13,48 @@ This is the **project-level release and current-source index**. It links the aut
   marker arrived is not labelled INCOMPLETE; a faded signal no longer adds noise characters to the end of a page;
   transparent-data pages read BINARY, not FORMAT UNKNOWN.
 
+## Unreleased: fixes from review of the Guition boards
+
+- Fixed, Guition 7": leaving the RF visualizer could free a picture that the screen task was still reading, and controls opened
+  over a frozen waterfall did not reach the screen.
+- Fixed, Guition 7": if FT8 or JS8 could not be set up after a mode change, decoding stayed off; the screen now restarts the
+  decoder or says why it cannot. A reused waterfall starts empty, and FT8's buffers are freed only when the receiver is out of them.
+- Fixed: `FT8 SAVE` without an SD card, or on a failed write, kept its copy of the slot locked.
+- Fixed: Settings shows `--` for the battery percentage when there is no cell, not `-1%`.
+- Changed: `tools/tab5_ft8.py dump` and `save` ask again when the board has no copy of a slot
+  yet. A recording dropped with the decoder's memory is reported instead of decoding nothing. The build refuses a C6 image for any board but the Tab5.
+
+## Unreleased: Guition JC1060F570C 7" board (ESP32-S31)
+
+- Added: a build target for the Guition JC1060F570C (`tools/build-guition7-idf.ps1`), OrcSDR's first board with an ESP32-S31
+  instead of an ESP32-P4. It shows the Tab5's 1280x720 screens at 0.8x on the 1024x600 panel and uses the chip's own Wi-Fi.
+  What works, what does not and the ESP-IDF faults it works around are in `docs/GUITION_JC1060F570C.md`. Sound needs a
+  speaker on connector CN1.
+- Fixed, Guition 7": FT8 ran out of memory, and the radio then could not start. FT8 now leaves 0.6 to 1 MB of PSRAM free, and
+  gives its 4 MB back when you leave it. JS8 fits too: it and FT8 take turns with the memory.
+- Changed, Guition 7": FT8 remembers 4096 heard stations instead of 16384. `FT8 DUMP` and `FT8 SAVE` keep a copy of a slot
+  only after they first ask for one, so the first request may answer `no_slot_yet`.
+- Fixed, Guition 7": internal memory for the radio and SD card nearly ran out with Wi-Fi connected (8 bytes at the lowest).
+  At least 29 KB now stays free.
+- Changed, Guition 7": Home draws 33 frames a second instead of 24, and its frame times are more even. The chip's copy engine
+  now moves the spectrum to the screen while the processor goes on.
+- Fixed, Guition 7": the USB receiver writes its samples to memory in larger pieces, so that screen copies cannot crowd it out.
+
+## Unreleased: FT8 after a visit to Settings
+
+- Fixed, all boards: returning to FT8 from Settings left the receiver at 2.4 MS/s instead of FT8's own 240 kS/s. The band's
+  audio then played over the speaker, and on the Guition 7" the screen slowed down and every slot was skipped.
+
+## Unreleased: Guition JC8012P4A1 10.1" board
+
+- Added: a build target for the Guition JC8012P4A1 (`tools/build-guition10-idf.ps1`), an ESP32-P4 rev 3 board with a
+  10.1" 1280x800 panel. It shows the Tab5's 1280x720 screens at full size. Touch needs a file read from the owner's own
+  board, which OrcSDR cannot distribute (`docs/GUITION_JC8012P4A1.md`). Serial commands use UART0 at 115200.
+- Guition 10.1": the picture is centred, with a 40-pixel black strip above and below.
+- Added, Guition 10.1": the battery level, estimated from the battery's voltage. It reads high while USB power is
+  connected, and shows `--` with no battery.
+- Fixed: `RTL_AUDIO_TEST TONE` now plays with no receiver connected; the speaker was put to sleep after about 20 ms.
+
 ## Unreleased: ESP-IDF 6.1 and new boards, review fixes
 
 - Changed: the move to ESP-IDF 6.1 means the Tab5 build no longer applies the USB root-port recovery patch from PR #239.

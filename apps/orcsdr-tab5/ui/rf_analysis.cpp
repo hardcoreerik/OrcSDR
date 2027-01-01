@@ -362,6 +362,10 @@ void worker(void*) {
     observer = g_observer;
     portEXIT_CRITICAL(&g_observer_mux);
     if (observer) observer(*next, local_iq, bytes);
+#if ORCSDR_BOARD_GUITION7
+    // The ESP32-S31 needs longer than the interval: it would never rest here, and the watchdog restarts the board.
+    if (millis() - last_ms >= config.interval_ms) vTaskDelay(pdMS_TO_TICKS(10));
+#endif
   }
 }
 

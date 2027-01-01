@@ -6,6 +6,7 @@
 #include "ft8_clock_estimator.hpp"
 #include "wwv_tick.hpp"
 #include "ft8_spectral_fft.hpp"
+#include "memory_budget.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -40,6 +41,7 @@ struct Runtime {
   std::atomic<bool> active{false};
   std::atomic<bool> task_alive{false};
   std::atomic<bool> wf_alive{false};
+  std::atomic<uint32_t> feeding{0};   // receiver tasks inside offer_iq(): the ring may not be freed meanwhile
   uint8_t* wf = nullptr;
   std::atomic<uint32_t> wf_sequence{0};
   TaskHandle_t wf_task = nullptr;
@@ -97,9 +99,12 @@ struct Runtime {
   size_t snapshot_count = 0;
   uint64_t snapshot_slot_ms = 0;
   std::atomic<bool> snapshot_hold{false};
+  std::atomic<bool> snapshot_wanted{orcsdr::memory_budget::kCopyEverySlot};
+  int64_t idle_since_us = 0;
 
   int16_t* ring = nullptr;
   orcsdr::ftx::native::Backend* backend = nullptr;
+  bool ftx_ready = false;                        // the FT8/FT4 backend holds its buffers
   orcsdr::js8::native::Backend* js8 = nullptr;   // allocated on first use of a JS8 mode
   Js8Stats js8_stats{};
   Js8Raw js8_raw[16]{};
@@ -165,6 +170,13 @@ bool start_failed(StartFailure kind) {
   return false;
 }
 
+// Whether to copy the slot just decoded for DUMP / SAVE. The buffer is taken when it is first wanted.
+bool take_snapshot() {
+  if (!g.snapshot_wanted.load(std::memory_order_acquire) || g.snapshot_hold.load(std::memory_order_acquire)) return false;
+  if (g.snapshot == nullptr) g.snapshot = static_cast<int16_t*>(psram_alloc((12000u * 16u) * sizeof(int16_t)));
+  return g.snapshot != nullptr;
+}
+
 uint32_t slot_ms_for(orcsdr::ft8::DigitalMode m) {
   if (is_js8(m)) return orcsdr::js8::profile(orcsdr::js8::Submode::normal).slot_ms;
   return orcsdr::ftx::profile(ftx_mode(m)).slot_ms;
@@ -190,6 +202,52 @@ bool js8_attach() {
   }
   g.js8 = backend;
   return true;
+}
+
+void js8_detach() {
+  if (g.js8 == nullptr) return;
+  g.js8->~Backend();
+  psram_free(g.js8);
+  g.js8 = nullptr;
+}
+
+bool ftx_attach(Mode mode) {
+  orcsdr::ftx::native::Config config;
+  config.candidate_k = g.cfg_k;
+  config.gate = g.cfg_gate;
+  config.fine_rows = g.cfg_fine_rows;
+  config.deadline_ms = g.cfg_deadline_ms;       // finish inside the slot that follows
+  config.window_extra_ms = kWideExtraMs;        // buffers sized for the wide search; a normal slot does not use the extra
+  config.now_us = now_us_fn;
+  orcsdr::ftx::native::Memory memory;
+  memory.alloc = psram_alloc;
+  memory.release = psram_free;
+  g.ftx_ready = g.backend->begin(12000, mode, config, memory);
+  return g.ftx_ready;
+}
+
+// Makes the decoder for a mode ready. Where the memory holds only one, the other one's is freed first. Only the decoder task may call this once
+// it runs.
+bool use_decoder(orcsdr::ft8::DigitalMode mode) {
+  if (is_js8(mode)) {
+    if (orcsdr::memory_budget::kOneDecoderAtATime && g.js8 == nullptr) {
+      g.backend->end();
+      g.ftx_ready = false;
+    }
+    return js8_attach();
+  }
+  if (orcsdr::memory_budget::kOneDecoderAtATime) js8_detach();
+  return g.ftx_ready || ftx_attach(ftx_mode(mode));
+}
+
+// Where the memory holds only one decoder, a failed switch leaves none. Stop, so that the screen's next start() makes one again or
+// reports why it cannot.
+void stop_if_no_decoder() {
+  if (!orcsdr::memory_budget::kOneDecoderAtATime) return;
+  g.tap_ready = false;
+  g.active.store(false, std::memory_order_release);
+  set_state(State::stopped);
+  std::printf("ORC_FT8_RT stopped (no decoder)\n");
 }
 
 void mark_discontinuity() {
@@ -399,7 +457,7 @@ void decode_slot(uint64_t slot_start_ms, uint32_t slot_ms, uint64_t now_ms, uint
     s.slot_peak = jpeak;
     s.slot_clipped = jclipped;
     ++s.slots_decoded;
-    if (!g.snapshot_hold.load(std::memory_order_acquire) && g.snapshot != nullptr) {
+    if (take_snapshot()) {
       std::memcpy(g.snapshot, g.js8->slot_audio(), g.js8->buffered() * sizeof(int16_t));
       g.snapshot_count = g.js8->buffered();
       g.snapshot_slot_ms = slot_start_ms;
@@ -451,6 +509,7 @@ void decode_slot(uint64_t slot_start_ms, uint32_t slot_ms, uint64_t now_ms, uint
   }
 
   set_state(State::decoding);
+  if (!g.ftx_ready) return;   // the mode changed a moment ago: its decoder is not here yet
   g.backend->begin_slot(slot_start_ms, static_cast<size_t>(lead_samples));
   uint64_t sumsq = 0;
   uint32_t peak = 0, clipped = 0;
@@ -481,7 +540,7 @@ void decode_slot(uint64_t slot_start_ms, uint32_t slot_ms, uint64_t now_ms, uint
   s.slot_peak = peak;
   s.slot_clipped = clipped;
   ++s.slots_decoded;
-  if (!g.snapshot_hold.load(std::memory_order_acquire) && g.snapshot != nullptr) {
+  if (take_snapshot()) {
     // The saved slot is the nominal 15 s (without the wide-search lead and trail), so DUMP and SAVE keep their format.
     const size_t kept = std::min<size_t>(g.backend->buffered() - static_cast<size_t>(lead_samples), static_cast<size_t>(slot_samples));
     std::memcpy(g.snapshot, g.backend->slot_audio() + lead_samples, kept * sizeof(int16_t));
@@ -576,6 +635,16 @@ void run_js8_injection() {
 }
 
 void run_injection() {
+  // Another decoder for this recording, and back to the screen's own afterwards.
+  struct Restore {
+    ~Restore() {
+      if (!use_decoder(g.mode)) stop_if_no_decoder();
+    }
+  } restore;
+  if (!use_decoder(g.inject_mode)) {
+    std::printf("ORC_FT8_INJECT_ERROR no_memory\n");
+    return;
+  }
   if (is_js8(g.inject_mode)) {
     run_js8_injection();
     return;
@@ -618,7 +687,7 @@ void decoder_task(void*) {
       break;
     }
     if (g.inject_pending.exchange(false, std::memory_order_acq_rel)) run_injection();
-    if (g.config_dirty.exchange(false, std::memory_order_acq_rel)) {
+    if (g.ftx_ready && g.config_dirty.exchange(false, std::memory_order_acq_rel)) {
       orcsdr::ftx::native::Config c = g.backend->config();
       c.candidate_k = g.cfg_k;
       c.gate = g.cfg_gate;
@@ -635,8 +704,15 @@ void decoder_task(void*) {
     }
     if (g.mode_changed.exchange(false, std::memory_order_acq_rel)) {
       if (is_js8(g.mode)) {
-        if (!js8_attach()) std::printf("ORC_JS8_RT attach_failed\n");
-        else g.js8_stats.attached = true;
+        if (!use_decoder(g.mode)) {
+          std::printf("ORC_JS8_RT attach_failed\n");
+          stop_if_no_decoder();
+        } else {
+          g.js8_stats.attached = true;
+        }
+      } else if (!use_decoder(g.mode)) {
+        std::printf("ORC_FT8_RT attach_failed\n");
+        stop_if_no_decoder();
       } else {
         g.backend->set_mode(ftx_mode(g.mode));
       }
@@ -774,6 +850,45 @@ void reap() {
   }
 }
 
+void return_idle_memory() {
+  if (g.active.load(std::memory_order_acquire) || g.task_alive.load(std::memory_order_acquire) || g.wf_alive.load(std::memory_order_acquire) ||
+      g.snapshot_hold.load(std::memory_order_acquire)) {
+    g.idle_since_us = 0;
+    return;
+  }
+  if (g.backend == nullptr && g.ring == nullptr && g.wf == nullptr) return;
+  // The receiver's task may still be inside offer_iq() with a block it began before the decoder stopped.
+  if (g.feeding.load() != 0) return;
+  const int64_t now = esp_timer_get_time();
+  if (g.idle_since_us == 0) g.idle_since_us = now;
+  if (now - g.idle_since_us < 1000000) return;
+  g.idle_since_us = 0;
+  reap();
+  const auto drop = [](auto*& buffer) {
+    psram_free(buffer);
+    buffer = nullptr;
+  };
+  if (g.backend != nullptr) {
+    g.backend->~Backend();
+    drop(g.backend);
+  }
+  g.ftx_ready = false;
+  js8_detach();
+  g.js8_stats = Js8Stats{};
+  g.have_slot = false;
+  g.snapshot_count = 0;
+  g.snapshot_wanted.store(orcsdr::memory_budget::kCopyEverySlot, std::memory_order_release);
+  if (g.inject_pending.exchange(false, std::memory_order_acq_rel))   // accepted but not started: it must not run on an empty buffer
+    std::printf("ORC_FT8_INJECT_ERROR dropped\n");
+  g.inject_count = g.inject_capacity = g.inject_written = 0;
+  drop(g.snapshot);
+  drop(g.inject);
+  drop(g.wf);
+  g.wf_sequence.store(0, std::memory_order_release);   // the next buffer starts with no rows in it
+  drop(g.ring);
+  std::printf("ORC_FT8_RT buffers returned psram_free=%u\n", static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+}
+
 bool start(orcsdr::ft8::DigitalMode mode, DecodeCallback on_decode, void* context, ClockValidFn clock_valid, DialOffsetFn dial_offset) {
   if (g.active.load(std::memory_order_acquire)) return true;
   reap();   // tasks from the previous session must be gone before new ones take the handles
@@ -789,7 +904,7 @@ bool start(orcsdr::ft8::DigitalMode mode, DecodeCallback on_decode, void* contex
     g.ring = static_cast<int16_t*>(psram_alloc(kRingSamples * sizeof(int16_t)));
     if (g.ring == nullptr) return start_failed(StartFailure::memory);
   }
-  if (g.snapshot == nullptr) {
+  if (orcsdr::memory_budget::kCopyEverySlot && g.snapshot == nullptr) {
     g.snapshot = static_cast<int16_t*>(psram_alloc((12000u * 16u) * sizeof(int16_t)));
     if (g.snapshot == nullptr) return start_failed(StartFailure::memory);
   }
@@ -799,17 +914,9 @@ bool start(orcsdr::ft8::DigitalMode mode, DecodeCallback on_decode, void* contex
     g.backend = new (mem) orcsdr::ftx::native::Backend();
   }
   mem_mark("buffers");
-  orcsdr::ftx::native::Config config;
-  config.candidate_k = g.cfg_k;
-  config.gate = g.cfg_gate;
-  config.fine_rows = g.cfg_fine_rows;
-  config.deadline_ms = g.cfg_deadline_ms;       // finish inside the slot that follows
-  config.window_extra_ms = kWideExtraMs;        // buffers sized for the wide search; a normal slot does not use the extra
-  config.now_us = now_us_fn;
-  orcsdr::ftx::native::Memory memory;
-  memory.alloc = psram_alloc;
-  memory.release = psram_free;
-  if (!g.backend->begin(12000, ftx_mode(mode), config, memory)) {
+  const bool js8_only = orcsdr::memory_budget::kOneDecoderAtATime && is_js8(mode);
+  if (orcsdr::memory_budget::kOneDecoderAtATime && !js8_only) js8_detach();
+  if (!js8_only && !ftx_attach(ftx_mode(mode))) {
     const bool memory = g_alloc_fail_bytes.load(std::memory_order_relaxed) != 0;
     if (g_start_report.failures % 64u == 0)   // the screen retries; say it once in a while, not on every attempt
       std::printf("ORC_FT8_RT start_failed backend%s psram_free=%u psram_largest=%u needed=%u\n", memory ? " (out of memory)" : "",
@@ -818,7 +925,7 @@ bool start(orcsdr::ft8::DigitalMode mode, DecodeCallback on_decode, void* contex
                   static_cast<unsigned>(g_alloc_fail_bytes.load(std::memory_order_relaxed)));
     return start_failed(StartFailure::backend);
   }
-  if (is_js8(mode) && (!js8_supported(mode) || !js8_attach())) {
+  if (is_js8(mode) && (!js8_supported(mode) || !use_decoder(mode))) {
     std::printf("ORC_FT8_RT start_failed js8\n");
     return start_failed(StartFailure::backend);
   }
@@ -976,7 +1083,11 @@ void set_radio_context(uint8_t band_index, uint32_t dial_hz) {
 uint32_t requested_dial_hz() { return static_cast<uint32_t>(g.radio_context.load(std::memory_order_acquire)); }
 
 void offer_iq(const uint8_t* iq, size_t bytes, uint32_t sample_rate_hz) {
-  if (!g.active.load(std::memory_order_acquire) || g.ring == nullptr) return;
+  struct Feeding {
+    Feeding() { g.feeding.fetch_add(1); }   // counted before active is read: see return_idle_memory()
+    ~Feeding() { g.feeding.fetch_sub(1); }
+  } feeding;
+  if (!g.active.load() || g.ring == nullptr) return;
   if (!g.headless.load(std::memory_order_acquire) &&
       esp_timer_get_time() - g.last_touch_us.load(std::memory_order_acquire) > 6000000)
     return;   // screen is gone
@@ -1065,7 +1176,7 @@ uint32_t inject_crc32() {
 bool inject_run(orcsdr::ft8::DigitalMode mode) {
   if (g.inject == nullptr || g.inject_count == 0 || !g.active.load(std::memory_order_acquire)) return false;
   if (mode != orcsdr::ft8::DigitalMode::ft8 && mode != orcsdr::ft8::DigitalMode::ft4 && !js8_supported(mode)) return false;
-  if (is_js8(mode) && !js8_attach()) return false;
+  if (!orcsdr::memory_budget::kOneDecoderAtATime && is_js8(mode) && !js8_attach()) return false;
   g.inject_mode = mode;
   g.inject_pending.store(true, std::memory_order_release);
   return true;
@@ -1088,12 +1199,14 @@ bool set_config(uint16_t k, uint16_t gate, uint8_t fine_rows, uint32_t deadline_
 }
 
 bool last_slot_audio(const int16_t** samples, size_t* count, uint64_t* slot_epoch_ms) {
-  if (g.snapshot == nullptr || !g.have_slot || samples == nullptr || count == nullptr || slot_epoch_ms == nullptr) return false;
+  g.snapshot_wanted.store(true, std::memory_order_release);   // without a copy yet, the next slot makes one
+  if (g.snapshot == nullptr || !g.have_slot || g.snapshot_count == 0 || samples == nullptr || count == nullptr || slot_epoch_ms == nullptr)
+    return false;
   g.snapshot_hold.store(true, std::memory_order_release);   // keeps the copy still until release_slot_audio()
   *samples = g.snapshot;
   *count = g.snapshot_count;
   *slot_epoch_ms = g.snapshot_slot_ms;
-  return g.snapshot_count > 0;
+  return true;
 }
 
 void release_slot_audio() { g.snapshot_hold.store(false, std::memory_order_release); }

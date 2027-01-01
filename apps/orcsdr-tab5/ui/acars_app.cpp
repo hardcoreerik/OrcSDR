@@ -7,6 +7,7 @@
 #include <cstring>
 #include <new>
 
+#include "battery_gauge.hpp"
 #include "acars_archive.hpp"
 #include "acars_dashboard.hpp"
 #include "acars_dashboard_ui.hpp"
@@ -53,7 +54,7 @@ void archive_sink(void* context, const acars_ui::MessageRecord& record) {
 
 void sync_device_state() {
   g_last_device_sync_ms = millis();
-  g_state->model.set_device_state(M5.Power.getBatteryLevel(),
+  g_state->model.set_device_state(orcsdr::battery_gauge::percent(),
                                   g_hooks.sound_enabled ? g_hooks.sound_enabled() : true);
 }
 

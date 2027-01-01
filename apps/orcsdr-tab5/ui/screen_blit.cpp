@@ -6,7 +6,8 @@
 #include <esp_err.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
-#include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>
+
+#include "panel_memory.hpp"
 
 namespace orcsdr::screen_blit {
 namespace {
@@ -45,8 +46,8 @@ void note_error(int err) {
 
 // Writes the framebuffer rows [y, y + h) back from the CPU cache before the PPA driver discards that cached copy.
 void write_back_rows(const Target& t, int y, int h) {
-  (void)esp_cache_msync(t.fb + static_cast<size_t>(y) * t.g.panel_w,
-                        static_cast<size_t>(h) * t.g.panel_w * sizeof(uint16_t),
+  (void)esp_cache_msync(t.fb + static_cast<size_t>(y) * t.row(),
+                        static_cast<size_t>(h) * t.row() * sizeof(uint16_t),
                         ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
 }
 
@@ -68,9 +69,10 @@ bool inside(const Target& t, int x, int y, int w, int h) {
 }  // namespace
 
 bool live_target(Target* out) {
-#if ORCSDR_BOARD_WS4B
-  return false;  // M5GFX must see every write so the panel can scale it (board_ws4b)
-#endif
+#if ORCSDR_BOARD_WS4B || ORCSDR_BOARD_GUITION7
+  (void)out;
+  return false;  // M5GFX must see every write so the panel can scale it (board_ws4b, board_guition7)
+#else
   auto* panel = static_cast<lgfx::Panel_DSI*>(M5.Display.getPanel());
   if (panel == nullptr || panel->config_detail().buffer == nullptr) return false;
   out->fb = static_cast<uint16_t*>(panel->config_detail().buffer);  // where M5GFX draws
@@ -79,7 +81,11 @@ bool live_target(Target* out) {
   out->g.logical_w = M5.Display.width();
   out->g.logical_h = M5.Display.height();
   out->g.rotation = M5.Display.getRotation();
+  const panel_memory::Layout layout = panel_memory::layout(*panel);
+  out->row_pixels = layout.row_pixels;
+  out->offset_x = layout.offset_x;
   return true;
+#endif
 }
 
 int ppa_push(const Target& t, const void* pixels, int w, int h, int x, int y) {
@@ -96,10 +102,10 @@ int ppa_push(const Target& t, const void* pixels, int w, int h, int x, int y) {
   op.in.block_w = w;
   op.in.block_h = h;
   op.out.buffer = t.fb;
-  op.out.buffer_size = static_cast<uint32_t>(t.g.panel_w) * t.g.panel_h * sizeof(uint16_t);
-  op.out.pic_w = t.g.panel_w;
+  op.out.buffer_size = static_cast<uint32_t>(t.row()) * t.g.panel_h * sizeof(uint16_t);
+  op.out.pic_w = t.row();
   op.out.pic_h = t.g.panel_h;
-  op.out.block_offset_x = r.x;
+  op.out.block_offset_x = r.x + t.offset_x;
   op.out.block_offset_y = r.y;
   op.rotation_angle = degrees == 90 ? PPA_SRM_ROTATION_ANGLE_90 : PPA_SRM_ROTATION_ANGLE_270;
   op.byte_swap = true;  // M5GFX sprites hold byte-swapped RGB565; the framebuffer is native
@@ -122,16 +128,16 @@ int ppa_scroll_up(const Target& t, int x, int y, int w, int h, int rows) {
   const int top = src.y < dst.y ? src.y : dst.y;
   const int bottom = (src.y + src.h > dst.y + dst.h) ? src.y + src.h : dst.y + dst.h;
   write_back_rows(t, top, bottom - top);
-  const uint32_t fb_bytes = static_cast<uint32_t>(t.g.panel_w) * t.g.panel_h * sizeof(uint16_t);
+  const uint32_t fb_bytes = static_cast<uint32_t>(t.row()) * t.g.panel_h * sizeof(uint16_t);
 
   ppa_srm_oper_config_t op = {};
   srm_defaults(&op);
   op.in.buffer = t.fb;
-  op.in.pic_w = t.g.panel_w;
+  op.in.pic_w = t.row();
   op.in.pic_h = t.g.panel_h;
   op.in.block_w = src.w;
   op.in.block_h = src.h;
-  op.in.block_offset_x = src.x;
+  op.in.block_offset_x = src.x + t.offset_x;
   op.in.block_offset_y = src.y;
   op.out.buffer = g_scratch;
   op.out.buffer_size = g_scratch_bytes;
@@ -149,9 +155,9 @@ int ppa_scroll_up(const Target& t, int x, int y, int w, int h, int rows) {
   op.in.block_h = src.h;
   op.out.buffer = t.fb;
   op.out.buffer_size = fb_bytes;
-  op.out.pic_w = t.g.panel_w;
+  op.out.pic_w = t.row();
   op.out.pic_h = t.g.panel_h;
-  op.out.block_offset_x = dst.x;
+  op.out.block_offset_x = dst.x + t.offset_x;
   op.out.block_offset_y = dst.y;
   err = ppa_do_scale_rotate_mirror(g_srm, &op);
   return err;
@@ -185,6 +191,11 @@ static bool inside_active_clip(int x, int y, int w, int h) {
 
 void push(m5gfx::M5Canvas* sprite, int x, int y) {
   if (sprite == nullptr) return;
+#if ORCSDR_BOARD_GUITION7
+  if (sprite->getColorDepth() == lgfx::rgb565_2Byte && inside_active_clip(x, y, sprite->width(), sprite->height()) &&
+      board_guition7::push_sprite(sprite->getBuffer(), sprite->width(), sprite->height(), x, y))
+    return;
+#endif
   Target t;
   int err = ESP_ERR_INVALID_ARG;
   if (live_target(&t) && sprite->getColorDepth() == lgfx::rgb565_2Byte &&
@@ -199,6 +210,16 @@ void push(m5gfx::M5Canvas* sprite, int x, int y) {
   M5.Display.startWrite();
   sprite->pushSprite(x, y);
   M5.Display.endWrite();
+}
+
+void push_last(m5gfx::M5Canvas* sprite, int x, int y) {
+#if ORCSDR_BOARD_GUITION7
+  if (sprite != nullptr && sprite->getColorDepth() == lgfx::rgb565_2Byte &&
+      inside_active_clip(x, y, sprite->width(), sprite->height()) &&
+      board_guition7::push_sprite(sprite->getBuffer(), sprite->width(), sprite->height(), x, y, true))
+    return;
+#endif
+  push(sprite, x, y);
 }
 
 void scroll_up(int x, int y, int w, int h, int rows, uint16_t fill_color) {
@@ -220,11 +241,17 @@ void scroll_up(int x, int y, int w, int h, int rows, uint16_t fill_color) {
 }
 
 DmaSprite::~DmaSprite() {
+#if ORCSDR_BOARD_GUITION7
+  board_guition7::finish_push();
+#endif
   delete canvas_;  // the buffer is ours (setBuffer), M5GFX does not free it
   heap_caps_free(buffer_);
 }
 
 m5gfx::M5Canvas* DmaSprite::begin(int width, int height, uint16_t background) {
+#if ORCSDR_BOARD_GUITION7
+  board_guition7::finish_push();  // the last picture may still be on its way out of this buffer
+#endif
   if (canvas_ != nullptr && (width_ != width || height_ != height)) {
     delete canvas_;  // the buffer is ours (setBuffer), M5GFX does not free it
     canvas_ = nullptr;

@@ -1,5 +1,8 @@
 #include "ui_capture.hpp"
 
+#if ORCSDR_BOARD_GUITION7
+#include "memory_reclaim.hpp"
+#endif
 #include <mbedtls/base64.h>
 #include "orcsdr_sha256_compat.hpp"
 
@@ -148,6 +151,12 @@ bool stream_png(M5GFX& display, SnapSink sink, void* context) {
   size_t png_bytes = 0;
   // The size must be explicit: createPng's default width and height of 0 mean an empty rectangle and it returns null.
   void* png = display.createPng(&png_bytes, 0, 0, display.width(), display.height());
+#if ORCSDR_BOARD_GUITION7
+  if (png == nullptr) {  // it needs almost 3 MB in one piece: ask closed screens for the memory they keep, once
+    (void)memory_reclaim::reclaim_all(nullptr, 0, nullptr);
+    png = display.createPng(&png_bytes, 0, 0, display.width(), display.height());
+  }
+#endif
   if (png == nullptr || png_bytes == 0) {
     free(png);
     sink_text(sink, context, "ORC_SNAP_ERROR encode_failed\n");

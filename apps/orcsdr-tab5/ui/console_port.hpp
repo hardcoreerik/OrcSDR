@@ -4,7 +4,9 @@
 
 #include <freertos/FreeRTOS.h>
 
-#if ORCSDR_BOARD_WS4B
+#define ORCSDR_UART_CONSOLE (ORCSDR_BOARD_WS4B || ORCSDR_BOARD_GUITION10)
+
+#if ORCSDR_UART_CONSOLE
 #include <driver/uart.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -12,12 +14,12 @@
 #include <driver/usb_serial_jtag.h>
 #endif
 
-// The serial command port. Tab5 and CoreP4X use the P4's USB Serial/JTAG; the
-// Waveshare 4B's programming port is UART0 behind a CH343 bridge, at 115200.
+// The serial command port. Tab5, CoreP4X and Guition 7" use the chip's USB Serial/JTAG; the Waveshare 4B
+// and Guition 10.1" programming ports are UART0 behind a USB-serial bridge, at 115200.
 // write() returns the bytes accepted within `wait`, as usb_serial_jtag does.
 namespace orcsdr::console_port {
 
-#if ORCSDR_BOARD_WS4B
+#if ORCSDR_UART_CONSOLE
 
 inline bool installed() { return uart_is_driver_installed(UART_NUM_0); }
 

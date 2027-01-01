@@ -25,6 +25,15 @@ class M5Canvas;
 namespace orcsdr::screen_blit {
 
 void push(m5gfx::M5Canvas* sprite, int x, int y);
+
+// For a DmaSprite only: the same picture, but where kPushInBackground it returns while the copy is still running. The next drawing
+// on the display or DmaSprite::begin() waits for its end, so push last.
+#if ORCSDR_BOARD_GUITION7
+inline constexpr bool kPushInBackground = true;
+#else
+inline constexpr bool kPushInBackground = false;
+#endif
+void push_last(m5gfx::M5Canvas* sprite, int x, int y);
 void scroll_up(int x, int y, int w, int h, int rows, uint16_t fill_color);
 
 // Like scope::Trace (scope_canvas.hpp), but its buffer is aligned for the PPA, which clears it when the background is
@@ -49,6 +58,9 @@ class DmaSprite {
 struct Target {
   uint16_t* fb = nullptr;
   display_rotate::Geometry g;
+  int row_pixels = 0;  // framebuffer row length; 0 = g.panel_w
+  int offset_x = 0;    // where the picture starts in each row (panel_memory.hpp)
+  int row() const { return row_pixels ? row_pixels : g.panel_w; }
 };
 bool live_target(Target* out);
 int ppa_push(const Target& t, const void* pixels, int w, int h, int x, int y);   // esp_err_t
