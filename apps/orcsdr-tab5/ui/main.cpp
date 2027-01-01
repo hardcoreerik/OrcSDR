@@ -21607,6 +21607,8 @@ static constexpr orcsdr::serial_hunt::Hooks kSerialHuntHooks{
     [](const char* text) { Serial.println(text); },
     [](char* out, size_t size) { orcsdr::hunt_app::describe(out, size); },
     [](const char* name, int hunt) -> bool {
+      // The boot splash ends by opening Home, which would drop a page opened before then.
+      if (!rtl_boot_complete.load(std::memory_order_acquire)) return false;
       if (!orcsdr::hunt_app::active()) open_dashboard(orcsdr::dashboards::Id::signal_hunter);
       return orcsdr::hunt_app::show_page(name, hunt);
     },

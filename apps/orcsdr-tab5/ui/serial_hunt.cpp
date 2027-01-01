@@ -27,7 +27,7 @@ bool handle_command(const char* command, bool authenticated, const Hooks& hooks)
       valid = true;
     }
     hooks.write_line(valid && hooks.page(name, hunt) ? "HUNT_PAGE_OK"
-                                                     : "HUNT_PAGE_INVALID use board|brief|live|dex|log [0-5]");
+                                                     : "HUNT_PAGE_INVALID use board|brief|live|dex|log [0-5], after the boot screen");
     return true;
   }
   if (strcmp(command, "HUNT_STEP +") == 0 || strcmp(command, "HUNT_STEP -") == 0) {
