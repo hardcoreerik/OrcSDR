@@ -69,6 +69,7 @@ class Decoder {
   void accept_batch(pocsag::Stats* stats);
   void drop_lock(pocsag::Stats* stats, pocsag::MessageCallback cb, void* ctx);
   void trim_faded_tail();
+  bool carrier_gone(bool word_lost);
   void record_fec(pocsag::Stats* stats, uint8_t outcome);
 
   // Front end
@@ -102,7 +103,7 @@ class Decoder {
   uint32_t si_words_[3] = {};
   uint32_t block_[9] = {};
   uint16_t block_bits_ = 0;
-  uint8_t lost_run_ = 0;
+  uint8_t lost_level_ = 0;     // see carrier_gone()
   uint16_t symbols_in_batch_ = 0;
   float prev_level_ = 0.0f;
   float prev_soft_ = 0.0f;

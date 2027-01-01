@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "flex_test_signal.hpp"
 #include "pocsag_decoder_core.hpp"
 
 using namespace orcsdr;
@@ -226,6 +227,37 @@ std::vector<Msg> sample_messages() {
   return {a, n, t};
 }
 
+// One POCSAG alphanumeric page at 1200 baud (ITU-R M.584): preamble, one batch, 4.5 kHz deviation, 1 = lower frequency.
+// The page must fit in the batch: use a capcode in an early frame (capcode modulo 8).
+std::vector<float> pocsag_page(uint32_t capcode, const char* text) {
+  const auto codeword = [](uint32_t info21) {
+    uint32_t w = info21 << 11, r = w;
+    for (int i = 31; i >= 11; --i) if ((r >> i) & 1u) r ^= 0x769u << (i - 10);
+    w |= r & 0x7FEu;
+    uint32_t parity = 0;
+    for (int i = 1; i < 32; ++i) parity ^= (w >> i) & 1u;
+    return w | parity;
+  };
+  std::vector<uint32_t> batch(16, pocsag::kIdleWord);
+  size_t at = (capcode & 7u) * 2u;
+  batch[at++] = codeword(((capcode >> 3) << 2) | 3u);
+  uint32_t data = 0;
+  int bits = 0;
+  for (const char* c = text; *c; ++c)
+    for (int i = 0; i < 7; ++i) {
+      data = (data << 1) | ((static_cast<unsigned>(*c) >> i) & 1u);
+      if (++bits == 20) { batch.at(at++) = codeword((1u << 20) | data); data = 0; bits = 0; }
+    }
+  if (bits) batch.at(at++) = codeword((1u << 20) | (data << (20 - bits)));
+  Bits b;
+  for (int i = 0; i < 576; ++i) b.v.push_back(i % 2 == 0);
+  b.put(pocsag::kSyncWord, 32);
+  for (uint32_t w : batch) b.put(w, 32);
+  std::vector<float> out;
+  for (uint8_t bit : b.v) out.insert(out.end(), 32, bit ? -4500.0f / 19200.0f : 4500.0f / 19200.0f);
+  return out;
+}
+
 }  // namespace
 
 int main() {
@@ -398,6 +430,41 @@ int main() {
     for (float s : modulate(build_batch({msgs[0]}, 3, 6), 600.0f, false, 0.0f, 7))
       dec.process_discriminator_sample(s, on_msg, &via);
     CHECK(via.msgs.size() == 1 && via.msgs[0].is_ermes);
+  }
+  // One receiver in AUTO hears all three protocols in turn. Each page comes out once, under its own protocol, whichever
+  // came before it: an ERMES lock must not hold off POCSAG or FLEX, nor they it.
+  {
+    const std::vector<float> ermes_page = modulate(build_batch({msgs[0]}, 3, 6), 600.0f, false, 0.0f, 7, 0, 0);
+    const std::vector<float> pocsag_sent = pocsag_page(1234560u, "POCSAG PAGE");
+    std::vector<float> flex_sent;
+    build_flex_frame(flex_sent, 0x870Cu, 2, 1, 24, 123456u, "FLEX1600", false);
+    const std::vector<float>* const sent[3] = {&ermes_page, &pocsag_sent, &flex_sent};
+    const char* const text[3] = {"HELLO ERMES 123: caf\xC3\xA9 stra\xC3\x9F" "e", "POCSAG PAGE", "FLEX1600"};
+    for (const char* order : {"0120", "0210", "1020", "2010", "00110022", "121"}) {
+      std::mt19937 rng(41);
+      std::normal_distribution<float> gauss(0.0f, 0.35f);   // what an FM discriminator gives with no carrier
+      Result via;
+      pocsag::Decoder dec;
+      const auto feed = [&](float v) { dec.process_discriminator_sample(v, on_msg, &via); };
+      for (const char* o = order; *o; ++o) {
+        for (int i = 0; i < 38400 / 2; ++i) feed(gauss(rng));
+        for (float v : *sent[*o - '0']) feed(v);
+      }
+      for (int i = 0; i < 38400 * 3; ++i) feed(gauss(rng));
+      bool same = via.msgs.size() == std::strlen(order);
+      for (size_t i = 0; same && i < via.msgs.size(); ++i) {
+        const int kind = order[i] - '0';
+        same = via.msgs[i].is_ermes == (kind == 0) && via.msgs[i].is_flex == (kind == 2) &&
+               std::strcmp(via.msgs[i].text, text[kind]) == 0;
+      }
+      if (!same) {
+        std::printf("order %s:", order);
+        for (const auto& m : via.msgs) std::printf(" [%s %s]", pocsag::protocol_name(m.is_flex, m.is_ermes), m.text);
+        std::printf("\n");
+      }
+      CHECK(same);
+      CHECK(!dec.stats().is_ermes);   // the label does not outlive the signal
+    }
   }
   // Clock difference between transmitter and receiver (the symbol clock moves across the 0.7 s batch).
   for (double scale : {0.9994, 0.9997, 1.0003, 1.0006}) {

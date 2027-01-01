@@ -171,6 +171,14 @@ void Decoder::trim_faded_tail() {
   }
 }
 
+// About one noise word in nine passes the code check, so waiting for a run of unreadable words can hold a dead channel
+// (and keep POCSAG and FLEX out) for a second or more. Each unreadable word adds one and each readable word takes two
+// away: noise reaches the limit within about 0.15 s, a signal that still delivers more than a third of its words never does.
+bool Decoder::carrier_gone(bool word_lost) {
+  lost_level_ = word_lost ? static_cast<uint8_t>(lost_level_ + 1u) : lost_level_ > 2u ? static_cast<uint8_t>(lost_level_ - 2u) : 0u;
+  return lost_level_ >= 18;
+}
+
 void Decoder::record_fec(pocsag::Stats* stats, uint8_t outcome) {
   stats->fec_history[stats->fec_history_write] = outcome;
   stats->fec_history_write = (stats->fec_history_write + 1u) % pocsag::Stats::kFecHistoryCapacity;
@@ -245,7 +253,7 @@ void Decoder::begin_batch(float offset, float gain) {
   si_ok_ = 0;
   block_bits_ = 0;
   std::memset(block_, 0, sizeof(block_));
-  lost_run_ = 0;
+  lost_level_ = 0;
   symbols_in_batch_ = 0;
   prev_level_ = 0.0f;
   prev_soft_ = 0.0f;
@@ -274,6 +282,7 @@ void Decoder::drop_lock(pocsag::Stats* stats, pocsag::MessageCallback cb, void* 
     trim_faded_tail();
     end_batch(stats, cb, ctx);
   }
+  in_batch_ = false;
   locked_ = false;
   stats->is_ermes = false;
   stats->lock = pocsag::LockState::lost;
@@ -351,7 +360,13 @@ void Decoder::on_codeword(uint32_t raw, pocsag::Stats* stats, pocsag::MessageCal
     return;
   }
   if (apt_seen_) return;  // filler terminators before the first codeblock (handled by counting)
-  if (q >= 3) return;  // address partition words are not needed: the message header repeats the address
+  if (q >= 3) {
+    // Address partition words are not needed (the message header repeats the address), only whether they are readable:
+    // without this, a signal that fades before the terminator would hold the channel until the two-second limit.
+    uint32_t unused = 0;
+    if (carrier_gone(correct_codeword(raw, &unused) < 0)) drop_lock(stats, cb, ctx);
+    return;
+  }
   uint32_t fixed = 0;
   const int errors = correct_codeword(raw, &fixed);
   {
@@ -399,9 +414,6 @@ void Decoder::on_codeword(uint32_t raw, pocsag::Stats* stats, pocsag::MessageCal
       }
     }
   }
-  // Address partition words (q >= 3) are not needed to read messages: the header repeats the address.
-  (void)cb;
-  (void)ctx;
 }
 
 void Decoder::on_block(pocsag::Stats* stats, pocsag::MessageCallback cb, void* ctx) {
@@ -413,7 +425,7 @@ void Decoder::on_block(pocsag::Stats* stats, pocsag::MessageCallback cb, void* c
     const uint32_t raw = row[i];
     if (popcount32(raw ^ kMessageDelimiter) <= 3) {
       end_message(false, stats, cb, ctx);
-      lost_run_ = 0;
+      lost_level_ = 0;
       continue;
     }
     if (popcount32(raw ^ kAddressPartitionTerminator) <= 3) continue;  // filler is not a message
@@ -431,13 +443,8 @@ void Decoder::on_block(pocsag::Stats* stats, pocsag::MessageCallback cb, void* c
       ++stats->codewords_uncorrectable;
       record_fec(stats, 2);
     }
-    if (errors < 0) {
-      ++lost_run_;
-    } else {
-      lost_run_ = 0;
-    }
     on_message_word(errors, fixed, raw, stats, cb, ctx);
-    if (lost_run_ >= 18) {  // two blocks of nothing but noise: the carrier has gone
+    if (carrier_gone(errors < 0)) {
       drop_lock(stats, cb, ctx);
       return;
     }

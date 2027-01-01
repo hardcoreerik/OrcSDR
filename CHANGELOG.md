@@ -11,7 +11,8 @@ This is the **project-level release and current-source index**. It links the aut
   a Swiss ERMES network (one page decoded); nothing has been received over the air yet. See docs/pocsag/ERMES.md.
 - Fixed before release: resetting the ERMES decoder no longer takes 3.3 KB of the radio task's stack; a page whose end
   marker arrived is not labelled INCOMPLETE; a faded signal no longer adds noise characters to the end of a page;
-  transparent-data pages read BINARY, not FORMAT UNKNOWN.
+  transparent-data pages read BINARY, not FORMAT UNKNOWN; an ERMES signal that ends is let go within about 0.15 s, so a
+  POCSAG or FLEX page that follows it is no longer missed.
 
 ## Unreleased: fixes from review of the Guition boards
 
