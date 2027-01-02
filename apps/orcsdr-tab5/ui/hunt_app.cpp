@@ -92,6 +92,8 @@ std::atomic<uint32_t> g_guard_hz{0};   // centre of the running recording, for t
 std::atomic<bool> g_moved{false};      // the DSP task ended it because the receiver left that centre
 bool g_tuned_ok = false;          // the tune request was accepted
 uint32_t g_settled_from_ms = 0;   // since when the receiver has really been on frequency (0 = it is not)
+uint32_t g_tune_ms = 0;           // when the receiver was last asked to go there
+constexpr uint32_t kRetuneMs = 3000;  // a stream restart takes about 2 s; later than this, the request was lost or overridden
 constexpr uint32_t kSettleMs = 300;   // blocks from the previous frequency still in the pipeline
 
 CardRecord* g_cards = nullptr;
@@ -336,6 +338,7 @@ void tune_current() {
   g_have_signal = false;
   g_snr_db = 0;
   g_settled_from_ms = 0;
+  g_tune_ms = millis();
   if (g_power)
     for (int i = 0; i < kBins; ++i) g_power[i] = -1000.0f;
   g_tuned_ok = g_capture_ready && g_hooks.device_ready && g_hooks.device_ready() && g_hooks.tune &&
@@ -344,6 +347,16 @@ void tune_current() {
     g_rate.store(hunt.rate);
     g_radio_held.store(true);
   }
+}
+
+// Something else moved the receiver, or a restart overtook the request. Only a user action asks again, so an intended
+// retune from elsewhere is not fought over.
+bool retune_if_lost() {
+  if (!g_radio_held.load() || g_recording_pending || receiver_settled() || g_settled_from_ms ||
+      millis() - g_tune_ms < kRetuneMs)
+    return false;
+  tune_current();
+  return true;
 }
 
 void fft(float* re, float* im) {
@@ -775,6 +788,7 @@ bool go_page(Page page) {
   const bool wants_radio = page == Page::brief || page == Page::live;
   g_page = page;
   if (wants_radio && !g_radio_held.load()) tune_current();
+  else if (wants_radio) (void)retune_if_lost();
   if (!wants_radio) release_radio();
   g_note[0] = 0;
   if (!(g_hooks.overlay_open && g_hooks.overlay_open())) paint_page();
@@ -895,7 +909,7 @@ bool start_recording() {
     return false;
   }
   if (!receiver_settled()) {
-    snprintf(g_note, sizeof(g_note), "Still tuning. Try again.");
+    snprintf(g_note, sizeof(g_note), retune_if_lost() ? "Receiver had moved: tuning back." : "Still tuning. Try again.");
     draw_live_values();
     return false;
   }
