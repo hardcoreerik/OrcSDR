@@ -264,6 +264,15 @@ int main() {
   run(500);
   assert(app::show_page("live", -1) && fake::tunes == tunes + 2);
 
+  // The very first block can already be from elsewhere: then nothing is recorded.
+  for (const uint32_t center : {0u, here + 25000}) {
+    record("2", 0);
+    const int before = fake::offered, stops_before = fake::stops;
+    app::offer_iq(iq, sizeof(iq), 240000, {center, 7});
+    assert(fake::offered == before && fake::stops == stops_before + 1);
+    finish();
+  }
+
   // Settling takes its full time from any clock value: exactly 0, and across the wrap.
   const uint32_t clock = host::now_ms;
   for (const uint32_t from : {0u, 1u, 0xFFFFFFFFu, 0xFFFFFF80u}) {
