@@ -367,6 +367,54 @@ int main() {
     Result r = run(modulate(two, 0, false, 0.0f, 17));
     CHECK(r.msgs.size() == 2 && !r.msgs[0].incomplete);
   }
+  // Fade regression 1: early burst that recovered before the final fade is NOT trimmed away.
+  {
+    const std::string sent(300, 'A');
+    Msg big{0x00ABCD, 2, sent.c_str()};
+    std::vector<Flip> burst;
+    for (int w = 18; w <= 21; ++w) burst.push_back({w, {0, 1, 2, 3, 4, 5, 6, 7}});
+    Bits b = build_batch({big}, 3, 4, burst);
+    b.v.resize((b.v.size() * 6 / 10) & ~size_t{1});
+    Result r = run(modulate(b, 0, false, 0.02f, 25, 3000, 38400 * 3));
+    CHECK(r.msgs.size() == 1);
+    if (r.msgs.size() == 1) {
+      CHECK(r.msgs[0].incomplete && r.msgs[0].text_length > 100 && r.msgs[0].uncorrectable_words >= 4);
+      CHECK(std::strspn(r.msgs[0].text, "A?") == r.msgs[0].text_length);
+    }
+  }
+  // Fade regression 2: complete 300-char page whose closing delimiter faded keeps all 300 chars and EOM.
+  {
+    const std::string sent(300, 'A');
+    Msg big{0x00ABCD, 2, sent.c_str()};
+    Bits b = build_batch({big}, 3, 4, {}, false);
+    Result r = run(modulate(b, 0, false, 0.02f, 26, 3000, 38400 * 3));
+    CHECK(r.msgs.size() == 1);
+    if (r.msgs.size() == 1) {
+      CHECK(!r.msgs[0].incomplete && r.msgs[0].text_length == 300);
+    }
+  }
+  // Unreadable delimiter between two alpha pages: the second page is counted as dropped, never silently hidden.
+  {
+    Msg p1{0x00ABCD, 2, "FIRST PAGE"};
+    Msg p2{0x00ABCE, 2, "SECOND PAGE"};
+    const int base = 3 + 4 + (9 - (4 + 4) % 9);  // SI (2) + SSI (1) + 4 addresses + APT filler
+    const int delim_word = base + 1 + static_cast<int>(message_words(p1, 1).size());
+    std::vector<Flip> bad_delim = {{delim_word, {0, 1, 2, 4}}};
+    Result r = run(modulate(build_batch({p1, p2}, 3, 4, bad_delim), 0, false, 0.0f, 31));
+    CHECK(r.msgs.size() == 1 && std::strcmp(r.msgs[0].text, "FIRST PAGE") == 0);
+    CHECK(r.stats.addresses_dropped >= 1);
+  }
+  // Truncated numeric page: display stops at 511 chars, but payload_bits counts every received digit.
+  {
+    const std::string digits(700, '5');
+    Msg num{0x00ABCD, 1, digits.c_str()};
+    Result r = run(modulate(build_batch({num}, 3, 4), 0, false, 0.0f, 32));
+    CHECK(r.msgs.size() == 1 && r.msgs[0].truncated);
+    if (r.msgs.size() == 1) {
+      CHECK(r.msgs[0].text_length == 511 && r.msgs[0].app.decoded_bytes == 511);
+      CHECK(r.msgs[0].app.payload_bits == 700 * 4);
+    }
+  }
   // The signal fades in the middle of a long page: what is shown is the page's own text, not decoded noise.
   for (unsigned seed = 20; seed < 40; ++seed) {
     const std::string sent(300, 'A');

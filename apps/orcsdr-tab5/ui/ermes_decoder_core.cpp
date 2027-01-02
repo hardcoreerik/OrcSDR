@@ -150,23 +150,27 @@ void Decoder::reset() {
   new (this) Decoder();
 }
 
-// The carrier has gone, so the end of the page being collected is noise. About one noise word in nine still passes
-// the code check, so readable words inside that noise are not trusted: the page is cut where four of six words first
-// become unreadable.
+// The carrier has gone, so the end of the page being collected is noise. Random noise passes BCH(30,18) about one
+// word in nine, mostly via 1-2 bit corrections. Scan backward for the last 3-word clean anchor ending in an exact
+// (0-error) codeword so earlier bursts that recovered and the final readable words before a lost delimiter are kept,
+// while boundary noise words are trimmed away.
 void Decoder::trim_faded_tail() {
   if (!collecting_) return;
-  uint16_t keep = word_count_;
-  for (uint16_t i = 0; i + 6u <= word_count_; ++i) {
-    unsigned lost = 0;
-    for (unsigned k = 0; k < 6; ++k) lost += lost_words_[i + k];
-    if (lost >= 4) {
-      keep = i;
+  uint16_t keep = 0;
+  for (int i = static_cast<int>(word_count_); i >= 3; --i) {
+    if (!lost_words_[i - 3] && word_errors_[i - 3] <= 1 && !lost_words_[i - 2] && word_errors_[i - 2] <= 1 &&
+        !lost_words_[i - 1] && word_errors_[i - 1] == 0) {
+      keep = static_cast<uint16_t>(i);
       break;
     }
   }
-  while (keep > 0 && lost_words_[keep - 1]) --keep;
+  if (keep == 0) {
+    while (keep < word_count_ && !lost_words_[keep] && word_errors_[keep] == 0) ++keep;
+  }
   while (word_count_ > keep) {
-    if (lost_words_[--word_count_]) --message_uncorrectable_;
+    --word_count_;
+    if (lost_words_[word_count_]) --message_uncorrectable_;
+    message_corrected_ = static_cast<uint16_t>(message_corrected_ - word_errors_[word_count_]);
     tail_cut_ = true;
   }
 }
@@ -468,6 +472,7 @@ void Decoder::on_message_word(int errors, uint32_t fixed, uint32_t raw, pocsag::
   }
   words_[word_count_] = errors >= 0 ? (fixed >> 12) : 0u;
   lost_words_[word_count_] = errors < 0 ? 1u : 0u;
+  word_errors_[word_count_] = errors > 0 ? static_cast<uint8_t>(errors) : 0u;
   if (errors > 0) message_corrected_ = static_cast<uint16_t>(message_corrected_ + errors);
   if (errors < 0) ++message_uncorrectable_;
   ++word_count_;
@@ -538,18 +543,26 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
   const uint16_t total_bits = static_cast<uint16_t>(count * 18u);
   uint16_t len = 0;
   uint16_t alpha_bits = 0;
+  uint16_t numeric_bits = 0;
   switch (category) {
     case 0:
       msg.type = pocsag::MessageType::tone_only;
       break;
     case 1: {
       msg.type = pocsag::MessageType::numeric;
+      uint16_t digits = 0;
+      uint16_t trailing_spaces = 0;
+      bool full = false;
       for (; pos + 4u <= total_bits; pos = static_cast<uint16_t>(pos + 4)) {
         const bool gone = stream_lost(lost_words_, pos) || stream_lost(lost_words_, static_cast<uint16_t>(pos + 3));
         const char c = gone ? '?' : kNumeric[stream_bits(words_, pos, 4)];
-        if (!append_char(msg.text, &len, static_cast<uint8_t>(c))) { msg.truncated = true; break; }
+        ++digits;
+        if (c == ' ') ++trailing_spaces;
+        else trailing_spaces = 0;
+        if (!full && !append_char(msg.text, &len, static_cast<uint8_t>(c))) { msg.truncated = true; full = true; }
       }
       while (len && msg.text[len - 1] == ' ') --len;  // filler spaces
+      numeric_bits = static_cast<uint16_t>((digits - trailing_spaces) * 4u);
       break;
     }
     case 2: {
@@ -574,6 +587,12 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
       // The end-of-message character settles it, even when the batch ran out before the closing delimiter.
       if (ended) {
         msg.incomplete = long_part;
+        if (!tail_cut_) {
+          const uint16_t after_eom = static_cast<uint16_t>((pos + 6u) / 18u + 1u);
+          if (after_eom + 1u < count || (after_eom < count && !lost_words_[after_eom])) {
+            ++stats->addresses_dropped;  // a following page merged behind an unreadable delimiter is not silently hidden
+          }
+        }
       } else if (!msg.truncated) {
         msg.incomplete = true;
       }
@@ -627,7 +646,7 @@ void Decoder::end_message(bool batch_ended, pocsag::Stats* stats, pocsag::Messag
     msg.app.decoded_bytes = category == 3 ? static_cast<uint16_t>((msg.payload_bit_len + 7u) / 8u) : len;
     // payload_bits = bits received for the page: 4 per numeric digit, 7 per alphanumeric code, exact for transparent.
     msg.app.payload_bits = category == 3 ? msg.payload_bit_len
-                         : category == 1 ? static_cast<uint16_t>(len * 4u) : alpha_bits;
+                         : category == 1 ? numeric_bits : alpha_bits;
   }
   ++stats->messages_decoded;
   if (msg.type == pocsag::MessageType::alpha) ++stats->messages_alpha;

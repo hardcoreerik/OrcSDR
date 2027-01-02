@@ -114,6 +114,7 @@ class Decoder {
   uint16_t word_count_ = 0;
   uint32_t words_[kMaxMessageWords] = {};
   uint8_t lost_words_[kMaxMessageWords] = {};
+  uint8_t word_errors_[kMaxMessageWords] = {};
   uint16_t message_corrected_ = 0;
   uint16_t message_uncorrectable_ = 0;
   bool message_truncated_ = false;

@@ -5,6 +5,7 @@
 #include "compact_dash.hpp"
 #include "lora_dashboard.hpp"
 #include "pocsag_dashboard.hpp"
+#include "pocsag_protocol_mask.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -112,7 +113,7 @@ void pocsag_fill(View& v) {
   chip(v, s->scanning ? "SCAN" : lock_name(s->decoder_stats.lock), locked || s->scanning ? kGreen : kMuted);
   snprintf(v.stat[0], sizeof(v.stat[0]), "%lu.%04lu MHz   %s", static_cast<unsigned long>(s->frequency_hz / 1000000),
            static_cast<unsigned long>((s->frequency_hz % 1000000) / 100),
-           s->decoder_stats.is_flex ? "FLEX" : "POCSAG");
+           pocsag::protocol_name(s->decoder_stats.is_flex, s->decoder_stats.is_ermes));
   snprintf(v.stat[1], sizeof(v.stat[1]), "%lu pages   %u baud   %lu codewords",
            static_cast<unsigned long>(s->decoder_stats.messages_decoded),
            static_cast<unsigned>(s->decoder_stats.detected_baud),
@@ -126,7 +127,7 @@ void pocsag_fill(View& v) {
     const auto& m = s->messages[i];
     Row& r = v.rows[v.row_count++];
     snprintf(r.main, sizeof(r.main), "%lu  %s", static_cast<unsigned long>(m.capcode),
-             m.encrypted && !m.decrypted ? "ENCRYPTED" : m.is_flex ? "FLEX" : "POCSAG");
+             m.encrypted && !m.decrypted ? "ENCRYPTED" : pocsag::protocol_name(m.is_flex, m.is_ermes));
     if (m.encrypted && !m.decrypted) strlcpy(r.sub, "payload not readable", sizeof(r.sub));
     else strlcpy(r.sub, m.text[0] ? m.text : "(tone only)", sizeof(r.sub));
     r.color = m.encrypted && !m.decrypted ? kOrange : kGreen;
