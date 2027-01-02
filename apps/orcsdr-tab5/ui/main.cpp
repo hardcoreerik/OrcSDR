@@ -1180,6 +1180,7 @@ static uint8_t* rtl_ring_slots[kRtlRingDepth]{};
 static QueueHandle_t rtl_free_q = nullptr;
 static QueueHandle_t rtl_filled_q = nullptr;
 static std::atomic<uint32_t> rtl_iq_pipeline_drops{0};
+static std::atomic<uint32_t> rtl_remote_breaks{0};   // rtl_tcp reconnects inside a stream
 static std::atomic<uint64_t> rtl_iq_received_samples{0};
 static std::atomic<uint64_t> rtl_iq_processed_samples{0};
 static std::atomic<uint64_t> rtl_iq_pipeline_drop_samples{0};
@@ -10031,6 +10032,7 @@ static void rtl_tcp_sink_submit(uint8_t *slot, size_t bytes) {
 
 // A reconnect breaks the sample sequence; demodulator state must not carry over.
 static void rtl_tcp_sink_discontinuity() {
+  rtl_remote_breaks.fetch_add(1, std::memory_order_relaxed);
   rtl_dsp_request_reset(kRtlResetFull);
   orcsdr::ft8_runtime::note_discontinuity();   // FT8 times its slots by sample count: a gap must restart that count
   orcsdr::ais_radio::note_discontinuity();     // AIS must not join HDLC frames across the gap (sets a flag only)
@@ -15796,6 +15798,13 @@ void open_signal_hunter_dashboard() {
          rtl_capture_requested.load(std::memory_order_acquire)))
       (void)queue_local_rtl_listen(g_hunt_return_band, g_hunt_return_hz, false);
     g_hunt_return_hz = 0;
+  };
+  app.lost_blocks = []() -> uint32_t {
+    static std::atomic<uint32_t> usb_losses{0};   // kept when the driver is busy
+    esp_rtl_sdr_metrics_t metrics{};
+    if (g_rtl != nullptr && esp_rtl_sdr_get_metrics(g_rtl, &metrics) == ESP_OK) usb_losses.store(metrics.overruns);
+    return rtl_iq_pipeline_drops.load(std::memory_order_relaxed) + usb_losses.load() +
+           rtl_remote_breaks.load(std::memory_order_relaxed);
   };
   app.sd_ready = [] { return ensure_tab5_sd(); };
   app.utc_epoch = acars_receiver_hooks().utc_epoch;

@@ -4,7 +4,8 @@
 // card as a SigMF pair, /orcsdr/hunt/<name>.sigmf-data and .sigmf-meta.
 //
 // A clip no longer than the ring cannot lose samples however slow the card is. A longer one drops whole blocks when
-// the card falls behind, and the drops are counted and reported.
+// the card falls behind, and the drops are counted and reported. So are blocks the receiver lost before offer() saw them
+// (Request::lost_blocks): a recording is unbroken only when dropped_blocks is 0.
 #include <cstddef>
 #include <cstdint>
 
@@ -21,6 +22,7 @@ struct Request {
   uint32_t seconds = 0;        // planned length
   uint32_t utc_epoch = 0;      // 0 when the clock is not set
   int gain_tenth_db = 0;
+  uint32_t (*lost_blocks)() = nullptr;   // running count of blocks lost before offer(); called from the UI and writer tasks
 };
 
 struct Status {
@@ -28,7 +30,7 @@ struct Status {
   uint64_t captured_bytes = 0;  // accepted from the receiver
   uint64_t written_bytes = 0;   // on the card
   uint64_t target_bytes = 0;
-  uint32_t dropped_blocks = 0;
+  uint32_t dropped_blocks = 0;  // lost before or in offer(); final once the state is done or failed
   uint32_t sequence = 0;        // number of the current / last recording
   char path[96] = {};
   const char* error = "";

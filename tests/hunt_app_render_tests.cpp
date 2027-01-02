@@ -15,7 +15,7 @@
 namespace fake {
 orcsdr::hunt_capture::Status status;
 bool overlay = false, tuned = true;
-int starts = 0, stops = 0;
+int starts = 0, stops = 0, offered = 0;
 }  // namespace fake
 
 namespace orcsdr::audio_header {
@@ -28,7 +28,7 @@ namespace orcsdr::hunt_capture {
 bool begin() { return true; }
 void end() {}
 size_t ring_bytes() { return 12u << 20; }
-void offer(const uint8_t*, size_t) {}
+void offer(const uint8_t*, size_t) { ++fake::offered; }
 bool snapshot(uint8_t* out) { std::memset(out, 127, kSnapshotBytes); return true; }
 bool start(const Request& request, uint32_t sequence) {
   ++fake::starts;
@@ -115,6 +115,8 @@ int main() {
   run(500);
   assert(!app::start_recording() && fake::starts == 0);
   fake::tuned = true;
+  for (int i = 0; i < 2; ++i, ++host::now_ms)   // just tuned is not settled, on an even or an odd millisecond
+    assert(!app::start_recording() && fake::starts == 0);
   run(500);
   host::reset();
   assert(app::start_recording() && fake::starts == 1 && host::drew("RECORDING") && host::drew("Stop & save"));
@@ -198,6 +200,58 @@ int main() {
   host::reset();
   assert(app::show_page("log", -1));
   assert(host::drew("1 of 6 hunts recorded") && host::drew("FAILED") && !host::drew("found") && host::drew("not uploaded"));
+
+  // A recording with lost blocks is kept but does not count as its hunt, now or when the log is read again.
+  const auto record = [](const char* hunt, uint32_t lost) {
+    assert(app::show_page("live", hunt[0] - '0'));
+    run(500);
+    assert(app::start_recording());
+    fake::status.written_bytes = 48000;
+    fake::status.dropped_blocks = lost;
+  };
+  const auto finish = [] {
+    fake::status.state = orcsdr::hunt_capture::State::done;
+    host::reset();
+    run(100);
+  };
+  record("2", 4);
+  finish();
+  assert(host::drew("has gaps: 4 blocks lost"));
+  host::reset();
+  assert(app::show_page("log", -1) && host::drew("1 of 6 hunts recorded") && host::drew("SAVED, GAPS"));
+  app::close();
+  app::open();
+  host::reset();
+  assert(app::show_page("log", -1) && host::drew("1 of 6 hunts recorded"));
+
+  // A retune ends the recording before its first block, without waiting for a screen update.
+  record("2", 0);
+  const uint8_t iq[16] = {};
+  const int offered = fake::offered, stopped = fake::stops;
+  app::offer_iq(iq, sizeof(iq), 240000);
+  assert(fake::offered == offered + 1 && fake::stops == stopped);
+  fake::tuned = false;
+  app::offer_iq(iq, sizeof(iq), 240000);
+  assert(fake::offered == offered + 1 && fake::stops == stopped + 1);
+  fake::tuned = true;
+  finish();
+  assert(host::drew("Receiver changed"));
+
+  // A log line that could not be written is reported, and cannot spoil the next one.
+  fake::fail_suffix = "log.csv";
+  record("3", 0);
+  finish();
+  assert(host::drew("but not its log line"));
+  fake::fail_suffix.clear();
+  record("4", 0);
+  finish();
+  assert(host::drew("Saved on card"));
+  const std::string& csv = fake::files.at("/orcsdr/hunt/log.csv");
+  assert(csv.find("\n", csv.size() - 60) != std::string::npos && csv.rfind(",ais,162000000,") != std::string::npos);
+  app::close();
+  app::open();
+  host::reset();
+  assert(app::show_page("log", -1) && host::drew("3 of 6 hunts recorded"));   // acars, vdl2, ais; the cut line is skipped
 
   // Leaving and coming back: one deliberate clear.
   app::close();

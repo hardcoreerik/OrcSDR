@@ -17,8 +17,10 @@ struct Hooks {
   bool (*tune)(uint32_t center_hz, uint32_t sample_rate) = nullptr;
   void (*release)() = nullptr;               // give the receiver back as it was before the first tune()
   // True once the stream is running on this centre and rate with no retune or restart pending. tune() only
-  // accepts a request; samples are recorded only after this has held for a moment.
+  // accepts a request; samples are recorded only after this has held for a moment. Also called from the DSP task for
+  // every block of a recording, so it may only compare values.
   bool (*tuned)(uint32_t center_hz, uint32_t sample_rate) = nullptr;
+  uint32_t (*lost_blocks)() = nullptr;       // running count of IQ blocks the receiver lost; any task
   bool (*sd_ready)() = nullptr;              // mounts the card if needed (UI task only)
   uint32_t (*utc_epoch)() = nullptr;         // 0 when the clock is not set
   int (*gain_tenth_db)() = nullptr;
