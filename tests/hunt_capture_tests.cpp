@@ -11,15 +11,21 @@
 
 using namespace orcsdr::hunt_capture;
 
-static Status record(uint32_t sequence) {
+static uint32_t g_lost = 0;   // what the receiver says it has lost
+
+static Status record(uint32_t sequence, int lost_during = 0) {
   Request request;
   request.slug = "acars";
   request.center_hz = 131550000;
   request.sample_rate = 1000;
   request.seconds = 40;   // 80 000 bytes
+  request.lost_blocks = [] { return g_lost; };
   assert(start(request, sequence));
   const std::vector<uint8_t> block(4096, 127);
-  for (int i = 0; i < 25; ++i) offer(block.data(), block.size());
+  for (int i = 0; i < 25; ++i) {
+    if (i == 5) g_lost += static_cast<uint32_t>(lost_during);
+    offer(block.data(), block.size());
+  }
   for (int i = 0; i < 2000 && status().state != State::done && status().state != State::failed; ++i) vTaskDelay(1);
   const Status s = status();
   acknowledge();
@@ -51,6 +57,18 @@ int main() {
   fake::fail_suffix = ".sigmf-data";
   s = record(5);
   assert(s.state == State::failed && std::string(s.error) == "card write failed");
+
+  // Blocks the receiver lost before offer() are in the status and in the description; earlier losses are not.
+  fake::fail_suffix.clear();
+  g_lost = 7;
+  s = record(6);
+  assert(s.state == State::done && s.dropped_blocks == 0);
+  assert(fake::files.at("/orcsdr/hunt/0006_acars.sigmf-meta").find("\"orcsense:dropped_blocks\":0}") != std::string::npos);
+  s = record(7, 3);
+  assert(s.state == State::done && s.dropped_blocks == 3);
+  assert(fake::files.at("/orcsdr/hunt/0007_acars.sigmf-meta").find("\"orcsense:dropped_blocks\":3}") != std::string::npos);
+  s = record(8, -5);   // the stream restarted and its count with it
+  assert(s.dropped_blocks == 1);
 
   end();
   assert(ring_bytes() == 0);

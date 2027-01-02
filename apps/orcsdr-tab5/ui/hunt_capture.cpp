@@ -25,6 +25,7 @@ std::atomic<State> g_state{State::idle};
 std::atomic<uint64_t> g_head{0};     // bytes put in the ring (DSP task)
 std::atomic<uint64_t> g_tail{0};     // bytes taken out (writer task)
 std::atomic<uint32_t> g_drops{0};
+uint32_t g_lost_before = 0;          // Request::lost_blocks when the recording started
 std::atomic<bool> g_stop{false};
 std::atomic<bool> g_quit{false};
 std::atomic<bool> g_in_offer{false};
@@ -35,6 +36,13 @@ char g_path[96];
 uint32_t g_sequence = 0;
 const char* g_error = "";
 TaskHandle_t g_task = nullptr;
+
+// Adds the blocks lost upstream since start(). A count that went back means the stream restarted: at least one break.
+void count_upstream_losses() {
+  if (!g_request.lost_blocks) return;
+  const uint32_t now = g_request.lost_blocks();
+  g_drops.fetch_add(now >= g_lost_before ? now - g_lost_before : 1u);
+}
 
 bool write_meta() {
   char path[96];
@@ -72,7 +80,10 @@ void record_to_card() {
     const uint64_t tail = g_tail.load(std::memory_order_relaxed);
     const uint64_t head = g_head.load(std::memory_order_acquire);
     const bool closing = g_stop.load() || head >= g_target;
-    if (closing && g_state.load() == State::recording) g_state.store(State::saving);
+    if (closing && g_state.load() == State::recording) {
+      count_upstream_losses();
+      g_state.store(State::saving);
+    }
     const size_t ready = static_cast<size_t>(head - tail);
     if (ready < kPiece && !(closing && ready)) {
       if (closing) break;
@@ -222,6 +233,7 @@ bool start(const Request& request, uint32_t sequence) {
   g_head.store(0);
   g_tail.store(0);
   g_drops.store(0);
+  g_lost_before = request.lost_blocks ? request.lost_blocks() : 0;
   g_stop.store(false);
   g_error = "";
   g_state.store(State::recording);
