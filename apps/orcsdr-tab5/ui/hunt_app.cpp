@@ -272,12 +272,29 @@ void load_log() {
   File f = storage::filesystem().open("/orcsdr/hunt/log.csv", FILE_READ);
   if (!f) return;
   char line[128];
-  while (f.available()) {
-    const size_t n = f.readBytesUntil('\n', line, sizeof(line) - 1);
+  while (true) {
+    size_t n = 0;
+    uint8_t c = 0;
+    bool ended = false;
+    bool overflow = false;
+    while (f.read(&c, 1) == 1) {
+      if (c == '\n') {
+        ended = true;
+        break;
+      }
+      if (n < sizeof(line) - 1) line[n++] = static_cast<char>(c);
+      else overflow = true;
+    }
+    if (!ended) break;
+    if (overflow) continue;
+    if (n > 0 && line[n - 1] == '\r') --n;
     line[n] = 0;
     LogEntry e{};
     unsigned seq, hz, rate, bytes, drops, epoch, ok;
-    if (std::sscanf(line, "%u,%15[^,],%u,%u,%u,%u,%u,%u", &seq, e.slug, &hz, &rate, &bytes, &drops, &epoch, &ok) != 8)
+    int consumed = 0;
+    if (std::sscanf(line, "%u,%15[^,],%u,%u,%u,%u,%u,%u%n", &seq, e.slug, &hz, &rate, &bytes, &drops, &epoch, &ok,
+                    &consumed) != 8 ||
+        static_cast<size_t>(consumed) != n)
       continue;
     e.seq = seq; e.hz = hz; e.rate = rate; e.bytes = bytes; e.drops = drops; e.epoch = epoch; e.ok = ok;
     add_log(e, true);
@@ -285,7 +302,8 @@ void load_log() {
   f.close();
 }
 // A line cut short by a full card or a lost supply has no line end, also after a restart. Asked of the file before
-// every append; a doubtful answer costs only an empty line.
+// every append; an open line is closed with ",?\n" so an uncertain write cannot look complete after reload. A doubtful
+// answer costs only an ignored marker line.
 bool log_line_open() {
   if (!storage::filesystem().exists("/orcsdr/hunt/log.csv")) return false;
   File f = storage::filesystem().open("/orcsdr/hunt/log.csv", FILE_READ);
@@ -311,13 +329,14 @@ void finish_recording() {
   e.ok = s.state == hunt_capture::State::done && s.written_bytes > 0;
   snprintf(e.slug, sizeof(e.slug), "%s", g_rec.slug);
   char row[128];
-  const int length = snprintf(row, sizeof(row), "%s%u,%s,%u,%u,%u,%u,%u,%u\n", log_line_open() ? "\n" : "",
+  const int length = snprintf(row, sizeof(row), "%s%u,%s,%u,%u,%u,%u,%u,%u\n", log_line_open() ? ",?\n" : "",
                               static_cast<unsigned>(e.seq), e.slug, static_cast<unsigned>(e.hz),
                               static_cast<unsigned>(e.rate), static_cast<unsigned>(e.bytes),
                               static_cast<unsigned>(e.drops), static_cast<unsigned>(e.epoch), static_cast<unsigned>(e.ok));
   File f = storage::filesystem().open("/orcsdr/hunt/log.csv", FILE_APPEND);
-  bool logged = f && f.write(reinterpret_cast<const uint8_t*>(row), static_cast<size_t>(length)) ==
-                         static_cast<size_t>(length);
+  bool logged = f && length > 0 && static_cast<size_t>(length) < sizeof(row) &&
+                f.write(reinterpret_cast<const uint8_t*>(row), static_cast<size_t>(length)) ==
+                    static_cast<size_t>(length);
   if (f) logged = f.close() && logged;
   add_log(e, logged);
   const bool moved = g_moved.exchange(false);

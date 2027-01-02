@@ -323,12 +323,30 @@ int main() {
   finish();
   assert(host::drew("Saved on card"));
   const std::string& csv = fake::files.at("/orcsdr/hunt/log.csv");
-  assert(csv.compare(0, torn.size() + 1, torn + "\n") == 0 && csv.find("\n\n") == std::string::npos);
+  assert(csv.compare(0, torn.size() + 3, torn + ",?\n") == 0 && csv.find("\n\n") == std::string::npos);
   assert(csv.find("\n", csv.size() - 60) != std::string::npos && csv.rfind(",ais,162000000,") != std::string::npos);
   app::close();
   app::open();
   host::reset();
   assert(app::show_page("log", -1) && host::drew("3 of 6 hunts recorded"));   // acars, vdl2, ais; the cut line is skipped
+
+  // An uncertain final row with all 8 fields but no newline earns no credit after reload, nor after the next append.
+  const std::string no_nl = "99,radiosonde,403000000,240000,48000,0,0,1";
+  fake::files["/orcsdr/hunt/log.csv"].append(no_nl);
+  app::close();
+  app::open();
+  host::reset();
+  assert(app::show_page("log", -1) && host::drew("3 of 6 hunts recorded"));
+  record("3", 0);
+  finish();
+  assert(host::drew("Saved on card"));
+  const std::string& after_no_nl = fake::files.at("/orcsdr/hunt/log.csv");
+  assert(after_no_nl.find(no_nl + ",?\n") != std::string::npos);
+  assert(after_no_nl.rfind(",airvoice,118300000,") != std::string::npos && after_no_nl.back() == '\n');
+  app::close();
+  app::open();
+  host::reset();
+  assert(app::show_page("log", -1) && host::drew("4 of 6 hunts recorded"));   // acars, vdl2, ais, airvoice; not radiosonde
 
   // Leaving and coming back: one deliberate clear.
   app::close();
