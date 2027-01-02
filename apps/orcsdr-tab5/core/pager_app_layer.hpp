@@ -84,6 +84,12 @@ struct AppResult {
   SecurityClass security = SecurityClass::plain_text;
   DecodeError error = DecodeError::ok;
   uint16_t decoded_bytes = 0;
+  // Meaning depends on the path that filled it (the shared decoders predate ERMES and are not changed here):
+  //  - decode_plain_text (POCSAG/FLEX text): decoded bytes * 8.
+  //  - FLEX/POCSAG binary: the exact bit length of the payload.
+  //  - ERMES (set by the ERMES decoder): bits received, 4 per numeric digit, 7 per alphanumeric code (lost codes
+  //    included, end-of-message code excluded), exact bit length for transparent data.
+  //  - decode_numeric: left at 0.
   uint16_t payload_bits = 0;
   uint8_t padding_bits = 0;
   bool padding_valid = false;

@@ -16,6 +16,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic \
   -Iapps/orcsdr-tab5/ui -Iapps/orcsdr-tab5/core \
   tools/flex_capture_replay/replay_flex_cu8.cpp \
   apps/orcsdr-tab5/ui/flex_decoder_core.cpp \
+  apps/orcsdr-tab5/ui/ermes_decoder_core.cpp \
   apps/orcsdr-tab5/ui/pocsag_decoder_core.cpp \
   apps/orcsdr-tab5/core/pager_app_layer.cpp \
   -lm -o "$build_dir/replay_flex_cu8"
