@@ -15,7 +15,7 @@
 namespace fake {
 orcsdr::hunt_capture::Status status;
 bool overlay = false, tuned = true;
-int starts = 0, stops = 0, offered = 0, tunes = 0;
+int starts = 0, stops = 0, offered = 0, tunes = 0, asked = 0;
 }  // namespace fake
 
 namespace orcsdr::audio_header {
@@ -61,7 +61,7 @@ int main() {
   app::Hooks hooks;
   hooks.device_ready = [] { return true; };
   hooks.tune = [](uint32_t, uint32_t) { ++fake::tunes; return true; };
-  hooks.tuned = [](uint32_t, uint32_t) { return fake::tuned; };
+  hooks.tuned = [](uint32_t, uint32_t) { ++fake::asked; return fake::tuned; };
   hooks.release = [] {};
   hooks.sd_ready = [] { return true; };
   hooks.overlay_open = [] { return fake::overlay; };
@@ -228,14 +228,27 @@ int main() {
   record("2", 0);
   const uint8_t iq[16] = {};
   const int offered = fake::offered, stopped = fake::stops;
-  app::offer_iq(iq, sizeof(iq), 240000);
-  assert(fake::offered == offered + 1 && fake::stops == stopped);
-  fake::tuned = false;
-  app::offer_iq(iq, sizeof(iq), 240000);
-  assert(fake::offered == offered + 1 && fake::stops == stopped + 1);
-  fake::tuned = true;
+  constexpr uint32_t here = 136975000;
+  const int asked = fake::asked;   // the block's own stamp decides: the DSP task never asks the UI's state
+  app::offer_iq(iq, sizeof(iq), 240000, {here, 7});
+  app::offer_iq(iq, sizeof(iq), 240000, {here, 7});
+  assert(fake::offered == offered + 2 && fake::stops == stopped);
+  app::offer_iq(iq, sizeof(iq), 240000, {here + 25000, 8});
+  assert(fake::offered == offered + 2 && fake::stops == stopped + 1 && fake::asked == asked);
   finish();
   assert(host::drew("Receiver changed"));
+  // The same for an unknown centre, for leaving and coming back between two blocks, and for another sample rate.
+  const struct { uint32_t rate; orcsdr::tune_stamp::Stamp tune; } gone[] = {
+      {240000, {0, 8}}, {240000, {here, 9}}, {960000, {here, 7}}};
+  for (const auto& g : gone) {
+    record("2", 0);
+    const int before = fake::offered, stops_before = fake::stops;
+    app::offer_iq(iq, sizeof(iq), 240000, {here, 7});
+    app::offer_iq(iq, sizeof(iq), g.rate, g.tune);
+    assert(fake::offered == before + 1 && fake::stops == stops_before + 1);
+    finish();
+    assert(host::drew("Receiver changed"));
+  }
 
   // A receiver that has been elsewhere for a while is tuned back by Record or by opening the page, never on its own.
   run(500);
@@ -251,16 +264,45 @@ int main() {
   run(500);
   assert(app::show_page("live", -1) && fake::tunes == tunes + 2);
 
+  // Settling takes its full time from any clock value: exactly 0, and across the wrap.
+  const uint32_t clock = host::now_ms;
+  for (const uint32_t from : {0u, 1u, 0xFFFFFFFFu, 0xFFFFFF80u}) {
+    fake::tuned = false;
+    assert(!app::start_recording());
+    fake::tuned = true;
+    host::now_ms = from;
+    const int before = fake::starts;
+    assert(!app::start_recording());
+    host::now_ms = from + 299;
+    assert(!app::start_recording() && fake::starts == before);
+    host::now_ms = from + 300;
+    assert(app::start_recording() && fake::starts == before + 1);
+    fake::status.written_bytes = 48000;
+    finish();
+  }
+  host::now_ms = clock;
+  app::close();
+  app::open();
+
   // A log line that could not be written is reported, and cannot spoil the next one.
   fake::fail_suffix = "log.csv";
   record("3", 0);
   finish();
-  assert(host::drew("but not its log line"));
+  assert(host::drew("but not its log line: not counted"));
+  host::reset();
+  assert(app::show_page("log", -1) && host::drew("2 of 6 hunts recorded"));   // acars and vdl2, not this one
   fake::fail_suffix.clear();
+  const std::string torn = fake::files.at("/orcsdr/hunt/log.csv");
+  assert(torn.back() != '\n');
+  app::close();   // as after a restart: only the card remembers the cut line
+  app::open();
+  host::reset();
+  assert(app::show_page("log", -1) && host::drew("2 of 6 hunts recorded"));
   record("4", 0);
   finish();
   assert(host::drew("Saved on card"));
   const std::string& csv = fake::files.at("/orcsdr/hunt/log.csv");
+  assert(csv.compare(0, torn.size() + 1, torn + "\n") == 0 && csv.find("\n\n") == std::string::npos);
   assert(csv.find("\n", csv.size() - 60) != std::string::npos && csv.rfind(",ais,162000000,") != std::string::npos);
   app::close();
   app::open();

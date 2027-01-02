@@ -13,7 +13,9 @@ This is the **project-level release and current-source index**. It links the aut
   "recorded", not "found", because nothing verifies what a recording contains; a recording that received no samples
   says so; one that lost blocks anywhere in the receiver is kept, counted in its metadata and marked, but does not count
   as its hunt; automatic gain is described as automatic, not as 0 dB; a retune ends a recording before its first block, and
-  Record or reopening the page tunes back afterwards; a log line that cannot be written is reported; the
+  Record or reopening the page tunes back afterwards; a recording whose log line cannot
+  be written is reported and not counted, and a line cut short is closed off even after a restart; every block carries the
+  frequency the tuner was on when it arrived, so a retune away and back also ends a recording; the
   capture page's note no longer wipes the spectrum frame's bottom edge.
 
 ## Unreleased: fixes from review of the Guition boards

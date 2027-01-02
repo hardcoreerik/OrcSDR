@@ -168,6 +168,7 @@
 #include "dv_capture.hpp"
 #include "hunt_app.hpp"
 #include "hunt_capture.hpp"
+#include "tune_stamp.hpp"
 #include "serial_hunt.hpp"
 #include "adsb_dashboard.hpp"
 #include "adsb_decoder.hpp"
@@ -1176,6 +1177,7 @@ struct RtlIqBlock {
   float audio_scale;
   uint32_t sample_rate_sps;
   bool custom_rate;
+  orcsdr::tune_stamp::Stamp tune;   // where the tuner was when the block arrived
 };
 static uint8_t* rtl_ring_slots[kRtlRingDepth]{};
 static QueueHandle_t rtl_free_q = nullptr;
@@ -10023,7 +10025,7 @@ static void rtl_tcp_sink_submit(uint8_t *slot, size_t bytes) {
   const RtlIqBlock block{
       rtl_ring_slots[slot_index], n,
       rtl_iq_sequence.fetch_add(1, std::memory_order_relaxed), slot_index, g_stream_band,
-      g_stream_audio_scale, active_rate, active_rate != decoder_rate};
+      g_stream_audio_scale, active_rate, active_rate != decoder_rate, orcsdr::tune_stamp::read()};
   if (xQueueSend(rtl_filled_q, &block, 0) != pdTRUE) {
     rtl_iq_pipeline_drops.fetch_add(1, std::memory_order_relaxed);
     rtl_iq_pipeline_drop_samples.fetch_add(n / 2, std::memory_order_relaxed);
@@ -10244,7 +10246,7 @@ static void on_rtl_driver_event(esp_rtl_sdr_event_t event, const void *payload, 
       const RtlIqBlock block{
           rtl_ring_slots[slot], n,
           rtl_iq_sequence.fetch_add(1, std::memory_order_relaxed), slot, g_stream_band,
-          g_stream_audio_scale, active_rate, active_rate != decoder_rate};
+          g_stream_audio_scale, active_rate, active_rate != decoder_rate, orcsdr::tune_stamp::read()};
       if (xQueueSend(rtl_filled_q, &block, 0) != pdTRUE) {
         rtl_iq_pipeline_drops.fetch_add(1, std::memory_order_relaxed);
         rtl_iq_pipeline_drop_samples.fetch_add(n / 2, std::memory_order_relaxed);
@@ -10316,7 +10318,7 @@ static void rtl_dsp_task(void *) {
       orcsdr::am_finder::offer_iq(block.data, block.bytes, block.sample_rate_sps);
       orcsdr::dv_survey::offer_iq(block.data, block.bytes, block.sample_rate_sps);
       orcsdr::dv_capture::offer_iq(block.data, block.bytes, block.sample_rate_sps);
-      if (orcsdr::hunt_app::capturing()) orcsdr::hunt_app::offer_iq(block.data, block.bytes, block.sample_rate_sps);
+      if (orcsdr::hunt_app::capturing()) orcsdr::hunt_app::offer_iq(block.data, block.bytes, block.sample_rate_sps, block.tune);
       const uint32_t elapsed_us = micros() - dsp_started_us;
       rtl_dsp_window_us.fetch_add(elapsed_us, std::memory_order_relaxed);
       rtl_dsp_window_blocks.fetch_add(1, std::memory_order_relaxed);
@@ -10744,6 +10746,7 @@ __attribute__((noinline)) static esp_err_t rtl_session_start(RtlBand band, uint3
       last_remote_band = static_cast<int>(band);
     }
   }
+  orcsdr::tune_stamp::end(orcsdr::tune_stamp::begin(), st.frequency_hz);   // before the start: its first blocks arrive before it returns
   esp_err_t err = remote ? (orcsdr::rtl_tcp_source::start_and_wait(
                                 st.sample_rate_sps, st.frequency_hz, 12000,
                                 [] { return rtl_stop_requested.load(std::memory_order_acquire); })
@@ -10882,8 +10885,10 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
     uint32_t desired_lo = rtl_hot_retune_hz.load(std::memory_order_acquire);
     const bool force_lo =
         rtl_fm_force_lo_apply.load(std::memory_order_acquire);
+    // A direct driver retune (serial) may have moved the tuner since: then the last applied centre is not where it is.
+    const bool lo_moved = orcsdr::tune_stamp::read().center_hz != last_lo_applied_hz;
     if (desired_lo != 0 && (remote || g_rtl != nullptr) &&
-        (force_lo || desired_lo != last_lo_applied_hz) &&
+        (force_lo || lo_moved || desired_lo != last_lo_applied_hz) &&
         (now_retune - last_lo_apply_ms) >= orcsdr::rtl_acq::min_interval_ms()) {
       const uint32_t next =
           g_stream_band == RtlBand::fm
@@ -10894,8 +10899,10 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
       rtl_fm_force_lo_apply.store(false, std::memory_order_release);
       // rtl_tcp has no acknowledgement: OK here means the command was queued.
       if (!remote) orcsdr::rtl_acq::note_apply(next);
+      const auto tune_change = orcsdr::tune_stamp::begin();
       esp_err_t te = remote ? (orcsdr::rtl_tcp_source::retune(next) ? ESP_OK : ESP_ERR_NO_MEM)
                             : esp_rtl_sdr_retune_hz(g_rtl, next);
+      orcsdr::tune_stamp::end(tune_change, te == ESP_OK ? next : 0);
       last_lo_apply_ms = now_retune;
       if (te == ESP_OK) {
         last_lo_applied_hz = next;
@@ -10919,7 +10926,7 @@ __attribute__((noinline)) static void rtl_session_run(RtlBand band, uint32_t fre
                       rtl_ui_frequency_hz, next,
                       esp_rtl_sdr_err_to_name(te));
       }
-    } else if (desired_lo != 0 && !force_lo && desired_lo == last_lo_applied_hz) {
+    } else if (desired_lo != 0 && !force_lo && !lo_moved && desired_lo == last_lo_applied_hz) {
       rtl_hot_retune_applied_hz.store(desired_lo, std::memory_order_release);
       orcsdr::lora_channel::note_survey_tuned(millis());   // already on the requested centre: no retune, so the settle window starts now
     }
@@ -15786,7 +15793,7 @@ void open_signal_hunter_dashboard() {
     return rtl_capture_state.load(std::memory_order_acquire) == RtlCaptureState::running &&
            !rtl_restart_requested.load(std::memory_order_acquire) &&
            !rtl_stop_requested.load(std::memory_order_acquire) && rtl_ui_band == RtlBand::browse &&
-           rtl_ui_frequency_hz == center_hz && rtl_active_sample_rate_sps.load(std::memory_order_acquire) == rate &&
+           orcsdr::tune_stamp::read().center_hz == center_hz && rtl_active_sample_rate_sps.load(std::memory_order_acquire) == rate &&
            (pending == 0 || pending == rtl_hot_retune_applied_hz.load(std::memory_order_acquire));
   };
   app.release = [] {
@@ -21935,7 +21942,10 @@ static orcsdr::serial_driver::Outcome serial_driver_bandwidth(uint32_t bandwidth
   return serial_driver_outcome(err);
 }
 static orcsdr::serial_driver::Outcome serial_driver_retune(uint32_t frequency_hz) {
-  return serial_driver_outcome(esp_rtl_sdr_retune_hz(g_rtl, frequency_hz));
+  const auto change = orcsdr::tune_stamp::begin();
+  const esp_err_t err = esp_rtl_sdr_retune_hz(g_rtl, frequency_hz);
+  orcsdr::tune_stamp::end(change, err == ESP_OK ? frequency_hz : 0);
+  return serial_driver_outcome(err);
 }
 static constexpr orcsdr::serial_driver::Hooks kSerialDriverHooks{
     [](const char* text) { Serial.print(text); },

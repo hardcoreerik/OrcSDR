@@ -9,6 +9,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "tune_stamp.hpp"
+
 namespace orcsdr::hunt_app {
 
 struct Hooks {
@@ -17,8 +19,7 @@ struct Hooks {
   bool (*tune)(uint32_t center_hz, uint32_t sample_rate) = nullptr;
   void (*release)() = nullptr;               // give the receiver back as it was before the first tune()
   // True once the stream is running on this centre and rate with no retune or restart pending. tune() only
-  // accepts a request; samples are recorded only after this has held for a moment. Also called from the DSP task for
-  // every block of a recording, so it may only compare values.
+  // accepts a request; samples are recorded only after this has held for a moment. UI task only.
   bool (*tuned)(uint32_t center_hz, uint32_t sample_rate) = nullptr;
   uint32_t (*lost_blocks)() = nullptr;       // running count of IQ blocks the receiver lost; any task
   bool (*sd_ready)() = nullptr;              // mounts the card if needed (UI task only)
@@ -39,7 +40,7 @@ void touch(int32_t x, int32_t y);    // taps below the shared header
 bool active();
 
 bool capturing();                    // the DSP task hands every block to offer_iq() and does nothing else with it
-void offer_iq(const uint8_t* cu8, size_t bytes, uint32_t sample_rate);
+void offer_iq(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, tune_stamp::Stamp tune);   // as stamped on arrival
 
 // Serial automation (serial_hunt).
 bool show_page(const char* name, int hunt);   // board | brief | live | dex | log
