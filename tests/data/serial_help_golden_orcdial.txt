@@ -67,6 +67,8 @@ RTL_IQ_DIAG_START <transition>|STATUS - one-second pre-DSP CU8 capture (start au
 RTL_P25_REPLAY <path.orciq>    - replay a stopped-radio P25 capture (auth)
 RTL_LORA_REPLAY_*              - replay host IQ from PSRAM (auth, stopped)
 RTL_REC_START/STOP/STATUS/SAVE - audio capture-to-WAV control
+HUNT_STATUS|PAGE <page> [0-5]|STEP <+|-> - Signal Hunt state, page and frequency step
+HUNT_REC|STOP|SHOT             - Signal Hunt raw IQ to SD; screen dump
 RTL_TOOL [RADIO|SCOPE|CAPTURE] - query/switch active tool tab
 RTL_CAPTURE|RTL_LISTEN [FM|AM|WX|LORA] - one-shot/continuous band capture (auth)
 RTL_STOP                       - stop active capture (auth)

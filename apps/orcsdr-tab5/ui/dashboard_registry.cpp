@@ -8,6 +8,7 @@ namespace {
 
 constexpr Descriptor kEntries[] = {
     {Id::fm, "FM RADIO", "Broadcast FM, stereo and RDS", Category::audio, true},
+    {Id::signal_hunter, "SIGNAL HUNT", "Collect raw signals for OrcSense", Category::digital, true},
     {Id::p25, "P25 RADIO", "Trunking monitor and voice follow", Category::digital, true},
     {Id::adsb, "ADS-B", "1090 MHz aircraft tracking", Category::aviation, true},
     {Id::shortwave, "SHORTWAVE", "General HF receiver workspace", Category::audio, true},
@@ -109,7 +110,7 @@ bool self_check() {
                      g_recent[1] == Id::fm && !record_open(Id::p25);
   g_recent = saved;
   g_recent_count = saved_count;
-  return loaded && moved && std::size(kEntries) == 22 && find(Id::ais) != nullptr && find(Id::visualizer) != nullptr && find(Id::ft8) != nullptr && find(Id::rf_lab) != nullptr &&
+  return loaded && moved && std::size(kEntries) == 23 && find(Id::ais) != nullptr && find(Id::visualizer) != nullptr && find(Id::ft8) != nullptr && find(Id::rf_lab) != nullptr &&
          find(Id::am) != nullptr &&
          find(Id::wifi_analysis) != nullptr && find(Id::pocsag) != nullptr && find(Id::sstv) != nullptr && find(Id::acars) != nullptr && find(Id::dead_air) != nullptr && find(Id::digital_voice) != nullptr;
 }

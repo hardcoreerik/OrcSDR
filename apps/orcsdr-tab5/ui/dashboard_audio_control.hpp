@@ -42,7 +42,7 @@ constexpr int kTrayW = 450, kTrayH = 150, kTrayX = 15, kTrayY = 54;
 constexpr bool on_screen(screens::Id id) {
   using Id = screens::Id;
   return id == Id::fm || id == Id::am || id == Id::wifi_analysis || id == Id::adsb || id == Id::cb ||
-         id == Id::airband || id == Id::ais || id == Id::settings || id == Id::sstv ||
+         id == Id::airband || id == Id::ais || id == Id::signal_hunter || id == Id::settings || id == Id::sstv ||
          id == Id::lora || id == Id::digital_voice || id == Id::acars ||
          id == Id::shortwave || id == Id::pocsag ||
          id == Id::ft8 || id == Id::dead_air;

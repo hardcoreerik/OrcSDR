@@ -30,6 +30,7 @@ enum class Id : uint8_t {
   ais,
   visualizer,
   digital_voice,
+  signal_hunter,
   count,
 };
 

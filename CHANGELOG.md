@@ -2,6 +2,22 @@
 
 This is the **project-level release and current-source index**. It links the authoritative, version-specific release notes and feature-level development records rather than rewriting historic test results. For a current source/receiver matrix see [PROJECT_STATUS.md](PROJECT_STATUS.md), and for on-device decoders see [Native Decoder Inventory](docs/NATIVE_DECODER_INVENTORY.md).
 
+## Unreleased: Signal Hunt (Tab5)
+
+- Added: a SIGNAL HUNT dashboard, the OrcSense collection game: hunt board, hunt brief, live capture, Signal Dex and hunt
+  log. It records raw IQ to `/orcsdr/hunt/` as SigMF pairs and uploads nothing. Dex art is read from
+  `/orcsdr/signaldex/signaldex.pak` (`apps/orcsdr-tab5/tools/build_signaldex_pack.py`); it is not in this repository.
+- Added: `HUNT_STATUS`, `HUNT_PAGE`, `HUNT_STEP`, `HUNT_REC`, `HUNT_STOP` and `HUNT_SHOT` serial commands for bench
+  testing. `HUNT_STEP` and the - and + buttons share one handler.
+- Changed before release: the brief and capture pages repaint only the values that changed; the log counts hunts
+  "recorded", not "found", because nothing verifies what a recording contains; a recording that received no samples
+  says so; one that lost blocks anywhere in the receiver is kept, counted in its metadata and marked, but does not count
+  as its hunt; automatic gain is described as automatic, not as 0 dB; a retune ends a recording before its first block, and
+  Record or reopening the page tunes back afterwards; a recording whose log line cannot
+  be written is reported and not counted, and a line cut short is closed off even after a restart; every block carries the
+  frequency the tuner was on when it arrived, so a retune away and back also ends a recording; the
+  capture page's note no longer wipes the spectrum frame's bottom edge.
+
 ## Unreleased: fixes from review of the Guition boards
 
 - Fixed, Guition 7": leaving the RF visualizer could free a picture that the screen task was still reading, and controls opened
