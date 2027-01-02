@@ -23,7 +23,7 @@ struct Hooks {
   uint32_t (*lost_blocks)() = nullptr;       // running count of IQ blocks the receiver lost; any task
   bool (*sd_ready)() = nullptr;              // mounts the card if needed (UI task only)
   uint32_t (*utc_epoch)() = nullptr;         // 0 when the clock is not set
-  int (*gain_tenth_db)() = nullptr;
+  int (*gain_tenth_db)() = nullptr;          // hunt_capture::kGainAuto when the tuner sets its own
   uint32_t (*airband_hz)() = nullptr;        // where the air voice hunt starts
   bool (*overlay_open)() = nullptr;
   void (*go_home)() = nullptr;

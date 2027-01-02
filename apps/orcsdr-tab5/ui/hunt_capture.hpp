@@ -13,6 +13,8 @@ namespace orcsdr::hunt_capture {
 
 constexpr size_t kSnapshotBytes = 1024 * 2;  // 1024 IQ pairs
 
+constexpr int kGainAuto = -32768;   // the tuner sets its own gain and its value is not known
+
 enum class State : uint8_t { idle, recording, saving, done, failed };
 
 struct Request {
@@ -21,7 +23,7 @@ struct Request {
   uint32_t sample_rate = 0;
   uint32_t seconds = 0;        // planned length
   uint32_t utc_epoch = 0;      // 0 when the clock is not set
-  int gain_tenth_db = 0;
+  int gain_tenth_db = kGainAuto;
   uint32_t (*lost_blocks)() = nullptr;   // running count of blocks lost before offer(); called from the UI and writer tasks
 };
 
