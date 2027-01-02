@@ -47,14 +47,17 @@ void count_upstream_losses() {
 bool write_meta() {
   char path[96];
   std::snprintf(path, sizeof(path), "/orcsdr/hunt/%04u_%s.sigmf-meta", static_cast<unsigned>(g_sequence), g_slug);
+  char gain[48] = "\"orcsense:gain_mode\":\"auto\"";
+  if (g_request.gain_tenth_db != kGainAuto)
+    std::snprintf(gain, sizeof(gain), "\"orcsense:gain_tenth_db\":%d", g_request.gain_tenth_db);
   char json[640];
   const int n = std::snprintf(
       json, sizeof(json),
       "{\"global\":{\"core:datatype\":\"cu8\",\"core:sample_rate\":%u,\"core:version\":\"1.0.0\","
-      "\"core:recorder\":\"OrcSDR Signal Hunter (Tab5)\",\"orcsense:hunt\":\"%s\",\"orcsense:gain_tenth_db\":%d,"
+      "\"core:recorder\":\"OrcSDR Signal Hunter (Tab5)\",\"orcsense:hunt\":\"%s\",%s,"
       "\"orcsense:dropped_blocks\":%u},"
       "\"captures\":[{\"core:sample_start\":0,\"core:frequency\":%u,\"orcsense:utc_epoch\":%u}],\"annotations\":[]}\n",
-      static_cast<unsigned>(g_request.sample_rate), g_slug, g_request.gain_tenth_db,
+      static_cast<unsigned>(g_request.sample_rate), g_slug, gain,
       static_cast<unsigned>(g_drops.load()), static_cast<unsigned>(g_request.center_hz),
       static_cast<unsigned>(g_request.utc_epoch));
   File meta = storage::filesystem().open(path, FILE_WRITE);

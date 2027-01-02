@@ -11,6 +11,7 @@
 
 using namespace orcsdr::hunt_capture;
 
+static int g_gain = kGainAuto;
 static uint32_t g_lost = 0;   // what the receiver says it has lost
 
 static Status record(uint32_t sequence, int lost_during = 0) {
@@ -19,6 +20,7 @@ static Status record(uint32_t sequence, int lost_during = 0) {
   request.center_hz = 131550000;
   request.sample_rate = 1000;
   request.seconds = 40;   // 80 000 bytes
+  request.gain_tenth_db = g_gain;
   request.lost_blocks = [] { return g_lost; };
   assert(start(request, sequence));
   const std::vector<uint8_t> block(4096, 127);
@@ -57,6 +59,18 @@ int main() {
   fake::fail_suffix = ".sigmf-data";
   s = record(5);
   assert(s.state == State::failed && std::string(s.error) == "card write failed");
+
+  // Automatic gain is described as automatic, never as 0 dB; a manual gain keeps its value.
+  const auto meta_has = [](const char* path, const char* what) { return fake::files.at(path).find(what) != std::string::npos; };
+  assert(meta_has("/orcsdr/hunt/0003_acars.sigmf-meta", "\"orcsense:gain_mode\":\"auto\","));
+  assert(!meta_has("/orcsdr/hunt/0003_acars.sigmf-meta", "gain_tenth_db"));
+  fake::fail_suffix.clear();
+  g_gain = 297;
+  s = record(9);
+  assert(s.state == State::done && meta_has("/orcsdr/hunt/0009_acars.sigmf-meta", "\"orcsense:gain_tenth_db\":297,"));
+  g_gain = 0;
+  s = record(10);
+  assert(s.state == State::done && meta_has("/orcsdr/hunt/0010_acars.sigmf-meta", "\"orcsense:gain_tenth_db\":0,"));
 
   // Blocks the receiver lost before offer() are in the status and in the description; earlier losses are not.
   fake::fail_suffix.clear();

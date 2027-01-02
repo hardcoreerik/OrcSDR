@@ -167,6 +167,7 @@
 #include "dv_survey.hpp"
 #include "dv_capture.hpp"
 #include "hunt_app.hpp"
+#include "hunt_capture.hpp"
 #include "serial_hunt.hpp"
 #include "adsb_dashboard.hpp"
 #include "adsb_decoder.hpp"
@@ -15809,9 +15810,12 @@ void open_signal_hunter_dashboard() {
   app.sd_ready = [] { return ensure_tab5_sd(); };
   app.utc_epoch = acars_receiver_hooks().utc_epoch;
   app.gain_tenth_db = [] {
+    // In automatic mode the driver's gain is only the last manual request, or 0.
+    esp_rtl_sdr_gain_mode_t mode = ESP_RTL_SDR_GAIN_MODE_AUTO;
     int gain = 0;
-    if (g_rtl != nullptr) (void)esp_rtl_sdr_get_tuner_gain(g_rtl, &gain);
-    return gain;
+    const bool manual = g_rtl != nullptr && esp_rtl_sdr_get_tuner_gain_mode(g_rtl, &mode) == ESP_OK &&
+                        mode == ESP_RTL_SDR_GAIN_MODE_MANUAL && esp_rtl_sdr_get_tuner_gain(g_rtl, &gain) == ESP_OK;
+    return manual ? gain : orcsdr::hunt_capture::kGainAuto;
   };
   app.airband_hz = [] { return static_cast<uint32_t>(orcsdr::airband::default_frequency()); };
   app.overlay_open = [] { return rtl_header_audio_control.expanded || orcsdr::bias_confirm::active(); };

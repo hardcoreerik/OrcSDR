@@ -906,7 +906,7 @@ bool start_recording() {
   request.sample_rate = hunt.rate;
   request.seconds = planned_seconds(g_hunt);
   request.utc_epoch = g_hooks.utc_epoch ? g_hooks.utc_epoch() : 0;
-  request.gain_tenth_db = g_hooks.gain_tenth_db ? g_hooks.gain_tenth_db() : 0;
+  request.gain_tenth_db = g_hooks.gain_tenth_db ? g_hooks.gain_tenth_db() : hunt_capture::kGainAuto;
   request.lost_blocks = g_hooks.lost_blocks;
   g_moved.store(false);
   g_guard_hz.store(request.center_hz);   // before the first block can be accepted

@@ -12,7 +12,7 @@ This is the **project-level release and current-source index**. It links the aut
 - Changed before release: the brief and capture pages repaint only the values that changed; the log counts hunts
   "recorded", not "found", because nothing verifies what a recording contains; a recording that received no samples
   says so; one that lost blocks anywhere in the receiver is kept, counted in its metadata and marked, but does not count
-  as its hunt; a retune ends a recording before its first block; a log line that cannot be written is reported; the
+  as its hunt; automatic gain is described as automatic, not as 0 dB; a retune ends a recording before its first block; a log line that cannot be written is reported; the
   capture page's note no longer wipes the spectrum frame's bottom edge.
 
 ## Unreleased: fixes from review of the Guition boards
