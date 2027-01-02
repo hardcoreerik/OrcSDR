@@ -9,6 +9,8 @@ This is the **project-level release and current-source index**. It links the aut
   `/orcsdr/signaldex/signaldex.pak` (`apps/orcsdr-tab5/tools/build_signaldex_pack.py`); it is not in this repository.
 - Added: `HUNT_STATUS`, `HUNT_PAGE`, `HUNT_STEP`, `HUNT_REC`, `HUNT_STOP` and `HUNT_SHOT` serial commands for bench
   testing. `HUNT_STEP` and the - and + buttons share one handler.
+- Fixed before release: opening Signal Hunt, or returning to it from Settings, left the page blank under the header until
+  the screen was touched.
 - Changed before release: the brief and capture pages repaint only the values that changed; the log counts hunts
   "recorded", not "found", because nothing verifies what a recording contains; a recording that received no samples
   says so; one that lost blocks anywhere in the receiver is kept, counted in its metadata and marked, but does not count

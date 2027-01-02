@@ -69,6 +69,18 @@ int main() {
 
   app::open();
   assert(host::full_clears == 1);
+  assert(host::drew("Choose your next hunt") && host::drew("ADS-B") && host::drew("My log"));   // the page, not only the header
+
+  // Coming back from Settings draws the whole page inside the transition too, values included.
+  assert(app::show_page("brief", 1));
+  orcsdr::screens::begin_transition(orcsdr::screens::Id::settings, host::now_ms);
+  orcsdr::screens::finish_transition();
+  host::reset();
+  orcsdr::screens::begin_transition(orcsdr::screens::Id::signal_hunter, host::now_ms);
+  app::draw(true);
+  orcsdr::screens::finish_transition();
+  assert(host::drew("131.550") && host::drew("Start recording") && host::drew("SD card") && host::drew("My log"));
+  assert(app::show_page("board", 0));
 
   // Selecting another hunt repaints two rows and the detail panel.
   host::reset();

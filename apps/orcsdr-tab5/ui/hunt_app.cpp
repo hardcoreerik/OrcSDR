@@ -174,9 +174,10 @@ void format_mhz(uint32_t hz, char* out, size_t size) {
   snprintf(out, size, "%u.%03u MHz", static_cast<unsigned>(hz / 1000000u), static_cast<unsigned>(hz / 1000u % 1000u));
 }
 
-// Values are only painted when this dashboard owns the screen and nothing is over it.
+// Painted only when this dashboard has the screen and nothing is over it. is_active(), not owns(): the full draw on
+// opening, and on return from Settings, runs inside the screen transition.
 bool can_draw() {
-  return g_open && screens::owns(screens::Id::signal_hunter) && !(g_hooks.overlay_open && g_hooks.overlay_open());
+  return g_open && screens::is_active(screens::Id::signal_hunter) && !(g_hooks.overlay_open && g_hooks.overlay_open());
 }
 bool receiver_settled() {
   if (!g_tuned_ok) return false;
@@ -778,7 +779,7 @@ void draw_log() {
 
 // Entry to a page: the only place the content area is cleared.
 void paint_page() {
-  if (!g_open || !screens::owns(screens::Id::signal_hunter)) return;
+  if (!g_open || !screens::is_active(screens::Id::signal_hunter)) return;
   forget_shown();
   M5.Display.fillRect(0, 100, 1280, 620, kBg);
   switch (g_page) {
