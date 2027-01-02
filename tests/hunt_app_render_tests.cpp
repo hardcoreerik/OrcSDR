@@ -15,7 +15,7 @@
 namespace fake {
 orcsdr::hunt_capture::Status status;
 bool overlay = false, tuned = true;
-int starts = 0, stops = 0, offered = 0;
+int starts = 0, stops = 0, offered = 0, tunes = 0;
 }  // namespace fake
 
 namespace orcsdr::audio_header {
@@ -60,7 +60,7 @@ static void run(uint32_t ms) {
 int main() {
   app::Hooks hooks;
   hooks.device_ready = [] { return true; };
-  hooks.tune = [](uint32_t, uint32_t) { return true; };
+  hooks.tune = [](uint32_t, uint32_t) { ++fake::tunes; return true; };
   hooks.tuned = [](uint32_t, uint32_t) { return fake::tuned; };
   hooks.release = [] {};
   hooks.sd_ready = [] { return true; };
@@ -236,6 +236,20 @@ int main() {
   fake::tuned = true;
   finish();
   assert(host::drew("Receiver changed"));
+
+  // A receiver that has been elsewhere for a while is tuned back by Record or by opening the page, never on its own.
+  run(500);
+  fake::tuned = false;
+  run(3500);
+  int tunes = fake::tunes;
+  assert(!app::start_recording() && fake::tunes == tunes + 1);
+  assert(!app::start_recording() && fake::tunes == tunes + 1);   // asked already: give it time
+  run(3500);
+  assert(fake::tunes == tunes + 1);
+  assert(app::show_page("live", -1) && fake::tunes == tunes + 2);
+  fake::tuned = true;
+  run(500);
+  assert(app::show_page("live", -1) && fake::tunes == tunes + 2);
 
   // A log line that could not be written is reported, and cannot spoil the next one.
   fake::fail_suffix = "log.csv";
