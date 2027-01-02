@@ -89,9 +89,11 @@ uint32_t g_hz[kHuntCount];
 std::atomic<bool> g_radio_held{false};
 std::atomic<uint32_t> g_rate{0};
 std::atomic<uint32_t> g_guard_hz{0};   // centre of the running recording, for the DSP task; 0 = none
+std::atomic<uint32_t> g_guard_epoch{0};   // its stay on that centre, taken from its first block; 0 = no block yet
 std::atomic<bool> g_moved{false};      // the DSP task ended it because the receiver left that centre
 bool g_tuned_ok = false;          // the tune request was accepted
-uint32_t g_settled_from_ms = 0;   // since when the receiver has really been on frequency (0 = it is not)
+bool g_on_frequency = false;      // the receiver really is on frequency,
+uint32_t g_settled_from_ms = 0;   // and has been since then
 uint32_t g_tune_ms = 0;           // when the receiver was last asked to go there
 constexpr uint32_t kRetuneMs = 3000;  // a stream restart takes about 2 s; later than this, the request was lost or overridden
 constexpr uint32_t kSettleMs = 300;   // blocks from the previous frequency still in the pipeline
@@ -110,7 +112,6 @@ LogEntry g_log[kLogKeep];  // newest first
 int g_log_count = 0;
 uint32_t g_log_total = 0, g_next_seq = 1;
 uint32_t g_done_mask = 0;  // hunts with a saved recording that has no gaps
-bool g_log_torn = false;   // the last line may have been cut short
 uint64_t g_log_seconds_x10 = 0;
 
 M5Canvas* g_spec = nullptr;
@@ -181,11 +182,14 @@ bool receiver_settled() {
   if (!g_tuned_ok) return false;
   if (!g_hooks.tuned) return true;
   if (!g_hooks.tuned(g_hz[g_hunt], kHunts[g_hunt].rate)) {
-    g_settled_from_ms = 0;
+    g_on_frequency = false;
     return false;
   }
   const uint32_t now = millis();
-  if (!g_settled_from_ms) g_settled_from_ms = now ? now : 1u;   // never ahead of now, or the difference wraps
+  if (!g_on_frequency) {
+    g_on_frequency = true;
+    g_settled_from_ms = now;
+  }
   return now - g_settled_from_ms >= kSettleMs;
 }
 
@@ -244,7 +248,7 @@ void card_art(int card, int cx, int cy, float scale = 1.0f) {
 }
 
 // ---------------------------------------------------------------- hunt log
-void add_log(const LogEntry& entry) {
+void add_log(const LogEntry& entry, bool logged) {
   std::memmove(g_log + 1, g_log, sizeof(LogEntry) * (kLogKeep - 1));
   g_log[0] = entry;
   g_log_count = std::min(g_log_count + 1, kLogKeep);
@@ -252,7 +256,7 @@ void add_log(const LogEntry& entry) {
   g_next_seq = std::max(g_next_seq, entry.seq + 1);
   if (!entry.ok) return;
   if (entry.rate) g_log_seconds_x10 += static_cast<uint64_t>(entry.bytes) * 5u / entry.rate;
-  if (entry.drops) return;   // kept, but broken: it does not count as this hunt
+  if (entry.drops || !logged) return;   // broken, or gone from the log after a restart: it does not count as this hunt
   for (int i = 0; i < kHuntCount; ++i)
     if (std::strcmp(kHunts[i].slug, entry.slug) == 0) g_done_mask |= 1u << i;
 }
@@ -275,9 +279,21 @@ void load_log() {
     if (std::sscanf(line, "%u,%15[^,],%u,%u,%u,%u,%u,%u", &seq, e.slug, &hz, &rate, &bytes, &drops, &epoch, &ok) != 8)
       continue;
     e.seq = seq; e.hz = hz; e.rate = rate; e.bytes = bytes; e.drops = drops; e.epoch = epoch; e.ok = ok;
-    add_log(e);
+    add_log(e, true);
   }
   f.close();
+}
+// A line cut short by a full card or a lost supply has no line end, also after a restart. Asked of the file before
+// every append; a doubtful answer costs only an empty line.
+bool log_line_open() {
+  if (!storage::filesystem().exists("/orcsdr/hunt/log.csv")) return false;
+  File f = storage::filesystem().open("/orcsdr/hunt/log.csv", FILE_READ);
+  if (!f) return true;
+  const size_t size = f.size();
+  uint8_t last = 0;
+  const bool open = size && !(f.seek(size - 1) && f.read(&last, 1) == 1 && last == '\n');
+  f.close();
+  return open;
 }
 // Writes the log line for a capture that has ended.
 void finish_recording() {
@@ -294,22 +310,19 @@ void finish_recording() {
   e.ok = s.state == hunt_capture::State::done && s.written_bytes > 0;
   snprintf(e.slug, sizeof(e.slug), "%s", g_rec.slug);
   char row[128];
-  const int length = snprintf(row, sizeof(row), "%s%u,%s,%u,%u,%u,%u,%u,%u\n", g_log_torn ? "\n" : "",
+  const int length = snprintf(row, sizeof(row), "%s%u,%s,%u,%u,%u,%u,%u,%u\n", log_line_open() ? "\n" : "",
                               static_cast<unsigned>(e.seq), e.slug, static_cast<unsigned>(e.hz),
                               static_cast<unsigned>(e.rate), static_cast<unsigned>(e.bytes),
                               static_cast<unsigned>(e.drops), static_cast<unsigned>(e.epoch), static_cast<unsigned>(e.ok));
   File f = storage::filesystem().open("/orcsdr/hunt/log.csv", FILE_APPEND);
   bool logged = f && f.write(reinterpret_cast<const uint8_t*>(row), static_cast<size_t>(length)) ==
                          static_cast<size_t>(length);
-  if (f) {
-    logged = f.close() && logged;
-    g_log_torn = !logged;
-  }
-  add_log(e);
+  if (f) logged = f.close() && logged;
+  add_log(e, logged);
   const bool moved = g_moved.exchange(false);
   g_guard_hz.store(0);
   if (e.ok && !logged)
-    snprintf(g_note, sizeof(g_note), "Recording %04u saved, but not its log line.", static_cast<unsigned>(e.seq));
+    snprintf(g_note, sizeof(g_note), "Recording %04u saved, but not its log line: not counted.", static_cast<unsigned>(e.seq));
   else if (e.ok && e.drops)
     snprintf(g_note, sizeof(g_note), "Recording %04u has gaps: %u blocks lost.", static_cast<unsigned>(e.seq),
              static_cast<unsigned>(e.drops));
@@ -337,7 +350,7 @@ void tune_current() {
   const Hunt& hunt = kHunts[g_hunt];
   g_have_signal = false;
   g_snr_db = 0;
-  g_settled_from_ms = 0;
+  g_on_frequency = false;
   g_tune_ms = millis();
   if (g_power)
     for (int i = 0; i < kBins; ++i) g_power[i] = -1000.0f;
@@ -352,7 +365,7 @@ void tune_current() {
 // Something else moved the receiver, or a restart overtook the request. Only a user action asks again, so an intended
 // retune from elsewhere is not fought over.
 bool retune_if_lost() {
-  if (!g_radio_held.load() || g_recording_pending || receiver_settled() || g_settled_from_ms ||
+  if (!g_radio_held.load() || g_recording_pending || receiver_settled() || g_on_frequency ||
       millis() - g_tune_ms < kRetuneMs)
     return false;
   tune_current();
@@ -874,7 +887,7 @@ void tick() {
     return;
   }
   // Samples are labelled with one frequency: if something else moves the receiver, the recording ends there.
-  if (g_radio_held.load() && !receiver_settled() && g_recording_pending && !g_settled_from_ms &&
+  if (g_radio_held.load() && !receiver_settled() && g_recording_pending && !g_on_frequency &&
       hunt_capture::status().state == hunt_capture::State::recording) {
     g_moved.store(true);
     hunt_capture::stop();
@@ -923,6 +936,7 @@ bool start_recording() {
   request.gain_tenth_db = g_hooks.gain_tenth_db ? g_hooks.gain_tenth_db() : hunt_capture::kGainAuto;
   request.lost_blocks = g_hooks.lost_blocks;
   g_moved.store(false);
+  g_guard_epoch.store(0);
   g_guard_hz.store(request.center_hz);   // before the first block can be accepted
   if (!hunt_capture::start(request, g_next_seq)) {
     g_guard_hz.store(0);
@@ -1026,12 +1040,15 @@ void touch(int32_t x, int32_t y) {
 
 bool active() { return g_open; }
 bool capturing() { return g_radio_held.load(std::memory_order_acquire); }
-void offer_iq(const uint8_t* cu8, size_t bytes, uint32_t sample_rate) {
-  if (sample_rate != g_rate.load()) return;
-  // tick() sees a retune up to a screen update late; the recording must end before its first block. Pending retunes count
-  // as moved, so a block that was already queued is refused too.
+void offer_iq(const uint8_t* cu8, size_t bytes, uint32_t sample_rate, tune_stamp::Stamp tune) {
+  // tick() sees a retune up to a screen update late; the recording must end before its first block. Only the block's own
+  // stamp decides, and a new epoch means the receiver left in between, even if it is back.
   const uint32_t guard = g_guard_hz.load();
-  if (guard && g_hooks.tuned && !g_hooks.tuned(guard, sample_rate)) {
+  uint32_t epoch = 0;
+  const bool rate_ok = sample_rate == g_rate.load();
+  if (!guard && !rate_ok) return;
+  if (guard && (!rate_ok || tune.center_hz != guard ||
+                (!g_guard_epoch.compare_exchange_strong(epoch, tune.epoch) && epoch != tune.epoch))) {
     if (hunt_capture::status().state == hunt_capture::State::recording) g_moved.store(true);
     hunt_capture::stop();
     return;

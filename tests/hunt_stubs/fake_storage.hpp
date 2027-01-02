@@ -50,6 +50,7 @@ size_t File::printf(const char* format, ...) {
   return write(reinterpret_cast<const uint8_t*>(line), static_cast<size_t>(n));
 }
 bool File::available() const { return state_->at < fake::files[state_->path].size(); }
+size_t File::size() const { return fake::files[state_->path].size(); }
 bool File::seek(size_t position) { state_->at = position; return true; }
 bool File::close() { return true; }
 File FileSystem::open(const char* path, const char* mode, bool) const {

@@ -68,6 +68,7 @@ run serial_status tests/serial_status_tests.cpp "$ui/serial_status.cpp"
 run serial_audio tests/serial_audio_tests.cpp "$ui/serial_audio.cpp"
 run serial_audio_test tests/serial_audio_test_tests.cpp "$ui/serial_audio_test.cpp"
 run serial_web tests/serial_web_tests.cpp "$ui/serial_web.cpp"
+run tune_stamp -pthread tests/tune_stamp_tests.cpp
 run serial_hunt tests/serial_hunt_tests.cpp "$ui/serial_hunt.cpp"
 run hunt_capture -pthread -Itests/hunt_stubs tests/hunt_capture_tests.cpp "$ui/hunt_capture.cpp"
 run hunt_app_render -pthread -Itests/hunt_stubs tests/hunt_app_render_tests.cpp "$ui/hunt_app.cpp" "$ui/screen_controller.cpp"
